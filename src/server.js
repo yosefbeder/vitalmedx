@@ -11,7 +11,7 @@ const PDF = require('./pdf');
 const { DATA_DIR } = require('./db');
 const ATT = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT, { recursive: true });
 
-const VERSION = '1.8.1';
+const VERSION = '1.9.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -25,7 +25,7 @@ const real = v => (v === '' || v == null ? null : Number(v));
 const str = (v, max = 4000) => (v == null ? null : String(v).trim().slice(0, max));
 const req1 = (v, name) => { if (v == null || v === '' || Number.isNaN(v)) fail(400, `${name} مطلوب`); return v; };
 
-const canTicket = (u, t) => canBatch(u, t.batch_id) || (u.role === 'doctor' && t.doctor_id === u.id && !!t.sent_doctor_at);
+const canTicket = (u, t) => (canBatch(u, t.batch_id) && !(t.to_sup && u.role === 'coordinator')) || (u.role === 'doctor' && t.doctor_id === u.id && !!t.sent_doctor_at);
 const PRI = v => Math.max(0, Math.min(3, int(v) ?? 1));
 function dueFrom(body) { // hours (number) or custom hours; '' / 0 = no deadline
   const h = real(body.due_hours); return h && h > 0 ? Date.now() + Math.min(h, 24 * 30) * 3600e3 : null;
@@ -242,7 +242,7 @@ route('POST', '/api/doctors/:id/queue', async ({ u, body, p }) => {
 route('GET', '/api/myrank', async ({ u }) => {
   if (u.role === 'admin') return { rank: null };
   const m = L.dayStr().slice(0, 7), list = rankings(m)[u.role] || [], me = list.find(x => x.id === u.id);
-  return { month: m, rank: me ? me.rank : null, of: list.length };
+  return { month: m, rank: me ? me.rank : null, of: list.length, score: me ? me.score : null };
 });
 
 /* lectures */
@@ -307,7 +307,7 @@ route('GET', '/api/tickets', async ({ u, q }) => {
   if (u.role === 'doctor') fail(403, 'مش مسموح');
   const ids = L.batchIds(u);
   let ts = all(`SELECT t.*, b.code batch_code, d.name doctor, l.name lecture, c.name created_by_name FROM tickets t JOIN batches b ON b.id=t.batch_id LEFT JOIN users d ON d.id=t.doctor_id LEFT JOIN lectures l ON l.id=t.lecture_id LEFT JOIN users c ON c.id=t.created_by
-    WHERE ${ids ? `t.batch_id IN (${L.inList(ids)})` : '1=1'} ${q.open === '1' ? 'AND t.closed_at IS NULL' : ''} ORDER BY t.closed_at IS NOT NULL, t.created_at DESC LIMIT 400`);
+    WHERE ${ids ? `t.batch_id IN (${L.inList(ids)})` : '1=1'} ${u.role === 'coordinator' ? 'AND t.to_sup=0' : ''} ${q.open === '1' ? 'AND t.closed_at IS NULL' : ''} ORDER BY t.closed_at IS NOT NULL, t.created_at DESC LIMIT 400`);
   const lim = Number(setting('coord_reply_minutes')) * 60e3, cl = Number(setting('cs_reply_minutes')) * 60e3, n = Date.now();
   const g = L.supGrace(), nm = Object.fromEntries(all('SELECT id, name, role FROM users').map(x => [x.id, x]));
   ts.sort((a, b) => (!!a.closed_at - !!b.closed_at) || (a.closed_at ? b.created_at - a.created_at : (b.priority - a.priority) || ((a.due_at || 9e15) - (b.due_at || 9e15)) || b.created_at - a.created_at));
@@ -326,8 +326,9 @@ route('POST', '/api/tickets', async ({ u, body, files }) => {
     : lec && body.to !== 'coord' ? one('SELECT id, name FROM users WHERE id=?', lec.doctor_id) : null;
   const att = files.att; const text = str(body.body) || (att ? (/^audio|ogg|opus/.test(att.mime || '') ? '[سؤال صوتي]' : '[سؤال مرفق]') : null);
   const n0 = Date.now();
-  const r = run('INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,priority,due_at,direct,sent_doctor_at,sent_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', kind, bid, lec ? lec.id : null, lec ? lec.doctor_id : gdoc ? gdoc.id : null,
-    req1(text, 'النص أو الريكورد'), str(body.student, 200), u.id, n0, PRI(body.priority), dueFrom(body), gdoc ? 1 : 0, gdoc ? n0 : null, gdoc ? u.id : null);
+  const toSup = kind === 'problem' && body.to === 'sup' ? 1 : 0;
+  const r = run('INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,priority,due_at,direct,sent_doctor_at,sent_by,to_sup) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', kind, bid, lec ? lec.id : null, lec ? lec.doctor_id : gdoc ? gdoc.id : null,
+    req1(text, 'النص أو الريكورد'), str(body.student, 200), u.id, n0, PRI(body.priority), dueFrom(body), gdoc ? 1 : 0, gdoc ? n0 : null, gdoc ? u.id : null, toSup);
   const id = Number(r.lastInsertRowid);
   if (att) { const f = path.join(ATT, `${id}-${att.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(f, att.buf); run('UPDATE tickets SET att_path=?, att_name=?, att_mime=? WHERE id=?', f, att.name, att.mime || 'application/octet-stream', id); }
   let delivered = null;
@@ -337,7 +338,7 @@ route('POST', '/api/tickets', async ({ u, body, files }) => {
 });
 route('PATCH', '/api/tickets/:id', async ({ u, body, p }) => {
   const t = one('SELECT * FROM tickets WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
-  if (!canBatch(u, t.batch_id)) fail(403, 'مش مسموح');
+  if (!canBatch(u, t.batch_id) || (t.to_sup && u.role === 'coordinator')) fail(403, 'مش مسموح');
   const n = Date.now(), coordOk = ['admin', 'coordinator', 'supervisor'].includes(u.role), csOk = ['admin', 'cs'].includes(u.role);
   switch (body.action) {
     case 'send_doctor': {
@@ -649,10 +650,21 @@ function rankings(month) {
     const final = new Array(rows.length).fill(null);
     for (const r of fixed) { let pos = Math.min(Math.max(1, ov[r.id]), rows.length) - 1; while (final[pos]) pos++; if (pos >= rows.length) pos = final.indexOf(null); final[pos] = { ...r, manual: true }; }
     for (const r of free) final[final.indexOf(null)] = r;
-    out[role] = final.map((r, i) => ({ ...r, rank: i + 1 }));
+    const ex = Object.fromEntries(all('SELECT * FROM score_extra WHERE month=?', month).map(e => [e.user_id, e]));
+    out[role] = final.map((r, i) => ({ ...r, rank: i + 1, meet_pct: (ex[r.id] || {}).meet_pct ?? null, adj: (ex[r.id] || {}).adj ?? null, adj_reason: (ex[r.id] || {}).reason ?? null }));
   }
   return out;
 }
+route('PUT', '/api/score-extra', async ({ u, body }) => {
+  need(u, 'admin'); const m = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : fail(400, 'الشهر غلط'), uid = req1(int(body.user_id), 'الشخص');
+  const cur = one('SELECT * FROM score_extra WHERE user_id=? AND month=?', uid, m) || {};
+  const meet = 'meet_pct' in body ? (body.meet_pct === '' || body.meet_pct == null ? null : Math.max(0, Math.min(100, Number(body.meet_pct)))) : cur.meet_pct ?? null;
+  const adj = 'adj' in body ? (body.adj === '' || body.adj == null ? null : Math.max(-100, Math.min(100, Number(body.adj)))) : cur.adj ?? null;
+  if ((meet != null && Number.isNaN(meet)) || (adj != null && Number.isNaN(adj))) fail(400, 'اكتب رقم');
+  run('INSERT INTO score_extra(user_id,month,meet_pct,adj,reason,by,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,month) DO UPDATE SET meet_pct=excluded.meet_pct, adj=excluded.adj, reason=excluded.reason, by=excluded.by, at=excluded.at',
+    uid, m, meet, adj, 'reason' in body ? str(body.reason, 300) : cur.reason ?? null, u.id, Date.now());
+  return { ok: true };
+});
 route('GET', '/api/rankings', async ({ u, q }) => { need(u, 'admin'); const m = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7); return { month: m, roles: RANK_ROLES, lists: rankings(m) }; });
 route('PUT', '/api/rankings', async ({ u, body }) => {
   need(u, 'admin'); const m = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : fail(400, 'الشهر غلط');
@@ -733,10 +745,17 @@ route('GET', '/api/audit', async ({ u, q }) => {
   });
   return { rows: out, more: rows.length === 150 ? rows.at(-1).id : null, users: all('SELECT id, name, role FROM users ORDER BY role, name') };
 });
-route('GET', '/api/settings', async ({ u }) => { need(u, 'admin'); return Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'last_%'").map(r => [r.key, r.value])); });
+route('GET', '/api/settings', async ({ u }) => { need(u, 'admin'); return { ...Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'last_%'").map(r => [r.key, r.value])), weights: Object.fromEntries(Object.keys(L.DEF_W).map(r => [r, L.weights(r)])), weight_labels: L.W_LABELS }; });
 const ALERT_KEYS = ['doctor_reply_alert_hours', 'remind_before_hours', 'upload_alert_minutes', 'send_alert_minutes', 'return_alert_minutes', 'deliver_alert_minutes', 'due_alert_minutes', 'sup_grace_minutes'];
 route('PUT', '/api/settings', async ({ u, body }) => {
   need(u, 'admin');
+  if (body.weights && typeof body.weights === 'object') {
+    const out = {};
+    for (const role of Object.keys(L.DEF_W)) { const w = body.weights[role]; if (!w) continue; const o = {};
+      for (const k of Object.keys(L.DEF_W[role])) { const v = Number(w[k] ?? 0); if (!(v >= 0)) fail(400, 'الأوزان لازم أرقام'); o[k] = v; }
+      const sum = Object.values(o).reduce((a, b) => a + b, 0); if (Math.round(sum) !== 100) fail(400, `مجموع أوزان ${ROLE_AR[role]} لازم يبقى 100 (دلوقتي ${sum})`); out[role] = o; }
+    run("INSERT INTO settings(key,value) VALUES('score_weights',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(out));
+  }
   for (const k of ALERT_KEYS) if (k in body) { const v = String(body[k]).trim(); if (v && !/^[\d.]+([,،\s]+[\d.]+)*$/.test(v)) fail(400, 'التنبيهات: اكتب أرقام بينها فاصلة، زي 6, 3, 1'); if (k === 'sup_grace_minutes' && !(Number(v) > 0)) fail(400, 'مهلة المشرف لازم رقم'); }
   for (const k of ALERT_KEYS) if (k in body && String(body[k]).trim() === '' && k !== 'sup_grace_minutes') run("INSERT INTO settings(key,value) VALUES(?,'0') ON CONFLICT(key) DO UPDATE SET value='0'", k);
   for (const k of ['deadline_hours', 'upload_minutes', 'coord_reply_minutes', 'cs_reply_minutes', 'exam_alert_days', 'report_time', 'backup_time', 'brand', ...ALERT_KEYS])

@@ -107,10 +107,10 @@ async function sendAtt(chat, t, caption, extra) {
   if (t.att_path && require('node:fs').existsSync(t.att_path)) return sendFile('sendDocument', 'document', chat, require('node:fs').readFileSync(t.att_path), t.att_name || 'file', caption, t.att_mime);
 }
 async function notifyCoordNew(t) {
-  const c = one('SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.coordinator_id WHERE b.id=?', t.batch_id);
+  const c = one(`SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.${t.to_sup ? 'supervisor_id' : 'coordinator_id'} WHERE b.id=?`, t.batch_id);
   if (!c || !c.tg_id) return;
   if (one('SELECT 1 FROM ticket_parts WHERE ticket_id=?', t.id)) await sendParts(c.tg_id, t, null, false);
-  if (t.kind === 'problem') { await send(c.tg_id, `مشكلة جديدة #${t.id}\n${tkHead(t)}\n\n${t.body}`, { reply_markup: { inline_keyboard: [[{ text: 'اتحلت ✓', callback_data: `tp:${t.id}` }]] } }); if (t.att_file_id || t.att_path) await sendAtt(c.tg_id, t, `مرفق المشكلة #${t.id}`); return; }
+  if (t.kind === 'problem') { await send(c.tg_id, `${t.to_sup ? '📣 شكوى للمشرف' : 'مشكلة جديدة'} #${t.id}\n${tkHead(t)}\n\n${t.body}`, { reply_markup: { inline_keyboard: [[{ text: 'اتحلت ✓', callback_data: `tp:${t.id}` }]] } }); if (t.att_file_id || t.att_path) await sendAtt(c.tg_id, t, `مرفق المشكلة #${t.id}`); return; }
   const docs = [];
   if (t.lecture_id) { const d = one('SELECT u.id, u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.id=?', t.lecture_id); if (d) docs.push(d); }
   for (const d of all("SELECT DISTINCT u.id, u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.batch_id=? AND u.active=1 ORDER BY l.sent_at DESC LIMIT 12", t.batch_id)) if (!docs.some(x => x.id === d.id)) docs.push(d);
@@ -290,7 +290,7 @@ async function handleUpdate(u) {
 }
 async function onCallback(q) {
   const from = String(q.from.id), chat = q.message && q.message.chat.id;
-  if (/^(k|tb|tl|tto|ts|tg|tga|tq|tpr|tdl|td|tr|tc|tp|tsr):/.test(q.data || '')) return onTicketCallback(q, from, chat);
+  if (/^(k|tb|tl|tto|tps|ts|tg|tga|tq|tpr|tdl|td|tr|tc|tp|tsr):/.test(q.data || '')) return onTicketCallback(q, from, chat);
   if (/^(mn|nf|cm|ap|upl|ck|ex|sb|pa):/.test(q.data || '')) return onFlowCallback(q, from, chat);
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
   const m = /^p:(\d+):(\d+)$/.exec(q.data || '');
@@ -316,7 +316,7 @@ const editMsg = (q, text) => (q.message ? call('editMessageReplyMarkup', { chat_
 async function onTicketCallback(q, from, chat) {
   const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user) return ans(q);
   const [k, a, b] = q.data.split(':'); const n = Date.now();
-  if (['k', 'tb', 'tl', 'tto', 'ts', 'tg', 'tga', 'tq', 'tpr', 'tdl'].includes(k)) {
+  if (['k', 'tb', 'tl', 'tto', 'tps', 'ts', 'tg', 'tga', 'tq', 'tpr', 'tdl'].includes(k)) {
     if (!['cs', 'admin'].includes(user.role)) return ans(q, 'مش مسموح');
     const dr = one('SELECT * FROM bot_drafts WHERE id=? AND tg_id=?', Number(a), from); if (!dr) return ans(q, 'الطلب ده انتهى، ابعت السؤال تاني');
     if (k === 'k') {
@@ -327,7 +327,7 @@ async function onTicketCallback(q, from, chat) {
     }
     if (k === 'tb') {
       run('UPDATE bot_drafts SET batch_id=? WHERE id=?', Number(b), dr.id); await ans(q);
-      if (dr.kind === 'problem') return askStudent(q, chat, dr.id, null);
+      if (dr.kind === 'problem') return editMsg(q, 'تمام.').then(() => send(chat, 'المشكلة تروح لمين؟', { reply_markup: { inline_keyboard: [[{ text: 'مسؤول الدفعة', callback_data: `tps:${dr.id}:c` }], [{ text: '📣 مشرف الدفعة (شكوى)', callback_data: `tps:${dr.id}:s` }]] } }));
       const ls = all('SELECT id, name FROM lectures WHERE batch_id=? ORDER BY sent_at DESC LIMIT 10', Number(b));
       return editMsg(q, 'على أنهي محاضرة؟').then(() => send(chat, 'اختار المحاضرة:', { reply_markup: { inline_keyboard: [...ls.map(l => [{ text: `#${l.id} ${l.name}`.slice(0, 60), callback_data: `tl:${dr.id}:${l.id}` }]), [{ text: '👨‍⚕️ سؤال لدكتور (من غير محاضرة)', callback_data: `tg:${dr.id}` }], [{ text: 'مش متأكد / من غير محاضرة', callback_data: `tl:${dr.id}:0` }]] } }));
     }
@@ -344,6 +344,7 @@ async function onTicketCallback(q, from, chat) {
       if (dr.kind === 'problem' || !l) return askStudent(q, chat, dr.id, Number(b) || null);
       run('UPDATE bot_drafts SET lecture_id=? WHERE id=?', l.id, dr.id);
       return editMsg(q, 'تمام.').then(() => send(chat, 'السؤال يروح لمين؟', { reply_markup: { inline_keyboard: [[{ text: `👨‍⚕️ ${l.name} على طول`, callback_data: `tto:${dr.id}:d` }], [{ text: 'مسؤول الدفعة (يرد أو يبعته)', callback_data: `tto:${dr.id}:c` }]] } })); }
+    if (k === 'tps') { run('UPDATE bot_drafts SET to_sup=? WHERE id=?', b === 's' ? 1 : 0, dr.id); return askStudent(q, chat, dr.id, null); }
     if (k === 'tto') { run('UPDATE bot_drafts SET route=? WHERE id=?', b === 'c' ? 'coord' : 'doctor', dr.id); return askStudent(q, chat, dr.id, dr.lecture_id); }
     if (k === 'ts') { run('UPDATE bot_drafts SET await_student=0 WHERE id=?', dr.id); return askPriority(q, chat, dr.id); }
     if (k === 'tpr') { run('UPDATE bot_drafts SET priority=? WHERE id=?', Math.max(0, Math.min(3, Number(b) || 0)), dr.id); return askDue(q, chat, dr.id); }
@@ -357,7 +358,7 @@ async function onTicketCallback(q, from, chat) {
     await ans(q); const m0 = await send(chat, `اكتب ردك على السؤال #${t0.id} أو سجّله ريكورد (اعمل Reply على الرسالة دي):`, { reply_markup: { force_reply: true } });
     if (m0) run('UPDATE tickets SET cr_msg_id=? WHERE id=?', m0.message_id, t0.id); return;
   }
-  const coordOk = user.role === 'admin' || (user.role === 'coordinator' && one('SELECT 1 FROM batches WHERE id=? AND coordinator_id=?', t.batch_id, user.id)) || (user.role === 'supervisor' && one('SELECT 1 FROM batches WHERE id=? AND supervisor_id=?', t.batch_id, user.id));
+  const coordOk = user.role === 'admin' || (user.role === 'coordinator' && !t.to_sup && one('SELECT 1 FROM batches WHERE id=? AND coordinator_id=?', t.batch_id, user.id)) || (user.role === 'supervisor' && one('SELECT 1 FROM batches WHERE id=? AND supervisor_id=?', t.batch_id, user.id));
   if (k === 'td') {
     if (!coordOk) return ans(q, 'مش مسموح'); if (t.sent_doctor_at) return ans(q, 'اتبعت قبل كده');
     const d = one("SELECT id, name, tg_id FROM users WHERE id=? AND role='doctor'", Number(b)); if (!d) return ans(q, 'الدكتور مش موجود');
@@ -404,9 +405,9 @@ async function createFromDraft(q, chat, user, dr) {
   const gdoc = (dr.kind || 'question') !== 'question' ? null : !lec && dr.doctor_id ? one("SELECT id, name, tg_id FROM users WHERE id=? AND role='doctor'", dr.doctor_id)
     : lec && dr.route !== 'coord' ? one('SELECT id, name, tg_id FROM users WHERE id=?', lec.doctor_id) : null;
   const body = dr.body || (dr.file_kind === 'voice' || dr.file_kind === 'audio' ? '[سؤال صوتي]' : '[سؤال مرفق]');
-  const r = run('INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,att_file_id,att_kind,att_mime,att_name,priority,due_at,direct,sent_doctor_at,sent_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  const r = run('INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,att_file_id,att_kind,att_mime,att_name,priority,due_at,direct,sent_doctor_at,sent_by,to_sup) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     dr.kind || 'question', dr.batch_id, lec ? lec.id : null, lec ? lec.doctor_id : gdoc ? gdoc.id : null, body, dr.student ? String(dr.student).slice(0, 120) : null, user.id, n, dr.file_id, dr.file_kind, dr.file_kind ? KIND_MIME[dr.file_kind] : null, dr.file_kind ? `${dr.file_kind}` : null,
-    dr.priority ?? 1, dr.due_hours ? n + dr.due_hours * L.H : null, gdoc ? 1 : 0, gdoc ? n : null, gdoc ? user.id : null);
+    dr.priority ?? 1, dr.due_hours ? n + dr.due_hours * L.H : null, gdoc ? 1 : 0, gdoc ? n : null, gdoc ? user.id : null, dr.kind === 'problem' && dr.to_sup ? 1 : 0);
   run('DELETE FROM bot_drafts WHERE id=?', dr.id);
   for (const p of JSON.parse(dr.extra || '[]')) run('INSERT INTO ticket_parts(ticket_id,body,file_id,file_kind,by,created_at) VALUES(?,?,?,?,?,?)', Number(r.lastInsertRowid), p.body, p.file_id, p.file_kind, user.id, n);
   const t = one('SELECT * FROM tickets WHERE id=?', Number(r.lastInsertRowid));
@@ -418,7 +419,7 @@ async function createFromDraft(q, chat, user, dr) {
     return done(msg);
   }
   await notifyCoordNew(t);
-  const c = one('SELECT u.name, u.tg_id FROM batches b LEFT JOIN users u ON u.id=b.coordinator_id WHERE b.id=?', t.batch_id) || {};
+  const c = one(`SELECT u.name, u.tg_id FROM batches b LEFT JOIN users u ON u.id=b.${t.to_sup ? 'supervisor_id' : 'coordinator_id'} WHERE b.id=?`, t.batch_id) || {};
   const msg = `${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} اتسجل #${t.id} ✓\nووصل لـ ${c.name || 'مسؤول الدفعة'}${c.tg_id ? '' : ' (مش رابط البوت، هيشوفه من اللوحة)'}.${t.kind === 'question' ? '\nهبعتلك الرد هنا أول ما يرجع.' : ''}`;
   return done(msg);
 }
@@ -614,9 +615,9 @@ async function menuAction(a, user, chat, tg) {
       if (!ls.length) return send(chat, 'مفيش حاجة مستنية رفع ✓');
       for (const l of ls) await send(chat, `#${l.id} ${l.name} · دفعة ${bcode(l.batch_id)}\nاتعتمدت من ${L.fmtDur(Date.now() - Math.max(l.video_ok_at, l.q_ok_at))}`, kb([[{ text: '📥 الملفات', callback_data: `ap:f:${l.id}` }, { text: 'تم الرفع ✓', callback_data: `upl:${l.id}` }]]));
       return; }
-    case 'tk': { const ts = all(`SELECT t.*, u.name dn FROM tickets t LEFT JOIN users u ON u.id=t.doctor_id WHERE ${bw.replace('batch_id', 't.batch_id')} AND t.closed_at IS NULL ORDER BY t.priority DESC, t.created_at LIMIT 15`);
+    case 'tk': { const ts = all(`SELECT t.*, u.name dn FROM tickets t LEFT JOIN users u ON u.id=t.doctor_id WHERE ${bw.replace('batch_id', 't.batch_id')} AND t.closed_at IS NULL ${user.role === 'coordinator' ? 'AND t.to_sup=0' : ''} ORDER BY t.priority DESC, t.created_at LIMIT 15`);
       if (!ts.length) return send(chat, 'مفيش أسئلة أو مشاكل مفتوحة ✓');
-      const st = t => (t.kind === 'problem' ? 'مشكلة مفتوحة' : !t.sent_doctor_at ? 'عند مسؤول الدفعة' : !t.reply_at ? `مستني رد ${t.dn || 'الدكتور'} من ${L.fmtDur(Date.now() - t.sent_doctor_at)}` : !t.returned_at ? 'الرد مستني يرجع' : 'مستني يتبعت للطالب');
+      const st = t => (t.kind === 'problem' ? (t.to_sup ? '📣 شكوى للمشرف' : 'مشكلة مفتوحة') : !t.sent_doctor_at ? 'عند مسؤول الدفعة' : !t.reply_at ? `مستني رد ${t.dn || 'الدكتور'} من ${L.fmtDur(Date.now() - t.sent_doctor_at)}` : !t.returned_at ? 'الرد مستني يرجع' : 'مستني يتبعت للطالب');
       return send(chat, `المفتوح (${ts.length}):\n\n${ts.map(t => `#${t.id}${t.priority >= 2 ? ' 🔴' : ''} · دفعة ${bcode(t.batch_id)} · ${st(t)}${t.due_at && Date.now() > t.due_at ? ' ⚠️ عدّى المهلة' : ''}\n${t.body.slice(0, 120)}`).join('\n\n')}`); }
     case 'exam': { if (!staff) return; const bs = L.batchRows(user); return send(chat, 'امتحان لأنهي دفعة؟', kb(pairs(bs.map(b => ({ text: `${b.code}${b.exam_date ? ` (أقرب: ${b.exam_date})` : ''}`.slice(0, 40), callback_data: `ex:${b.id}` }))))); }
     case 'ck': return send(chat, `مهام النهارده — دوس على المهمة عشان تعلّم عليها:`, kb(checklistRows(user)));

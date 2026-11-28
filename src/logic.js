@@ -64,8 +64,22 @@ const returnLate = (t, extra = 0) => !!(t.reply_at && (t.returned_at || now()) -
 // who holds a ticket right now
 function ticketHolder(t) {
   if (t.closed_at) return null;
-  if (t.kind === 'problem') return t.sent_doctor_at && !t.reply_at ? 'doctor' : 'coordinator';
+  if (t.kind === 'problem') return t.sent_doctor_at && !t.reply_at ? 'doctor' : t.to_sup ? 'supervisor' : 'coordinator';
   if (t.returned_at) return 'cs'; if (!t.sent_doctor_at) return 'coordinator'; if (!t.reply_at) return 'doctor'; if (!t.returned_at) return 'coordinator'; return 'cs';
+}
+/* ---------- score weights (admin-editable), meetings, manual adjustment ---------- */
+const DEF_W = { doctor: { dl: 35, video: 40, q: 10, instr: 10, comm: 5, meet: 0 }, coordinator: { subs: 30, deadlines: 30, problems: 20, checklist: 20, meet: 0 }, supervisor: { subs: 40, delays: 30, problems: 20, reports: 10, meet: 0 }, cs: { ontime: 100, meet: 0 } };
+const W_LABELS = { dl: 'الالتزام بالمهلة', video: 'جودة الفيديو', q: 'ملف الأسئلة', instr: 'الالتزام بالتعليمات', comm: 'التواصل', subs: 'الاشتراكات مقابل المتوقع', deadlines: 'المهل', problems: 'المشاكل', checklist: 'مهام اليوم', delays: 'التأخيرات', reports: 'التقرير اليومي', ontime: 'الردود في معادها', meet: 'الالتزام بالميتينج' };
+function weights(role) { let w = {}; try { w = JSON.parse(setting('score_weights') || '{}')[role] || {}; } catch {} return { ...DEF_W[role], ...w }; }
+const scoreMonth = w => dayStr(w ? Math.min(w.to - 1, now()) : now()).slice(0, 7);
+function scoreExtra(id, month) { return one('SELECT meet_pct, adj FROM score_extra WHERE user_id=? AND month=?', id, month) || {}; }
+// parts already in points (except null = not measured → full marks); adds meeting + manual adjustment, clamps 0..100
+function finishScore(sc, role, id, w, extraAdj = 0) {
+  const W = weights(role), x = scoreExtra(id, scoreMonth(w));
+  sc.meet = W.meet * clamp(x.meet_pct == null ? 1 : x.meet_pct / 100, 0, 1);
+  const parts = Object.keys(W).reduce((s, k) => s + (sc[k] ?? W[k]), 0);
+  sc.adj = (x.adj || 0) + extraAdj; sc.max = W; sc.total = Math.round(clamp(parts + sc.adj, 0, 100));
+  return sc;
 }
 function decorate(l) {
   const b = one('SELECT b.code, b.year, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id WHERE b.id=?', l.batch_id) || {};
@@ -102,9 +116,8 @@ function doctorStats(id, w) {
   const rated = ls.filter(l => l.r_video != null);
   const avgOf = k => (rated.length ? rated.reduce((s, l) => s + (l[k] || 0), 0) / rated.length : null);
   const comp = ratio(onTime, due);
-  const sc = { dl: 35 * comp, video: avgOf('r_video'), q: avgOf('r_q'), instr: avgOf('r_instr'), comm: avgOf('r_comm') };
-  const q = [sc.video ?? 40, sc.q ?? 10, sc.instr ?? 10, sc.comm ?? 5].reduce((a, b) => a + b, 0);
-  sc.total = Math.round(clamp(sc.dl + q + (doc.adj || 0), 0, 100));
+  const W = weights('doctor'), fr = (k, max) => { const a = avgOf(k); return a == null ? null : clamp(a / max, 0, 1); }, pt = (f, k) => (f == null ? null : W[k] * f);
+  const sc = finishScore({ dl: W.dl * comp, video: pt(fr('r_video', 40), 'video'), q: pt(fr('r_q', 10), 'q'), instr: pt(fr('r_instr', 10), 'instr'), comm: pt(fr('r_comm', 5), 'comm') }, 'doctor', id, w, doc.adj || 0);
   const sentToday = ls.filter(l => l.sent_at >= t0).length;
   return { assigned: ls.length, delivered: deliveredN, open: ls.filter(l => !delivered(l)).length, lateNow, lateEver, compliance: comp,
     avgVideo: vT.length ? vT.reduce((a, b) => a + b, 0) / vT.length : null, avgQ: qT.length ? qT.reduce((a, b) => a + b, 0) / qT.length : null,
@@ -132,8 +145,7 @@ function coordinatorStats(id, w = defWin()) {
   const probs = tk.filter(t => t.kind === 'problem'), probsClosed = probs.filter(t => t.closed_at);
   const days = Math.min(winDays(w), 31), items = Object.keys(DAILY).length * days;
   const done = (one(`SELECT COUNT(*) n FROM checklist WHERE user_id=? AND done=1 AND period>=? AND period<=? AND period NOT LIKE 'W%'`, id, dayStr(w.from), dayStr(Math.min(w.to - 1, now()))) || {}).n;
-  const s = { subs: 30 * subsRatio(bids, dayStr(Math.min(w.to - 1, now()))), deadlines: 30 * ratio(repOk.length + upOk.length, rep.length + ls.length), problems: 20 * ratio(probsClosed.length, probs.length), checklist: 20 * clamp(done / items, 0, 1) };
-  s.total = Math.round(s.subs + s.deadlines + s.problems + s.checklist);
+  const W = weights('coordinator'), s = finishScore({ subs: W.subs * subsRatio(bids, dayStr(Math.min(w.to - 1, now()))), deadlines: W.deadlines * ratio(repOk.length + upOk.length, rep.length + ls.length), problems: W.problems * ratio(probsClosed.length, probs.length), checklist: W.checklist * clamp(done / items, 0, 1) }, 'coordinator', id, w);
   return { batches: bids.length, replyLate: rep.length - repOk.length, uploadLate: ls.length - upOk.length, openProblems: probs.length - probsClosed.length, score: s };
 }
 function supervisorStats(id, w = defWin()) {
@@ -147,8 +159,7 @@ function supervisorStats(id, w = defWin()) {
   const open = probs.filter(p => !p.closed_at).length;
   const days = Math.min(winDays(w), 31);
   const reps = (one('SELECT COUNT(*) n FROM reports WHERE user_id=? AND day>=? AND day<=?', id, dayStr(w.from), dayStr(Math.min(w.to - 1, now()))) || {}).n;
-  const s = { subs: 40 * subsRatio(bids, dayStr(Math.min(w.to - 1, now()))), delays: 30 * ratio(ok + up.length, due + appr.length), problems: 20 * (1 - ratio(open, probs.length, 0)), reports: 10 * clamp(reps / days, 0, 1) };
-  s.total = Math.round(s.subs + s.delays + s.problems + s.reports);
+  const W = weights('supervisor'), s = finishScore({ subs: W.subs * subsRatio(bids, dayStr(Math.min(w.to - 1, now()))), delays: W.delays * ratio(ok + up.length, due + appr.length), problems: W.problems * (1 - ratio(open, probs.length, 0)), reports: W.reports * clamp(reps / days, 0, 1) }, 'supervisor', id, w);
   return { batches: bids.length, bothLate: (appr.length - up.length) + (reps_.length - repOk.length), openProblems: open, lateNow: ls.filter(l => lectureState(l) === 'late').length, score: s };
 }
 function csStats(id, w = defWin()) {
@@ -156,7 +167,7 @@ function csStats(id, w = defWin()) {
   const tk = all('SELECT * FROM tickets WHERE returned_at IS NOT NULL AND returned_at>=? AND returned_at<?', w.from, w.to);
   const mine = tk.filter(t => t.delivered_by === id || (!t.delivered_by && t.created_by === id));
   const ok = mine.filter(t => t.delivered_at && t.delivered_at - t.returned_at <= lim);
-  return { handled: mine.length, late: mine.length - ok.length, created: (one('SELECT COUNT(*) n FROM tickets WHERE created_by=? AND created_at>=? AND created_at<?', id, w.from, w.to) || {}).n, score: Math.round(100 * ratio(ok.length, mine.length)) };
+  return { handled: mine.length, late: mine.length - ok.length, created: (one('SELECT COUNT(*) n FROM tickets WHERE created_by=? AND created_at>=? AND created_at<?', id, w.from, w.to) || {}).n, score: finishScore({ ontime: weights('cs').ontime * ratio(ok.length, mine.length) }, 'cs', id, w).total };
 }
 function monthWin(m) { // 'YYYY-MM'
   const [y, mo] = m.split('-').map(Number); const nx = mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`;
@@ -330,5 +341,5 @@ function coordinatorReport(id, day = dayStr()) {
   return { day, items: [...Object.entries(DAILY), ...Object.entries(WEEKLY)].map(([k, label]) => ({ key: k, label, weekly: !!WEEKLY[k], done: !!map[k]?.done, note: map[k]?.note || '' })), summary: daySummary({ role: 'coordinator', id }, Date.parse(day + 'T12:00:00Z')) };
 }
 
-module.exports = { KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+module.exports = { DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

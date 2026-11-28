@@ -495,6 +495,38 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     const dq9 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال من اللوحة' });
     const pfd = new FormData(); pfd.append('body', 'تكملة من اللوحة'); await cs.req('POST', `/api/tickets/${dq9.id}/parts`, pfd);
     ok((await cs.req('GET', `/api/tickets/${dq9.id}/parts`)).length === 1 && (await doc.req('GET', '/api/my-questions')).find(x => x.id === dq9.id).parts[0].body === 'تكملة من اللوحة', 'dashboard part visible to doctor');
+    // ===== v1.9 =====
+    // complaint straight to the supervisor, hidden from the coordinator
+    tgCalls.length = 0; const cp = await cs.req('POST', '/api/tickets', { kind: 'problem', batch_id: b11.id, body: 'شكوى على المسؤول', to: 'sup' }); await sleep(100);
+    ok(!(await walaa.req('GET', '/api/tickets')).some(x => x.id === cp.id) && (await sup.req('GET', '/api/tickets')).some(x => x.id === cp.id && x.to_sup), 'complaint visible to supervisor only');
+    ok(!tgCalls.some(c => String(c.body.chat_id) === '6002' && /شكوى/.test(c.body.text || '')), 'coordinator not told');
+    await walaa.req('PATCH', '/api/tickets/' + cp.id, { action: 'close' }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot touch complaint'));
+    await sup.req('PATCH', '/api/tickets/' + cp.id, { action: 'close', resolution: 'اتكلمت معاه' }); ok((await sup.req('GET', '/api/tickets')).find(x => x.id === cp.id).closed_at, 'supervisor closed complaint');
+    // bot: problem → route question
+    tgCalls.length = 0; await hook(msg(6001, { text: 'المسؤول مابيردش' })); await sleep(80);
+    let kp = tgCalls.find(c => /ده سؤال لدكتور ولا مشكلة/.test(c.body.text || '')); await cbq(6001, kp.body.reply_markup.inline_keyboard[0][1].callback_data);
+    kp = lastKb(); await cbq(6001, kp.body.reply_markup.inline_keyboard.flat().find(x => x.text.startsWith('1-1')).callback_data);
+    kp = tgCalls.filter(c => /المشكلة تروح لمين/.test(c.body.text || '')).at(-1); ok(kp, 'bot asks complaint route');
+    await cbq(6001, kp.body.reply_markup.inline_keyboard[1][0].callback_data);
+    await cbq(6001, lastKb().body.reply_markup.inline_keyboard[0][0].callback_data); await cbq(6001, lastKb().body.reply_markup.inline_keyboard[1][0].callback_data);
+    const nd = lastKb().body.reply_markup.inline_keyboard[2][0].callback_data; await cbq(6001, nd); await sleep(100);
+    ok((await sup.req('GET', '/api/tickets')).some(x => x.to_sup && x.body === 'المسؤول مابيردش'), 'bot complaint to supervisor');
+    // weights + meeting + manual adjustment
+    const st0 = await admin.req('GET', '/api/settings'); ok(st0.weights.doctor.dl === 35 && st0.weights.cs.ontime === 100, 'default weights');
+    await admin.req('PUT', '/api/settings', { weights: { doctor: { dl: 30, video: 40, q: 10, instr: 10, comm: 5, meet: 10 } } }).then(() => ok(false), e => ok(e.status === 400, 'weights must sum 100'));
+    await admin.req('PUT', '/api/settings', { weights: { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, meet: 10 } } });
+    const mon9 = Lg.dayStr().slice(0, 7);
+    const before = (await admin.req('GET', '/api/rankings?month=' + mon9)).lists.doctor.find(x => x.id === d.id).score;
+    await admin.req('PUT', '/api/score-extra', { month: mon9, user_id: d.id, meet_pct: 50 });
+    const afterMeet = (await admin.req('GET', '/api/rankings?month=' + mon9)).lists.doctor.find(x => x.id === d.id);
+    ok(afterMeet.meet_pct === 50 && afterMeet.score === before - 5, 'meeting 50% of weight 10 → -5');
+    await admin.req('PUT', '/api/score-extra', { month: mon9, user_id: d.id, adj: 7, reason: 'مجهود زيادة' });
+    const afterAdj = (await admin.req('GET', '/api/rankings?month=' + mon9)).lists.doctor.find(x => x.id === d.id);
+    ok(afterAdj.score === Math.min(100, before - 5 + 7) && afterAdj.adj_reason === 'مجهود زيادة' && afterAdj.meet_pct === 50, 'manual adjustment kept with meeting');
+    const my = await doc.req('GET', '/api/myrank'); ok(my.score === afterAdj.score && !('adj' in my) && !('adj_reason' in my), 'person sees final score only');
+    await doc.req('PUT', '/api/score-extra', { month: mon9, user_id: d.id, adj: 50 }).then(() => ok(false), e => ok(e.status === 403, 'only admin adjusts'));
+    await admin.req('PUT', '/api/settings', { weights: { doctor: { dl: 35, video: 40, q: 10, instr: 10, comm: 5, meet: 0 } } });
+    await admin.req('PUT', '/api/score-extra', { month: mon9, user_id: d.id, adj: '', meet_pct: '' });
     // undo settlement
     const st1 = (await admin.req('GET', '/api/finance/' + d.id)).settlements[0];
     await admin.req('DELETE', '/api/settlements/' + st1.id);

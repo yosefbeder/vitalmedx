@@ -63,13 +63,13 @@ async function remindersInner() {
     }
     // the deadline CS chose for this ticket
     if (t.due_at) {
-      const h = L.ticketHolder(t), holder = h === 'doctor' ? [tgOf(t.doctor_id)] : h === 'cs' ? csChats() : [tgOf(b.coordinator_id)];
+      const h = L.ticketHolder(t), holder = h === 'doctor' ? [tgOf(t.doctor_id)] : h === 'cs' ? csChats() : h === 'supervisor' ? [tgOf(b.supervisor_id)] : [tgOf(b.coordinator_id)];
       if (now < t.due_at) { const left = t.due_at - now, hit = dueList.filter(x => left <= x * M); let fresh = false; for (const x of hit) if (once(`due:${t.id}:${x}`)) fresh = true;
         if (fresh) await sendMany(holder, `⏳ ${h === 'doctor' ? `${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id}${t.priority >= 2 ? ' 🔴' : ''}` : head}: باقي ${L.fmtDur(left)} على المهلة المطلوبة للرد.`); }
       else if (once(`due:${t.id}:over`)) {
-        const who = h === 'doctor' ? `الدكتور ${(one('SELECT name FROM users WHERE id=?', t.doctor_id) || {}).name || ''}` : h === 'cs' ? 'خدمة العملاء' : `المسؤول ${b.cn || ''}`;
+        const who = h === 'supervisor' ? 'المشرف' : h === 'doctor' ? `الدكتور ${(one('SELECT name FROM users WHERE id=?', t.doctor_id) || {}).name || ''}` : h === 'cs' ? 'خدمة العملاء' : `المسؤول ${b.cn || ''}`;
         if (h === 'doctor') await sendMany(holder, `⚠️ ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} عدّى المهلة المطلوبة للرد. رد عليه دلوقتي.`);
-        await sendMany([...(h === 'doctor' ? [] : holder), tgOf(b.coordinator_id), tgOf(b.supervisor_id), ...adminChats()], `⚠️ ${head} عدّى المهلة اللي اتحددت (${fmtT(t.due_at)}).\nواقف عند: ${who}`);
+        await sendMany([...(h === 'doctor' ? [] : holder), t.to_sup ? null : tgOf(b.coordinator_id), tgOf(b.supervisor_id), ...adminChats()], `⚠️ ${head} عدّى المهلة اللي اتحددت (${fmtT(t.due_at)}).\nواقف عند: ${who}`);
       }
     }
   }

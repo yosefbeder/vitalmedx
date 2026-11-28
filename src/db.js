@@ -91,6 +91,9 @@ if (!db.prepare("SELECT 1 FROM settings WHERE key='single_cs_v18'").get()) { // 
   db.prepare("UPDATE users SET active=0 WHERE role='cs' AND email='cs2@vitalmedx.app'").run();
   db.prepare("INSERT INTO settings(key,value) VALUES('single_cs_v18','1')").run();
 }
+// v1.9: complaints to the supervisor, meeting score, manual score adjustments
+addCol('tickets', 'to_sup', 'INTEGER NOT NULL DEFAULT 0'); addCol('bot_drafts', 'to_sup', 'INTEGER');
+db.exec('CREATE TABLE IF NOT EXISTS score_extra(user_id INTEGER NOT NULL, month TEXT NOT NULL, meet_pct REAL, adj REAL, reason TEXT, by INTEGER, at INTEGER, PRIMARY KEY(user_id, month))');
 // v1.8.1: a question in several messages
 db.exec('CREATE TABLE IF NOT EXISTS ticket_parts(id INTEGER PRIMARY KEY, ticket_id INTEGER NOT NULL, body TEXT, file_id TEXT, file_kind TEXT, path TEXT, mime TEXT, name TEXT, by INTEGER, tg_msg_id INTEGER, created_at INTEGER NOT NULL)');
 db.exec('CREATE INDEX IF NOT EXISTS tp_ticket ON ticket_parts(ticket_id)');
