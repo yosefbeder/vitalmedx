@@ -556,7 +556,7 @@ async function onFlowCallback(q, from, chat) {
       try {
         const r = await require('./actions').createLecture(user, d, {});
         if (d.lec_file_id) { const doc = one('SELECT tg_id FROM users WHERE id=?', d.doctor_id); if (doc && doc.tg_id) await sendByKind(doc.tg_id, 'document', d.lec_file_id, `ملف المحاضرة #${r.id}`); run('UPDATE lectures SET lec_file=? WHERE id=?', d.lec_file_id, r.id); }
-        return editMsg(q, `اتبعتت لـ ${r.doctor} ✓ #${r.id}${r.delivered_to_bot ? '' : ' (الدكتور مش رابط البوت، هيشوفها في اللوحة)'}${r.over_capacity ? `\n⚠️ الدكتور عدّى طاقته النهارده (${r.today}/${r.capacity})` : ''}`);
+        return editMsg(q, `اتبعتت لـ ${r.doctor} ✓ #${r.id}${r.delivered_to_bot ? '' : ' (الدكتور مش رابط البوت، هيشوفها في اللوحة)'}${r.over_capacity ? `\n⚠️ الدكتور عدّى عدد المحاضرات المتفق عليه في اليوم (${r.today}/${r.capacity})` : ''}`);
       } catch (e) { return send(chat, `ماتبعتتش: ${e.message}`); }
     }
     return;
