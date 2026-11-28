@@ -117,6 +117,11 @@ const DEFAULTS = {
   doctor_reply_alert_hours: '3', remind_before_hours: '', upload_alert_minutes: '30,60', send_alert_minutes: '60', return_alert_minutes: '60,120', deliver_alert_minutes: '30,60', due_alert_minutes: '30', sup_grace_minutes: '30',
 };
 for (const [k, v] of Object.entries(DEFAULTS)) db.prepare('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)').run(k, v);
+// v1.10 automatic doctor deductions: only for work that starts after this upgrade
+for (const [c, d] of [['auto_key', 'TEXT'], ['lecture_id', 'INTEGER'], ['ticket_id', 'INTEGER'], ['pct', 'REAL']]) addCol('penalties', c, d);
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS pen_auto ON penalties(auto_key) WHERE auto_key IS NOT NULL');
+db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('auto_pen_since',?)").run(String(Date.now()));
+db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('auto_pen',?)").run(JSON.stringify({ video: [], qfile: [], answer: [] }));
 if (!(db.prepare("SELECT value FROM settings WHERE key='remind_before_hours'").get() || {}).value) db.prepare("UPDATE settings SET value=? WHERE key='remind_before_hours'").run(String((db.prepare("SELECT value FROM settings WHERE key='remind_hours'").get() || {}).value || '6') + ',1');
 
 const one = (sql, ...a) => db.prepare(sql).get(...a);

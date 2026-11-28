@@ -160,8 +160,9 @@ async function notifyCsReturn(t) {
     if (t.reply_file_id && t._sentTo !== String(c.tg_id)) await sendByKind(c.tg_id, t.reply_kind, t.reply_file_id, `رد على السؤال #${t.id}`, kb);
   }
 }
-async function notifyPenalty(p) {
+async function notifyPenalty(p, how) {
   const u = one('SELECT tg_id FROM users WHERE id=?', p.user_id);
+  if (u && u.tg_id && p.auto_key) return send(u.tg_id, `${how === 'raise' ? '⬆️ الخصم زاد' : '⚠️ خصم تلقائي'}\n${p.reason}\nالخصم: ${money(p.amount)}${p.pct ? ` (${p.pct}%)` : ''}\n\nلو عندك عذر تقدر تعترض من صفحتك في اللوحة.`);
   if (u && u.tg_id) await send(u.tg_id, `قرار إداري\nالنوع: ${p.kind}${p.amount ? `\nالخصم: ${money(p.amount)}` : ''}\nالسبب: ${p.reason}\n\nتقدر تعترض من صفحتك في اللوحة.`);
 }
 async function remind(l, overdue) {

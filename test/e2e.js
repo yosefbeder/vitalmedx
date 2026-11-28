@@ -527,6 +527,33 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await doc.req('PUT', '/api/score-extra', { month: mon9, user_id: d.id, adj: 50 }).then(() => ok(false), e => ok(e.status === 403, 'only admin adjusts'));
     await admin.req('PUT', '/api/settings', { weights: { doctor: { dl: 35, video: 40, q: 10, instr: 10, comm: 5, meet: 0 } } });
     await admin.req('PUT', '/api/score-extra', { month: mon9, user_id: d.id, adj: '', meet_pct: '' });
+    // ===== v1.10 auto penalties =====
+    await admin.req('PUT', '/api/settings', { auto_pen: { video: [{ h: 24, p: 10 }, { h: 24, p: 20 }] } }).then(() => ok(false), e => ok(e.status === 400, 'duplicate tier rejected'));
+    await admin.req('PUT', '/api/settings', { auto_pen: { video: [{ h: 30, p: 20 }, { h: 26, p: 10 }], qfile: [{ h: 26, p: 5 }], answer: [{ h: 2, p: 3 }] } });
+    const apS = await admin.req('GET', '/api/settings'); ok(apS.auto_pen.video[0].h === 26 && apS.auto_pen.answer[0].p === 3 && apS.auto_pen_kinds.qfile, 'tiers saved sorted');
+    const apNow = Date.now(), H_ = 3600e3;
+    DB.run("UPDATE settings SET value=? WHERE key='auto_pen_since'", String(apNow - 35 * H_));
+    const apL = Number(DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at) VALUES(?,?,?,'theory','AP test',300,?)", b11.id, d.id, b11.coordinator_id, apNow - 27 * H_).lastInsertRowid);
+    const oldL = Number(DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at) VALUES(?,?,?,'theory','AP old',300,?)", b11.id, d.id, b11.coordinator_id, Number(DB.setting('auto_pen_since')) - 40 * H_).lastInsertRowid);
+    tgCalls.length = 0; await jobs.autoPenalties();
+    let aps = DB.all('SELECT * FROM penalties WHERE lecture_id=? AND auto_key IS NOT NULL ORDER BY auto_key', apL);
+    ok(aps.length === 2 && aps.find(x => x.auto_key.startsWith('video')).amount === 30 && aps.find(x => x.auto_key.startsWith('qfile')).amount === 15 && aps.every(x => x.status === 'approved'), 'video 10% + qfile 5% of 300');
+    ok(!DB.one('SELECT 1 FROM penalties WHERE lecture_id=?', oldL), 'no penalty for work before the feature');
+    ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /خصم تلقائي/.test(c.body.text || '')), 'doctor told on bot');
+    tgCalls.length = 0; await jobs.autoPenalties(); ok(!tgCalls.length && DB.all('SELECT * FROM penalties WHERE lecture_id=? AND auto_key IS NOT NULL', apL).length === 2, 'no duplicates');
+    DB.run('UPDATE lectures SET sent_at=?, video_at=? WHERE id=?', apNow - 31 * H_, apNow, apL); await jobs.autoPenalties();
+    const apv = DB.one("SELECT * FROM penalties WHERE lecture_id=? AND auto_key LIKE 'video%'", apL); ok(apv.amount === 60 && apv.pct === 20 && /اتأخر/.test(apv.reason), 'raised to 20% tier');
+    ok(tgCalls.some(c => /الخصم زاد/.test(c.body.text || '')), 'raise notified');
+    const fin10 = await admin.req('GET', '/api/finance/' + d.id); ok(JSON.stringify(fin10).includes('تأخير الفيديو'), 'shows in finance');
+    DB.run('UPDATE lectures SET excused=1 WHERE id=?', apL); await jobs.autoPenalties();
+    ok(DB.all('SELECT status FROM penalties WHERE lecture_id=? AND auto_key IS NOT NULL', apL).every(x => x.status === 'rejected'), 'excuse cancels auto penalty');
+    // question answered late
+    const apT = Number(DB.run("INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,created_by,created_at,sent_doctor_at) VALUES('question',?,?,?,'q?',?,?,?)", b11.id, apL, d.id, cs.id || 1, apNow - 3 * H_, apNow - 3 * H_).lastInsertRowid);
+    await jobs.autoPenalties(); const apq = DB.one('SELECT * FROM penalties WHERE ticket_id=?', apT); ok(apq && apq.amount === 9, 'late answer 3% of lecture price');
+    await admin.req('PATCH', '/api/penalties/' + apq.id, { action: 'reject' }); await jobs.autoPenalties();
+    ok(DB.all('SELECT * FROM penalties WHERE ticket_id=?', apT).length === 1 && DB.one('SELECT status FROM penalties WHERE ticket_id=?', apT).status === 'rejected', 'admin cancel sticks');
+    DB.run('DELETE FROM tickets WHERE id=?', apT); DB.run('DELETE FROM penalties WHERE auto_key IS NOT NULL'); DB.run("UPDATE settings SET value=? WHERE key='auto_pen_since'", String(Date.now())); DB.run('DELETE FROM lectures WHERE id IN (?,?)', apL, oldL);
+    await admin.req('PUT', '/api/settings', { auto_pen: { video: [], qfile: [], answer: [] } });
     // undo settlement
     const st1 = (await admin.req('GET', '/api/finance/' + d.id)).settlements[0];
     await admin.req('DELETE', '/api/settlements/' + st1.id);

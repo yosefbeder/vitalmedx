@@ -90,10 +90,15 @@ async function backup() {
   for (const f of fs.readdirSync(DATA_DIR).filter(f => /^backup-.*\.db$/.test(f)).sort().slice(0, -7)) fs.rmSync(path.join(DATA_DIR, f), { force: true });
   return file;
 }
+async function autoPenalties() {
+  const AP = require('./autopen');
+  for (const x of AP.apply()) { const p = one('SELECT * FROM penalties WHERE id=?', x.id); if (p) await bot.notifyPenalty(p, x.fresh ? 'new' : 'raise'); }
+}
 async function tick() {
   try {
     if (!last('alerts_primed_v17')) { await reminders(true); mark('alerts_primed_v17', String(Date.now())); } // after upgrade: no burst for things already pending
     await reminders();
+    await autoPenalties();
     const hm = L.localHM(), today = L.dayStr();
     if (hm >= setting('report_time') && last('last_report') !== today) { mark('last_report', today); await bot.sendAdmin(dailySummaryText()); }
     if (hm >= setting('backup_time') && last('last_backup') !== today) { mark('last_backup', today); await backup(); }
@@ -101,4 +106,4 @@ async function tick() {
   } catch (e) { console.error('tick', e); }
 }
 function start() { setTimeout(tick, 5000); return setInterval(tick, 60e3); }
-module.exports = { start, tick, backup, reminders, dailySummaryText };
+module.exports = { start, tick, backup, reminders, dailySummaryText, autoPenalties };
