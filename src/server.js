@@ -2,16 +2,19 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { one, all, run, setting, audit, tx } = require('./db');
+const D = require('./db');
+const { one, all, run, setting, audit, tx } = D;
 const A = require('./auth');
 const L = require('./logic');
 const bot = require('./bot');
 const jobs = require('./jobs');
 const PDF = require('./pdf');
 const { DATA_DIR } = require('./db');
-const ATT = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT, { recursive: true });
+const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive: true });
+// each academy keeps its files apart (academy #1 keeps the original folder)
+const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '1.10.1';
+const VERSION = '2.0.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -41,58 +44,79 @@ function sanitizeLecture(l, u) {
 const routes = [];
 const route = (method, pattern, fn, opts = {}) => routes.push({ method, pattern, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn, ...opts });
 
+// find who owns an email anywhere on the platform → { owner } | { aid, uid }
+const findLogin = email => { D.promoteIfNeeded(); return D.emailOwner(email); };
+// run fn as that person inside their academy (owners: the academy they're on)
+function asLogin(f, fn) {
+  if (f.owner) { const o = D.owner(f.owner); if (!o || !o.active) return null; const a = pickAcademy(o, null); return D.withAcademy(a, () => fn(D.ensureOwner(o.id), o)); }
+  const a = D.academy(f.aid); if (!a || !a.active) return null;
+  return D.withAcademy(f.aid, () => { const u = one('SELECT * FROM users WHERE id=? AND active=1', f.uid); return u ? fn(u, null) : null; });
+}
+const ownerOk = (o, id) => { const a = id && D.academy(id); return a && a.active ? a.id : null; };
+function pickAcademy(o, want) { return ownerOk(o, want) || ownerOk(o, o.bot_aid) || (D.academies()[0] || { id: 1 }).id; }
 route('POST', '/api/login', async ({ body, res }) => {
-  const u = one('SELECT * FROM users WHERE lower(email)=lower(?) AND active=1', str(body.email) || '');
-  if (!u || !A.verify(body.pass || '', u.pass)) fail(401, 'الإيميل أو كلمة المرور غلط');
-  res.setHeader('Set-Cookie', A.makeCookie(u.id)); audit(u.id, 'login');
+  const f = findLogin(str(body.email) || ''), bad = () => fail(401, 'الإيميل أو كلمة المرور غلط');
+  if (!f) bad();
+  if (f.owner) { const o = D.owner(f.owner); if (!o.active || !A.verify(body.pass || '', o.pass)) bad(); res.setHeader('Set-Cookie', [A.makeCookie(`o${o.id}`), A.clearImp()]); asLogin(f, u => audit(u.id, 'login')); return { ok: true }; }
+  const ok = asLogin(f, u => { if (!A.verify(body.pass || '', u.pass)) return false; audit(u.id, 'login'); return true; }); if (!ok) bad();
+  res.setHeader('Set-Cookie', [A.makeCookie(`a${f.aid}u${f.uid}`), A.clearImp()]);
   return { ok: true };
 }, { public: true, noAudit: true });
 route('POST', '/api/forgot', async ({ body }) => {
-  const u = one('SELECT id, name, tg_id FROM users WHERE lower(email)=lower(?) AND active=1', str(body.email, 200) || '');
   const msg = { ok: true, message: 'لو الإيميل ده متسجل وحسابه مربوط بالبوت، الكود وصله على تليجرام. لو حسابك مش مربوط بالبوت كلّم الأدمن يعملك كلمة سر جديدة.' };
-  if (!u || !u.tg_id) return msg;
-  const old = one('SELECT sent_at FROM reset_codes WHERE user_id=?', u.id); if (old && Date.now() - old.sent_at < 60e3) return msg;
-  const code = String(require('node:crypto').randomInt(0, 1e6)).padStart(6, '0');
-  run('INSERT INTO reset_codes(user_id,code,exp,tries,sent_at) VALUES(?,?,?,0,?) ON CONFLICT(user_id) DO UPDATE SET code=excluded.code, exp=excluded.exp, tries=0, sent_at=excluded.sent_at', u.id, A.hash(code), Date.now() + 15 * 60e3, Date.now());
-  await bot.send(u.tg_id, `🔐 كود تغيير كلمة السر: ${code}\nصالح 15 دقيقة.\nلو مش انت اللي طلبته، تجاهل الرسالة دي.`); audit(u.id, 'reset_request');
+  const f = findLogin(str(body.email, 200) || ''); if (!f) return msg;
+  await asLogin(f, async u => {
+    if (!u.tg_id) return;
+    const old = one('SELECT sent_at FROM reset_codes WHERE user_id=?', u.id); if (old && Date.now() - old.sent_at < 60e3) return;
+    const code = String(require('node:crypto').randomInt(0, 1e6)).padStart(6, '0');
+    run('INSERT INTO reset_codes(user_id,code,exp,tries,sent_at) VALUES(?,?,?,0,?) ON CONFLICT(user_id) DO UPDATE SET code=excluded.code, exp=excluded.exp, tries=0, sent_at=excluded.sent_at', u.id, A.hash(code), Date.now() + 15 * 60e3, Date.now());
+    await bot.send(u.tg_id, `🔐 كود تغيير كلمة السر: ${code}\nصالح 15 دقيقة.\nلو مش انت اللي طلبته، تجاهل الرسالة دي.`); audit(u.id, 'reset_request');
+  });
   return msg;
 }, { public: true, noAudit: true });
 route('POST', '/api/forgot/reset', async ({ body }) => {
-  const u = one('SELECT id FROM users WHERE lower(email)=lower(?) AND active=1', str(body.email, 200) || ''), bad = () => fail(400, 'الكود غلط أو خلص، اطلب كود جديد');
-  const rc = u && one('SELECT * FROM reset_codes WHERE user_id=?', u.id); if (!rc || rc.exp < Date.now() || rc.tries >= 5) bad();
-  if (!A.verify(String(body.code || '').trim(), rc.code)) { run('UPDATE reset_codes SET tries=tries+1 WHERE user_id=?', u.id); bad(); }
-  const pass = String(body.pass || ''); if (pass.length < 8) fail(400, 'كلمة السر لازم 8 حروف على الأقل');
-  run('UPDATE users SET pass=? WHERE id=?', A.hash(pass), u.id); run('DELETE FROM reset_codes WHERE user_id=?', u.id); audit(u.id, 'password_reset');
+  const bad = () => fail(400, 'الكود غلط أو خلص، اطلب كود جديد'), f = findLogin(str(body.email, 200) || ''); if (!f) bad();
+  const pass = String(body.pass || '');
+  const r = asLogin(f, u => {
+    const rc = one('SELECT * FROM reset_codes WHERE user_id=?', u.id); if (!rc || rc.exp < Date.now() || rc.tries >= 5) return 'bad';
+    if (!A.verify(String(body.code || '').trim(), rc.code)) { run('UPDATE reset_codes SET tries=tries+1 WHERE user_id=?', u.id); return 'bad'; }
+    if (pass.length < 8) return 'short';
+    const h = A.hash(pass); if (u.owner_id) D.syncOwner(u.owner_id, { pass: h }); else run('UPDATE users SET pass=? WHERE id=?', h, u.id);
+    run('DELETE FROM reset_codes WHERE user_id=?', u.id); audit(u.id, 'password_reset'); return 'ok';
+  });
+  if (r === 'short') fail(400, 'كلمة السر لازم 8 حروف على الأقل'); if (r !== 'ok') bad();
   return { ok: true };
 }, { public: true, noAudit: true });
-route('POST', '/api/logout', async ({ res }) => { res.setHeader('Set-Cookie', [A.clearCookie(), A.clearImp()]); return { ok: true }; }, { public: true, noAudit: true });
+route('POST', '/api/logout', async ({ res }) => { res.setHeader('Set-Cookie', [A.clearCookie(), A.clearImp(), 'ac=; Path=/; Max-Age=0']); return { ok: true }; }, { public: true, noAudit: true });
 route('POST', '/api/impersonate/:id', async ({ u, p, res, req }) => {
   const realAdmin = u.role === 'admin' ? u : A.impFromReq(req); if (!realAdmin) fail(403, 'الأدمن بس');
-  const t = one('SELECT id, name, role, active FROM users WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
+  const t = one('SELECT id, name, role, active, owner_id FROM users WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
   if (!t.active) fail(400, 'الحساب ده مقفول'); if (t.role === 'admin') fail(400, 'مينفعش تدخل على حساب أدمن');
-  res.setHeader('Set-Cookie', [A.makeCookie(t.id), A.impCookie(realAdmin.id)]); audit(realAdmin.id, 'impersonate', { as: t.id });
+  res.setHeader('Set-Cookie', [A.makeCookie(`a${D.aid()}u${t.id}`), A.impCookie(A.subj(realAdmin))]); audit(realAdmin.id, 'impersonate', { as: t.id });
   return { ok: true };
 }, { noAudit: true });
 route('POST', '/api/impersonate-stop', async ({ res, req }) => {
   const a = A.impFromReq(req) || fail(400, 'إنت مش داخل على حساب حد');
-  res.setHeader('Set-Cookie', [A.makeCookie(a.id), A.clearImp()]); return { ok: true };
+  res.setHeader('Set-Cookie', [A.makeCookie(A.subj(a)), A.clearImp()]); return { ok: true };
 });
 route('GET', '/api/me', async ({ u, req }) => {
   const x = one('SELECT id,name,email,role,tg_id,link_code,tg_username,whatsapp FROM users WHERE id=?', u.id);
   const imp = x.role !== 'admin' ? A.impFromReq(req) : null;
-  return { ...x, impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
+  const ac = D.academy(D.aid());
+  return { ...x, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
+    impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     settings: { deadline_hours: setting('deadline_hours'), upload_minutes: setting('upload_minutes'), coord_reply_minutes: setting('coord_reply_minutes'), cs_reply_minutes: setting('cs_reply_minutes'), sup_grace_minutes: setting('sup_grace_minutes') }, kinds: L.KINDS, today: L.dayStr(), week: L.weekStr() };
 });
 route('POST', '/api/me/password', async ({ u, body }) => {
-  const x = one('SELECT pass FROM users WHERE id=?', u.id);
+  const x = u.owner_id ? D.owner(u.owner_id) : one('SELECT pass FROM users WHERE id=?', u.id);
   if (!A.verify(body.old || '', x.pass)) fail(400, 'كلمة المرور الحالية غلط');
   if (!body.new || String(body.new).length < 8) fail(400, 'كلمة المرور الجديدة لازم 8 حروف على الأقل');
-  run('UPDATE users SET pass=? WHERE id=?', A.hash(body.new), u.id); return { ok: true };
+  const h = A.hash(body.new); if (u.owner_id) D.syncOwner(u.owner_id, { pass: h }); else run('UPDATE users SET pass=? WHERE id=?', h, u.id); return { ok: true };
 });
 
 /* payout methods */
 const PAYOUT = { vodafone: 'فودافون كاش', instapay: 'إنستاباي', bank: 'حساب بنكي' };
-const ROLE_AR = { admin: 'أدمن', supervisor: 'مشرف', coordinator: 'مسؤول دفعة', cs: 'خدمة عملاء', doctor: 'دكتور' };
+const ROLE_AR = { admin: 'مدير الأكاديمية', supervisor: 'مشرف', coordinator: 'مسؤول دفعة', cs: 'خدمة عملاء', doctor: 'دكتور' };
 function notifyChange(u, what) { audit(u.id, 'profile_change', { what }); const x = one('SELECT name, role FROM users WHERE id=?', u.id); if (x.role !== 'admin') bot.sendAdmin(`تنبيه: ${x.name} (${ROLE_AR[x.role]}) ${what}.\nراجعها من الحسابات.`).catch(() => {}); }
 route('GET', '/api/me/payout', async ({ u }) => all('SELECT * FROM payout_methods WHERE user_id=? ORDER BY id', u.id));
 route('PUT', '/api/me/contact', async ({ u, body }) => {
@@ -121,7 +145,7 @@ route('POST', '/api/finance/:id/message', async ({ u, body, files, p }) => {
   const note = str(body.note, 2000), f = files.receipt; if (!note && !f) fail(400, 'اكتب ملاحظة أو ارفع الإيصال');
   const confirm = body.confirm === undefined ? !!f : ['1', 'true', 'on', true, 1].includes(body.confirm), sid = int(body.settlement_id);
   const st = sid ? one('SELECT * FROM settlements WHERE id=? AND user_id=?', sid, id) || fail(400, 'التقفيل ده مش بتاعه') : null;
-  let fp = null; if (f) { fp = path.join(ATT, `tr-${id}-${Date.now()}-${f.name.replace(/[^\w.\-]+/g, '_').slice(-50)}`); fs.writeFileSync(fp, f.buf); }
+  let fp = null; if (f) { fp = path.join(attDir(), `tr-${id}-${Date.now()}-${f.name.replace(/[^\w.\-]+/g, '_').slice(-50)}`); fs.writeFileSync(fp, f.buf); }
   const r = run('INSERT INTO transfer_msgs(user_id,note,file_path,file_name,mime,by,created_at,needs_confirm,settlement_id) VALUES(?,?,?,?,?,?,?,?,?)', id, note, fp, f ? f.name : null, f ? f.mime : null, u.id, Date.now(), confirm ? 1 : 0, st ? st.id : null);
   const tid = Number(r.lastInsertRowid);
   let ok = false;
@@ -330,7 +354,7 @@ route('POST', '/api/tickets', async ({ u, body, files }) => {
   const r = run('INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,priority,due_at,direct,sent_doctor_at,sent_by,to_sup) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', kind, bid, lec ? lec.id : null, lec ? lec.doctor_id : gdoc ? gdoc.id : null,
     req1(text, 'النص أو الريكورد'), str(body.student, 200), u.id, n0, PRI(body.priority), dueFrom(body), gdoc ? 1 : 0, gdoc ? n0 : null, gdoc ? u.id : null, toSup);
   const id = Number(r.lastInsertRowid);
-  if (att) { const f = path.join(ATT, `${id}-${att.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(f, att.buf); run('UPDATE tickets SET att_path=?, att_name=?, att_mime=? WHERE id=?', f, att.name, att.mime || 'application/octet-stream', id); }
+  if (att) { const f = path.join(attDir(), `${id}-${att.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(f, att.buf); run('UPDATE tickets SET att_path=?, att_name=?, att_mime=? WHERE id=?', f, att.name, att.mime || 'application/octet-stream', id); }
   let delivered = null;
   if (gdoc) { delivered = await bot.sendTicket(one('SELECT * FROM tickets WHERE id=?', id)); setImmediate(() => bot.notifyCoordDirect(one('SELECT * FROM tickets WHERE id=?', id)).catch(e => console.error(e))); }
   else setImmediate(() => bot.notifyCoordNew(one('SELECT * FROM tickets WHERE id=?', id)).catch(e => console.error(e)));
@@ -397,7 +421,7 @@ route('GET', '/api/chats/:a/:b', async ({ u, p }) => {
 });
 route('POST', '/api/chats/:id', async ({ u, p, body, files }) => {
   const to = one('SELECT * FROM users WHERE id=? AND active=1', int(p.id)) || fail(404, 'مش موجود'); let file = null;
-  if (files.file) { const fp = path.join(ATT, `m${Date.now()}-${files.file.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(fp, files.file.buf); file = { path: fp, mime: files.file.mime, name: files.file.name }; }
+  if (files.file) { const fp = path.join(attDir(), `m${Date.now()}-${files.file.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(fp, files.file.buf); file = { path: fp, mime: files.file.mime, name: files.file.name }; }
   return ACT_.sendChat(u, to, { body: body.body, file });
 });
 route('GET', '/api/messages/:id/file', async ({ u, p, res }) => {
@@ -411,7 +435,7 @@ const partsOf = id => all('SELECT id, body, file_kind, mime, name, created_at, (
 route('GET', '/api/tickets/:id/parts', async ({ u, p }) => { const t = one('SELECT * FROM tickets WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); if (!canTicket(u, t)) fail(403, 'مش مسموح'); return partsOf(t.id); });
 route('POST', '/api/tickets/:id/parts', async ({ u, p, body, files }) => {
   const t = one('SELECT * FROM tickets WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); if (!canBatch(u, t.batch_id) || u.role === 'doctor') fail(403, 'مش مسموح');
-  const f = files.file; let fp = null; if (f) { fp = path.join(ATT, `p${t.id}-${Date.now()}-${f.name.replace(/[^\w.\-]+/g, '_').slice(-50)}`); fs.writeFileSync(fp, f.buf); }
+  const f = files.file; let fp = null; if (f) { fp = path.join(attDir(), `p${t.id}-${Date.now()}-${f.name.replace(/[^\w.\-]+/g, '_').slice(-50)}`); fs.writeFileSync(fp, f.buf); }
   if (!str(body.body) && !f) fail(400, 'اكتب الإضافة أو ارفع ملف');
   const r = await bot.addPart(t, u, { body: str(body.body, 4000), path: fp, mime: f ? f.mime : null, name: f ? f.name : null }); if (!r.ok) fail(400, r.msg); return r;
 });
@@ -431,7 +455,7 @@ route('POST', '/api/my-questions/:id/reply', async ({ u, p, body, files }) => {
   if (t.reply_at) fail(400, 'انت رديت على السؤال ده خلاص');
   const f = files.file || files.reply, text = str(body.reply, 4000) || (f ? (/^audio|ogg|opus|webm/.test(f.mime || '') ? '[رد صوتي]' : '[رد مرفق]') : null);
   req1(text, 'الرد أو الريكورد'); let fp = null;
-  if (f) { fp = path.join(ATT, `r${t.id}-${f.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(fp, f.buf); }
+  if (f) { fp = path.join(attDir(), `r${t.id}-${f.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(fp, f.buf); }
   run('UPDATE tickets SET reply=?, reply_at=?, reply_path=?, reply_mime=?, reply_name=? WHERE id=?', text, Date.now(), fp, f ? f.mime || 'application/octet-stream' : null, f ? f.name : null, t.id);
   await bot.afterDoctorReply(one('SELECT * FROM tickets WHERE id=?', t.id)); return { ok: true };
 });
@@ -616,15 +640,16 @@ route('DELETE', '/api/settlements/:id', async ({ u, p }) => {
 });
 route('DELETE', '/api/users/:id', async ({ u, p }) => {
   need(u, 'admin'); const id = int(p.id); if (id === u.id) fail(400, 'مينفعش تمسح نفسك');
+  const tu = one('SELECT owner_id, role FROM users WHERE id=?', id); if (tu && tu.owner_id) fail(400, 'ده حساب مالك المنصة'); if (tu && tu.role === 'admin' && !u.owner_id) fail(403, 'مالك المنصة بس');
   const used = one('SELECT (SELECT COUNT(*) FROM lectures WHERE doctor_id=?1 OR coordinator_id=?1) + (SELECT COUNT(*) FROM tickets WHERE created_by=?1 OR doctor_id=?1) + (SELECT COUNT(*) FROM settlements WHERE user_id=?1) + (SELECT COUNT(*) FROM batches WHERE supervisor_id=?1 OR coordinator_id=?1) n', id).n;
   if (used) fail(400, 'المستخدم ده ليه شغل متسجل أو دفعات، اقفل حسابه بدل المسح (شيل علامة الحساب شغال)');
   tx(() => { for (const t of ['penalties', 'bonuses', 'extra_pay', 'checklist', 'reports', 'shift_notes', 'rank_overrides']) run(`DELETE FROM ${t} WHERE user_id=?`, id); run('DELETE FROM doctors WHERE user_id=?', id); run('DELETE FROM users WHERE id=?', id); });
   return { ok: true };
 });
 route('POST', '/api/reset', async ({ u, body }) => {
-  need(u, 'admin'); if (body.confirm !== 'امسح كل حاجة') fail(400, 'اكتب الجملة صح عشان تأكد');
+  need(u, 'admin'); if (!u.owner_id) fail(403, 'مالك المنصة بس'); if (body.confirm !== 'امسح كل حاجة') fail(400, 'اكتب الجملة صح عشان تأكد');
   await jobs.backup();
-  for (const f of fs.readdirSync(ATT)) fs.rmSync(path.join(ATT, f), { force: true });
+  const dir = attDir(); for (const f of fs.readdirSync(dir)) { const fp = path.join(dir, f); if (fs.statSync(fp).isFile()) fs.rmSync(fp, { force: true }); }
   tx(() => { for (const t of ['tickets', 'price_log', 'lectures', 'checklist', 'reports', 'subs', 'penalties', 'bonuses', 'extra_pay', 'settlements', 'shift_notes', 'bot_pending', 'rank_overrides']) run(`DELETE FROM ${t}`); run("UPDATE batches SET exam_date=NULL, exam_note=NULL"); });
   if (body.doctors) { const ds = all("SELECT id FROM users WHERE role='doctor'"); tx(() => { for (const d of ds) { run('DELETE FROM doctors WHERE user_id=?', d.id); run('DELETE FROM users WHERE id=?', d.id); } }); }
   return { ok: true };
@@ -676,10 +701,12 @@ route('PUT', '/api/rankings', async ({ u, body }) => {
 });
 
 /* users & settings (admin) */
-route('GET', '/api/users', async ({ u }) => { need(u, 'admin'); return all('SELECT u.id,u.name,u.email,u.role,u.active,u.salary,u.phone,u.link_code,(u.tg_id IS NOT NULL) linked, d.price_theory,d.price_practical,d.price_revision,d.capacity FROM users u LEFT JOIN doctors d ON d.user_id=u.id ORDER BY u.role,u.name'); });
+route('GET', '/api/users', async ({ u }) => { need(u, 'admin'); return all('SELECT u.id,u.name,u.email,u.role,u.active,u.salary,u.phone,u.link_code,(u.tg_id IS NOT NULL) linked, d.price_theory,d.price_practical,d.price_revision,d.capacity FROM users u LEFT JOIN doctors d ON d.user_id=u.id WHERE u.owner_id IS NULL ORDER BY u.role,u.name'); });
 route('POST', '/api/users', async ({ u, body }) => {
   need(u, 'admin');
   const role = ['admin', 'supervisor', 'coordinator', 'cs', 'doctor'].includes(body.role) ? body.role : fail(400, 'الصلاحية غلط');
+  if (role === 'admin' && !u.owner_id) fail(403, 'مدير الأكاديمية بيضيفه مالك المنصة بس');
+  if (D.emailOwner(str(body.email, 200))) fail(400, 'الإيميل ده مستخدم قبل كده');
   const pass = str(body.password, 100) || fail(400, 'كلمة المرور مطلوبة'); if (pass.length < 8) fail(400, 'كلمة المرور لازم 8 حروف على الأقل');
   const id = tx(() => {
     const r = run('INSERT INTO users(name,email,pass,role,salary,phone,link_code,created_at) VALUES(?,?,?,?,?,?,?,?)', req1(str(body.name, 100), 'الاسم'), req1(str(body.email, 200), 'الإيميل').toLowerCase(), A.hash(pass), role, real(body.salary) || 0, str(body.phone, 30), A.linkCode(), Date.now());
@@ -691,6 +718,9 @@ route('POST', '/api/users', async ({ u, body }) => {
 });
 route('PATCH', '/api/users/:id', async ({ u, body, p }) => {
   need(u, 'admin'); const id = int(p.id);
+  const tu = one('SELECT owner_id, role FROM users WHERE id=?', id) || fail(404, 'مش موجود'); if (tu.owner_id) fail(400, 'ده حساب مالك المنصة، بيتعدل من حسابه هو');
+  if (tu.role === 'admin' && !u.owner_id && id !== u.id) fail(403, 'مالك المنصة بس اللي يعدّل مدير الأكاديمية');
+  if ('email' in body && D.emailOwner(str(body.email, 200), { aid: D.aid(), uid: id })) fail(400, 'الإيميل ده مستخدم قبل كده');
   for (const [k, f] of [['name', v => str(v, 100)], ['email', v => str(v, 200).toLowerCase()], ['salary', real], ['phone', v => str(v, 30)], ['active', int]]) if (k in body) run(`UPDATE users SET ${k}=? WHERE id=?`, f(body[k]), id);
   if (body.password) { if (String(body.password).length < 8) fail(400, 'كلمة المرور لازم 8 حروف على الأقل'); run('UPDATE users SET pass=? WHERE id=?', A.hash(body.password), id); }
   if (body.new_code) run('UPDATE users SET link_code=?, tg_id=NULL WHERE id=?', A.linkCode(), id);
@@ -746,6 +776,7 @@ route('GET', '/api/audit', async ({ u, q }) => {
   return { rows: out, more: rows.length === 150 ? rows.at(-1).id : null, users: all('SELECT id, name, role FROM users ORDER BY role, name') };
 });
 route('GET', '/api/settings', async ({ u }) => { need(u, 'admin'); return { ...Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'last_%'").map(r => [r.key, r.value])), auto_pen: require('./autopen').rules(), auto_pen_kinds: require('./autopen').KINDS, weights: Object.fromEntries(Object.keys(L.DEF_W).map(r => [r, L.weights(r)])), weight_labels: L.W_LABELS }; });
+const THEMES = ['navy', 'sky'];
 const ALERT_KEYS = ['doctor_reply_alert_hours', 'remind_before_hours', 'upload_alert_minutes', 'send_alert_minutes', 'return_alert_minutes', 'deliver_alert_minutes', 'due_alert_minutes', 'sup_grace_minutes'];
 route('PUT', '/api/settings', async ({ u, body }) => {
   need(u, 'admin');
@@ -759,10 +790,47 @@ route('PUT', '/api/settings', async ({ u, body }) => {
   }
   for (const k of ALERT_KEYS) if (k in body) { const v = String(body[k]).trim(); if (v && !/^[\d.]+([,،\s]+[\d.]+)*$/.test(v)) fail(400, 'التنبيهات: اكتب أرقام بينها فاصلة، زي 6, 3, 1'); if (k === 'sup_grace_minutes' && !(Number(v) > 0)) fail(400, 'مهلة المشرف لازم رقم'); }
   for (const k of ALERT_KEYS) if (k in body && String(body[k]).trim() === '' && k !== 'sup_grace_minutes') run("INSERT INTO settings(key,value) VALUES(?,'0') ON CONFLICT(key) DO UPDATE SET value='0'", k);
-  for (const k of ['deadline_hours', 'upload_minutes', 'coord_reply_minutes', 'cs_reply_minutes', 'exam_alert_days', 'report_time', 'backup_time', 'brand', ...ALERT_KEYS])
+  if (str(body.brand, 60)) D.core.prepare('UPDATE academies SET name=? WHERE id=?').run(str(body.brand, 60), D.aid());
+  if ('theme' in body) { if (!THEMES.includes(body.theme)) fail(400, 'اللون غلط'); run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme); }
+  for (const k of ['deadline_hours', 'upload_minutes', 'coord_reply_minutes', 'cs_reply_minutes', 'exam_alert_days', 'report_time', 'backup_time', ...ALERT_KEYS])
     if (k in body && String(body[k]).trim() !== '') run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(body[k]).trim().slice(0, 60));
   return { ok: true };
 });
+/* ---------------- academies (platform owners only) ---------------- */
+const needOwner = u => { if (!u.owner_id) fail(403, 'مالك المنصة بس'); };
+route('GET', '/api/academies', async ({ u }) => {
+  needOwner(u);
+  return D.academies(true).map(a => ({ id: a.id, name: a.name, active: a.active, created_at: a.created_at, current: a.id === D.aid(),
+    ...D.withAcademy(a.id, () => ({ theme: setting('theme') || 'navy', users: one("SELECT COUNT(*) n FROM users WHERE active=1 AND owner_id IS NULL").n, managers: all("SELECT name, email FROM users WHERE role='admin' AND owner_id IS NULL AND active=1"), batches: one('SELECT COUNT(*) n FROM batches').n, lectures: one('SELECT COUNT(*) n FROM lectures').n })) }));
+});
+route('POST', '/api/academies', async ({ u, body }) => {
+  needOwner(u);
+  const name = str(body.name, 60) || fail(400, 'اكتب اسم الأكاديمية');
+  if (D.academies(true).some(a => a.name.toLowerCase() === name.toLowerCase())) fail(400, 'فيه أكاديمية بنفس الاسم');
+  const m = body.manager_email ? { name: req1(str(body.manager_name, 100), 'اسم المدير'), email: str(body.manager_email, 200).toLowerCase(), pass: String(body.manager_password || '') } : null;
+  if (m) { if (m.pass.length < 8) fail(400, 'كلمة سر المدير لازم 8 حروف على الأقل'); if (D.emailOwner(m.email)) fail(400, 'إيميل المدير مستخدم قبل كده'); }
+  if (body.theme && !THEMES.includes(body.theme)) fail(400, 'اللون غلط');
+  const id = D.createAcademy(name);
+  const code = D.withAcademy(id, () => {
+    if (body.theme) run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme);
+    D.ensureOwner(u.owner_id);
+    if (!m) return null;
+    const lc = A.linkCode(); run("INSERT INTO users(name,email,pass,role,link_code,created_at) VALUES(?,?,?,'admin',?,?)", m.name, m.email, A.hash(m.pass), lc, Date.now()); return lc;
+  });
+  return { id, manager_link_code: code };
+});
+route('PATCH', '/api/academies/:id', async ({ u, body, p }) => {
+  needOwner(u); const a = D.academy(int(p.id)) || fail(404, 'مش موجود');
+  if ('name' in body) { const n = str(body.name, 60) || fail(400, 'اكتب الاسم'); D.core.prepare('UPDATE academies SET name=? WHERE id=?').run(n, a.id); }
+  if ('active' in body) { const on = int(body.active) ? 1 : 0; if (!on && D.academies().filter(x => x.id !== a.id).length === 0) fail(400, 'لازم تفضل أكاديمية واحدة شغالة على الأقل'); D.core.prepare('UPDATE academies SET active=? WHERE id=?').run(on, a.id); }
+  if ('theme' in body) { if (!THEMES.includes(body.theme)) fail(400, 'اللون غلط'); D.withAcademy(a.id, () => run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme)); }
+  return { ok: true };
+});
+route('POST', '/api/academies/:id/switch', async ({ u, p, res }) => {
+  needOwner(u); const a = D.academy(int(p.id)); if (!a || !a.active) fail(400, 'الأكاديمية دي مش شغالة');
+  D.withAcademy(a.id, () => D.ensureOwner(u.owner_id));
+  res.setHeader('Set-Cookie', [`ac=${a.id}; SameSite=Lax; Path=/; Max-Age=${365 * 86400}`, A.clearImp()]); return { ok: true };
+}, { noAudit: true });
 route('POST', '/api/backup', async ({ u }) => { need(u, 'admin'); const f = await jobs.backup(); return { ok: !!f }; });
 
 /* ---------------- http plumbing ---------------- */
@@ -811,19 +879,32 @@ const server = http.createServer(async (req, res) => {
     if (!pathname.startsWith('/api/')) return serveStatic(req, res, pathname);
     if (req.method !== 'GET' && req.headers['x-requested-with'] !== 'vm') fail(403, 'طلب غير مسموح'); // CSRF guard
     const r = routes.find(x => x.method === req.method && x.re.test(pathname)) || fail(404, 'مش موجود');
+    const s = A.sessionFromReq(req); let ctxA;
+    if (s && s.owner) { const o = D.owner(s.owner); const m = /(?:^|;\s*)ac=(\d+)/.exec(req.headers.cookie || ''); ctxA = o && o.active ? pickAcademy(o, m && Number(m[1])) : null; }
+    else if (s) { const a = D.academy(s.aid); if (a && !a.active && !r.public) fail(403, 'الأكاديمية دي موقوفة، كلّم الإدارة'); ctxA = a && a.active ? a.id : null; }
+    if (!ctxA) ctxA = (D.academies()[0] || { id: 1 }).id;
+    return await D.withAcademy(ctxA, () => handle(req, res, r, url, pathname));
+  } catch (e) { return fail500(res, e); }
+});
+async function handle(req, res, r, url, pathname) {
+  try {
     const u = A.userFromReq(req); if (!r.public && !u) fail(401, 'سجل دخول الأول');
     const { body, files } = req.method === 'GET' ? { body: {}, files: {} } : await parse(req);
     const p = r.re.exec(pathname).groups || {};
     const out = await r.fn({ req, res, u, body, files, q: Object.fromEntries(url.searchParams), p });
     if (req.method !== 'GET' && u && !r.noAudit) try { logAction(req, u, r, pathname, p, body); } catch (e) { console.error('audit', e.message); }
     if (!res.headersSent) send(res, 200, out ?? { ok: true });
-  } catch (e) {
+  } catch (e) { return fail500(res, e); }
+}
+function fail500(res, e) {
+  {
+    if (res.headersSent) return;
     if (e instanceof HttpError) return send(res, e.code, { error: e.message });
     if (/UNIQUE constraint failed: users.email/.test(e.message)) return send(res, 400, { error: 'الإيميل ده مستخدم قبل كده' });
     if (/UNIQUE constraint failed/.test(e.message)) return send(res, 400, { error: 'القيمة دي موجودة قبل كده' });
     console.error(e); send(res, 500, { error: 'حصل خطأ في السيرفر' });
   }
-});
+}
 
 if (require.main === module) {
   if (process.env.NODE_ENV === 'production' && (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)) { console.error('SESSION_SECRET لازم يكون 32 حرف على الأقل في ملف .env'); process.exit(1); }

@@ -8,7 +8,7 @@ const fmt = t => { if (!t) return '—'; const d = new Date(t); return d.toLocal
 const dur = ms => { if (ms == null || isNaN(ms)) return '—'; ms = Math.max(0, ms); const h = Math.floor(ms / H), m = Math.floor(ms % H / 6e4); return h >= 48 ? `${Math.floor(h / 24)} يوم ${h % 24}س` : h ? `${h}س ${m}د` : `${m}د`; };
 const money = n => (Math.round((n || 0) * 100) / 100).toLocaleString('en-US');
 const pct = x => Math.round((x || 0) * 100) + '%';
-const confetti = () => { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return; const c = ['#378add', '#f0997b', '#5dcaa5', '#ef9f27', '#85b7eb'];
+const confetti = () => { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return; const c = document.body.classList.contains('theme-sky') ? ['#378add', '#f0997b', '#5dcaa5', '#ef9f27', '#85b7eb'] : ['#d4a537', '#e9cf87', '#1d3a72', '#7ea3e6', '#b8860b'];
   for (let i = 0; i < 40; i++) { const e = document.createElement('i'); e.className = 'confetti'; e.style.left = Math.random() * 100 + 'vw'; e.style.background = c[i % c.length]; e.style.animationDelay = Math.random() * .5 + 's'; document.body.appendChild(e); setTimeout(() => e.remove(), 2600); } };
 const hello = (sub = '') => { const h = new Date().getHours(), [g, em] = h < 12 ? ['صباح الخير', '☀️'] : h < 18 ? ['يومك سعيد', '🌤️'] : ['مساء الخير', '🌙'];
   return `<div class="hello"><span class="em">${em}</span><div><b>${g} يا ${esc((ME.name || '').split(' ')[0])}</b>${sub ? `<div class="mut">${sub}</div>` : ''}</div></div>`; };
@@ -33,7 +33,7 @@ new MutationObserver(() => { for (const c of document.querySelectorAll('.stack t
 
 /* ================= state ================= */
 let ME = null, view = 'home', cache = {};
-const ROLE = { admin: 'أدمن', supervisor: 'مشرف', coordinator: 'مسؤول دفعة', cs: 'خدمة عملاء', doctor: 'دكتور' };
+const ROLE = { admin: 'مدير الأكاديمية', supervisor: 'مشرف', coordinator: 'مسؤول دفعة', cs: 'خدمة عملاء', doctor: 'دكتور' };
 const NAV = {
   admin: [['home', 'لوحة التحكم'], ['unis', 'الجامعات'], ['lectures', 'المحاضرات'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['team', 'الفريق'], ['ranking', 'الترتيب'], ['reports', 'التقارير'], ['penalties', 'العقوبات'], ['finance', 'الحسابات'], ['subs', 'الاشتراكات'], ['audit', 'سجل العمليات'], ['settings', 'الإعدادات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   supervisor: [['home', 'لوحة التحكم'], ['unis', 'دفعاتي'], ['lectures', 'المحاضرات'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['team', 'التيم'], ['reports', 'التقرير اليومي'], ['penalties', 'العقوبات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
@@ -41,6 +41,8 @@ const NAV = {
   cs: [['tickets', 'التذاكر'], ['subs', 'الاشتراكات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   doctor: [['home', 'مهامي'], ['myq', 'الأسئلة'], ['penalties', 'القرارات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
 };
+const nav = () => [...NAV[ME.role], ...(ME.owner ? [['academies', 'الأكاديميات']] : [])];
+const initials = n => { const w = String(n || '').trim().split(/\s+/); return w[0] && w[0].length <= 4 ? w[0] : w.map(x => x[0]).join('').slice(0, 3).toUpperCase(); };
 const TY = () => ME.types;
 const PRI = { 0: ['غير مهم', 'pd'], 1: ['عادي', 'rv'], 2: ['مهم', 'warn'], 3: ['مهم جداً', 'bad'] };
 const ORD = ['', 'الأول', 'التاني', 'التالت', 'الرابع', 'الخامس', 'السادس', 'السابع', 'التامن', 'التاسع', 'العاشر'];
@@ -76,18 +78,22 @@ $('#logout').onclick = async () => { await api('POST', '/api/logout'); showLogin
 $('#bell').onclick = () => openAlerts();
 async function boot() {
   try { ME = await api('GET', '/api/me'); } catch { return showLogin(); }
-  document.querySelectorAll('.brandname').forEach(b => (b.textContent = ME.brand)); document.title = ME.brand;
+  document.querySelectorAll('#app .brandname').forEach(b => (b.textContent = ME.brand)); document.querySelectorAll('#app .mark').forEach(m => (m.textContent = initials(ME.brand))); document.title = ME.brand;
+  document.body.classList.toggle('theme-sky', ME.theme === 'sky');
+  let sw = document.getElementById('acsw'); if (sw) sw.remove();
+  if (ME.owner && (ME.academies || []).length > 1) { sw = document.createElement('select'); sw.id = 'acsw'; sw.title = 'الأكاديمية'; sw.innerHTML = ME.academies.map(a => `<option value="${a.id}" ${a.id === ME.academy.id ? 'selected' : ''}>🏫 ${esc(a.name)}</option>`).join('');
+    sw.onchange = async () => { await api('POST', `/api/academies/${sw.value}/switch`); location.hash = ''; boot(); }; $('#mebox').before(sw); }
   $('#login').hidden = true; $('#app').hidden = false;
-  const h = location.hash.slice(1); view = NAV[ME.role].some(n => n[0] === h) ? h : NAV[ME.role][0][0];
+  const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 1.10.1</small>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.0.0</small>`;
   render();
 }
-addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (NAV[ME.role].some(n => n[0] === h)) { view = h; render(); } });
+addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
 async function render() {
-  $('#nav').innerHTML = NAV[ME.role].map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}">${l}</a>`).join('');
-  $('#crumb').textContent = NAV[ME.role].find(n => n[0] === view)[1];
+  $('#nav').innerHTML = nav().map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}">${l}</a>`).join('');
+  $('#crumb').textContent = nav().find(n => n[0] === view)[1];
   $('#main').innerHTML = '<div class="empty">بيحمّل…</div>';
   try { await V[view](); } catch (e) { if (ME) $('#main').innerHTML = empty('حصل خطأ: ' + e.message); }
   refreshBell();
@@ -514,6 +520,32 @@ function contactBtns(u) {
 }
 function bindNoteDel(after) { document.querySelectorAll('[data-ndel]').forEach(b => (b.onclick = async () => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'متأكد؟'; return; } await api('DELETE', '/api/notes/' + b.dataset.ndel); toast('اتمسحت'); after(); })); }
 const apRow = (x = {}) => `<div class="row" data-aprow style="margin:6px 0;flex-wrap:nowrap"><span class="mut">بعد</span><input type="number" min="0" step="0.5" data-aph value="${x.h ?? ''}" placeholder="24" style="width:6em" dir="ltr"><span class="mut" style="white-space:nowrap">ساعة ←</span><input type="number" min="1" max="100" step="1" data-app value="${x.p ?? ''}" placeholder="10" style="width:5em" dir="ltr"><span class="mut">%</span><button type="button" class="btn g sm" data-aprm aria-label="امسح">✕</button></div>`;
+V.academies = async () => {
+  const rows = await api('GET', '/api/academies');
+  const THEME = { navy: 'كحلي ودهبي', sky: 'أزرق ومرجاني' };
+  $('#main').innerHTML = `<p class="mut">كل أكاديمية معزولة تمامًا: فريقها ودفعاتها ومحاضراتها وحساباتها وإعداداتها. مدير الأكاديمية بيشوف أكاديميته بس، وإنت (مالك المنصة) تقدر تدخل على أي واحدة.</p>
+  <div class="grid2">${rows.map(a => `<section class="panel" style="${a.active ? '' : 'opacity:.6'}">
+    <div class="row sp"><h3 style="margin:0">🏫 ${esc(a.name)}</h3>${a.current ? '<span class="p ok">إنت عليها دلوقتي</span>' : a.active ? '' : '<span class="p bad">موقوفة</span>'}</div>
+    <p class="mut" style="margin:6px 0">${a.users} شخص · ${a.batches} دفعة · ${a.lectures} محاضرة · ${THEME[a.theme] || a.theme}</p>
+    <p style="margin:4px 0">المدير: ${a.managers.length ? a.managers.map(m => `${esc(m.name)} <span class="mut" dir="ltr">${esc(m.email)}</span>`).join('، ') : '<span class="mut">مفيش، إنت اللي بتديرها</span>'}</p>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">${a.active && !a.current ? `<button class="btn sm" data-go="${a.id}">ادخل عليها</button>` : ''}
+      <button class="btn g sm" data-ren="${a.id}" data-n="${esc(a.name)}">تغيير الاسم</button>
+      <select data-th="${a.id}" style="width:auto">${opts(Object.entries(THEME), a.theme)}</select>
+      ${a.id === 1 && a.active ? '' : `<button class="btn g sm" data-act="${a.id}" data-v="${a.active ? 0 : 1}">${a.active ? 'إيقاف' : 'تشغيل'}</button>`}</div></section>`).join('')}</div>
+  <details class="panel" open><summary><b>➕ أكاديمية جديدة</b></summary><form id="acf" style="margin-top:10px">
+    <div class="two"><label>اسم الأكاديمية<input name="name" required maxlength="60" placeholder="DRs Academy"></label><label>الألوان<select name="theme">${opts(Object.entries(THEME), 'navy')}</select></label></div>
+    <p class="mut">مدير الأكاديمية (اختياري، تقدر تضيفه بعدين من صفحة الفريق جوه الأكاديمية):</p>
+    <div class="two"><label>اسمه<input name="manager_name"></label><label>إيميله<input name="manager_email" type="email" dir="ltr"></label></div>
+    <label>كلمة السر (8+)<input name="manager_password" minlength="8" dir="ltr"></label>
+    <button class="btn a" style="margin-top:8px">اعمل الأكاديمية</button></form></details>`;
+  const reboot = async () => { ME = await api('GET', '/api/me'); boot(); };
+  document.querySelectorAll('[data-go]').forEach(b => (b.onclick = async () => { await api('POST', `/api/academies/${b.dataset.go}/switch`); location.hash = ''; boot(); }));
+  document.querySelectorAll('[data-ren]').forEach(b => (b.onclick = async () => { const n = prompt('الاسم الجديد:', b.dataset.n); if (!n) return; await api('PATCH', '/api/academies/' + b.dataset.ren, { name: n }); toast('اتغيّر'); reboot(); }));
+  document.querySelectorAll('[data-th]').forEach(x => (x.onchange = async () => { await api('PATCH', '/api/academies/' + x.dataset.th, { theme: x.value }); toast('اتحفظ'); reboot(); }));
+  document.querySelectorAll('[data-act]').forEach(b => (b.onclick = async () => { if (b.dataset.v === '0' && !confirm('توقف الأكاديمية دي؟ محدش من فريقها هيقدر يدخل لحد ما تشغّلها تاني.')) return; await api('PATCH', '/api/academies/' + b.dataset.act, { active: b.dataset.v }); reboot(); }));
+  $('#acf').onsubmit = async e => { e.preventDefault(); const x = Object.fromEntries(new FormData(e.target)); if (!x.manager_email) { delete x.manager_name; delete x.manager_password; }
+    const r = await api('POST', '/api/academies', x); toast('الأكاديمية اتعملت 🎉'); if (r.manager_link_code) alert(`كود ربط البوت للمدير: ${r.manager_link_code}\nابعتهوله مع الإيميل وكلمة السر في الخاص.`); reboot(); };
+};
 const SC_LBL = { dl: 'الالتزام بالموعد', video: 'جودة الفيديو', q: 'جودة الأسئلة', instr: 'التعليمات', comm: 'التواصل', meet: 'الالتزام بالميتينج' };
 const scoreMeters = sc => Object.entries(sc.max || { dl: 35, video: 40, q: 10, instr: 10, comm: 5 }).filter(([, w]) => w > 0).map(([k, w]) => meter(SC_LBL[k] || k, sc[k] ?? 0, w, sc[k] == null ? '—' : `${Math.round(sc[k])}/${w}`)).join('');
 const partsHtml = ps => (ps && ps.length ? ps.map(p => `<div style="border-top:1px dashed var(--line);margin-top:8px;padding-top:8px"><span class="mut">تكملة · ${fmt(p.created_at)}</span>${p.body ? `<div style="white-space:pre-wrap">${esc(p.body)}</div>` : ''}${p.has_file ? media(`/api/ticket-parts/${p.id}/file`, p.mime || { voice: 'audio/ogg', audio: 'audio/mpeg', photo: 'image/jpeg', video: 'video/mp4', video_note: 'video/mp4' }[p.file_kind] || '', p.name) : ''}</div>`).join('') : '');
@@ -632,7 +664,7 @@ V.settings = async () => {
   let body = '';
   if (ST === 'users') {
     const us = await api('GET', '/api/users');
-    body = `<details class="panel"><summary><b>إضافة مستخدم</b></summary><form id="uf" style="margin-top:10px"><div class="two"><label>الاسم<input name="name" required></label><label>الإيميل<input name="email" type="email" dir="ltr" required></label></div><div class="two"><label>الصلاحية<select name="role" id="ur">${opts(Object.entries(ROLE), 'doctor')}</select></label><label>كلمة المرور (8+)<input name="password" minlength="8" required dir="ltr"></label></div><div class="two"><label>الموبايل<input name="phone" dir="ltr"></label><label id="sal">المرتب الشهري<input name="salary" type="number" step="0.01" value="0"></label></div>
+    body = `<details class="panel"><summary><b>إضافة مستخدم</b></summary><form id="uf" style="margin-top:10px"><div class="two"><label>الاسم<input name="name" required></label><label>الإيميل<input name="email" type="email" dir="ltr" required></label></div><div class="two"><label>الصلاحية<select name="role" id="ur">${opts(Object.entries(ROLE).filter(([k]) => k !== 'admin' || ME.owner), 'doctor')}</select></label><label>كلمة المرور (8+)<input name="password" minlength="8" required dir="ltr"></label></div><div class="two"><label>الموبايل<input name="phone" dir="ltr"></label><label id="sal">المرتب الشهري<input name="salary" type="number" step="0.01" value="0"></label></div>
     <div id="dcf" class="four"><label>سعر النظري<input type="number" step="0.01" name="price_theory" value="0"></label><label>سعر العملي<input type="number" step="0.01" name="price_practical" value="0"></label><label>سعر المراجعة<input type="number" step="0.01" name="price_revision" value="0"></label><label>المحاضرات المتفق شرحها في اليوم<input type="number" name="capacity" value="3"></label></div><button class="btn a">إضافة</button></form></details>
     <div class="panel" style="padding:6px 10px"><table class="stack"><thead><tr><th>الاسم</th><th>الدور</th><th>الإيميل</th><th>البوت</th><th></th></tr></thead><tbody>${us.map(u => `<tr${u.active ? '' : ' style="opacity:.5"'}><td><b>${esc(u.name)}</b>${u.role !== 'doctor' && u.role !== 'admin' ? `<div class="mut">مرتب ${money(u.salary)}</div>` : ''}</td><td>${ROLE[u.role]}</td><td dir="ltr">${esc(u.email)}</td><td>${u.linked ? '<span class="ok">مربوط ✓</span>' : `<code>${esc(u.link_code)}</code>`}</td><td><button class="btn g sm" data-ue="${u.id}">تعديل</button>${u.role !== 'admin' && u.active ? ` <button class="btn g sm" data-imp="${u.id}">ادخل كـ ${esc(u.name.split(' ').slice(0, 2).join(' '))}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
     cache.users = us;

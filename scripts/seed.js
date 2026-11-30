@@ -2,7 +2,8 @@
 // يملا النظام بالهيكل الحقيقي: الجامعات والدفعات والمشرفين ومسؤولين الدفعات وخدمة العملاء.
 // بيشتغل مرة واحدة بس (لو مفيش مستخدمين). الدكاترة بيتضافوا من اللوحة.
 const crypto = require('node:crypto');
-const { one, run, tx } = require('../src/db');
+const D = require('../src/db'); D.enterAcademy(1);
+const { one, run, tx } = D;
 const A = require('../src/auth');
 
 if (one('SELECT COUNT(*) n FROM users').n > 0) { console.log('النظام فيه بيانات قبل كده، مفيش حاجة اتعملت.'); process.exit(0); }
@@ -38,3 +39,4 @@ tx(() => {
 console.log('\nالحسابات اتعملت. احفظ كلمات المرور دي وغيّرها بعد أول دخول:\n');
 for (const x of out) console.log(`${x.role.padEnd(12)} ${x.email.padEnd(34)} ${x.pass}  ${x.name}`);
 console.log('\nكود التحضيري = 0 (مثلاً 1-0)، وتقدر تغيّره من الإعدادات.');
+D.promoteIfNeeded();

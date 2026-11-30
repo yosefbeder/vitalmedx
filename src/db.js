@@ -5,10 +5,25 @@ const fs = require('node:fs');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'vitalmedx.db');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'vitalmedx.db'); // academy #1 (MedX ACADEMY) keeps the original file
 
-const db = new DatabaseSync(DB_PATH);
-db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+const DEFAULTS = {
+  deadline_hours: '24', remind_hours: '6', upload_minutes: '30', coord_reply_minutes: '60', cs_reply_minutes: '30',
+  exam_alert_days: '10', report_time: '23:00', backup_time: '03:00', repeat_ratio: '0.5', brand: 'VitalMedX',
+  // alerts: comma-separated lists the admin edits from Settings → التنبيهات
+  doctor_reply_alert_hours: '3', remind_before_hours: '', upload_alert_minutes: '30,60', send_alert_minutes: '60', return_alert_minutes: '60,120', deliver_alert_minutes: '30,60', due_alert_minutes: '30', sup_grace_minutes: '30',
+};
+
+// ---------- core: academies + platform owners ----------
+const core = new DatabaseSync(path.join(DATA_DIR, 'core.db'));
+core.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
+core.exec(`CREATE TABLE IF NOT EXISTS academies(id INTEGER PRIMARY KEY, name TEXT NOT NULL, file TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS owners(id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE, pass TEXT NOT NULL, tg_id TEXT, active INTEGER NOT NULL DEFAULT 1, bot_aid INTEGER, created_at INTEGER NOT NULL);`);
+if (!core.prepare('SELECT 1 FROM academies').get())
+  core.prepare('INSERT INTO academies(id,name,file,created_at) VALUES(1,?,?,?)').run('MedX ACADEMY', path.relative(DATA_DIR, DB_PATH).startsWith('..') ? DB_PATH : path.relative(DATA_DIR, DB_PATH), Date.now());
+
+function migrate(db) {
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users(
@@ -110,12 +125,6 @@ if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='alert_log'").get()) {
 db.exec('CREATE TABLE IF NOT EXISTS doctor_notes(id INTEGER PRIMARY KEY, doctor_id INTEGER NOT NULL, by INTEGER NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)');
 db.exec('CREATE TABLE IF NOT EXISTS rank_overrides(month TEXT NOT NULL, role TEXT NOT NULL, user_id INTEGER NOT NULL, position INTEGER NOT NULL, by INTEGER, at INTEGER, PRIMARY KEY(month, role, user_id))');
 
-const DEFAULTS = {
-  deadline_hours: '24', remind_hours: '6', upload_minutes: '30', coord_reply_minutes: '60', cs_reply_minutes: '30',
-  exam_alert_days: '10', report_time: '23:00', backup_time: '03:00', repeat_ratio: '0.5', brand: 'VitalMedX',
-  // alerts: comma-separated lists the admin edits from Settings → التنبيهات
-  doctor_reply_alert_hours: '3', remind_before_hours: '', upload_alert_minutes: '30,60', send_alert_minutes: '60', return_alert_minutes: '60,120', deliver_alert_minutes: '30,60', due_alert_minutes: '30', sup_grace_minutes: '30',
-};
 for (const [k, v] of Object.entries(DEFAULTS)) db.prepare('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)').run(k, v);
 // v1.10 automatic doctor deductions: only for work that starts after this upgrade
 for (const [c, d] of [['auto_key', 'TEXT'], ['lecture_id', 'INTEGER'], ['ticket_id', 'INTEGER'], ['pct', 'REAL']]) addCol('penalties', c, d);
@@ -124,12 +133,78 @@ db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('auto_pen_since',?)
 db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('auto_pen',?)").run(JSON.stringify({ video: [], qfile: [], answer: [] }));
 if (!(db.prepare("SELECT value FROM settings WHERE key='remind_before_hours'").get() || {}).value) db.prepare("UPDATE settings SET value=? WHERE key='remind_before_hours'").run(String((db.prepare("SELECT value FROM settings WHERE key='remind_hours'").get() || {}).value || '6') + ',1');
 
-const one = (sql, ...a) => db.prepare(sql).get(...a);
-const all = (sql, ...a) => db.prepare(sql).all(...a);
-const run = (sql, ...a) => db.prepare(sql).run(...a);
-const setting = k => (one('SELECT value FROM settings WHERE key=?', k) || {}).value ?? DEFAULTS[k];
+addCol('users', 'owner_id', 'INTEGER');
+}
+
+// ---------- per-academy databases, picked by the async context ----------
+const als = new AsyncLocalStorage();
+const handles = new Map();
+const academy = id => core.prepare('SELECT * FROM academies WHERE id=?').get(Number(id));
+const academies = (all = false) => core.prepare(`SELECT * FROM academies ${all ? '' : 'WHERE active=1'} ORDER BY id`).all();
+function open(aid) {
+  aid = Number(aid); if (handles.has(aid)) return handles.get(aid);
+  const a = academy(aid); if (!a) throw new Error('academy not found: ' + aid);
+  const db = new DatabaseSync(path.isAbsolute(a.file) ? a.file : path.join(DATA_DIR, a.file));
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+  migrate(db); handles.set(aid, db);
+  if (aid === 1 && !core.prepare('SELECT 1 FROM owners').get()) promoteAdmins(db);
+  return db;
+}
+// first run after the upgrade: the existing admins become platform owners (they keep their login)
+function promoteAdmins(db) {
+  for (const u of db.prepare("SELECT * FROM users WHERE role='admin' AND active=1 AND owner_id IS NULL").all()) {
+    const r = core.prepare('INSERT OR IGNORE INTO owners(name,email,pass,tg_id,bot_aid,created_at) VALUES(?,?,?,?,1,?)').run(u.name, u.email, u.pass, u.tg_id, Date.now());
+    const o = core.prepare('SELECT id FROM owners WHERE email=?').get(u.email); if (o) db.prepare('UPDATE users SET owner_id=? WHERE id=?').run(o.id, u.id);
+  }
+}
+const promoteIfNeeded = () => { if (!core.prepare('SELECT 1 FROM owners').get()) promoteAdmins(open(1)); };
+const ctx = () => als.getStore();
+const aid = () => { const s = ctx(); if (!s || !s.aid) throw new Error('no academy context'); return s.aid; };
+const cur = () => open(aid());
+const withAcademy = (id, fn) => als.run({ aid: Number(id) }, fn);
+const enterAcademy = id => als.enterWith({ aid: Number(id) });
+function createAcademy(name) {
+  const r = core.prepare('INSERT INTO academies(name,file,created_at) VALUES(?,?,?)').run(name, 'pending', Date.now()), id = Number(r.lastInsertRowid);
+  core.prepare('UPDATE academies SET file=? WHERE id=?').run(`academy-${id}.db`, id); open(id); return id;
+}
+
+const one = (sql, ...a) => cur().prepare(sql).get(...a);
+const all = (sql, ...a) => cur().prepare(sql).all(...a);
+const run = (sql, ...a) => cur().prepare(sql).run(...a);
+const setting = k => (k === 'brand' ? (academy(aid()) || {}).name : (one('SELECT value FROM settings WHERE key=?', k) || {}).value ?? DEFAULTS[k]);
 const num = k => Number(setting(k));
 const audit = (user_id, action, detail, asAdmin) => run('INSERT INTO audit(user_id,action,detail,at,as_admin) VALUES(?,?,?,?,?)', user_id ?? null, action, detail ? JSON.stringify(detail) : null, Date.now(), asAdmin ?? null);
-function tx(fn) { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } }
+function tx(fn) { const db = cur(); db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } }
 
-module.exports = { db, one, all, run, setting, num, audit, tx, DB_PATH, DATA_DIR };
+// owners: one login for the whole platform; inside each academy they act through an admin row tied to owner_id
+const owner = id => core.prepare('SELECT * FROM owners WHERE id=?').get(Number(id));
+function ensureOwner(ownerId) {
+  const o = owner(ownerId); if (!o || !o.active) return null;
+  let u = one('SELECT * FROM users WHERE owner_id=?', o.id);
+  if (!u) {
+    const clash = one('SELECT id FROM users WHERE lower(email)=lower(?)', o.email);
+    const email = clash ? `owner${o.id}+${Date.now()}@owner.local` : o.email;
+    run("INSERT INTO users(name,email,pass,role,link_code,tg_id,created_at,owner_id) VALUES(?,?,?,'admin',?,?,?,?)", o.name, email, o.pass, 'OW-' + o.id + '-' + aid(), o.tg_id, Date.now(), o.id);
+    u = one('SELECT * FROM users WHERE owner_id=?', o.id);
+  } else if ((u.tg_id || null) !== (o.tg_id || null) || u.name !== o.name) { run('UPDATE users SET tg_id=?, name=? WHERE id=?', o.tg_id, o.name, u.id); u = one('SELECT * FROM users WHERE id=?', u.id); }
+  return u;
+}
+// keep an owner's password / telegram the same everywhere
+function syncOwner(ownerId, patch) {
+  const sets = Object.keys(patch); if (!sets.length) return;
+  core.prepare(`UPDATE owners SET ${sets.map(k => `${k}=?`).join(',')} WHERE id=?`).run(...sets.map(k => patch[k]), ownerId);
+  for (const a of academies(true)) { const db = open(a.id); db.prepare(`UPDATE users SET ${sets.map(k => `${k}=?`).join(',')} WHERE owner_id=?`).run(...sets.map(k => patch[k]), ownerId); }
+}
+function createOwner(name, email, pass) {
+  const r = core.prepare('INSERT INTO owners(name,email,pass,bot_aid,created_at) VALUES(?,?,?,1,?)').run(name, email.toLowerCase(), pass, Date.now()); return Number(r.lastInsertRowid);
+}
+// email must be unique across the whole platform (login looks it up everywhere)
+function emailOwner(email, skip = {}) {
+  email = String(email || '').toLowerCase();
+  const o = core.prepare('SELECT id FROM owners WHERE email=?').get(email); if (o && skip.owner !== o.id) return { owner: o.id };
+  for (const a of academies(true)) { const u = open(a.id).prepare('SELECT id, owner_id FROM users WHERE lower(email)=? AND owner_id IS NULL').get(email);
+    if (u && !(skip.aid === a.id && skip.uid === u.id)) return { aid: a.id, uid: u.id }; }
+  return null;
+}
+
+module.exports = { one, all, run, setting, num, audit, tx, DB_PATH, DATA_DIR, DEFAULTS, core, als, ctx, aid, cur, open, academy, academies, withAcademy, enterAcademy, createAcademy, owner, ensureOwner, syncOwner, createOwner, emailOwner, promoteIfNeeded };

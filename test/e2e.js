@@ -33,7 +33,9 @@ class Client {
     const h = { 'x-requested-with': 'vm' }; if (this.cookie) h.cookie = this.cookie;
     let b; if (body instanceof FormData) b = body; else if (body) { h['content-type'] = 'application/json'; b = JSON.stringify(body); }
     const r = await fetch(`http://127.0.0.1:${PORT}${url}`, { method, headers: h, body: b });
-    const sc = r.headers.get('set-cookie'); if (sc) this.cookie = sc.split(';')[0];
+    const jar = Object.fromEntries(this.cookie ? this.cookie.split('; ').map(x => [x.split('=')[0], x]) : []);
+    for (const c of r.headers.getSetCookie()) { const kv = c.split(';')[0], k = kv.split('=')[0]; if (/Max-Age=0/.test(c) || kv === k + '=') delete jar[k]; else jar[k] = kv; }
+    this.cookie = Object.values(jar).join('; ');
     const j = await r.json().catch(() => ({})); if (!r.ok) { const e = new Error(`${method} ${url} → ${r.status} ${j.error}`); e.status = r.status; throw e; } return j;
   }
   login(email, pass) { return this.req('POST', '/api/login', { email, pass }); }
@@ -213,7 +215,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await walaa.req('PATCH', '/api/batches/' + b11.id, { exam_date: in5 });
     const home = await admin.req('GET', '/api/home'); ok(home.alerts.some(a => a.type === 'exam'), 'exam alert');
     // overdue lecture via direct DB + reminders job
-    process.env.DATA_DIR = DATA; const { run } = require('../src/db');
+    process.env.DATA_DIR = DATA; const { run } = require('../src/db'); require('../src/db').enterAcademy(1);
     run('UPDATE lectures SET sent_at=? WHERE id=?', Date.now() - 25 * 36e5, L2.id);
     const h2 = await walaa.req('GET', '/api/home'); ok(h2.alerts.some(a => a.type === 'late' && a.lecture_id === L2.id), 'late alert');
     // penalties: coordinator proposes, admin approves → doctor notified, doctor objects
@@ -554,6 +556,55 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok(DB.all('SELECT * FROM penalties WHERE ticket_id=?', apT).length === 1 && DB.one('SELECT status FROM penalties WHERE ticket_id=?', apT).status === 'rejected', 'admin cancel sticks');
     DB.run('DELETE FROM tickets WHERE id=?', apT); DB.run('DELETE FROM penalties WHERE auto_key IS NOT NULL'); DB.run("UPDATE settings SET value=? WHERE key='auto_pen_since'", String(Date.now())); DB.run('DELETE FROM lectures WHERE id IN (?,?)', apL, oldL);
     await admin.req('PUT', '/api/settings', { auto_pen: { video: [], qfile: [], answer: [] } });
+    // ===== v2.0 academies =====
+    const me0 = await admin.req('GET', '/api/me'); ok(me0.owner && me0.academy.name === 'MedX ACADEMY' && me0.brand === 'MedX ACADEMY' && me0.theme === 'navy', 'existing data is MedX ACADEMY, admin is owner');
+    await admin.req('POST', '/api/academies', { name: 'DRs Academy', manager_name: 'x', manager_email: 'walaa@vitalmedx.app', manager_password: 'mgrpass123' }).then(() => ok(false), e => ok(e.status === 400, 'manager email must be unique platform-wide'));
+    const ac2 = await admin.req('POST', '/api/academies', { name: 'DRs Academy', theme: 'sky', manager_name: 'مدير DRs', manager_email: 'mgr@drs.app', manager_password: 'mgrpass123' });
+    ok(ac2.id === 2 && /^VM-/.test(ac2.manager_link_code), 'academy created with manager');
+    await admin.req('POST', '/api/academies', { name: 'drs academy' }).then(() => ok(false), e => ok(e.status === 400, 'duplicate academy name'));
+    await walaa.req('GET', '/api/academies').then(() => ok(false), e => ok(e.status === 403, 'staff cannot see academies'));
+    const mgr = new Client(); await mgr.login('mgr@drs.app', 'mgrpass123');
+    const mmA = await mgr.req('GET', '/api/me'); ok(mmA.role === 'admin' && mmA.manager && !mmA.owner && mmA.academy.id === 2 && mmA.theme === 'sky' && !mmA.academies, 'manager sees own academy only');
+    await mgr.req('GET', '/api/academies').then(() => ok(false), e => ok(e.status === 403, 'manager cannot manage academies'));
+    const mu = await mgr.req('GET', '/api/users'); ok(!mu.some(x => x.email === 'walaa@vitalmedx.app') && mu.some(x => x.email === 'mgr@drs.app'), 'users isolated');
+    ok((await mgr.req('GET', '/api/lectures')).length === 0 && (await admin.req('GET', '/api/lectures')).length > 0, 'lectures isolated');
+    ok((await mgr.req('GET', '/api/universities')).length === 0, 'universities isolated');
+    await mgr.req('POST', '/api/users', { name: 'x', email: 'WALAA@vitalmedx.app', role: 'coordinator', password: 'abcdefgh1' }).then(() => ok(false), e => ok(e.status === 400, 'email unique across academies'));
+    await mgr.req('POST', '/api/users', { name: 'مدير تاني', email: 'm2@drs.app', role: 'admin', password: 'abcdefgh1' }).then(() => ok(false), e => ok(e.status === 403, 'manager cannot add managers'));
+    const dc = await mgr.req('POST', '/api/users', { name: 'منسق DRs', email: 'coord@drs.app', role: 'coordinator', password: 'abcdefgh1' });
+    const owners = (await mgr.req('GET', '/api/users')).filter(x => x.role === 'admin');
+    const ownRow = DB.withAcademy(2, () => DB.one('SELECT id FROM users WHERE owner_id IS NOT NULL'));
+    if (ownRow) await mgr.req('PATCH', '/api/users/' + ownRow.id, { password: 'hacked1234' }).then(() => ok(false), e => ok(e.status === 400, 'manager cannot touch owner account'));
+    await mgr.req('PUT', '/api/settings', { deadline_hours: '48' });
+    ok((await admin.req('GET', '/api/settings')).deadline_hours === '24' && (await mgr.req('GET', '/api/settings')).deadline_hours === '48', 'settings per academy');
+    await mgr.req('PUT', '/api/settings', { brand: 'DRs Academy ✨' }); ok((await mgr.req('GET', '/api/me')).brand === 'DRs Academy ✨', 'manager renames own academy');
+    await mgr.req('PUT', '/api/settings', { brand: 'DRs Academy' });
+    // owner switches academy
+    await admin.req('POST', '/api/academies/2/switch'); const me2 = await admin.req('GET', '/api/me');
+    ok(me2.academy.id === 2 && me2.academies.length === 2 && (await admin.req('GET', '/api/users')).some(x => x.email === 'coord@drs.app'), 'owner switched to DRs');
+    const list2 = await admin.req('GET', '/api/academies'); ok(list2.find(a => a.id === 2).current && list2.find(a => a.id === 2).managers[0].email === 'mgr@drs.app' && list2.find(a => a.id === 1).lectures > 0, 'academies overview');
+    await admin.req('POST', '/api/academies/1/switch'); ok((await admin.req('GET', '/api/me')).academy.id === 1, 'owner back on MedX');
+    // the bot: one bot, people land in their academy
+    const dcode = DB.withAcademy(2, () => DB.one('SELECT link_code FROM users WHERE id=?', dc.id).link_code);
+    tgCalls.length = 0; await hook(msg(7101, { text: dcode })); await sleep(80);
+    ok(DB.withAcademy(2, () => DB.one('SELECT tg_id FROM users WHERE id=?', dc.id).tg_id) === '7101', 'DRs coordinator linked in DRs');
+    tgCalls.length = 0; await hook(msg(7101, { text: '/menu' })); await sleep(80);
+    ok(tgCalls.some(c => String(c.body.chat_id) === '7101' && /محاضرة جديدة/.test(JSON.stringify(c.body.reply_markup || ''))), 'DRs coordinator gets menu');
+    tgCalls.length = 0; await hook(msg(7101, { text: '/new' })); await sleep(80);
+    ok(tgCalls.some(c => String(c.body.chat_id) === '7101' && /مفيش دفعات/.test(c.body.text || '')), 'sees no MedX batches');
+    tgCalls.length = 0; await DB.withAcademy(2, () => require('../src/bot').sendAdmin('تجربة'));
+    ok(tgCalls.some(c => String(c.body.chat_id) === '999' && /^🏫 DRs Academy\nتجربة/.test(c.body.text || '')), 'owner alerts labeled with academy');
+    await jobs.tick(); ok(true, 'jobs run for every academy');
+    // stopping an academy locks its team out
+    await admin.req('PATCH', '/api/academies/2', { active: 0 });
+    await mgr.req('GET', '/api/me').then(() => ok(false), e => ok(e.status === 403, 'stopped academy locked'));
+    await new Client().login('mgr@drs.app', 'mgrpass123').then(() => ok(false), e => ok(e.status === 401, 'no login into stopped academy'));
+    await admin.req('PATCH', '/api/academies/1', { active: 0 }).then(() => ok(false), e => ok(e.status === 400, 'keep one academy running'));
+    await admin.req('PATCH', '/api/academies/2', { active: 1, theme: 'navy' }); ok((await mgr.req('GET', '/api/me')).theme === 'navy', 'reactivated, theme changed');
+    // owner password stays one across academies
+    await admin.req('POST', '/api/me/password', { old: 'admin-pass-123', new: 'admin-pass-456' });
+    const adm2 = new Client(); await adm2.login('admin@vitalmedx.app', 'admin-pass-456'); ok((await adm2.req('GET', '/api/me')).owner, 'owner login after password change');
+    await admin.req('POST', '/api/me/password', { old: 'admin-pass-456', new: 'admin-pass-123' });
     // undo settlement
     const st1 = (await admin.req('GET', '/api/finance/' + d.id)).settlements[0];
     await admin.req('DELETE', '/api/settlements/' + st1.id);

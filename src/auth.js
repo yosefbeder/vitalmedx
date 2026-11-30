@@ -1,6 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
-const { one } = require('./db');
+const D = require('./db');
 
 const SECRET = process.env.SESSION_SECRET || 'dev-secret-change-me';
 const DAYS = 14;
@@ -16,33 +16,37 @@ function verify(pw, stored) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 const sign = v => crypto.createHmac('sha256', SECRET).update(v).digest('base64url');
-function makeCookie(userId) {
-  const v = `${userId}.${Date.now() + DAYS * 864e5}`;
+// subject: 'o<ownerId>' (platform owner) or 'a<academyId>u<userId>'
+const subj = u => (u.owner_id ? `o${u.owner_id}` : `a${D.aid()}u${u.id}`);
+function makeCookie(subject) {
+  const v = `${subject}.${Date.now() + DAYS * 864e5}`;
   const secure = process.env.COOKIE_SECURE === '0' ? '' : '; Secure';
   return `sid=${v}.${sign(v)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${DAYS * 86400}${secure}`;
 }
 const clearCookie = () => 'sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0';
-function impCookie(adminId) { const v = `${adminId}.${Date.now() + 864e5}`; const secure = process.env.COOKIE_SECURE === '0' ? '' : '; Secure'; return `imp=${v}.${sign('imp:' + v)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400${secure}`; }
+function impCookie(subject) { const v = `${subject}.${Date.now() + 864e5}`; const secure = process.env.COOKIE_SECURE === '0' ? '' : '; Secure'; return `imp=${v}.${sign('imp:' + v)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400${secure}`; }
 const clearImp = () => 'imp=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0';
-function impFromReq(req) {
-  const m = /(?:^|;\s*)imp=([^;]+)/.exec(req.headers.cookie || ''); if (!m) return null;
+function readSigned(req, name, prefix = '') {
+  const m = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(req.headers.cookie || ''); if (!m) return null;
   const parts = m[1].split('.'); if (parts.length !== 3) return null;
-  const v = parts[0] + '.' + parts[1], sig = Buffer.from(parts[2]), exp = Buffer.from(sign('imp:' + v));
+  const v = parts[0] + '.' + parts[1], sig = Buffer.from(parts[2]), exp = Buffer.from(sign(prefix + v));
   if (sig.length !== exp.length || !crypto.timingSafeEqual(sig, exp) || Number(parts[1]) < Date.now()) return null;
-  const a = one("SELECT id, name FROM users WHERE id=? AND role='admin' AND active=1", Number(parts[0])); return a || null;
+  if (/^\d+$/.test(parts[0])) return { aid: 1, uid: Number(parts[0]) }; // sessions from before academies
+  const o = /^o(\d+)$/.exec(parts[0]); if (o) return { owner: Number(o[1]) };
+  const a = /^a(\d+)u(\d+)$/.exec(parts[0]); if (a) return { aid: Number(a[1]), uid: Number(a[2]) };
+  return null;
 }
-function userFromReq(req) {
-  const m = /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.cookie || '');
-  if (!m) return null;
-  const parts = m[1].split('.');
-  if (parts.length !== 3) return null;
-  const v = parts[0] + '.' + parts[1];
-  const sig = Buffer.from(parts[2]), exp = Buffer.from(sign(v));
-  if (sig.length !== exp.length || !crypto.timingSafeEqual(sig, exp)) return null;
-  if (Number(parts[1]) < Date.now()) return null;
-  const u = one('SELECT id,name,email,role,active,tg_id FROM users WHERE id=?', Number(parts[0]));
+const sessionFromReq = req => readSigned(req, 'sid');
+// resolve a session to the user row inside the current academy (owners → their admin row here)
+function resolve(s) {
+  if (!s) return null;
+  if (s.owner) return D.ensureOwner(s.owner);
+  if (s.aid !== D.aid()) return null;
+  const u = D.one('SELECT id,name,email,role,active,tg_id,owner_id FROM users WHERE id=?', s.uid);
   return u && u.active ? u : null;
 }
+function impFromReq(req) { const s = readSigned(req, 'imp', 'imp:'); const a = resolve(s); return a && a.role === 'admin' ? { id: a.id, name: a.name, owner_id: a.owner_id } : null; }
+const userFromReq = req => resolve(sessionFromReq(req));
 const linkCode = () => 'VM-' + Array.from(crypto.randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
 
-module.exports = { hash, verify, makeCookie, clearCookie, userFromReq, linkCode, impCookie, clearImp, impFromReq };
+module.exports = { hash, verify, makeCookie, clearCookie, userFromReq, linkCode, impCookie, clearImp, impFromReq, sessionFromReq, readSigned, subj };

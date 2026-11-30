@@ -1,7 +1,8 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { db, all, run, one, setting, num, DATA_DIR } = require('./db');
+const D = require('./db');
+const { all, run, one, setting, num, DATA_DIR } = D;
 const L = require('./logic');
 const bot = require('./bot');
 
@@ -83,18 +84,21 @@ function dailySummaryText() {
   return L.dailyReportText(L.dailyReport({ role: 'admin', id: 0 })) + '\n\nالتفاصيل وبرومبت التحليل في اللوحة: التقارير.';
 }
 async function backup() {
-  const file = path.join(DATA_DIR, `backup-${L.dayStr()}.db`);
-  try { fs.rmSync(file, { force: true }); db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`); } catch (e) { console.error('backup', e.message); return null; }
+  const tag = D.aid() === 1 ? '' : `a${D.aid()}-`, file = path.join(DATA_DIR, `backup-${tag}${L.dayStr()}.db`);
+  try { fs.rmSync(file, { force: true }); D.cur().exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`); } catch (e) { console.error('backup', e.message); return null; }
   const chat = process.env.BACKUP_CHAT_ID;
-  if (chat) await bot.sendFile('sendDocument', 'document', chat, fs.readFileSync(file), path.basename(file), `نسخة احتياطية ${L.dayStr()}`);
-  for (const f of fs.readdirSync(DATA_DIR).filter(f => /^backup-.*\.db$/.test(f)).sort().slice(0, -7)) fs.rmSync(path.join(DATA_DIR, f), { force: true });
+  if (chat) await bot.sendFile('sendDocument', 'document', chat, fs.readFileSync(file), path.basename(file), `نسخة احتياطية ${setting('brand')} ${L.dayStr()}`);
+  if (D.aid() === 1) try { fs.copyFileSync(path.join(DATA_DIR, 'core.db'), path.join(DATA_DIR, `backup-core-${L.dayStr()}.db`)); } catch {}
+  const re = D.aid() === 1 ? /^backup-(core-)?\d{4}-.*\.db$/ : new RegExp(`^backup-${tag}\\d{4}-.*\\.db$`);
+  for (const f of fs.readdirSync(DATA_DIR).filter(f => re.test(f)).sort().slice(0, D.aid() === 1 ? -14 : -7)) fs.rmSync(path.join(DATA_DIR, f), { force: true });
   return file;
 }
 async function autoPenalties() {
   const AP = require('./autopen');
   for (const x of AP.apply()) { const p = one('SELECT * FROM penalties WHERE id=?', x.id); if (p) await bot.notifyPenalty(p, x.fresh ? 'new' : 'raise'); }
 }
-async function tick() {
+async function tick() { for (const a of D.academies()) await D.withAcademy(a.id, tickOne); }
+async function tickOne() {
   try {
     if (!last('alerts_primed_v17')) { await reminders(true); mark('alerts_primed_v17', String(Date.now())); } // after upgrade: no burst for things already pending
     await reminders();
