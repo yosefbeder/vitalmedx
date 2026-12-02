@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -646,13 +646,33 @@ route('DELETE', '/api/users/:id', async ({ u, p }) => {
   tx(() => { for (const t of ['penalties', 'bonuses', 'extra_pay', 'checklist', 'reports', 'shift_notes', 'rank_overrides']) run(`DELETE FROM ${t} WHERE user_id=?`, id); run('DELETE FROM doctors WHERE user_id=?', id); run('DELETE FROM users WHERE id=?', id); });
   return { ok: true };
 });
+// مسح بيانات بالاختيار. الحسابات (الفريق والدكاترة) والإعدادات عمرها ما بتتمسح
+const WIPE = {
+  lectures: { label: 'المحاضرات', note: 'المحاضرات وسجل الأسعار والتقييمات', tables: ['price_log', 'lectures'], before: () => run('UPDATE tickets SET lecture_id=NULL') },
+  tickets: { label: 'الأسئلة والمشاكل', note: 'كل الأسئلة والمشاكل والشكاوى وردودها', tables: ['ticket_parts', 'tickets', 'bot_drafts'] },
+  money: { label: 'الحسابات والقرارات', note: 'العقوبات والخصومات والبونص والمستحقات الإضافية والتقفيلات والتحويلات', tables: ['transfer_msgs', 'settlements', 'penalties', 'bonuses', 'extra_pay'] },
+  daily: { label: 'المهام اليومية والتقارير والاشتراكات', tables: ['checklist', 'reports', 'subs', 'shift_notes'] },
+  ranking: { label: 'الترتيب وتعديلات التقييم', note: 'الترتيب اليدوي ونسب الميتينج والتعديلات', tables: ['rank_overrides', 'score_extra'] },
+  chats: { label: 'المحادثات', tables: ['messages'] },
+  exams: { label: 'مواعيد الامتحانات', tables: ['exams'], after: () => run('UPDATE batches SET exam_date=NULL, exam_note=NULL') },
+  notes: { label: 'ملاحظاتك على الدكاترة', tables: ['doctor_notes'] },
+  audit: { label: 'سجل العمليات', tables: ['audit'] },
+  batches: { label: 'الجامعات والدفعات', note: 'لازم معاها المحاضرات والأسئلة والامتحانات والاشتراكات، وتعيين المسؤولين والمشرفين على الدفعات بيتشال', needs: ['lectures', 'tickets', 'exams', 'daily'], tables: ['batches', 'universities'] },
+};
+route('GET', '/api/reset', async ({ u }) => { need(u, 'admin'); if (!u.owner_id) fail(403, 'مالك المنصة بس');
+  return Object.entries(WIPE).map(([k, w]) => ({ key: k, label: w.label, note: w.note || '', needs: w.needs || [], count: w.tables.reduce((a, t) => a + one(`SELECT COUNT(*) n FROM ${t}`).n, 0) })); });
 route('POST', '/api/reset', async ({ u, body }) => {
-  need(u, 'admin'); if (!u.owner_id) fail(403, 'مالك المنصة بس'); if (body.confirm !== 'امسح كل حاجة') fail(400, 'اكتب الجملة صح عشان تأكد');
+  need(u, 'admin'); if (!u.owner_id) fail(403, 'مالك المنصة بس'); if (body.confirm !== 'امسح') fail(400, 'اكتب كلمة "امسح" عشان تأكد');
+  const parts = new Set((Array.isArray(body.parts) ? body.parts : []).filter(k => WIPE[k]));
+  if (!parts.size) fail(400, 'اختار حاجة واحدة على الأقل');
+  for (const k of [...parts]) for (const n of WIPE[k].needs || []) if (!parts.has(n)) fail(400, `"${WIPE[k].label}" محتاجة تختار معاها "${WIPE[n].label}"`);
   await jobs.backup();
-  const dir = attDir(); for (const f of fs.readdirSync(dir)) { const fp = path.join(dir, f); if (fs.statSync(fp).isFile()) fs.rmSync(fp, { force: true }); }
-  tx(() => { for (const t of ['tickets', 'price_log', 'lectures', 'checklist', 'reports', 'subs', 'penalties', 'bonuses', 'extra_pay', 'settlements', 'shift_notes', 'bot_pending', 'rank_overrides']) run(`DELETE FROM ${t}`); run("UPDATE batches SET exam_date=NULL, exam_note=NULL"); });
-  if (body.doctors) { const ds = all("SELECT id FROM users WHERE role='doctor'"); tx(() => { for (const d of ds) { run('DELETE FROM doctors WHERE user_id=?', d.id); run('DELETE FROM users WHERE id=?', d.id); } }); }
-  return { ok: true };
+  const order = ['tickets', 'lectures', 'money', 'daily', 'ranking', 'chats', 'exams', 'notes', 'audit', 'batches'];
+  tx(() => { for (const k of order) if (parts.has(k)) { const w = WIPE[k]; if (w.before) w.before(); for (const t of w.tables) run(`DELETE FROM ${t}`); if (w.after) w.after(); }
+    for (const t of ['alert_log', 'bot_flows', 'bot_pending']) run(`DELETE FROM ${t}`); });
+  if (['lectures', 'tickets', 'money', 'chats'].every(k => parts.has(k))) { const dir = attDir(); for (const f of fs.readdirSync(dir)) { const fp = path.join(dir, f); if (fs.statSync(fp).isFile()) fs.rmSync(fp, { force: true }); } }
+  audit(u.id, 'reset', { parts: [...parts] });
+  return { ok: true, wiped: [...parts].map(k => WIPE[k].label) };
 });
 
 /* rankings */

@@ -10,11 +10,44 @@ const money = n => (Math.round((n || 0) * 100) / 100).toLocaleString('en-US');
 const pct = x => Math.round((x || 0) * 100) + '%';
 const confetti = () => { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return; const c = document.body.classList.contains('theme-sky') ? ['#378add', '#f0997b', '#5dcaa5', '#ef9f27', '#85b7eb'] : ['#d4a537', '#e9cf87', '#1d3a72', '#7ea3e6', '#b8860b'];
   for (let i = 0; i < 40; i++) { const e = document.createElement('i'); e.className = 'confetti'; e.style.left = Math.random() * 100 + 'vw'; e.style.background = c[i % c.length]; e.style.animationDelay = Math.random() * .5 + 's'; document.body.appendChild(e); setTimeout(() => e.remove(), 2600); } };
-const hello = (sub = '') => { const h = new Date().getHours(), [g, em] = h < 12 ? ['صباح الخير', '☀️'] : h < 18 ? ['يومك سعيد', '🌤️'] : ['مساء الخير', '🌙'];
-  return `<div class="hello"><span class="em">${em}</span><div><b>${g} يا ${esc((ME.name || '').split(' ')[0])}</b>${sub ? `<div class="mut">${sub}</div>` : ''}</div></div>`; };
+const hello = (sub = '', ring = null) => { const h = new Date().getHours(), [g, em] = h < 12 ? ['صباح الخير', '☀️'] : h < 18 ? ['يومك سعيد', '🌤️'] : ['مساء الخير', '🌙'];
+  const C = 163.4, v = ring == null ? null : Math.max(0, Math.min(100, Math.round(ring.v)));
+  const rg = v == null ? `<span class="em">${em}</span>` : `<div class="ringw" title="${esc(ring.l)}"><svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="26" class="rbg"/><circle cx="32" cy="32" r="26" class="ring${v < 70 ? ' low' : ''}" stroke-dasharray="${C}" stroke-dashoffset="${CALM() ? C * (1 - v / 100) : C}" data-to="${C * (1 - v / 100)}" transform="rotate(-90 32 32)"/></svg><b class="ringn">${v}%</b></div>`;
+  return `<div class="hello">${rg}<div><b>${v != null ? em + ' ' : ''}${g} يا ${esc((ME.name || '').split(' ')[0])}</b>${sub ? `<div class="mut">${sub}</div>` : ''}${v != null ? `<div class="mut" style="font-size:12px">${esc(ring.l)}</div>` : ''}</div></div>`; };
 const toast = m => { if (/اتسلم|^اتقفل|اتحل|الرد اتبعت|التقرير اترفع|كل المهام/.test(m)) confetti(); const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2800); };
 const opts = (list, sel, all) => (all != null ? `<option value="">${esc(all)}</option>` : '') + list.map(([v, l]) => `<option value="${esc(v)}"${String(v) === String(sel ?? '') ? ' selected' : ''}>${esc(l)}</option>`).join('');
-const kpi = (n, l, bad) => `<div class="kpi${bad ? ' bad' : ''}"><b>${esc(n)}</b><span>${esc(l)}</span></div>`;
+/* ---------- icons (inline, no libraries) ---------- */
+const IP = {
+  home: 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z', school: 'M2 9l10-5 10 5-10 5zM6 11v5c0 1.5 3 3 6 3s6-1.5 6-3v-5', video: 'M3 6h12v12H3zM15 10l6-3v10l-6-3', help: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17h.01',
+  stetho: 'M6 3v6a4 4 0 0 0 8 0V3M10 13v3a4 4 0 0 0 8 0v-2M18 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4', users: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M16 3.5a4 4 0 0 1 0 7.5M22 21v-1a6 6 0 0 0-4-5.6', trophy: 'M8 4h8v5a4 4 0 0 1-8 0zM8 6H4v1a4 4 0 0 0 4 4M16 6h4v1a4 4 0 0 1-4 4M12 13v4M8 21h8M10 17h4v4h-4z',
+  chart: 'M4 20V10M10 20V4M16 20v-7M22 20H2', scale: 'M12 3v18M7 21h10M5 7h14M5 7l-3 7a3 3 0 0 0 6 0zM19 7l-3 7a3 3 0 0 0 6 0z', wallet: 'M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 7l12-4v4M17 14h.01', userplus: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M19 8v6M16 11h6',
+  list: 'M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01', gear: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M16 4v4M10 10v4M18 16v4', chat: 'M4 5h16v11H9l-5 4z', user: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a8 8 0 0 1 16 0v1', building: 'M4 21V5l8-3 8 3v16M2 21h20M9 21v-5h6v5M8 8h.01M12 8h.01M16 8h.01M8 12h.01M12 12h.01M16 12h.01',
+  check: 'M4 12l5 5L20 6', clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2', send: 'M3 11l18-8-8 18-2-8z', upload: 'M12 16V4M7 9l5-5 5 5M4 20h16', alert: 'M12 3l10 18H2zM12 10v4M12 17h.01', star: 'M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-3-5.5 3 1-6.2L3 9.6l6.2-.9z', cash: 'M2 6h20v12H2zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 12h.01M18 12h.01', file: 'M6 2h9l5 5v15H6zM14 2v6h6',
+};
+const ico = (k, cls = 'ic') => IP[k] ? `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${IP[k]}"/></svg>` : '';
+const NAV_IC = { home: 'home', unis: 'school', lectures: 'video', tickets: 'help', doctors: 'stetho', team: 'users', ranking: 'trophy', reports: 'chart', penalties: 'scale', finance: 'wallet', subs: 'userplus', audit: 'list', settings: 'gear', chats: 'chat', account: 'user', academies: 'building', checklist: 'check', myq: 'help' };
+const KPI_IC = [[/متأخر|عدّت/, 'clock'], [/مشاكل|مشكلة/, 'alert'], [/فيديو/, 'video'], [/أسئلة|سؤال/, 'help'], [/اترفع|رفع/, 'upload'], [/اتبعت|المرسلة/, 'send'], [/تقييم|التزام/, 'star'], [/ج$|إجمالي|بونص|خصوم|مستحق|الأساسي|المحاضرات$|صافي|الصافي/, 'cash'], [/سلّم|اتسلم/, 'check'], [/محاضر/, 'file']];
+const kpiIc = l => { const m = KPI_IC.find(([re]) => re.test(l)); return m ? ico(m[1], 'kic') : ''; };
+/* ---------- motion ---------- */
+const CALM = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function countUp(el) {
+  const t = el.textContent.trim(), m = /^([^\d-]*)(-?[\d,]*\.?\d+)(.*)$/.exec(t); if (!m || el.dataset.cu) return; el.dataset.cu = 1;
+  const target = Number(m[2].replace(/,/g, '')); if (!isFinite(target) || target === 0) return;
+  const dec = (m[2].split('.')[1] || '').length, comma = m[2].includes(','), fmt = v => { const x = dec ? v.toFixed(dec) : String(Math.round(v)); return m[1] + (comma || Math.abs(target) >= 1000 ? Number(x).toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec }) : x) + m[3]; };
+  const t0 = performance.now(), D = 900 + Math.min(500, Math.log10(Math.abs(target) + 1) * 150);
+  el.textContent = fmt(0); (function f(now) { const p = Math.min(1, (now - t0) / D), e = 1 - Math.pow(1 - p, 3); el.textContent = p < 1 ? fmt(target * e) : t; if (p < 1) requestAnimationFrame(f); })(t0);
+}
+function animateIn(root) {
+  if (!root || CALM()) return;
+  let i = 0; const step = el => { el.style.setProperty('--d', `${Math.min(i++, 14) * 55}ms`); el.classList.add('rv'); };
+  root.querySelectorAll(':scope > .hello, :scope > h2, :scope > .kpis > .kpi, :scope > .grid2 > .panel, :scope > .panel, :scope > section, :scope > .grid2 > section, :scope > details, :scope > .tabs, :scope > .row, :scope > .cards > .card, :scope > .kpis').forEach(el => { if (el.classList.contains('kpis') && el.querySelector('.kpi')) return; step(el); });
+  root.querySelectorAll('tbody').forEach(tb => [...tb.rows].slice(0, 18).forEach((r, k) => { r.style.setProperty('--d', `${120 + k * 30}ms`); r.classList.add('rv'); }));
+  root.querySelectorAll('.kpi b, .hello .ringn, .row.sp > b').forEach(countUp);
+  root.querySelectorAll('.meter div i').forEach(b => b.classList.add('grow'));
+  const r = root.querySelector('.hello .ring'); if (r) requestAnimationFrame(() => requestAnimationFrame(() => r.style.strokeDashoffset = r.dataset.to));
+}
+const skeleton = () => `<div class="sk" style="height:84px;margin-bottom:16px"></div><div class="kpis">${'<div class="sk" style="height:86px"></div>'.repeat(4)}</div><div class="grid2"><div class="sk" style="height:220px"></div><div class="sk" style="height:220px"></div></div>`;
+const kpi = (n, l, bad) => `<div class="kpi${bad ? ' bad' : ''}">${kpiIc(l)}<b>${esc(n)}</b><span>${esc(l)}</span></div>`;
 const meter = (l, v, max, txt) => `<div class="meter"><span>${l}</span><div><i style="width:${max ? Math.max(0, Math.min(100, v / max * 100)) : 0}%"></i></div><b class="n">${esc(txt ?? v)}</b></div>`;
 const pill = (t, c) => `<span class="p ${c}">${esc(t)}</span>`;
 const empty = t => `<div class="empty">${esc(t)}</div>`;
@@ -87,15 +120,15 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.0.0</small>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.1.0</small>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
 async function render() {
-  $('#nav').innerHTML = nav().map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}">${l}</a>`).join('');
+  $('#nav').innerHTML = nav().map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}">${ico(NAV_IC[k])}<span>${l}</span></a>`).join('');
   $('#crumb').textContent = nav().find(n => n[0] === view)[1];
-  $('#main').innerHTML = '<div class="empty">بيحمّل…</div>';
-  try { await V[view](); } catch (e) { if (ME) $('#main').innerHTML = empty('حصل خطأ: ' + e.message); }
+  const M = $('#main'); M.classList.remove('pg'); M.innerHTML = skeleton();
+  try { await V[view](); if (!CALM()) { void M.offsetWidth; M.classList.add('pg'); } animateIn(M); } catch (e) { if (ME) $('#main').innerHTML = empty('حصل خطأ: ' + e.message); }
   refreshBell();
 }
 async function refreshBell() { if (ME.role === 'cs') { $('#bell').hidden = true; return; } try { const h = await api('GET', '/api/home'); cache.alerts = h.alerts; $('#bell').innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>' + (h.alerts.length ? `<span>${h.alerts.length}</span>` : ''); } catch {} }
@@ -118,7 +151,9 @@ V.home = async () => {
   const h = await api('GET', '/api/home');
   if (ME.role === 'doctor') return await doctorHome(h);
   const s = h.summary, late = s.lateNow;
-  let html = `${hello(late ? 'فيه حاجات محتاجة متابعة، يلا بينا 💪' : 'كله ماشي تمام النهارده 🎉')}<h2>${late ? `${late} محاضرة متأخرة دلوقتي محتاجة متابعة` : 'كل المحاضرات ماشية في مواعيدها'}</h2><p class="note">أرقام النهارده · ${esc(ME.today)}</p>
+  const dd = h.days || [], on = dd.reduce((a, d) => a + d.ontime, 0), lt = dd.reduce((a, d) => a + d.late, 0);
+  const ring = on + lt ? { v: on / (on + lt) * 100, l: 'نسبة المحاضرات اللي اتسلمت في معادها آخر 14 يوم' } : h.mine && typeof h.mine.score === 'object' ? { v: h.mine.score.total, l: 'تقييمك آخر 30 يوم' } : h.mine && typeof h.mine.score === 'number' ? { v: h.mine.score, l: 'تقييمك آخر 30 يوم' } : null;
+  let html = `${hello(late ? 'فيه حاجات محتاجة متابعة، يلا بينا 💪' : 'كله ماشي تمام النهارده 🎉', ring)}<h2>${late ? `${late} محاضرة متأخرة دلوقتي محتاجة متابعة` : 'كل المحاضرات ماشية في مواعيدها'}</h2><p class="note">أرقام النهارده · ${esc(ME.today)}</p>
   <div class="kpis">${kpi(s.sent, 'اتبعتت النهارده')}${kpi(s.videos, 'فيديوهات اتسلمت')}${kpi(s.qfiles, 'ملفات أسئلة اتسلمت')}${kpi(s.uploaded, 'اترفعت')}${kpi(late, 'متأخرة الآن', late)}${kpi(s.toUpload, 'مستنية رفع', s.toUpload)}${kpi(s.questions, 'أسئلة جديدة')}${kpi(s.ticketsLate, 'تذاكر عدّت المهلة', s.ticketsLate)}${kpi(s.problemsOpen, 'مشاكل مفتوحة', s.problemsOpen)}</div>`;
   if (ME.role !== 'admin') html += await rankCard();
   if (h.mine) html += myScore(h.mine);
@@ -136,7 +171,7 @@ function myScore(m) {
 }
 async function doctorHome(h) {
   const s = h.stats, sc = s.score, rc = await rankCard();
-  $('#main').innerHTML = `${hello('شكرًا على مجهودك 💙')}<p class="note">المحاضرات بتوصلك وبتسلّمها على البوت. هنا تقدر تتابع مهامك وتقييمك.</p>
+  $('#main').innerHTML = `${hello('شكرًا على مجهودك 💙', { v: (s.compliance || 0) * 100, l: 'التزامك بالمواعيد' })}<p class="note">المحاضرات بتوصلك وبتسلّمها على البوت. هنا تقدر تتابع مهامك وتقييمك.</p>
   ${rc}<div class="kpis">${kpi(sc.total, 'تقييمك من 100', sc.total < 70)}${kpi(s.assigned, 'كل المحاضرات')}${kpi(s.delivered, 'سلّمتها')}${kpi(s.lateNow, 'متأخرة الآن', s.lateNow)}${kpi(pct(s.compliance), 'التزامك بالمواعيد')}${kpi(`${s.sentToday}/${s.capacity}`, 'المتفق عليه النهارده')}</div>
   <div class="grid2"><section class="panel"><h3>المحاضرات المفتوحة</h3><div id="dl"></div></section><section class="panel"><h3>تفاصيل التقييم</h3>${scoreMeters(sc)}<p class="mut">${ME.linked ? 'حسابك مربوط بالبوت ✓' : 'حسابك لسه مش مربوط بالبوت. ادخل "حسابي" وخد الكود.'}</p></section></div>
   <section class="panel"><h3>آخر المحاضرات</h3><div id="dall"></div></section>`;
@@ -687,7 +722,7 @@ V.settings = async () => {
     ${Object.entries(s.auto_pen_kinds || {}).map(([k, lbl]) => `<div class="panel" style="padding:8px 12px" data-apk="${k}"><div class="row sp"><b>${esc(lbl)}</b><button type="button" class="btn g sm" data-apadd="${k}">+ شريحة</button></div><div data-aprows="${k}">${((s.auto_pen || {})[k] || []).map(x => apRow(x)).join('') || '<p class="mut" data-apnone>مفيش خصم</p>'}</div></div>`).join('')}
     <h3 style="margin-top:16px">التنبيهات</h3><p class="mut">اكتب الأوقات اللي عايز التنبيه يتبعت فيها، أرقام بينها فاصلة (زي <span dir="ltr">6, 3, 1</span>). سيبها فاضية عشان توقف التنبيه ده.</p>
     <div class="two">${fl('remind_before_hours', 'تذكير الدكتور قبل الديدلاين بـ (ساعات)', 'للدكتور. بعد الديدلاين: إنذار مرة كل يوم تأخير للدكتور والمسؤول والمشرف وليك')}${fl('upload_alert_minutes', 'ملفات اتعتمدت ومااترفعتش، بعد (دقايق)', 'للمسؤول، وبعد مهلة الرفع للمشرف كمان')}${fl('send_alert_minutes', 'سؤال مااتبعتش للدكتور، بعد (دقايق)', 'للمسؤول، وبعد مهلته للمشرف كمان')}${fl('return_alert_minutes', 'رد الدكتور مارجعش لخدمة العملاء، بعد (دقايق)', 'للمسؤول، وبعد مهلته للمشرف كمان')}${fl('deliver_alert_minutes', 'الرد ماوصلش للطالب، بعد (دقايق)', 'لخدمة العملاء، وبعد مهلتها ليك')}${fl('doctor_reply_alert_hours', 'الدكتور مارد على سؤال، بعد (ساعات)', 'للدكتور ولمسؤول الدفعة (لو السؤال مالوش مهلة)')}${fl('due_alert_minutes', 'قبل مهلة السؤال/المشكلة بـ (دقايق)', 'للي السؤال واقف عنده. ولو المهلة عدّت: للكل')}${f('sup_grace_minutes', 'مهلة المشرف بعد تأخير المسؤول (دقايق) — بعدها التأخير على الاتنين')}</div>
-    <button class="btn a">حفظ</button></form><div class="panel"><h3>الباك أب</h3><p class="mut">بيتعمل تلقائي كل يوم ويتبعت لقناة تليجرام الخاصة.</p><button class="btn g" id="bk">اعمل باك أب دلوقتي</button></div><form id="rst" class="panel" style="border-color:var(--red)"><h3 class="red">مسح كل بيانات التجربة</h3><p>بيمسح كل المحاضرات، والتذاكر، والمهام، والتقارير، والاشتراكات، والعقوبات، والبونص، والتقفيلات، والترتيب. الحسابات والجامعات والدفعات والإعدادات بتفضل زي ما هي، وبيتعمل باك أب قبل المسح.</p><label class="chk"><input type="checkbox" name="doctors"> امسح كمان كل حسابات الدكاترة</label><label>اكتب <b>امسح كل حاجة</b> للتأكيد<input name="confirm" autocomplete="off"></label><button class="btn r">مسح نهائي</button></form>`;
+    <button class="btn a">حفظ</button></form><div class="panel"><h3>الباك أب</h3><p class="mut">بيتعمل تلقائي كل يوم ويتبعت لقناة تليجرام الخاصة.</p><button class="btn g" id="bk">اعمل باك أب دلوقتي</button></div><form id="rst" class="panel" style="border-color:var(--red)"><h3 class="red">مسح بيانات</h3><p>اختار اللي عايز تمسحه بس. <b>الفريق والدكاترة وحساباتهم وأكواد البوت والإعدادات عمرها ما بتتمسح</b>، فمش هتحتاج تضيف حد أو تبعتله تاني. وبيتعمل باك أب تلقائي قبل المسح.</p><div id="rstp" class="mut">بيحمّل…</div><div class="row" style="gap:8px;margin:6px 0"><button type="button" class="btn g sm" id="rsall">اختار الكل</button><button type="button" class="btn g sm" id="rsnone">شيل الاختيار</button></div><label>اكتب <b>امسح</b> للتأكيد<input name="confirm" autocomplete="off"></label><button class="btn r">مسح اللي اخترته</button></form>`;
   }
   $('#main').innerHTML = `<h2>الإعدادات</h2><div class="tabs">${Object.entries(tabs).map(([k, v]) => `<button data-st="${k}" class="${k === ST ? 'on' : ''}">${v}</button>`).join('')}</div>${body}`;
   document.querySelectorAll('[data-st]').forEach(b => (b.onclick = () => { ST = b.dataset.st; V.settings(); }));
@@ -715,7 +750,15 @@ V.settings = async () => {
     document.querySelectorAll('[data-w]').forEach(i => { const [r, k] = i.dataset.w.split(':'); (w[r] ||= {})[k] = Number(i.value || 0); }); if (Object.keys(w).length) body.weights = w;
     const ap = {}; document.querySelectorAll('[data-apk]').forEach(g => (ap[g.dataset.apk] = [...g.querySelectorAll('[data-aprow]')].filter(r => r.querySelector('[data-aph]').value !== '' || r.querySelector('[data-app]').value !== '').map(r => ({ h: Number(r.querySelector('[data-aph]').value), p: Number(r.querySelector('[data-app]').value) })))); if (Object.keys(ap).length) body.auto_pen = ap;
     await api('PUT', '/api/settings', body); toast('اتحفظ'); ME = await api('GET', '/api/me'); };
-  if ($('#rst')) $('#rst').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target); await api('POST', '/api/reset', { confirm: f.get('confirm'), doctors: !!f.get('doctors') }); toast('كل بيانات التجربة اتمسحت'); V.settings(); };
+  if ($('#rst')) {
+    api('GET', '/api/reset').then(ps => { $('#rstp').innerHTML = ps.map(x => `<label class="chk" style="display:block;margin:6px 0"><input type="checkbox" name="parts" value="${x.key}" data-needs="${x.needs.join(',')}"> <b>${esc(x.label)}</b> <span class="mut">(${x.count})</span>${x.note ? `<br><small class="mut" style="margin-right:24px">${esc(x.note)}</small>` : ''}</label>`).join('');
+      document.querySelectorAll('[name=parts]').forEach(c => (c.onchange = () => { if (c.checked && c.dataset.needs) c.dataset.needs.split(',').forEach(n => { const d = $(`[name=parts][value="${n}"]`); if (d) d.checked = true; }); })); });
+    $('#rsall').onclick = () => document.querySelectorAll('[name=parts]').forEach(c => (c.checked = true));
+    $('#rsnone').onclick = () => document.querySelectorAll('[name=parts]').forEach(c => (c.checked = false));
+    $('#rst').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target), parts = f.getAll('parts'); if (!parts.length) return toast('اختار حاجة الأول');
+      if (!confirm('متأكد؟ اللي اخترته هيتمسح نهائي (فيه باك أب اتعمل قبلها).')) return;
+      const r = await api('POST', '/api/reset', { confirm: f.get('confirm'), parts }); toast('اتمسح: ' + r.wiped.join('، ')); V.settings(); };
+  }
   if ($('#bk')) $('#bk').onclick = async () => { const r = await api('POST', '/api/backup'); toast(r.ok ? 'الباك أب اتعمل' : 'حصلت مشكلة'); };
 };
 

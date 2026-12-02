@@ -611,9 +611,21 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await admin.req('GET', '/api/finance/' + d.id)).net === 180 + 250, 'settlement undone (+ exempt lecture 250)');
     // reset everything
     await admin.req('POST', '/api/reset', { confirm: 'غلط' }).then(() => ok(false), e => ok(e.status === 400, 'reset needs phrase'));
-    await admin.req('POST', '/api/reset', { confirm: 'امسح كل حاجة', doctors: true });
-    ok((await admin.req('GET', '/api/lectures')).length === 0 && (await admin.req('GET', '/api/tickets')).length === 0 && (await admin.req('GET', '/api/doctors')).length === 0, 'reset');
+    const users0 = (await admin.req('GET', '/api/users')).length, docs0 = (await admin.req('GET', '/api/doctors')).length;
+    const rp = await admin.req('GET', '/api/reset'); ok(rp.find(x => x.key === 'lectures').count > 0 && rp.find(x => x.key === 'batches').needs.includes('lectures'), 'reset parts listed with counts');
+    await admin.req('POST', '/api/reset', { confirm: 'امسح', parts: [] }).then(() => ok(false), e => ok(e.status === 400, 'must pick something'));
+    await admin.req('POST', '/api/reset', { confirm: 'امسح', parts: ['batches'] }).then(() => ok(false), e => ok(e.status === 400 && /محتاجة/.test(e.message), 'batches need lectures etc.'));
+    await walaa.req('POST', '/api/reset', { confirm: 'امسح', parts: ['lectures'] }).then(() => ok(false), e => ok(e.status === 403, 'staff cannot wipe'));
+    await mgr.req('POST', '/api/reset', { confirm: 'امسح', parts: ['lectures'] }).then(() => ok(false), e => ok(e.status === 403, 'manager cannot wipe'));
+    const tk0 = (await admin.req('GET', '/api/tickets')).length;
+    await admin.req('POST', '/api/reset', { confirm: 'امسح', parts: ['lectures'] });
+    ok((await admin.req('GET', '/api/lectures')).length === 0 && (await admin.req('GET', '/api/tickets')).length === tk0, 'only lectures wiped, tickets kept');
+    await admin.req('POST', '/api/reset', { confirm: 'امسح', parts: ['tickets', 'money', 'daily', 'ranking', 'chats', 'exams', 'notes', 'audit'] });
+    ok((await admin.req('GET', '/api/tickets')).length === 0, 'tickets wiped');
+    ok((await admin.req('GET', '/api/users')).length === users0 && (await admin.req('GET', '/api/doctors')).length === docs0, 'users and doctors never wiped');
     ok((await admin.req('GET', '/api/batches')).length === 19, 'structure kept');
+    ok((await mgr.req('GET', '/api/users')).some(x => x.email === 'coord@drs.app'), 'other academy untouched');
+    await walaa.req('GET', '/api/me').then(x => ok(x.email === 'walaa@vitalmedx.app', 'staff still logged in'));
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');
     console.log(`\n✓ ${pass} اختبار نجحوا`);
