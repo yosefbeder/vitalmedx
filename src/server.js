@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.4.0';
+const VERSION = '2.4.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -641,7 +641,7 @@ route('DELETE', '/api/settlements/:id', async ({ u, p }) => {
 });
 route('DELETE', '/api/users/:id', async ({ u, p }) => {
   need(u, 'admin'); const id = int(p.id); if (id === u.id) fail(400, 'مينفعش تمسح نفسك');
-  const tu = one('SELECT owner_id, role FROM users WHERE id=?', id); if (tu && tu.owner_id) fail(400, 'ده حساب مالك المنصة'); if (tu && tu.role === 'admin' && !u.owner_id) fail(403, 'مالك المنصة بس');
+  const tu = one('SELECT owner_id, role FROM users WHERE id=?', id); if (tu && tu.owner_id) fail(400, 'ده حساب مالك المنصة'); if (tu && tu.role === 'admin') fail(400, 'حساب المدير مينفعش يتمسح. تقدر توقفه بس');
   const used = one('SELECT (SELECT COUNT(*) FROM lectures WHERE doctor_id=?1 OR coordinator_id=?1) + (SELECT COUNT(*) FROM tickets WHERE created_by=?1 OR doctor_id=?1) + (SELECT COUNT(*) FROM settlements WHERE user_id=?1) + (SELECT COUNT(*) FROM batches WHERE supervisor_id=?1 OR coordinator_id=?1) n', id).n;
   if (used) fail(400, 'المستخدم ده ليه شغل متسجل أو دفعات، اقفل حسابه بدل المسح (شيل علامة الحساب شغال)');
   tx(() => { for (const t of ['penalties', 'bonuses', 'extra_pay', 'checklist', 'reports', 'shift_notes', 'rank_overrides']) run(`DELETE FROM ${t} WHERE user_id=?`, id); run('DELETE FROM doctors WHERE user_id=?', id); run('DELETE FROM users WHERE id=?', id); });
@@ -741,6 +741,7 @@ route('PATCH', '/api/users/:id', async ({ u, body, p }) => {
   need(u, 'admin'); const id = int(p.id);
   const tu = one('SELECT owner_id, role FROM users WHERE id=?', id) || fail(404, 'مش موجود'); if (tu.owner_id) fail(400, 'ده حساب مالك المنصة، بيتعدل من حسابه هو');
   if (tu.role === 'admin' && !u.owner_id && id !== u.id) fail(403, 'مالك المنصة بس اللي يعدّل مدير الأكاديمية');
+  if (id === u.id && 'active' in body && !int(body.active)) fail(400, 'مينفعش توقف حسابك إنت');
   if ('email' in body && D.emailOwner(str(body.email, 200), { aid: D.aid(), uid: id })) fail(400, 'الإيميل ده مستخدم قبل كده');
   for (const [k, f] of [['name', v => str(v, 100)], ['email', v => str(v, 200).toLowerCase()], ['salary', real], ['phone', v => str(v, 30)], ['active', int]]) if (k in body) run(`UPDATE users SET ${k}=? WHERE id=?`, f(body[k]), id);
   if (body.password) { if (String(body.password).length < 8) fail(400, 'كلمة المرور لازم 8 حروف على الأقل'); run('UPDATE users SET pass=? WHERE id=?', A.hash(body.password), id); }

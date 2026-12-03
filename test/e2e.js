@@ -655,6 +655,14 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await admin.req('GET', '/api/academies')).find(a => a.id === 2).managers.length === 2, 'academy lists both managers');
     await m2.req('GET', '/api/overseer').then(() => ok(false), e => ok(e.status === 403, 'managers still cannot see the owner report'));
     ok(!(await admin.req('GET', '/api/owners').then(() => true, () => false)), 'no partner owners: the platform has one owner');
+    const m2id = (await mgr.req('GET', '/api/users')).find(x => x.email === 'm2@drs.app').id;
+    await admin.req('POST', '/api/academies/2/switch');
+    await admin.req('DELETE', '/api/users/' + m2id).then(() => ok(false), e => ok(e.status === 400, 'manager accounts cannot be deleted, even by the owner'));
+    await admin.req('PATCH', '/api/users/' + m2id, { active: 0 }); await m2.req('GET', '/api/me').then(() => ok(false), e => ok(e.status === 401, 'owner can stop a manager'));
+    await admin.req('PATCH', '/api/users/' + m2id, { active: 1 }); await admin.req('POST', '/api/academies/1/switch');
+    const mgrId = (await mgr.req('GET', '/api/me')).id;
+    await mgr.req('PATCH', '/api/users/' + mgrId, { active: 0 }).then(() => ok(false), e => ok(e.status === 400, 'nobody can stop their own account'));
+    await mgr.req('PATCH', '/api/users/' + mgrId, { name: 'مدير DRs' }); ok((await mgr.req('GET', '/api/me')).name === 'مدير DRs', 'manager can still edit own name');
     // ===== v2.4 "شغلك دلوقتي" per role =====
     DB.core.prepare("UPDATE owners SET tg_id='5000'").run();
     const DG = require('../src/digest'), uRow = id => DB.one('SELECT * FROM users WHERE id=?', id);
