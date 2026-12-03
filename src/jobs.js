@@ -103,6 +103,7 @@ async function tickOne() {
     if (!last('alerts_primed_v17')) { await reminders(true); mark('alerts_primed_v17', String(Date.now())); } // after upgrade: no burst for things already pending
     await reminders();
     await autoPenalties();
+    try { await require('./overseer').tick(); } catch (e) { console.error('overseer', e); }
     const hm = L.localHM(), today = L.dayStr();
     if (hm >= setting('report_time') && last('last_report') !== today) { mark('last_report', today); await bot.sendAdmin(dailySummaryText()); }
     if (hm >= setting('backup_time') && last('last_backup') !== today) { mark('last_backup', today); await backup(); }

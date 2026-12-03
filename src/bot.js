@@ -279,6 +279,12 @@ async function handleUpdate(u) {
   if (rTo) { const cmsg = one('SELECT * FROM messages WHERE tg_msg_id=? AND to_id=?', rTo, user.id);
     if (cmsg && (text || mc)) { const to = one('SELECT * FROM users WHERE id=? AND active=1', cmsg.from_id); if (to) { await require('./actions').sendChat(user, to, { body: text || m.caption || '', file: mc ? { file_id: mc[1], kind: mc[0] } : null }); return send(chat, `اتبعتت لـ ${to.name} ✓`); } } }
   if (text === '/menu' || text === 'menu' || text === 'القائمة') return showMenu(chat, user);
+  if (user.owner_id && /^\/(ask|اسأل)\b/.test(text)) {
+    const qn = text.replace(/^\/\S+\s*/, ''); if (!qn) return send(chat, 'اكتب سؤالك بعد /ask\nمثال: /ask مين أكتر دكتور اتأخر الشهر ده؟');
+    if (!process.env.ANTHROPIC_API_KEY) return send(chat, 'الأسئلة الذكية محتاجة مفتاح Claude API على السيرفر (ANTHROPIC_API_KEY).');
+    await send(chat, '🤔 ثانية بشوف البيانات…'); const a = await require('./overseer').ask(qn); return send(chat, a || 'معرفتش أجاوب دلوقتي، جرّب تاني كمان شوية.');
+  }
+  if (user.owner_id && text === '/report') { await send(chat, '🧭 بجهّز التقرير…'); const r = await require('./overseer').report('now', { deliver: false }); const o = require('./overseer'); return o.deliverNow(r); }
   if (text === '/msg') return chatPicker(chat, user);
   if (text === '/new' && ['admin', 'coordinator', 'supervisor'].includes(user.role)) return newFlowStart(chat, user, from);
   if (text === '/cancel' || text === '/stop') { run('DELETE FROM bot_flows WHERE tg_id=?', from); return send(chat, 'اتلغى ✓'); }
@@ -341,6 +347,8 @@ async function onCallback(q) {
   if (/^(k|tb|tl|tto|tps|ts|tg|tga|tq|tpr|tdl|td|tr|tc|tp|tsr):/.test(q.data || '')) return onTicketCallback(q, from, chat);
   if (/^(mn|nf|cm|ap|upl|ck|ex|sb|pa):/.test(q.data || '')) return onFlowCallback(q, from, chat);
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
+  if (/^ov[ms]:/.test(q.data || '')) return require('./overseer').onCallback(q, one('SELECT * FROM users WHERE tg_id=? AND active=1', from));
+  if (q.data === 'noop') return call('answerCallbackQuery', { callback_query_id: q.id });
   const m = /^p:(\d+):(\d+)$/.exec(q.data || '');
   const user = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from);
   if (!m || !user) return call('answerCallbackQuery', { callback_query_id: q.id });
@@ -528,7 +536,7 @@ function menuRows(u) {
   const staff = [[b('➕ محاضرة جديدة', 'new'), b('⏰ المتأخر', 'late')], [b('✅ مستني اعتماد', 'appr'), b('⬆️ مستني رفع', 'upl')], [b('❓ الأسئلة والمشاكل', 'tk'), b('📅 امتحان', 'exam')]];
   if (u.role === 'coordinator') return [...staff, [b('📝 مهام اليوم', 'ck'), b('💬 ابعت رسالة', 'msg')]];
   if (u.role === 'supervisor') return [...staff, [b('📊 التقرير اليومي', 'rep'), b('💬 ابعت رسالة', 'msg')]];
-  return [[b('📊 التقرير اليومي', 'rep'), b('⚖️ قرارات مستنية', 'pen')], [b('💰 ملخص الحسابات', 'fin'), b('💬 ابعت رسالة', 'msg')], ...staff, ...(u.owner_id && !(D.academy(D.aid()) || {}).bot_token && shared().length > 1 ? [[b(`🏫 الأكاديمية: ${setting('brand')}`.slice(0, 40), 'acad')]] : [])];
+  return [[b('📊 التقرير اليومي', 'rep'), b('⚖️ قرارات مستنية', 'pen')], [b('💰 ملخص الحسابات', 'fin'), b('💬 ابعت رسالة', 'msg')], ...staff, ...(u.owner_id ? [[b('🧭 تقرير المشرف العام', 'ovr')]] : []), ...(u.owner_id && !(D.academy(D.aid()) || {}).bot_token && shared().length > 1 ? [[b(`🏫 الأكاديمية: ${setting('brand')}`.slice(0, 40), 'acad')]] : [])];
 }
 const showMenu = (chat, u, title) => send(chat, title || 'اختار:', kb(menuRows(u)));
 function tasksText(u) {
@@ -645,6 +653,7 @@ async function menuAction(a, user, chat, tg) {
   const ids = scopeIds(user), bw = ids ? `batch_id IN (${ids.length ? ids.join(',') : 0})` : '1=1', staff = ['admin', 'coordinator', 'supervisor'].includes(user.role);
   const bcode = id => (one('SELECT code FROM batches WHERE id=?', id) || {}).code || '';
   switch (a) {
+    case 'ovr': if (!user.owner_id) return null; await send(chat, '🧭 بجهّز التقرير…'); return require('./overseer').deliverNow(await require('./overseer').report('now', { deliver: false }));
     case 'acad': return user.owner_id ? send(chat, 'تشتغل على أنهي أكاديمية في البوت؟', kb(shared().map(x => [{ text: `${x.id === D.aid() ? '✅ ' : ''}${x.name}`, callback_data: `acad:${x.id}` }]))) : null;
     case 'msg': return chatPicker(chat, user);
     case 'tasks': return send(chat, tasksText(user));

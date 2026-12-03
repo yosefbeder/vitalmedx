@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.2.1';
+const VERSION = '2.3.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -866,6 +866,27 @@ async function setAcademyBot(a, token) {
   await tg(token, 'setMyCommands', { commands: BOT_COMMANDS });
   D.core.prepare('UPDATE academies SET bot_token=?, bot_username=?, bot_secret=? WHERE id=?').run(token, me.result.username, secret, a.id);
 }
+/* ---------------- المشرف العام (platform owners only) ---------------- */
+const OV = () => { const o = require('./overseer'); o.ensureTables(); return o; };
+route('GET', '/api/overseer', async ({ u, q }) => {
+  needOwner(u); OV();
+  const rid = int(q.report) || (one('SELECT MAX(id) id FROM ov_reports') || {}).id;
+  const rep = rid ? one('SELECT * FROM ov_reports WHERE id=?', rid) : null;
+  return { ai: !!process.env.ANTHROPIC_API_KEY, times: { night: setting('ov_night_time') || '23:00', noon: setting('ov_noon_time') || '11:00' },
+    report: rep, reports: all('SELECT id, slot, at, ai FROM ov_reports ORDER BY id DESC LIMIT 40'),
+    msgs: rep ? all('SELECT m.*, u.name sup_name, u.tg_id IS NOT NULL linked FROM ov_msgs m JOIN users u ON u.id=m.sup_id WHERE report_id=?', rep.id) : [],
+    open: all('SELECT * FROM ov_issues WHERE resolved_at IS NULL ORDER BY sev DESC, first_seen'),
+    suggestions: all("SELECT s.*, u.name, u.role FROM ov_suggestions s JOIN users u ON u.id=s.user_id ORDER BY s.status='pending' DESC, s.id DESC LIMIT 60") };
+});
+route('POST', '/api/overseer/run', async ({ u }) => { needOwner(u); const r = await OV().report('now', { deliver: false }); return { id: r.id, open: r.open, ai: r.ai }; });
+route('POST', '/api/overseer/suggestions/:id', async ({ u, p, body }) => { needOwner(u); const r = await OV().decide(u, int(p.id), ['a', 'w', 'i'].includes(body.act) ? body.act : fail(400, 'قرار غلط'), body.amount != null && body.amount !== '' ? Number(body.amount) : undefined); if (r.error) fail(400, r.error); return r; });
+route('POST', '/api/overseer/msgs/:id/send', async ({ u, p }) => { needOwner(u); const r = await OV().sendSupMsg(int(p.id)); if (r.error) fail(400, r.error); return r; });
+route('POST', '/api/overseer/ask', async ({ u, body }) => { needOwner(u); if (!process.env.ANTHROPIC_API_KEY) fail(400, 'محتاج مفتاح Claude API على السيرفر'); const q = str(body.q, 800) || fail(400, 'اكتب السؤال'); return { answer: (await OV().ask(q)) || 'معرفتش أجاوب دلوقتي، جرّب تاني.' }; });
+route('PUT', '/api/overseer/times', async ({ u, body }) => {
+  needOwner(u);
+  for (const [k, key] of [['night', 'ov_night_time'], ['noon', 'ov_noon_time']]) if (k in body) { const v = String(body[k] || 'off'); if (v !== 'off' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) fail(400, 'الوقت غلط'); run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, v); }
+  return { ok: true };
+});
 route('POST', '/api/academies/:id/switch', async ({ u, p, res }) => {
   needOwner(u); const a = D.academy(int(p.id)); if (!a || !a.active) fail(400, 'الأكاديمية دي مش شغالة');
   D.withAcademy(a.id, () => D.ensureOwner(u.owner_id));

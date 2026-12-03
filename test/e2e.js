@@ -10,8 +10,10 @@ const DATA = fs.mkdtempSync('/tmp/vmx-');
 const PORT = 3911, TGP = 3912, SECRET = 'testsecret';
 const tgCalls = [];
 let msgId = 1000;
+const claudeCalls = [];
 const tg = http.createServer((req, res) => {
   const chunks = []; req.on('data', c => chunks.push(c)); req.on('end', () => {
+    if (req.url === '/v1/messages') { const q = JSON.parse(Buffer.concat(chunks).toString()); claudeCalls.push(q); res.setHeader('content-type', 'application/json'); const ask = /السؤال:/.test(q.messages[0].content); return res.end(JSON.stringify({ content: [{ type: 'text', text: ask ? 'أكتر دكتور اتأخر هو د. أحمد.' : JSON.stringify({ owner: 'تحليل ذكي: الشغل محتاج شد في التسليم.', tips: ['وزّع المحاضرات أحسن'], supervisors: {} }) }] })); }
     if (req.url.startsWith('/file/')) { res.setHeader('content-type', 'audio/ogg'); return res.end('OGGDATA'); }
     const method = req.url.split('/').pop(); const raw = Buffer.concat(chunks);
     let body = {}; try { body = JSON.parse(raw.toString()); } catch { body = { multipart: true, size: raw.length, text: raw.toString('latin1').slice(0, 3000) }; }
@@ -597,6 +599,53 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     tgCalls.length = 0; await DB.withAcademy(2, () => require('../src/bot').sendAdmin('تجربة'));
     ok(tgCalls.some(c => String(c.body.chat_id) === '999' && /^🏫 DRs Academy\nتجربة/.test(c.body.text || '')), 'owner alerts labeled with academy');
     await jobs.tick(); ok(true, 'jobs run for every academy');
+    // ===== v2.3 المشرف العام =====
+    await walaa.req('GET', '/api/overseer').then(() => ok(false), e => ok(e.status === 403, 'staff cannot see overseer'));
+    await mgr.req('GET', '/api/overseer').then(() => ok(false), e => ok(e.status === 403, 'academy manager cannot see overseer'));
+    DB.core.prepare("UPDATE owners SET tg_id='5000'").run(); DB.core.prepare('UPDATE owners SET bot_aid=1').run();
+    const H_o = 3600e3, now_o = Date.now(), Dl_o = Lg.deadline();
+    const ovL = [1, 2, 3].map(i => Number(DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at,video_at,q_at) VALUES(?,?,?,'theory',?,200,?,?,?)", b11.id, d.id, b11.coordinator_id, 'OV late ' + i, now_o - Dl_o - 30 * H_o - i * H_o, now_o - i * H_o, now_o - i * H_o).lastInsertRowid));
+    const ovOpen = Number(DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at) VALUES(?,?,?,'theory','OV still open',300,?)", b11.id, d.id, b11.coordinator_id, now_o - Dl_o - 5 * H_o).lastInsertRowid);
+    const ovRun = await admin.req('POST', '/api/overseer/run'); ok(ovRun.open > 0 && !ovRun.ai, 'overseer run (rules only)');
+    let ovG = await admin.req('GET', '/api/overseer');
+    ok(ovG.report.text.includes('OV still open') && ovG.open.some(x => x.key === 'late:' + ovOpen), 'late lecture in report and open issues');
+    const ovSup = DB.one('SELECT supervisor_id s FROM batches WHERE id=?', b11.id).s;
+    ok(ovG.msgs.some(m => m.sup_id === ovSup && m.text.includes('OV still open')), 'message for the batch supervisor');
+    const sgD = ovG.suggestions.find(x => x.user_id === d.id && x.status === 'pending'); ok(sgD && /تأخير في آخر 7 أيام/.test(sgD.reason), 'suggestion for repeated doctor delays');
+    ok((await admin.req('POST', '/api/overseer/run')) && (await admin.req('GET', '/api/overseer')).suggestions.filter(x => x.user_id === d.id && x.status === 'pending').length === 1, 'no duplicate suggestion on second run');
+    // delivered to the owner only
+    tgCalls.length = 0; await DB.withAcademy(1, () => require('../src/overseer').report('night'));
+    const ovChats = new Set(tgCalls.filter(c => c.method === 'sendMessage').map(c => String(c.body.chat_id)));
+    ok(ovChats.size === 1 && ovChats.has('5000') && tgCalls.some(c => /🧭 تقرير المشرف العام/.test(c.body.text || '')), 'report goes to owner only');
+    ok(tgCalls.some(c => (c.body.reply_markup || {}).inline_keyboard && JSON.stringify(c.body.reply_markup).includes('ovm:')) && tgCalls.some(c => JSON.stringify(c.body.reply_markup || '').includes('ovs:')), 'send-to-supervisor and decision buttons');
+    // carried over
+    DB.run("UPDATE ov_issues SET first_seen=? WHERE key=?", now_o - 10 * H_o, 'late:' + ovOpen);
+    await admin.req('POST', '/api/overseer/run'); ok(/متقالة من/.test((await admin.req('GET', '/api/overseer')).report.text), 'unresolved issue carried over with age');
+    // owner decides from the bot: warn
+    tgCalls.length = 0; await hook({ update_id: upd++, callback_query: { id: 'q1', from: { id: 5000 }, data: `ovs:${sgD.id}:w`, message: { message_id: 1, chat: { id: 5000 } } } }); await sleep(120);
+    ok(DB.one('SELECT status FROM ov_suggestions WHERE id=?', sgD.id).status === 'warned' && tgCalls.some(c => String(c.body.chat_id) === '5551' && /تحذير ودي/.test(c.body.text || '')), 'warning sent to doctor from bot button');
+    await hook({ update_id: upd++, callback_query: { id: 'q2', from: { id: 6002 }, data: `ovs:${sgD.id}:a`, message: { message_id: 1, chat: { id: 6002 } } } }); await sleep(80);
+    ok(DB.one('SELECT status FROM ov_suggestions WHERE id=?', sgD.id).status === 'warned', 'non-owner cannot decide');
+    // after a warning, more delays → deduction suggestion
+    DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at,video_at,q_at) VALUES(?,?,?,'theory','OV after warn',250,?,?,?)", b11.id, d.id, b11.coordinator_id, now_o - Dl_o - 4 * H_o, now_o - H_o, now_o - H_o);
+    DB.run("UPDATE ov_suggestions SET created_at=created_at-4*86400000 WHERE user_id=?", d.id);
+    await admin.req('POST', '/api/overseer/run'); ovG = await admin.req('GET', '/api/overseer');
+    const sgX = ovG.suggestions.find(x => x.user_id === d.id && x.status === 'pending'); ok(sgX && sgX.kind === 'deduct' && /بعد تحذير/.test(sgX.reason) && sgX.amount > 0, 'deduction suggested after warning');
+    await admin.req('POST', `/api/overseer/suggestions/${sgX.id}`, { act: 'a', amount: 77 });
+    ok(DB.one("SELECT * FROM penalties WHERE user_id=? AND amount=77 AND status='approved'", d.id), 'approved deduction becomes a penalty');
+    await admin.req('POST', `/api/overseer/suggestions/${sgX.id}`, { act: 'a' }).then(() => ok(false), e => ok(e.status === 400, 'cannot decide twice'));
+    // resolution
+    DB.run('UPDATE lectures SET video_at=?, q_at=? WHERE id=?', Date.now(), Date.now(), ovOpen);
+    await admin.req('POST', '/api/overseer/run'); ok(!(await admin.req('GET', '/api/overseer')).open.some(x => x.key === 'late:' + ovOpen), 'resolved issue drops off');
+    await admin.req('PUT', '/api/overseer/times', { noon: '25:99' }).then(() => ok(false), e => ok(e.status === 400, 'bad time rejected'));
+    await admin.req('PUT', '/api/overseer/times', { noon: '10:30', night: 'off' }); ok((await admin.req('GET', '/api/overseer')).times.noon === '10:30', 'times saved');
+    // smart layer (Claude API)
+    process.env.ANTHROPIC_API_KEY = 'k-test'; process.env.ANTHROPIC_API_URL = `http://127.0.0.1:${TGP}`;
+    const rAI = await DB.withAcademy(1, () => require('../src/overseer').report('noon', { deliver: false }));
+    ok(rAI.ai && rAI.text.includes('تحليل ذكي') && rAI.text.includes('وزّع المحاضرات') && claudeCalls.at(-1).model && /JSON/.test(claudeCalls.at(-1).messages[0].content), 'AI analysis added to report');
+    ok((await DB.withAcademy(1, () => require('../src/overseer').ask('مين أكتر دكتور اتأخر؟'))).includes('د. أحمد'), 'ask a question');
+    delete process.env.ANTHROPIC_API_KEY;
+    DB.run("DELETE FROM lectures WHERE name LIKE 'OV %'"); DB.run('DELETE FROM ov_issues'); DB.run('DELETE FROM penalties WHERE amount=77'); DB.run('DELETE FROM ov_suggestions'); DB.core.prepare('UPDATE owners SET tg_id=NULL').run();
     // ===== v2.2 each academy can have its own bot =====
     await admin.req('PATCH', '/api/academies/2', { bot_token: 'nonsense' }).then(() => ok(false), e => ok(e.status === 400, 'bad token format'));
     await admin.req('PATCH', '/api/academies/2', { bot_token: '9999:BAD' + 'x'.repeat(30) }).then(() => ok(false), e => ok(e.status === 400 && /مش شغال/.test(e.message), 'token checked with telegram'));
