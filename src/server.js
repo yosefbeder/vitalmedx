@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.7.0';
+const VERSION = '2.7.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -294,7 +294,7 @@ route('GET', '/api/lectures', async ({ u, q }) => {
 route('GET', '/api/lectures/:id', async ({ u, p }) => {
   const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
   if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
-  const d = sanitizeLecture(l, u); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
+  const d = sanitizeLecture(l, u); if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
   return d;
 });
 route('POST', '/api/lectures', async ({ u, body, files }) => ACT_.createLecture(u, body, files));
@@ -332,7 +332,7 @@ route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
     case 'unexcuse': run('UPDATE lectures SET excused=0, excuse_note=NULL WHERE id=?', l.id); break;
     case 'exempt_q': if (l.q_at && !l.no_q) fail(400, 'ملف الأسئلة اتسلم خلاص'); run('UPDATE lectures SET no_q=1, q_at=sent_at, q_ok_at=?, q_file=NULL WHERE id=?', t, l.id); break;
     case 'unexempt_q': if (!l.no_q) fail(400, 'المحاضرة مش معفية'); if (l.settlement_id) fail(400, 'المحاضرة اتحاسبت'); run('UPDATE lectures SET no_q=0, q_at=NULL, q_ok_at=NULL WHERE id=?', l.id); break;
-    case 'cancel': if (u.role !== 'admin') fail(403, 'الأدمن بس'); if (l.settlement_id) fail(400, 'المحاضرة دي دخلت في حساب اتقفل، مينفعش تتمسح'); run('UPDATE tickets SET lecture_id=NULL WHERE lecture_id=?', l.id); require('./autopen').cancelAuto('lecture_id=? AND ticket_id IS NULL', l.id); run('DELETE FROM price_log WHERE lecture_id=?', l.id); run('DELETE FROM lectures WHERE id=?', l.id); break;
+    case 'cancel': return ACT_.cancelLecture(u, l);
     default: fail(400, 'إجراء غير معروف');
   }
   return { ok: true };

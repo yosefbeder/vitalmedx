@@ -54,12 +54,19 @@ function lectureText(l, title) {
 async function sendLecture(l, files = []) {
   const d = one('SELECT tg_id FROM users WHERE id=?', l.doctor_id);
   if (!d || !d.tg_id) return false;
-  await send(d.tg_id, lectureText(l));
+  const keep = r => { if (r && r.message_id) run('INSERT INTO lecture_msgs(lecture_id,chat,msg_id) VALUES(?,?,?)', l.id, String(d.tg_id), r.message_id); };
+  keep(await send(d.tg_id, lectureText(l)));
   for (const f of files) {
-    const r = await sendFile('sendDocument', 'document', d.tg_id, f.buf, f.name, f.label, f.mime);
+    const r = await sendFile('sendDocument', 'document', d.tg_id, f.buf, f.name, f.label, f.mime); keep(r);
     if (r && r.document) run(`UPDATE lectures SET ${f.field}=? WHERE id=?`, r.document.file_id, l.id);
   }
   return true;
+}
+// a lecture was deleted: remove its old messages from the doctor's chat and tell him
+async function lectureCancelled(l, msgs = []) {
+  for (const m of msgs) await call('deleteMessage', { chat_id: m.chat, message_id: m.msg_id }).catch(() => null);
+  const d = one('SELECT tg_id FROM users WHERE id=?', l.doctor_id);
+  if (d && d.tg_id) await send(d.tg_id, `❌ المحاضرة #${l.id} اتلغت\n${l.name}\nمتشتغلش عليها، ومش هتتحسب عليك. لو كنت بدأت فيها كلّم مسؤول الدفعة.`);
 }
 async function notifyPriceChange(l, old) {
   const d = one('SELECT tg_id FROM users WHERE id=?', l.doctor_id);
@@ -346,7 +353,7 @@ async function handleUpdate(u) {
 async function onCallback(q) {
   const from = String(q.from.id), chat = q.message && q.message.chat.id;
   if (/^(k|tb|tl|tto|tps|ts|tg|tga|tq|tpr|tdl|td|tr|tc|tp|tsr):/.test(q.data || '')) return onTicketCallback(q, from, chat);
-  if (/^(mn|nf|cm|ap|upl|ck|ex|sb|pa):/.test(q.data || '')) return onFlowCallback(q, from, chat);
+  if (/^(mn|nf|cm|ap|upl|ck|ex|sb|pa|lx|lxy):/.test(q.data || '')) return onFlowCallback(q, from, chat);
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
   if (/^lvk?:/.test(q.data || '')) return onLeaveCallback(q, from, chat);
   if (/^ov[ms]:/.test(q.data || '')) return require('./overseer').onCallback(q, one('SELECT * FROM users WHERE tg_id=? AND active=1', from));
@@ -672,11 +679,19 @@ async function onFlowCallback(q, from, chat) {
       if (a === 'gof') d.force = 1;
       try {
         const r = await require('./actions').createLecture(user, d, {}); endFlow(from);
-        if (d.lec_file_id) { const doc = one('SELECT tg_id FROM users WHERE id=?', d.doctor_id); if (doc && doc.tg_id) await sendByKind(doc.tg_id, 'document', d.lec_file_id, `ملف المحاضرة #${r.id}`); run('UPDATE lectures SET lec_file=? WHERE id=?', d.lec_file_id, r.id); }
-        return editMsg(q, `اتبعتت لـ ${r.doctor} ✓ #${r.id}${r.delivered_to_bot ? '' : ' (الدكتور مش رابط البوت، هيشوفها في اللوحة)'}${r.over_capacity ? `\n⚠️ الدكتور عدّى عدد المحاضرات المتفق عليه في اليوم (${r.today}/${r.capacity})` : ''}`);
+        if (d.lec_file_id) { const doc = one('SELECT tg_id FROM users WHERE id=?', d.doctor_id); if (doc && doc.tg_id) { const fm = await sendByKind(doc.tg_id, 'document', d.lec_file_id, `ملف المحاضرة #${r.id}`); if (fm && fm.message_id) run('INSERT INTO lecture_msgs(lecture_id,chat,msg_id) VALUES(?,?,?)', r.id, String(doc.tg_id), fm.message_id); } run('UPDATE lectures SET lec_file=? WHERE id=?', d.lec_file_id, r.id); }
+        if (q.message) await call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => null);
+        return send(chat, `اتبعتت لـ ${r.doctor} ✓ #${r.id}${r.delivered_to_bot ? '' : ' (الدكتور مش رابط البوت، هيشوفها في اللوحة)'}${r.over_capacity ? `\n⚠️ الدكتور عدّى عدد المحاضرات المتفق عليه في اليوم (${r.today}/${r.capacity})` : ''}`, kb([[{ text: '🗑️ بعتها غلط؟ امسحها', callback_data: `lx:${r.id}` }]]));
       } catch (e) { if (e.warn) { setFlow(from, 'new', 'confirm', d); return send(chat, `⚠️ ${e.message}`, kb([[{ text: 'أيوه ابعتها', callback_data: 'nf:gof' }, { text: 'لأ', callback_data: 'nf:x' }]])); } endFlow(from); return send(chat, `ماتبعتتش: ${e.message}`); }
     }
     return;
+  }
+  if (k === 'lx' || k === 'lxy') {
+    const A = require('./actions'), l = one('SELECT * FROM lectures WHERE id=?', Number(a));
+    if (!l) { await ans(q, 'اتمسحت خلاص'); return call('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => null); }
+    if (!staff || !inScope(user, l.batch_id) || !A.canCancel(user, l)) return ans(q, l.video_at || l.q_at ? 'الدكتور سلّم حاجة فيها، المسح من المدير بس' : 'مش مسموح');
+    if (k === 'lx') { await ans(q); return send(chat, `تمسح المحاضرة #${l.id}؟\n${l.name}\nهتختفي من عند الدكتور ويوصله إنها اتلغت.`, kb([[{ text: '🗑️ أيوه امسحها', callback_data: `lxy:${l.id}` }, { text: 'لأ', callback_data: 'noop' }]])); }
+    try { await A.cancelLecture(user, l); await ans(q, 'اتمسحت ✓'); return editMsg(q, `🗑️ المحاضرة #${l.id} اتمسحت، والدكتور وصله إنها اتلغت.`); } catch (e) { return ans(q, e.message); }
   }
   if (k === 'ap' || k === 'upl') {
     if (!staff) return ans(q, 'مش مسموح'); const l = one('SELECT * FROM lectures WHERE id=?', Number(k === 'ap' && a === 'f' ? b : a)); if (!l || !inScope(user, l.batch_id)) return ans(q, 'مش موجودة');
@@ -760,4 +775,4 @@ async function menuAction(a, user, chat, tg) {
   return null;
 }
 
-module.exports = { handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };

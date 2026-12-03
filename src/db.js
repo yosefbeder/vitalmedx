@@ -139,7 +139,9 @@ addCol('users', 'owner_id', 'INTEGER');
 db.exec(`CREATE TABLE IF NOT EXISTS subjects(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS doctor_subjects(doctor_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, level TEXT NOT NULL DEFAULT 'good', status TEXT NOT NULL DEFAULT 'pending', rank INTEGER, created_at INTEGER NOT NULL, decided_by INTEGER, decided_at INTEGER, PRIMARY KEY(doctor_id, subject_id));
 CREATE TABLE IF NOT EXISTS leave_requests(id INTEGER PRIMARY KEY, doctor_id INTEGER NOT NULL, kind TEXT NOT NULL, from_day TEXT NOT NULL, to_day TEXT NOT NULL, cap INTEGER, reason TEXT, status TEXT NOT NULL DEFAULT 'pending', note TEXT, orig TEXT, decided_by INTEGER, decided_at INTEGER, created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS leave_msgs(req_id INTEGER NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL);`);
+CREATE TABLE IF NOT EXISTS leave_msgs(req_id INTEGER NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS lecture_msgs(lecture_id INTEGER NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL);`);
+addCol('lectures', 'created_by', 'INTEGER');
 for (const [c, d] of [['suspended', 'INTEGER NOT NULL DEFAULT 0'], ['suspend_reason', 'TEXT'], ['suspended_at', 'INTEGER'], ['suspended_by', 'INTEGER']]) addCol('doctors', c, d);
 for (const [c, d] of [['qa', 'TEXT'], ['qa_by', 'INTEGER'], ['qa_at', 'INTEGER'], ['subject_id', 'INTEGER'], ['forced', 'TEXT']]) addCol('lectures', c, d);
 for (const r of db.prepare("SELECT id FROM users WHERE link_code LIKE 'OW-%'").all()) db.prepare('UPDATE users SET link_code=? WHERE id=?').run(vmCode(), r.id); // owners link to the bot like everyone

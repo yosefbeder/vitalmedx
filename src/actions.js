@@ -1,6 +1,6 @@
 'use strict';
 // Actions shared by the dashboard (server.js) and the Telegram bot (bot.js).
-const { one, all, run } = require('./db');
+const { one, all, run, audit } = require('./db');
 const L = require('./logic');
 
 class HttpError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
@@ -38,6 +38,7 @@ async function createLecture(u, body, files = {}) {
   const r = run('INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,q_at,q_ok_at,priority,covers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
     bid, did, coord, type, kind, name, price, t0, noq ? 1 : 0, noq ? t0 : null, noq ? t0 : null, pr, covers.length ? JSON.stringify(covers) : null);
   const l = one('SELECT * FROM lectures WHERE id=?', Number(r.lastInsertRowid));
+  run('UPDATE lectures SET created_by=? WHERE id=?', u.id, l.id);
   if (subj || warn) run('UPDATE lectures SET subject_id=?, forced=? WHERE id=?', subj, warn, l.id);
   const fl = [];
   if (files.lec) fl.push({ ...files.lec, field: 'lec_file', label: 'ملف المحاضرة' });
@@ -45,6 +46,23 @@ async function createLecture(u, body, files = {}) {
   const sent = await bot.sendLecture(l, fl);
   const today = all('SELECT COUNT(*) n FROM lectures WHERE doctor_id=? AND sent_at>=?', did, L.dayStart())[0].n;
   return { id: l.id, delivered_to_bot: sent, over_capacity: today > doc.capacity, today, capacity: doc.capacity, doctor: doc.name };
+}
+
+// delete a lecture: the manager any time; whoever sent it (coordinator/supervisor) only before the doctor delivers anything
+function canCancel(u, l) {
+  if (!l || l.settlement_id) return false;
+  if (u.role === 'admin') return true;
+  return ['coordinator', 'supervisor'].includes(u.role) && l.created_by === u.id && !l.video_at && !(l.q_at && !l.no_q);
+}
+async function cancelLecture(u, l) {
+  if (l.settlement_id) fail(400, 'المحاضرة دي دخلت في حساب اتقفل، مينفعش تتمسح');
+  if (!canCancel(u, l)) fail(403, l.created_by !== u.id ? 'تقدر تمسح المحاضرات اللي إنت باعتها بس. كلّم المدير.' : 'الدكتور سلّم حاجة في المحاضرة دي، مينفعش تتمسح غير من المدير.');
+  const msgs = all('SELECT chat, msg_id FROM lecture_msgs WHERE lecture_id=?', l.id);
+  run('UPDATE tickets SET lecture_id=NULL WHERE lecture_id=?', l.id); require('./autopen').cancelAuto('lecture_id=? AND ticket_id IS NULL', l.id);
+  run('DELETE FROM price_log WHERE lecture_id=?', l.id); run('DELETE FROM lecture_msgs WHERE lecture_id=?', l.id); run('DELETE FROM lectures WHERE id=?', l.id);
+  audit(u.id, 'lecture_cancel', { lecture: l.id, name: l.name, doctor: l.doctor_id });
+  require('./bot').lectureCancelled(l, msgs).catch(e => console.error('cancel notify', e));
+  return { ok: true };
 }
 
 // who may chat with whom
@@ -69,4 +87,4 @@ async function sendChat(from, to, { body, file } = {}) {
   return { id, delivered };
 }
 
-module.exports = { HttpError, fail, createLecture, parseCovers, canChat, chatContacts, sendChat, CHAT_PEERS };
+module.exports = { HttpError, fail, createLecture, canCancel, cancelLecture, parseCovers, canChat, chatContacts, sendChat, CHAT_PEERS };

@@ -371,11 +371,31 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     // supervisor has every coordinator permission on his batches
     const SL = await sup.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'revision', name: 'Sent by supervisor' }); ok(SL.id, 'supervisor sends lecture');
     await sup.req('PATCH', '/api/lectures/' + SL.id, { action: 'price', price: 123 }); ok((await sup.req('GET', '/api/lectures/' + SL.id)).price === 123, 'supervisor edits price');
-    await sup.req('PATCH', '/api/lectures/' + SL.id, { action: 'cancel' }).then(() => ok(false), e => ok(e.status === 403, 'delete stays admin-only'));
+    ok((await sup.req('GET', '/api/lectures/' + SL.id)).can_cancel === true, 'sender may delete own undelivered lecture');
     ok((await sup.req('POST', '/api/tickets', { kind: 'problem', batch_id: b11.id, body: 'مشكلة من المشرف' })).id, 'supervisor opens ticket');
     const supId = (await sup.req('GET', '/api/me')).id, notMine = (await admin.req('GET', '/api/batches')).find(b => b.supervisor_id && b.supervisor_id !== supId);
     if (notMine) await sup.req('POST', '/api/lectures', { force: 1,  batch_id: notMine.id, doctor_id: d.id, type: 'theory', name: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'supervisor limited to his batches'));
     await admin.req('PATCH', '/api/lectures/' + SL.id, { action: 'cancel' });
+    // v2.7: the sender deletes his own mistake; doctor's old message removed + he is told
+    { const WL = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Wrong one' });
+      const AL = await admin.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Admin sent' });
+      ok((await walaa.req('GET', '/api/lectures/' + AL.id)).can_cancel === false, 'coordinator sees no delete on others lecture');
+      await walaa.req('PATCH', '/api/lectures/' + AL.id, { action: 'cancel' }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot delete others lecture'));
+      tgCalls.length = 0; await walaa.req('PATCH', '/api/lectures/' + WL.id, { action: 'cancel' }); await sleep(150);
+      ok(tgCalls.some(c => c.method === 'deleteMessage' && String(c.body.chat_id) === '5551'), 'old lecture message removed from doctor');
+      ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /اتلغت/.test(c.body.text || '')), 'doctor told lecture cancelled');
+      await walaa.req('GET', '/api/lectures/' + WL.id).then(() => ok(false), e => ok(e.status === 404, 'cancelled lecture gone'));
+      const WL2 = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Delivered one' });
+      tgCalls.length = 0; await hook(msg(5551, { video: { file_id: 'VX1' } })); await sleep(120);
+      const cbx = lastKb().body.reply_markup.inline_keyboard.flat().find(x => x.callback_data.endsWith(':' + WL2.id)).callback_data;
+      await hook({ update_id: upd++, callback_query: { id: 'qx', from: { id: 5551 }, data: cbx, message: { message_id: 1, chat: { id: 5551 } } } }); await sleep(120);
+      ok((await walaa.req('GET', '/api/lectures/' + WL2.id)).video_at, 'doctor delivered video');
+      await walaa.req('PATCH', '/api/lectures/' + WL2.id, { action: 'cancel' }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot delete after doctor delivered'));
+      await admin.req('PATCH', '/api/lectures/' + WL2.id, { action: 'cancel' }); await admin.req('PATCH', '/api/lectures/' + AL.id, { action: 'cancel' });
+      const WL3 = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Bot delete' });
+      await hook({ update_id: upd++, callback_query: { id: 'qy', from: { id: 6002 }, data: 'lxy:' + WL3.id, message: { message_id: 3, chat: { id: 6002 } } } }); await sleep(150);
+      await walaa.req('GET', '/api/lectures/' + WL3.id).then(() => ok(false), e => ok(e.status === 404, 'coordinator deletes from the bot'));
+    }
     // configurable reminders before deadline + one late alert per day
     await admin.req('PUT', '/api/settings', { remind_before_hours: '6, 3, 1' });
     await admin.req('PUT', '/api/settings', { upload_alert_minutes: '6,x' }).then(() => ok(false), e => ok(e.status === 400, 'alert list validated'));
