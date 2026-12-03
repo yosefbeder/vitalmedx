@@ -120,7 +120,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.3.0</small>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.4.0</small>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -563,7 +563,7 @@ V.academies = async () => {
     <div class="row sp"><h3 style="margin:0">🏫 ${esc(a.name)}</h3>${a.current ? '<span class="p ok">إنت عليها دلوقتي</span>' : a.active ? '' : '<span class="p bad">موقوفة</span>'}</div>
     <p class="mut" style="margin:6px 0">${a.users} شخص · ${a.batches} دفعة · ${a.lectures} محاضرة · ${THEME[a.theme] || a.theme}</p>
     <p style="margin:4px 0">البوت: ${a.bot ? `<a href="https://t.me/${esc(a.bot)}" target="_blank" rel="noopener" dir="ltr">@${esc(a.bot)}</a> (بوت خاص)` : '<span class="mut">البوت الرئيسي المشترك</span>'} <button class="btn g sm" data-bot="${a.id}" data-has="${a.bot ? 1 : ''}">${a.bot ? 'تغيير' : 'اربط بوت خاص'}</button></p>
-    <p style="margin:4px 0">المدير: ${a.managers.length ? a.managers.map(m => `${esc(m.name)} <span class="mut" dir="ltr">${esc(m.email)}</span>`).join('، ') : '<span class="mut">مفيش، إنت اللي بتديرها</span>'}</p>
+    <p style="margin:4px 0">المديرين: ${a.managers.length ? a.managers.map(m => `${esc(m.name)} <span class="mut" dir="ltr">${esc(m.email)}</span>`).join('، ') : '<span class="mut">مفيش، إنت اللي بتديرها</span>'} <button class="btn g sm" data-mgr="${a.id}" data-n="${esc(a.name)}">➕ مدير</button></p>
     <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">${a.active && !a.current ? `<button class="btn sm" data-go="${a.id}">ادخل عليها</button>` : ''}
       <button class="btn g sm" data-ren="${a.id}" data-n="${esc(a.name)}">تغيير الاسم</button>
       <select data-th="${a.id}" style="width:auto">${opts(Object.entries(THEME), a.theme)}</select>
@@ -583,6 +583,9 @@ V.academies = async () => {
     await api('PATCH', '/api/academies/' + b.dataset.bot, { bot_token: t.trim() }); toast(t.trim() ? 'البوت اتربط ✓ الفريق يربط من صفحة حسابي' : 'رجعت للبوت الرئيسي'); reboot(); }));
   document.querySelectorAll('[data-th]').forEach(x => (x.onchange = async () => { await api('PATCH', '/api/academies/' + x.dataset.th, { theme: x.value }); toast('اتحفظ'); reboot(); }));
   document.querySelectorAll('[data-act]').forEach(b => (b.onclick = async () => { if (b.dataset.v === '0' && !confirm('توقف الأكاديمية دي؟ محدش من فريقها هيقدر يدخل لحد ما تشغّلها تاني.')) return; await api('PATCH', '/api/academies/' + b.dataset.act, { active: b.dataset.v }); reboot(); }));
+  document.querySelectorAll('[data-mgr]').forEach(b => (b.onclick = () => {
+    modal(`➕ مدير جديد لـ ${esc(b.dataset.n)}`, `<form id="mgf"><label>الاسم<input name="name" required></label><label>الإيميل<input name="email" type="email" dir="ltr" required></label><label>كلمة السر (8+)<input name="password" minlength="8" dir="ltr" required></label><p class="mut">بيدخل بحسابه هو، ويدير الأكاديمية دي بس، ومش بيشوف أي أكاديمية تانية.</p><button class="btn a">ضيف</button></form>`);
+    $('#mgf').onsubmit = async e => { e.preventDefault(); const r = await api('POST', `/api/academies/${b.dataset.mgr}/managers`, Object.fromEntries(new FormData(e.target))); dlg.close(); alert(`اتضاف ✓\nكود ربط البوت بتاعه: ${r.link_code}\nابعتله الإيميل وكلمة السر والكود في الخاص.`); reboot(); }; }));
   $('#acf').onsubmit = async e => { e.preventDefault(); const x = Object.fromEntries(new FormData(e.target)); if (!x.manager_email) { delete x.manager_name; delete x.manager_password; }
     const r = await api('POST', '/api/academies', x); toast('الأكاديمية اتعملت 🎉'); if (r.manager_link_code) alert(`كود ربط البوت للمدير: ${r.manager_link_code}\nابعتهوله مع الإيميل وكلمة السر في الخاص.`); reboot(); };
 };
@@ -599,6 +602,10 @@ V.overseer = async (rid) => {
   ${o.msgs.length ? `<section class="panel"><h3>✉️ رسايل المشرفين</h3>${o.msgs.map(m => `<details style="border-bottom:1px solid var(--line);padding:8px 0"><summary><b>${esc(m.sup_name)}</b> ${m.sent_at ? `<span class="p ok">اتبعتت ${fmt(m.sent_at)}</span>` : ''}</summary><div style="white-space:pre-wrap;margin:8px 0">${esc(m.text)}</div><div class="row" style="gap:6px">${m.sent_at ? '' : `<button class="btn sm" data-ovm="${m.id}">${m.linked ? 'ابعتها على البوت' : 'مش مربوط بالبوت'}</button>`}<button class="btn g sm" data-copy="${m.id}">انسخ</button></div></details>`).join('')}</section>` : ''}
   <section class="panel"><h3>📌 المشاكل المفتوحة دلوقتي (${o.open.length})</h3>${o.open.length ? o.open.map(x => `<div style="padding:8px 0;border-bottom:1px solid var(--line)">${x.sev >= 3 ? '🔴' : x.sev === 2 ? '🟠' : '🟡'} ${esc(x.text)} <span class="mut" style="font-size:12px">· من ${dur(Date.now() - x.first_seen)}</span></div>`).join('') : empty('مفيش مشاكل مفتوحة ✓')}</section>
   ${old.length ? `<details class="panel"><summary><b>قرارات قبل كده (${old.length})</b></summary>${old.map(x => `<p>${ST[x.status] || ''} ${esc(x.name)} · ${x.kind === 'deduct' ? 'خصم' : 'تحذير'}${x.amount && x.status === 'approved' ? ` ${money(x.amount)}` : ''} · <span class="mut">${fmt(x.decided_at || x.created_at)}</span></p>`).join('')}</details>` : ''}
+  <form id="ovd" class="panel"><h3>📋 رسايل الفريق ("شغلك دلوقتي")</h3><p class="mut">كل واحد بيوصله شغله هو بس على البوت في المواعيد دي. اللي ماعندوش حاجة مابيوصلوش رسالة.</p>
+    <div class="two"><label>المواعيد<input name="times" dir="ltr" value="${esc(o.digest.times)}" placeholder="10:00,16:00,22:00,04:00"></label><label>منهم صامت (من غير صوت)<input name="silent" dir="ltr" value="${esc(o.digest.silent)}" placeholder="04:00"></label></div>
+    <div class="row" style="gap:12px;flex-wrap:wrap;margin:8px 0">${[['doctor', 'الدكاترة'], ['coordinator', 'مسؤولين الدفعات'], ['supervisor', 'المشرفين'], ['cs', 'خدمة العملاء'], ['admin', 'مديرين الأكاديمية']].map(([k, l]) => `<label class="chk"><input type="checkbox" name="roles" value="${k}" ${o.digest.roles.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn sm">حفظ</button><select id="dgu" style="width:auto"><option value="">شوف رسالة شخص دلوقتي…</option></select></div><div id="dgp" style="white-space:pre-wrap;margin-top:8px"></div></form>
   <form id="ovt" class="panel"><h3>مواعيد المراجعة</h3><div class="two"><label>الضهر<input name="noon" value="${esc(o.times.noon)}" dir="ltr" placeholder="11:00"></label><label>بالليل<input name="night" value="${esc(o.times.night)}" dir="ltr" placeholder="23:00"></label></div><p class="mut">اكتب off عشان توقف ميعاد.</p><button class="btn sm">حفظ</button></form>`;
   $('#ovrun').onclick = async e => { e.target.disabled = true; e.target.textContent = 'بيراجع…'; try { const r = await api('POST', '/api/overseer/run'); toast(`خلصت: ${r.open} مشكلة مفتوحة`); V.overseer(r.id); } finally { e.target.disabled = false; } };
   if ($('#ovh')) $('#ovh').onchange = e => V.overseer(e.target.value);
@@ -606,6 +613,9 @@ V.overseer = async (rid) => {
   document.querySelectorAll('[data-ovs]').forEach(b => (b.onclick = async () => { const amt = $(`[data-amt="${b.dataset.ovs}"]`).value; const r = await api('POST', `/api/overseer/suggestions/${b.dataset.ovs}`, { act: b.dataset.a, amount: amt }); toast(r.msg); V.overseer(o.report && o.report.id); }));
   document.querySelectorAll('[data-ovm]').forEach(b => (b.onclick = async () => { const r = await api('POST', `/api/overseer/msgs/${b.dataset.ovm}/send`); toast(r.msg); V.overseer(o.report && o.report.id); }));
   document.querySelectorAll('[data-copy]').forEach(b => (b.onclick = async () => { const m = o.msgs.find(x => String(x.id) === b.dataset.copy); try { await navigator.clipboard.writeText(m.text); toast('اتنسخت ✓'); } catch { toast('مقدرتش أنسخ، حدد الكلام وانسخه'); } }));
+  $('#ovd').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target); await api('PUT', '/api/overseer/digest', { times: f.get('times'), silent: f.get('silent'), roles: f.getAll('roles') }); toast('اتحفظ'); };
+  api('GET', '/api/users').then(us => { $('#dgu').innerHTML += us.filter(x => x.active).map(x => `<option value="${x.id}">${esc(x.name)} · ${ROLE[x.role]}</option>`).join(''); });
+  $('#dgu').onchange = async e => { if (!e.target.value) return; $('#dgp').textContent = '…'; $('#dgp').textContent = (await api('GET', `/api/overseer/digest/preview?user=${e.target.value}`)).text; };
   $('#ovt').onsubmit = async e => { e.preventDefault(); await api('PUT', '/api/overseer/times', Object.fromEntries(new FormData(e.target))); toast('اتحفظ'); };
 };
 const SC_LBL = { dl: 'الالتزام بالموعد', video: 'جودة الفيديو', q: 'جودة الأسئلة', instr: 'التعليمات', comm: 'التواصل', meet: 'الالتزام بالميتينج' };

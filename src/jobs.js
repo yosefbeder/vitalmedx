@@ -104,6 +104,7 @@ async function tickOne() {
     await reminders();
     await autoPenalties();
     try { await require('./overseer').tick(); } catch (e) { console.error('overseer', e); }
+    try { await require('./digest').tick(); } catch (e) { console.error('digest', e); }
     const hm = L.localHM(), today = L.dayStr();
     if (hm >= setting('report_time') && last('last_report') !== today) { mark('last_report', today); await bot.sendAdmin(dailySummaryText()); }
     if (hm >= setting('backup_time') && last('last_backup') !== today) { mark('last_backup', today); await backup(); }

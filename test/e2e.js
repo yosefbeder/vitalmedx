@@ -646,6 +646,30 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await DB.withAcademy(1, () => require('../src/overseer').ask('مين أكتر دكتور اتأخر؟'))).includes('د. أحمد'), 'ask a question');
     delete process.env.ANTHROPIC_API_KEY;
     DB.run("DELETE FROM lectures WHERE name LIKE 'OV %'"); DB.run('DELETE FROM ov_issues'); DB.run('DELETE FROM penalties WHERE amount=77'); DB.run('DELETE FROM ov_suggestions'); DB.core.prepare('UPDATE owners SET tg_id=NULL').run();
+    // ===== v2.4 several managers per academy, one platform owner =====
+    await mgr.req('POST', '/api/academies/2/managers', { name: 'x', email: 'm2@drs.app', password: 'abcdefgh1' }).then(() => ok(false), e => ok(e.status === 403, 'manager cannot add managers'));
+    await admin.req('POST', '/api/academies/2/managers', { name: 'x', email: 'walaa@vitalmedx.app', password: 'abcdefgh1' }).then(() => ok(false), e => ok(e.status === 400, 'manager email unique'));
+    const m2r = await admin.req('POST', '/api/academies/2/managers', { name: 'مدير DRs التاني', email: 'm2@drs.app', password: 'mgr2-pass-1' }); ok(/^VM-/.test(m2r.link_code), 'second manager added');
+    const m2 = new Client(); await m2.login('m2@drs.app', 'mgr2-pass-1'); const m2me = await m2.req('GET', '/api/me');
+    ok(m2me.manager && !m2me.owner && m2me.academy.id === 2, 'second manager runs the same academy, own login');
+    ok((await admin.req('GET', '/api/academies')).find(a => a.id === 2).managers.length === 2, 'academy lists both managers');
+    await m2.req('GET', '/api/overseer').then(() => ok(false), e => ok(e.status === 403, 'managers still cannot see the owner report'));
+    ok(!(await admin.req('GET', '/api/owners').then(() => true, () => false)), 'no partner owners: the platform has one owner');
+    // ===== v2.4 "شغلك دلوقتي" per role =====
+    DB.core.prepare("UPDATE owners SET tg_id='5000'").run();
+    const DG = require('../src/digest'), uRow = id => DB.one('SELECT * FROM users WHERE id=?', id);
+    const dgL = Number(DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at) VALUES(?,?,?,'theory','DG open lecture',150,?)", b11.id, d.id, b11.coordinator_id, Date.now() - Lg.deadline() - 2 * 3600e3).lastInsertRowid);
+    const tD = await DB.withAcademy(1, () => DG.textFor(uRow(d.id))); ok(tD && tD.includes('DG open lecture') && /متأخرة/.test(tD), 'doctor digest lists open lectures');
+    const tC = await DB.withAcademy(1, () => DG.textFor(uRow(b11.coordinator_id))); ok(tC && tC.includes('DG open lecture'), 'coordinator digest shows late doctors');
+    const tS = await DB.withAcademy(1, () => DG.textFor(uRow(DB.one('SELECT supervisor_id s FROM batches WHERE id=?', b11.id).s))); ok(tS && tS.includes('DG open lecture'), 'supervisor digest');
+    ok((await DB.withAcademy(2, () => DG.textFor(DB.one("SELECT * FROM users WHERE email='coord@drs.app'")))) === null, 'nothing to do → no message');
+    tgCalls.length = 0; const dgN = await DB.withAcademy(1, () => DG.run('04:00', true));
+    ok(dgN > 0 && tgCalls.filter(c => c.method === 'sendMessage').every(c => c.body.disable_notification === true) && !tgCalls.some(c => String(c.body.chat_id) === '5000'), 'silent 4am digest, owners excluded');
+    await admin.req('PUT', '/api/overseer/digest', { times: '10:00,25:00' }).then(() => ok(false), e => ok(e.status === 400, 'bad digest time'));
+    await admin.req('PUT', '/api/overseer/digest', { times: '10:00,16:00', silent: '', roles: ['doctor'] }); ok((await admin.req('GET', '/api/overseer')).digest.roles.join() === 'doctor', 'digest settings saved');
+    tgCalls.length = 0; await DB.withAcademy(1, () => DG.run('10:00', false)); ok(tgCalls.every(c => String(c.body.chat_id) === '5551'), 'only chosen roles get it');
+    ok(/DG open lecture/.test((await admin.req('GET', '/api/overseer/digest/preview?user=' + d.id)).text), 'preview a person\'s message');
+    DB.run('DELETE FROM lectures WHERE id=?', dgL); DB.core.prepare('UPDATE owners SET tg_id=NULL').run();
     // ===== v2.2 each academy can have its own bot =====
     await admin.req('PATCH', '/api/academies/2', { bot_token: 'nonsense' }).then(() => ok(false), e => ok(e.status === 400, 'bad token format'));
     await admin.req('PATCH', '/api/academies/2', { bot_token: '9999:BAD' + 'x'.repeat(30) }).then(() => ok(false), e => ok(e.status === 400 && /مش شغال/.test(e.message), 'token checked with telegram'));

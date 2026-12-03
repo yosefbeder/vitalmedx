@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -872,7 +872,7 @@ route('GET', '/api/overseer', async ({ u, q }) => {
   needOwner(u); OV();
   const rid = int(q.report) || (one('SELECT MAX(id) id FROM ov_reports') || {}).id;
   const rep = rid ? one('SELECT * FROM ov_reports WHERE id=?', rid) : null;
-  return { ai: !!process.env.ANTHROPIC_API_KEY, times: { night: setting('ov_night_time') || '23:00', noon: setting('ov_noon_time') || '11:00' },
+  return { ai: !!process.env.ANTHROPIC_API_KEY, times: { night: setting('ov_night_time') || '23:00', noon: setting('ov_noon_time') || '11:00' }, digest: { times: setting('dg_times') ?? '10:00,16:00,22:00,04:00', silent: setting('dg_silent') ?? '04:00', roles: (setting('dg_roles') ?? 'doctor,coordinator,supervisor,cs,admin').split(',').filter(Boolean) },
     report: rep, reports: all('SELECT id, slot, at, ai FROM ov_reports ORDER BY id DESC LIMIT 40'),
     msgs: rep ? all('SELECT m.*, u.name sup_name, u.tg_id IS NOT NULL linked FROM ov_msgs m JOIN users u ON u.id=m.sup_id WHERE report_id=?', rep.id) : [],
     open: all('SELECT * FROM ov_issues WHERE resolved_at IS NULL ORDER BY sev DESC, first_seen'),
@@ -887,6 +887,25 @@ route('PUT', '/api/overseer/times', async ({ u, body }) => {
   for (const [k, key] of [['night', 'ov_night_time'], ['noon', 'ov_noon_time']]) if (k in body) { const v = String(body[k] || 'off'); if (v !== 'off' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) fail(400, 'الوقت غلط'); run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, v); }
   return { ok: true };
 });
+// more than one manager for an academy (only the platform owner adds them)
+route('POST', '/api/academies/:id/managers', async ({ u, p, body }) => {
+  needOwner(u); const a = D.academy(int(p.id)) || fail(404, 'مش موجود');
+  const name = req1(str(body.name, 100), 'الاسم'), email = (str(body.email, 200) || fail(400, 'اكتب الإيميل')).toLowerCase(), pass = String(body.password || '');
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(400, 'الإيميل شكله غلط'); if (pass.length < 8) fail(400, 'كلمة السر لازم 8 حروف على الأقل');
+  if (D.emailOwner(email)) fail(400, 'الإيميل ده مستخدم قبل كده');
+  const code = A.linkCode();
+  D.withAcademy(a.id, () => run("INSERT INTO users(name,email,pass,role,link_code,created_at) VALUES(?,?,?,'admin',?,?)", name, email, A.hash(pass), code, Date.now()));
+  return { ok: true, link_code: code };
+});
+route('PUT', '/api/overseer/digest', async ({ u, body }) => {
+  needOwner(u);
+  const times = String(body.times || '').split(/[,،\s]+/).filter(Boolean); if (times.some(t => !/^([01]\d|2[0-3]):[0-5]\d$/.test(t))) fail(400, 'المواعيد لازم بالشكل 10:00');
+  const silent = String(body.silent || '').split(/[,،\s]+/).filter(Boolean); if (silent.some(t => !/^([01]\d|2[0-3]):[0-5]\d$/.test(t))) fail(400, 'المواعيد الصامتة لازم بالشكل 04:00');
+  const roles = (Array.isArray(body.roles) ? body.roles : []).filter(r => ['doctor', 'coordinator', 'supervisor', 'cs', 'admin'].includes(r));
+  const put = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, v);
+  put('dg_times', times.join(',')); put('dg_silent', silent.join(',')); put('dg_roles', roles.join(',')); return { ok: true };
+});
+route('GET', '/api/overseer/digest/preview', async ({ u, q }) => { needOwner(u); const t = one('SELECT * FROM users WHERE id=? AND owner_id IS NULL', int(q.user)) || fail(404, 'مش موجود'); return { text: require('./digest').textFor(t) || 'مفيش حاجة تتبعتله دلوقتي (الرسالة مش هتتبعت).' }; });
 route('POST', '/api/academies/:id/switch', async ({ u, p, res }) => {
   needOwner(u); const a = D.academy(int(p.id)); if (!a || !a.active) fail(400, 'الأكاديمية دي مش شغالة');
   D.withAcademy(a.id, () => D.ensureOwner(u.owner_id));

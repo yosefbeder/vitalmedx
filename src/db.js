@@ -136,7 +136,9 @@ db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('auto_pen',?)").run
 if (!(db.prepare("SELECT value FROM settings WHERE key='remind_before_hours'").get() || {}).value) db.prepare("UPDATE settings SET value=? WHERE key='remind_before_hours'").run(String((db.prepare("SELECT value FROM settings WHERE key='remind_hours'").get() || {}).value || '6') + ',1');
 
 addCol('users', 'owner_id', 'INTEGER');
+for (const r of db.prepare("SELECT id FROM users WHERE link_code LIKE 'OW-%'").all()) db.prepare('UPDATE users SET link_code=? WHERE id=?').run(vmCode(), r.id); // owners link to the bot like everyone
 }
+const vmCode = () => 'VM-' + Array.from(require('node:crypto').randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
 
 // ---------- per-academy databases, picked by the async context ----------
 const als = new AsyncLocalStorage();
@@ -186,7 +188,7 @@ function ensureOwner(ownerId) {
   if (!u) {
     const clash = one('SELECT id FROM users WHERE lower(email)=lower(?)', o.email);
     const email = clash ? `owner${o.id}+${Date.now()}@owner.local` : o.email;
-    run("INSERT INTO users(name,email,pass,role,link_code,tg_id,created_at,owner_id) VALUES(?,?,?,'admin',?,?,?,?)", o.name, email, o.pass, 'OW-' + o.id + '-' + aid(), o.tg_id, Date.now(), o.id);
+    run("INSERT INTO users(name,email,pass,role,link_code,tg_id,created_at,owner_id) VALUES(?,?,?,'admin',?,?,?,?)", o.name, email, o.pass, vmCode(), o.tg_id, Date.now(), o.id);
     u = one('SELECT * FROM users WHERE owner_id=?', o.id);
   } else if ((u.tg_id || null) !== (o.tg_id || null) || u.name !== o.name) { run('UPDATE users SET tg_id=?, name=? WHERE id=?', o.tg_id, o.name, u.id); u = one('SELECT * FROM users WHERE id=?', u.id); }
   return u;
