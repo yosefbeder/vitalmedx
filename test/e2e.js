@@ -410,6 +410,24 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       ok(tgCalls.filter(c => c.method === 'sendDocument').length === 1, 'other people cannot pull the file');
       await admin.req('PATCH', '/api/lectures/' + LF.id, { action: 'cancel' });
       const Lv = require('../src/logic'), st = require('../src/db').withAcademy(1, () => Lv.doctorStats(d.id)); ok(typeof st.score.vol === 'number' && st.score.max.vol === 10, 'work volume is part of the doctor score'); }
+    // v2.10 doctor sends a revision by himself, choosing the coordinator by name
+    { const wid0 = (await walaa.req('GET', '/api/me')).id;
+      ok((await doc.req('GET', '/api/my-revisions/coordinators')).some(c => c.id === wid0), 'doctor sees coordinators by name');
+      await walaa.req('POST', '/api/my-revisions', { coordinator_id: wid0 }).then(() => ok(false), e => ok(e.status === 403, 'only doctors'));
+      tgCalls.length = 0; await hook(msg(5551, { video: { file_id: 'SELFREV' } })); await sleep(120);
+      let rk0 = lastKb(); const rvs = rk0 && rk0.body.reply_markup.inline_keyboard.flat().find(x => x.callback_data.startsWith('rvs:'));
+      if (rvs) { await cbq(5551, rvs.callback_data); } else { await hook(msg(5551, { text: '/menu' })); await sleep(80); await cbq(5551, 'mn:rev'); }
+      rk0 = lastKb(); await cbq(5551, rk0.body.reply_markup.inline_keyboard.flat().find(x => x.callback_data.startsWith(`rvc:${wid0}:`)).callback_data);
+      tgCalls.length = 0; await hook(msg(5551, { text: 'مراجعة القلب' })); await sleep(150);
+      const sr = (await walaa.req('GET', '/api/lectures?')).find(l => l.name === 'مراجعة القلب'); ok(sr && sr.type === 'revision' && sr.self_rev === 1 && /من الدكتور/.test(sr.type_label), 'self revision created for the coordinator batch');
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /بعت مراجعة من عنده/.test(c.body.text || '') && /rvx:/.test(JSON.stringify(c.body.reply_markup))), 'coordinator told, can refuse');
+      if (!rvs) { tgCalls.length = 0; await hook(msg(5551, { video: { file_id: 'SELFREV2' } })); await sleep(120); }
+      const pk = tgCalls.find(c => String(c.body.chat_id) === '5551' && /يخص أنهي محاضرة/.test(c.body.text || '')); ok(pk && JSON.stringify(pk.body.reply_markup).includes(':' + sr.id), 'video can go to the new revision');
+      await cbq(5551, pk.body.reply_markup.inline_keyboard.flat().find(x => x.callback_data.endsWith(':' + sr.id)).callback_data);
+      ok((await walaa.req('GET', '/api/lectures/' + sr.id)).video_at, 'revision video delivered');
+      tgCalls.length = 0; await cbq(6002, 'rvx:' + sr.id);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /اتلغت من مسؤول الدفعة/.test(c.body.text || '')), 'coordinator refused it, doctor told');
+      const sr2 = await doc.req('POST', '/api/my-revisions', { coordinator_id: wid0, name: 'مراجعة 2' }); await walaa.req('PATCH', '/api/lectures/' + sr2.id, { action: 'cancel' }); }
     // v2.8 meetings: invite by role/person, link to all, join only after start + after opening, attendance → score
     { const DBm = require('../src/db'), Lm = require('../src/logic'), MT = require('../src/meetings'), tomorrow = Lm.dayStr(Date.now() + 2 * Lm.DAY), H = `http://127.0.0.1:${PORT}`;
       await walaa.req('POST', '/api/meetings', { title: 'x', kind: 'once', date: tomorrow, hm: '20:00', roles: ['cs'] }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot make meetings'));

@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.9.0';
+const VERSION = '2.10.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -314,6 +314,8 @@ route('POST', '/api/lectures/:id/file/tg', async ({ u, p }) => {
   const me = one('SELECT tg_id FROM users WHERE id=?', u.id); if (!me.tg_id) fail(400, 'اربط حسابك بالبوت الأول من صفحة حسابي');
   if (!(await bot.sendLecFile(me.tg_id, l))) fail(404, 'المحاضرة دي مفيهاش ملف'); return { ok: true };
 });
+route('GET', '/api/my-revisions/coordinators', async ({ u }) => { need(u, 'doctor'); return ACT_.revCoordinators(u); });
+route('POST', '/api/my-revisions', async ({ u, body }) => ACT_.doctorRevision(u, body));
 /* meetings (v2.8) */
 route('GET', '/api/meetings', async ({ u }) => { MEET.ensure(); return { mine: MEET.mine(u), org: MEET.organiser(u), pct: MEET.meetPct(u.id, L.monthWin(L.dayStr().slice(0, 7))) }; });
 route('POST', '/api/meetings', async ({ u, body }) => MEET.create(u, body));
@@ -795,7 +797,7 @@ route('PATCH', '/api/users/:id', async ({ u, body, p }) => {
   return { ok: true };
 });
 const ACT = {
-  'POST /api/lectures': 'بعت محاضرة جديدة', 'POST /api/meetings': 'عمل ميتنج', 'DELETE /api/meetings/:id': 'وقّف ميتنج', 'POST /api/meeting-occ/:id/link': 'بعت رابط ميتنج', 'POST /api/meeting-occ/:id/cancel': 'لغى ميتنج', 'POST /api/meeting-occ/:id/join': 'أكد دخول ميتنج', 'PATCH /api/lectures/:id': { approve: 'اعتمد ملفات محاضرة', rate: 'قيّم محاضرة', uploaded: 'سجّل رفع محاضرة على Nerdio', price: 'عدّل سعر محاضرة', forward: 'طلب ملفات محاضرة على تليجرام', priority: 'غيّر أولوية محاضرة', excuse: 'استثنى محاضرة من التأخير', unexcuse: 'شال استثناء التأخير', exempt_q: 'أعفى محاضرة من ملف الأسئلة', unexempt_q: 'لغى إعفاء ملف الأسئلة', cancel: 'مسح محاضرة' },
+  'POST /api/lectures': 'بعت محاضرة جديدة', 'POST /api/my-revisions': 'بعت مراجعة من عنده', 'POST /api/meetings': 'عمل ميتنج', 'DELETE /api/meetings/:id': 'وقّف ميتنج', 'POST /api/meeting-occ/:id/link': 'بعت رابط ميتنج', 'POST /api/meeting-occ/:id/cancel': 'لغى ميتنج', 'POST /api/meeting-occ/:id/join': 'أكد دخول ميتنج', 'PATCH /api/lectures/:id': { approve: 'اعتمد ملفات محاضرة', rate: 'قيّم محاضرة', uploaded: 'سجّل رفع محاضرة على Nerdio', price: 'عدّل سعر محاضرة', forward: 'طلب ملفات محاضرة على تليجرام', priority: 'غيّر أولوية محاضرة', excuse: 'استثنى محاضرة من التأخير', unexcuse: 'شال استثناء التأخير', exempt_q: 'أعفى محاضرة من ملف الأسئلة', unexempt_q: 'لغى إعفاء ملف الأسئلة', cancel: 'مسح محاضرة' },
   'POST /api/tickets': 'فتح تذكرة', 'PATCH /api/tickets/:id': { send_doctor: 'بعت سؤال للدكتور', set_reply: 'سجّل رد الدكتور', return: 'رجّع الرد لخدمة العملاء', deliver: 'سجّل إن الرد وصل للطالب', delete: 'مسح تذكرة', forward: 'طلب تذكرة على تليجرام', close: 'قفل مشكلة' },
   'PATCH /api/doctors/:id': 'عدّل تعاقد دكتور', 'POST /api/doctors/:id/queue': 'رتّب محاضرات دكتور', 'POST /api/doctors/:id/notes': 'كتب ملاحظة على دكتور', 'DELETE /api/notes/:id': 'مسح ملاحظة على دكتور',
   'PUT /api/checklist': 'حدّث مهام اليوم', 'PUT /api/reports': 'رفع التقرير اليومي', 'POST /api/subs': 'سجّل اشتراكات', 'POST /api/shift': 'كتب ملاحظة شيفت',

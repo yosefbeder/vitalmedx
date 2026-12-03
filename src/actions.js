@@ -57,17 +57,38 @@ async function createLecture(u, body, files = {}) {
 function canCancel(u, l) {
   if (!l || l.settlement_id) return false;
   if (u.role === 'admin') return true;
-  return ['coordinator', 'supervisor'].includes(u.role) && l.created_by === u.id && !l.video_at && !(l.q_at && !l.no_q);
+  if (!['coordinator', 'supervisor'].includes(u.role) || !canBatch(u, l.batch_id)) return false;
+  if (l.self_rev) return !l.video_ok_at && !l.q_ok_at; // a revision the doctor sent by himself: the batch staff may refuse it until they approve it
+  return l.created_by === u.id && !l.video_at && !(l.q_at && !l.no_q);
 }
 async function cancelLecture(u, l) {
   if (l.settlement_id) fail(400, 'المحاضرة دي دخلت في حساب اتقفل، مينفعش تتمسح');
-  if (!canCancel(u, l)) fail(403, l.created_by !== u.id ? 'تقدر تمسح المحاضرات اللي إنت باعتها بس. كلّم المدير.' : 'الدكتور سلّم حاجة في المحاضرة دي، مينفعش تتمسح غير من المدير.');
+  if (!canCancel(u, l)) fail(403, l.self_rev ? 'المراجعة دي اتعتمدت خلاص، مسحها من المدير بس.' : l.created_by !== u.id ? 'تقدر تمسح المحاضرات اللي إنت باعتها بس. كلّم المدير.' : 'الدكتور سلّم حاجة في المحاضرة دي، مينفعش تتمسح غير من المدير.');
   const msgs = all('SELECT chat, msg_id FROM lecture_msgs WHERE lecture_id=?', l.id);
   run('UPDATE tickets SET lecture_id=NULL WHERE lecture_id=?', l.id); require('./autopen').cancelAuto('lecture_id=? AND ticket_id IS NULL', l.id);
   run('DELETE FROM price_log WHERE lecture_id=?', l.id); run('DELETE FROM lecture_msgs WHERE lecture_id=?', l.id); run('DELETE FROM lectures WHERE id=?', l.id);
   audit(u.id, 'lecture_cancel', { lecture: l.id, name: l.name, doctor: l.doctor_id });
   require('./bot').lectureCancelled(l, msgs).catch(e => console.error('cancel notify', e));
   return { ok: true };
+}
+
+// a doctor sends a revision by himself, to a coordinator he picks by name
+function revCoordinators(doc) {
+  const mine = all("SELECT DISTINCT u.id, u.name FROM lectures l JOIN batches b ON b.id=l.batch_id JOIN users u ON u.id=b.coordinator_id WHERE l.doctor_id=? AND u.active=1 AND u.role='coordinator' ORDER BY u.name", doc.id);
+  return mine.length ? mine : all("SELECT id, name FROM users WHERE role='coordinator' AND active=1 AND owner_id IS NULL ORDER BY name");
+}
+async function doctorRevision(u, body) {
+  if (u.role !== 'doctor') fail(403, 'للدكاترة بس');
+  const c = one("SELECT * FROM users WHERE id=? AND role='coordinator' AND active=1", int(body.coordinator_id)) || fail(400, 'اختار مسؤول الدفعة');
+  const bs = all('SELECT id FROM batches WHERE coordinator_id=? AND active=1 ORDER BY id', c.id); if (!bs.length) fail(400, `${c.name} ملوش دفعات دلوقتي`);
+  const last = one(`SELECT batch_id FROM lectures WHERE doctor_id=? AND batch_id IN (${bs.map(b => b.id).join(',')}) ORDER BY sent_at DESC`, u.id);
+  const bid = last ? last.batch_id : bs[0].id, doc = one('SELECT * FROM doctors WHERE user_id=?', u.id) || {};
+  const name = str(body.name, 200) || 'مراجعة', t0 = Date.now();
+  const r = run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,priority,self_rev,created_by) VALUES(?,?,?,'revision','new',?,?,?,0,1,1,?)", bid, u.id, c.id, name, doc.price_revision || 0, t0, u.id);
+  const l = one('SELECT * FROM lectures WHERE id=?', Number(r.lastInsertRowid));
+  audit(u.id, 'self_revision', { lecture: l.id, coordinator: c.id });
+  await require('./bot').notifySelfRev(l).catch(e => console.error('selfrev', e));
+  return { id: l.id, coordinator: c.name };
 }
 
 // who may chat with whom
@@ -92,4 +113,4 @@ async function sendChat(from, to, { body, file } = {}) {
   return { id, delivered };
 }
 
-module.exports = { HttpError, fail, createLecture, canCancel, cancelLecture, parseCovers, canChat, chatContacts, sendChat, CHAT_PEERS };
+module.exports = { revCoordinators, doctorRevision, HttpError, fail, createLecture, canCancel, cancelLecture, parseCovers, canChat, chatContacts, sendChat, CHAT_PEERS };

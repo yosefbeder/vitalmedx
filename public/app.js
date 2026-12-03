@@ -124,7 +124,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.9.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.10.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -175,13 +175,19 @@ function myScore(m) {
   const parts = ME.role === 'coordinator' ? [['الاشتراكات', s.subs, 30], ['مهل الأسئلة والرفع', s.deadlines, 30], ['المشاكل والتنظيم', s.problems, 20], ['ليستة المهام', s.checklist, 20]] : [['الاشتراكات', s.subs, 40], ['التقصير والتأخير', s.delays, 30], ['المشاكل المفتوحة', s.problems, 20], ['التقرير اليومي', s.reports, 10]];
   return `<div class="panel"><div class="row sp"><h3>تقييمك آخر 30 يوم</h3><b style="font-size:28px">${s.total}<span class="mut"> / 100</span></b></div>${parts.map(([l, v, m]) => meter(l, v, m, `${Math.round(v)}/${m}`)).join('')}<div id="pbx"></div></div>`;
 }
+async function selfRevision() {
+  const cs = await api('GET', '/api/my-revisions/coordinators');
+  modal('<b>🔁 مراجعة من عندك</b>', `<form id="srf"><label>تبعتها لمسؤول الدفعة مين؟<select name="coordinator_id" required>${opts(cs.map(c => [c.id, c.name]))}</select></label><label>اسم المراجعة (اختياري)<input name="name" maxlength="200" placeholder="مراجعة القلب"></label><p class="mut">بعد ما تسجلها، ابعت فيديو المراجعة وملف الأسئلة على البوت واختار رقمها. مسؤول الدفعة هيعتمدها زي أي محاضرة.</p><button class="btn wide">سجّل المراجعة</button></form>`);
+  $('#srf').onsubmit = async e => { e.preventDefault(); const r = await api('POST', '/api/my-revisions', Object.fromEntries(new FormData(e.target))); dlg.close(); toast(`المراجعة اتسجلت #${r.id} ووصلت لـ ${r.coordinator} ✓ ابعت الفيديو على البوت`); render(); };
+}
 async function doctorHome(h) {
   const s = h.stats, sc = s.score, rc = await rankCard();
   const mw = await myWork();
-  $('#main').innerHTML = `${hello('شكرًا على مجهودك 💙', { v: (s.compliance || 0) * 100, l: 'التزامك بالمواعيد' })}${mw}<p class="note">المحاضرات بتوصلك وبتسلّمها على البوت. هنا تقدر تتابع مهامك وتقييمك.</p>
+  $('#main').innerHTML = `${hello('شكرًا على مجهودك 💙', { v: (s.compliance || 0) * 100, l: 'التزامك بالمواعيد' })}${mw}<div class="row sp" style="margin-bottom:12px"><p class="note" style="margin:0">المحاضرات بتوصلك وبتسلّمها على البوت. هنا تقدر تتابع مهامك وتقييمك.</p><button class="btn a" id="selfrev">🔁 ابعت مراجعة من عندي</button></div>
   ${rc}<div class="kpis">${kpi(sc.total, 'تقييمك من 100', sc.total < 70)}${kpi(s.assigned, 'كل المحاضرات')}${kpi(s.delivered, 'سلّمتها')}${kpi(s.lateNow, 'متأخرة الآن', s.lateNow)}${kpi(pct(s.compliance), 'التزامك بالمواعيد')}${kpi(`${s.sentToday}/${s.capacity}`, 'المتفق عليه النهارده')}</div>
   <div class="grid2"><section class="panel"><h3>المحاضرات المفتوحة</h3><div id="dl"></div></section><section class="panel"><h3>تفاصيل التقييم</h3>${scoreMeters(sc)}<p class="mut">${ME.linked ? 'حسابك مربوط بالبوت ✓' : 'حسابك لسه مش مربوط بالبوت. ادخل "حسابي" وخد الكود.'}</p></section></div>
   <section class="panel"><h3>آخر المحاضرات</h3><div id="dall"></div></section>`;
+  $('#selfrev').onclick = selfRevision;
   api('GET', '/api/lectures?limit=60').then(ls => {
     const open = ls.filter(l => !(l.video_at && l.q_at)).sort((a, b) => (a.queue_pos ?? 1e9) - (b.queue_pos ?? 1e9) || a.sent_at - b.sent_at);
     $('#dl').innerHTML = open.length ? `<table class="stack"><thead><tr><th>المحاضرة</th><th>الفيديو</th><th>الأسئلة</th></tr></thead><tbody>${open.map((l, i) => `<tr><td><b>${i + 1})</b> #${l.id} ${esc(l.name)}<div class="mut">${TY()[l.type]} · ${money(l.price)}</div></td><td>${fcell(l, 'v')}</td><td>${fcell(l, 'q')}</td></tr>`).join('')}</tbody></table>` : empty('مفيش محاضرات مفتوحة ✓');

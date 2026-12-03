@@ -7,7 +7,7 @@ const deadline = () => num('deadline_hours') * H;
 const PRIORITY = { 0: 'غير مهم', 1: 'عادي', 2: 'مهم', 3: 'مهم جداً' };
 const TYPES = { theory: 'نظري', practical: 'عملي', revision: 'مراجعة' };
 const KINDS = { new: 'محاضرة جديدة', continue: 'استكمال شرح', repeat: 'معادة' };
-const typeLabel = l => `${TYPES[l.type] || l.type}${l.kind && l.kind !== 'new' ? ' · ' + KINDS[l.kind] : ''}`;
+const typeLabel = l => `${TYPES[l.type] || l.type}${l.self_rev ? ' (من الدكتور)' : ''}${l.kind && l.kind !== 'new' ? ' · ' + KINDS[l.kind] : ''}`;
 const numList = k => String(setting(k) || '').split(/[,،\s]+/).map(Number).filter(x => x > 0).sort((a, b) => a - b);
 const supGrace = () => num('sup_grace_minutes') * 60e3;
 const DAILY = { new_data: 'الداتا الجديدة اتبعتت للدكاترة', changed: 'المحاضرات المتغيرة اتراجعت واتبعتت', uploaded: 'اللي اتسلم اترفع على Nerdio وقناة تليجرام',

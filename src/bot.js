@@ -73,6 +73,7 @@ async function sendLecFile(chat, l) {
 async function lectureCancelled(l, msgs = []) {
   for (const m of msgs) await call('deleteMessage', { chat_id: m.chat, message_id: m.msg_id }).catch(() => null);
   const d = one('SELECT tg_id FROM users WHERE id=?', l.doctor_id);
+  if (d && d.tg_id && l.self_rev) return send(d.tg_id, `❌ المراجعة #${l.id} «${l.name}» اتلغت من مسؤول الدفعة (مش مطلوبة دلوقتي).`);
   if (d && d.tg_id) await send(d.tg_id, `❌ المحاضرة #${l.id} اتلغت\n${l.name}\nمتشتغلش عليها، ومش هتتحسب عليك. لو كنت بدأت فيها كلّم مسؤول الدفعة.`);
 }
 async function notifyPriceChange(l, old) {
@@ -359,7 +360,7 @@ async function handleUpdate(u) {
     const p = run('INSERT INTO bot_pending(tg_id,kind,file_id,created_at) VALUES(?,?,?,?)', from, kind, fileId, Date.now());
     const { ls, kb } = pickKeyboard(user.id, kind, Number(p.lastInsertRowid));
     const what = kind === 'video' ? 'الفيديو' : 'ملف الأسئلة';
-    if (!ls.length) return send(chat, `استلمت ${what}، بس مفيش محاضرات مستنية ${what} منك دلوقتي.`);
+    if (!ls.length) return send(chat, `استلمت ${what}، بس مفيش محاضرات مستنية ${what} منك دلوقتي.\nلو دي مراجعة إنت عاملها من عندك، دوس الزرار ده:`, kb([[{ text: '🔁 دي مراجعة من عندي', callback_data: `rvs:${p.lastInsertRowid}` }]]));
     return send(chat, `استلمت ${what}. يخص أنهي محاضرة؟`, { reply_markup: kb });
   }
   if (rf) return send(chat, 'لو ده رد على سؤال طالب، اعمل Reply على رسالة السؤال نفسها وابعته تاني.');
@@ -372,6 +373,7 @@ async function onCallback(q) {
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
   if (/^lvk?:/.test(q.data || '')) return onLeaveCallback(q, from, chat);
   if (/^ov[ms]:/.test(q.data || '')) return require('./overseer').onCallback(q, one('SELECT * FROM users WHERE tg_id=? AND active=1', from));
+  if (/^rv[a-z]*:/.test(q.data || '')) return onRevCallback(q, from, chat);
   if (/^cq:/.test(q.data || '')) return onCsCallback(q, from, chat);
   if (/^tkq:\d+:\d+$/.test(q.data || '')) return onTkqCallback(q, from, chat);
   if (/^lf:\d+$/.test(q.data || '')) {
@@ -413,6 +415,45 @@ const collectKb = id => kb([[{ text: '✅ خلصت، كمّل', callback_data: `
 const askWhat = (chat, id, n) => send(chat, `وصلتني ${n === 1 ? 'رسالتك' : `${n} رسايل`}. دي إيه؟`, kb([[{ text: '➕ سؤال جديد', callback_data: `cq:new:${id}` }], [{ text: '📎 تكملة لسؤال اتبعت قبل كده', callback_data: `cq:old:${id}` }], [{ text: '💬 رسالة عادية لحد', callback_data: `cq:msg:${id}` }], [{ text: '❌ إلغاء', callback_data: `cq:x:${id}` }]]));
 const endKb = (label = '⏹ خلصت') => kb([[{ text: label, callback_data: 'cq:end:0' }]]);
 const tkLine = t => { const l = t.lecture_id ? one('SELECT name FROM lectures WHERE id=?', t.lecture_id) : null, b = one('SELECT code FROM batches WHERE id=?', t.batch_id) || {}; return `#${t.id}${t.student ? ` · ${t.student}` : ''} · ${b.code || ''}${l ? ` · ${l.name}` : ''}`; };
+// ---- doctor sends a revision by himself (picks the coordinator by name) ----
+async function revStart(chat, user, tg, pend) {
+  if (user.role !== 'doctor') return send(chat, 'ده للدكاترة بس.');
+  const cs = require('./actions').revCoordinators(user); if (!cs.length) return send(chat, 'مفيش مسؤولين دفعات دلوقتي.');
+  return send(chat, '🔁 مراجعة من عندك.\nتبعتها لمسؤول الدفعة مين؟', kb([...cs.map(c => [{ text: c.name.slice(0, 40), callback_data: `rvc:${c.id}:${pend || 0}` }]), [{ text: '❌ إلغاء', callback_data: 'rvq:0' }]]));
+}
+async function revCreate(chat, user, tg, d, name) {
+  endFlow(tg);
+  try {
+    const r = await require('./actions').doctorRevision(user, { coordinator_id: d.c, name });
+    await send(chat, `✅ المراجعة اتسجلت #${r.id} «${name || 'مراجعة'}» ووصلت لـ ${r.coordinator}.\nابعت فيديو المراجعة وملف الأسئلة هنا، واختار «#${r.id}».`);
+    const p = d.pend && one('SELECT * FROM bot_pending WHERE id=? AND tg_id=?', d.pend, String(tg));
+    if (p) { const { ls, kb: k } = pickKeyboard(user.id, p.kind, p.id); if (ls.length) return send(chat, `والـ${p.kind === 'video' ? 'فيديو' : ' ملف'} اللي بعته قبل كده يخص أنهي محاضرة؟`, { reply_markup: k }); }
+  } catch (e) { return send(chat, e.message); }
+}
+async function onRevCallback(q, from, chat) {
+  const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user) return ans(q);
+  const [k, a, b] = q.data.split(':');
+  if (k === 'rvq') { endFlow(from); await ans(q); return editMsg(q, 'اتلغى.'); }
+  if (k === 'rvs') { await ans(q); return revStart(chat, user, from, Number(a)); }
+  if (k === 'rvc') { if (user.role !== 'doctor') return ans(q, 'مش مسموح'); const c = one("SELECT name FROM users WHERE id=? AND role='coordinator'", Number(a)); if (!c) return ans(q, 'مش موجود'); await ans(q);
+    setFlow(from, 'rev', 'name', { c: Number(a), pend: Number(b) || null });
+    return editMsg(q, `لـ ${c.name} ✓`).then(() => send(chat, 'اكتب اسم المراجعة (مثلاً: مراجعة القلب)، أو دوس تخطّي:', kb([[{ text: 'تخطّي', callback_data: 'rvn:0' }]]))); }
+  if (k === 'rvn') { const fl = one("SELECT * FROM bot_flows WHERE tg_id=? AND kind='rev'", from); if (!fl) return ans(q, 'انتهت، ابدأ تاني'); await ans(q); await editMsg(q, 'تمام.'); return revCreate(chat, user, from, JSON.parse(fl.data || '{}'), null); }
+  const l = one('SELECT * FROM lectures WHERE id=?', Number(a)); if (!l || !l.self_rev) return ans(q, 'مش موجودة');
+  if (!(user.role === 'admin' || (['coordinator', 'supervisor'].includes(user.role) && inScope(user, l.batch_id)))) return ans(q, 'مش مسموح');
+  if (k === 'rvb') { const bs = all('SELECT b.id, b.code FROM batches b WHERE b.coordinator_id=? AND b.active=1 ORDER BY b.code', l.coordinator_id); await ans(q);
+    return send(chat, `المراجعة #${l.id} تبع أنهي دفعة؟`, kb(pairs(bs.map(x => ({ text: `${x.id === l.batch_id ? '✅ ' : ''}${x.code}`, callback_data: `rvbs:${l.id}:${x.id}` }))))); }
+  if (k === 'rvbs') { if (l.settlement_id) return ans(q, 'اتحاسبت خلاص'); const bb = one('SELECT id, code FROM batches WHERE id=? AND coordinator_id=?', Number(b), l.coordinator_id); if (!bb) return ans(q, 'مش مسموح');
+    run('UPDATE lectures SET batch_id=? WHERE id=?', bb.id, l.id); await ans(q, 'اتغيرت ✓'); return editMsg(q, `المراجعة #${l.id} بقت على دفعة ${bb.code} ✓`); }
+  if (k === 'rvx') { try { await require('./actions').cancelLecture(user, l); await ans(q, 'اتمسحت'); return editMsg(q, `❌ المراجعة #${l.id} اتمسحت، والدكتور وصله إنها مش مطلوبة.`); } catch (e) { return ans(q, e.message); } }
+  return ans(q);
+}
+async function notifySelfRev(l) {
+  const c = one('SELECT tg_id FROM users WHERE id=?', l.coordinator_id) || {}, d = one('SELECT name FROM users WHERE id=?', l.doctor_id) || {}, b = one('SELECT code FROM batches WHERE id=?', l.batch_id) || {};
+  if (!c.tg_id) return;
+  const many = one('SELECT COUNT(*) n FROM batches WHERE coordinator_id=? AND active=1', l.coordinator_id).n > 1;
+  await send(c.tg_id, `🔁 ${d.name} بعت مراجعة من عنده #${l.id}\n«${l.name}» · دفعة ${b.code || ''} · سعرها ${money(l.price)}\n\nهيوصلك الفيديو وملف الأسئلة أول ما يسلّمهم، واعتمدها ورفعها زي العادي.`, kb([...(many ? [[{ text: '🔁 غيّر الدفعة', callback_data: `rvb:${l.id}` }]] : []), [{ text: '❌ مش مطلوبة، امسحها', callback_data: `rvx:${l.id}` }]]));
+}
 async function onTkqCallback(q, from, chat) {
   const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user) return ans(q);
   const [, a, b] = q.data.split(':'), t = one('SELECT * FROM tickets WHERE id=?', Number(a)), to = one('SELECT * FROM users WHERE id=? AND active=1', Number(b));
@@ -630,7 +671,7 @@ async function chatPicker(chat, user) {
 function menuRows(u) { const r = menuRows0(u); return u.owner_id ? r : [[{ text: '📋 شغلك دلوقتي', callback_data: 'mn:now' }], ...r]; }
 function menuRows0(u) {
   const b = (text, a) => ({ text, callback_data: `mn:${a}` });
-  if (u.role === 'doctor') return [[b('📋 مهامي', 'tasks'), b('❓ أسئلتي', 'myq')], [b('💰 حسابي', 'money'), b('⭐ تقييمي', 'rate')], [b('🗓️ إجازة / تقليل محاضرات', 'lv')], [b('💬 ابعت رسالة', 'msg')]];
+  if (u.role === 'doctor') return [[b('📋 مهامي', 'tasks'), b('❓ أسئلتي', 'myq')], [b('💰 حسابي', 'money'), b('⭐ تقييمي', 'rate')], [b('🔁 ابعت مراجعة من عندي', 'rev')], [b('🗓️ إجازة / تقليل محاضرات', 'lv')], [b('💬 ابعت رسالة', 'msg')]];
   if (u.role === 'cs') return [[b('➕ سؤال جديد', 'newq'), b('📨 ردود مستنية تتبعت', 'dlv')], [b('❓ الأسئلة المفتوحة', 'tk'), b('👥 تسجيل اشتراكات', 'subs')], [b('💬 ابعت رسالة', 'msg')]];
   const staff = [[b('➕ محاضرة جديدة', 'new'), b('⏰ المتأخر', 'late')], [b('✅ مستني اعتماد', 'appr'), b('⬆️ مستني رفع', 'upl')], [b('❓ الأسئلة والمشاكل', 'tk'), b('📅 امتحان', 'exam')]];
   if (u.role === 'coordinator') return [...staff, [b('📝 مهام اليوم', 'ck'), b('💬 ابعت رسالة', 'msg')]];
@@ -715,6 +756,7 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
     const r = await require('./actions').sendChat(user, to, { body: text || m.caption || '', file: mc ? { file_id: mc[1], kind: mc[0] } : null });
     return send(chat, r.delivered ? `↗️ اتبعتت لـ ${to.name} ✓` : `↗️ اتسجلت لـ ${to.name}، بس هو مش رابط البوت (هيشوفها في اللوحة).`, endKb('⏹ إنهاء المحادثة'));
   }
+  if (fl.kind === 'rev' && text) return revCreate(chat, user, tg, d, text.slice(0, 200));
   if (fl.kind === 'addto') {
     if (!text && !mc) return false; const t = one('SELECT * FROM tickets WHERE id=?', d.t); if (!t) { endFlow(tg); return false; }
     setFlow(tg, 'addto', 'add', d); const r = await addPart(t, user, { body: text || m.caption || null, file_id: mc ? mc[1] : null, file_kind: mc ? mc[0] : null });
@@ -840,6 +882,7 @@ async function menuAction(a, user, chat, tg) {
     case 'ovr': if (!user.owner_id) return null; await send(chat, '🧭 بجهّز التقرير…'); return require('./overseer').deliverNow(await require('./overseer').report('now', { deliver: false }));
     case 'acad': return user.owner_id ? send(chat, 'تشتغل على أنهي أكاديمية في البوت؟', kb(shared().map(x => [{ text: `${x.id === D.aid() ? '✅ ' : ''}${x.name}`, callback_data: `acad:${x.id}` }]))) : null;
     case 'msg': return chatPicker(chat, user);
+    case 'rev': return revStart(chat, user, tg, null);
     case 'tasks': { const ls = all('SELECT id, name FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) AND (lec_file IS NOT NULL OR lec_path IS NOT NULL) ORDER BY queue_pos IS NULL, queue_pos, sent_at LIMIT 10', user.id);
       return send(chat, tasksText(user), ls.length ? kb(ls.map(l => [{ text: `📎 ابعتلي ملف #${l.id} ${l.name}`.slice(0, 60), callback_data: `lf:${l.id}` }])) : {}); }
     case 'myq': { const ts = all('SELECT * FROM tickets WHERE doctor_id=? AND sent_doctor_at IS NOT NULL AND reply_at IS NULL ORDER BY priority DESC, sent_doctor_at', user.id);
@@ -884,4 +927,4 @@ async function menuAction(a, user, chat, tg) {
   return null;
 }
 
-module.exports = { sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
