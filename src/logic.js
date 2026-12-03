@@ -341,5 +341,24 @@ function coordinatorReport(id, day = dayStr()) {
   return { day, items: [...Object.entries(DAILY), ...Object.entries(WEEKLY)].map(([k, label]) => ({ key: k, label, weekly: !!WEEKLY[k], done: !!map[k]?.done, note: map[k]?.note || '' })), summary: daySummary({ role: 'coordinator', id }, Date.parse(day + 'T12:00:00Z')) };
 }
 
-module.exports = { DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+// quality criteria rated 0..10 with sliders; an untouched slider is "not rated", never zero
+const QA = [['sound', 'جودة الصوت', 'v'], ['image', 'جودة الصورة', 'v'], ['clarity', 'وضوح الشرح', 'v'], ['complete', 'اكتمال المحتوى', 'v'], ['instr', 'الالتزام بالتعليمات', 'i'], ['qq', 'جودة الأسئلة', 'q'], ['qmatch', 'تطابق الأسئلة مع المحاضرة', 'q'], ['qans', 'صحة الإجابات', 'q'], ['comm', 'التواصل والتعاون', 'c']];
+function qaScores(qa) {
+  const g = { v: [], q: [], i: [], c: [] };
+  for (const [k, , grp] of QA) { const x = qa[k]; if (x != null && x !== '' && isFinite(Number(x))) g[grp].push(Math.max(0, Math.min(10, Number(x)))); }
+  const avg = a => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : null), r = (a, m) => (a == null ? null : Math.round(a * m * 10) / 10);
+  return { r_video: r(avg(g.v), 4), r_q: r(avg(g.q), 1), r_instr: r(avg(g.i), 1), r_comm: r(avg(g.c), 0.5) };
+}
+// doctor availability on a day: approved leave, reduced daily count, load
+const LEVELS = { excellent: 'ممتاز', very_good: 'جيد جدًا', good: 'جيد' };
+function docAvail(did, t = now()) {
+  const day = dayStr(t), d = one('SELECT capacity, suspended, suspend_reason FROM doctors WHERE user_id=?', did) || { capacity: 0 };
+  const req = k => one("SELECT * FROM leave_requests WHERE doctor_id=? AND kind=? AND status='approved' AND from_day<=? AND to_day>=? ORDER BY id DESC", did, k, day, day);
+  const leave = req('leave'), red = req('reduce'), cap = red && red.cap != null ? Math.min(d.capacity, red.cap) : d.capacity;
+  const today = one('SELECT COUNT(*) n FROM lectures WHERE doctor_id=? AND sent_at>=? AND sent_at<?', did, dayStart(t), dayStart(t) + DAY).n;
+  const open = all('SELECT sent_at FROM lectures WHERE doctor_id=? AND excused=0 AND (video_at IS NULL OR (no_q=0 AND q_at IS NULL))', did), D = deadline();
+  return { day, suspended: d.suspended ? { reason: d.suspend_reason } : null, leave, reduced: red, cap, baseCap: d.capacity, today, open: open.length, late: open.filter(x => t - x.sent_at > D).length, full: today >= cap };
+}
+const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} اتبعتله النهارده ${a.today} من ${a.cap}${a.reduced ? ` (مخفّض لـ ${a.cap} بدل ${a.baseCap} لحد ${a.reduced.to_day})` : ''} المتفق عليهم` : null);
+module.exports = { LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

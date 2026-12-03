@@ -348,6 +348,7 @@ async function onCallback(q) {
   if (/^(k|tb|tl|tto|tps|ts|tg|tga|tq|tpr|tdl|td|tr|tc|tp|tsr):/.test(q.data || '')) return onTicketCallback(q, from, chat);
   if (/^(mn|nf|cm|ap|upl|ck|ex|sb|pa):/.test(q.data || '')) return onFlowCallback(q, from, chat);
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
+  if (/^lvk?:/.test(q.data || '')) return onLeaveCallback(q, from, chat);
   if (/^ov[ms]:/.test(q.data || '')) return require('./overseer').onCallback(q, one('SELECT * FROM users WHERE tg_id=? AND active=1', from));
   if (q.data === 'noop') return call('answerCallbackQuery', { callback_query_id: q.id });
   const m = /^p:(\d+):(\d+)$/.exec(q.data || '');
@@ -533,7 +534,7 @@ async function chatPicker(chat, user) {
 function menuRows(u) { const r = menuRows0(u); return u.owner_id ? r : [[{ text: '📋 شغلك دلوقتي', callback_data: 'mn:now' }], ...r]; }
 function menuRows0(u) {
   const b = (text, a) => ({ text, callback_data: `mn:${a}` });
-  if (u.role === 'doctor') return [[b('📋 مهامي', 'tasks'), b('❓ أسئلتي', 'myq')], [b('💰 حسابي', 'money'), b('⭐ تقييمي', 'rate')], [b('💬 ابعت رسالة', 'msg')]];
+  if (u.role === 'doctor') return [[b('📋 مهامي', 'tasks'), b('❓ أسئلتي', 'myq')], [b('💰 حسابي', 'money'), b('⭐ تقييمي', 'rate')], [b('🗓️ إجازة / تقليل محاضرات', 'lv')], [b('💬 ابعت رسالة', 'msg')]];
   if (u.role === 'cs') return [[b('➕ سؤال جديد', 'newq'), b('📨 ردود مستنية تتبعت', 'dlv')], [b('❓ الأسئلة المفتوحة', 'tk'), b('👥 تسجيل اشتراكات', 'subs')], [b('💬 ابعت رسالة', 'msg')]];
   const staff = [[b('➕ محاضرة جديدة', 'new'), b('⏰ المتأخر', 'late')], [b('✅ مستني اعتماد', 'appr'), b('⬆️ مستني رفع', 'upl')], [b('❓ الأسئلة والمشاكل', 'tk'), b('📅 امتحان', 'exam')]];
   if (u.role === 'coordinator') return [...staff, [b('📝 مهام اليوم', 'ck'), b('💬 ابعت رسالة', 'msg')]];
@@ -563,8 +564,55 @@ async function confirmLec(chat, tg, d) {
   const price = d.price ?? doc[`price_${d.type}`], cv = (d.covers || []).length ? all(`SELECT name FROM lectures WHERE id IN (${d.covers.map(Number).join(',')})`).map(x => x.name) : [];
   return send(chat, `راجع قبل الإرسال:\nالدفعة: ${b.code}\nالدكتور: ${doc.name}\nالنوع: ${L.typeLabel(d)}\nالاسم: ${d.name}${cv.length ? `\nعلى المحاضرات: ${cv.join('، ')}` : ''}\nالسعر: ${money(price)}${d.lec_file_id ? '\nملف PDF: ✓' : ''}`, kb([[{ text: 'ابعت ✓', callback_data: 'nf:go:0' }, { text: 'إلغاء', callback_data: 'nf:x:0' }]]));
 }
+// dates typed in the bot: "10/12", "10/12 لـ 12/12", "2026-12-10", "بكرة"
+function parseDays(text) {
+  const out = [], now = Date.now(), today = L.dayStr(now), y0 = Number(today.slice(0, 4)), pad = n => String(n).padStart(2, '0');
+  const t = String(text || '').replace(/[٠-٩]/g, c => '٠١٢٣٤٥٦٧٨٩'.indexOf(c));
+  if (/بكر[ةه]/.test(t)) out.push(L.dayStr(now + L.DAY)); if (/النهارد[هة]/.test(t)) out.push(today);
+  for (const m of t.matchAll(/(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[\/.](\d{1,2})(?:[\/.](\d{2,4}))?/g)) {
+    let s; if (m[1]) s = `${m[1]}-${pad(m[2])}-${pad(m[3])}`; else { let y = m[6] ? Number(m[6].length === 2 ? '20' + m[6] : m[6]) : y0; s = `${y}-${pad(m[5])}-${pad(m[4])}`; if (!m[6] && s < today) s = `${y0 + 1}-${pad(m[5])}-${pad(m[4])}`; }
+    if (!isNaN(Date.parse(s + 'T12:00:00Z'))) out.push(s);
+  }
+  if (!out.length) return null; const from = out[0], to = out[1] && out[1] >= from ? out[1] : from; return { from, to };
+}
+async function onLeaveCallback(q, from, chat) {
+  const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user) return ans(q);
+  const [k, a, b] = q.data.split(':');
+  if (k === 'lvk') {
+    if (user.role !== 'doctor') return ans(q, 'مش مسموح'); await ans(q);
+    if (a === 'skip') { const fl = one("SELECT * FROM bot_flows WHERE tg_id=? AND kind='leave'", from); if (!fl) return; return submitLeave(chat, from, user, JSON.parse(fl.data || '{}')); }
+    setFlow(from, 'leave', 'dates', { kind: a === 'reduce' ? 'reduce' : 'leave' });
+    return send(chat, `${a === 'reduce' ? 'تقليل في أنهي أيام؟' : 'الإجازة إمتى؟'}\nاكتب التاريخ زي: 10/12\nأو فترة: 10/12 لـ 12/12\nأو: بكرة`);
+  }
+  const r = one('SELECT * FROM leave_requests WHERE id=?', Number(a)); if (!r) return ans(q, 'الطلب مش موجود');
+  const ACT = require('./actions').leave;
+  try {
+    if (b === 'e') { await ans(q); setFlow(from, 'lvedit', 'text', { id: r.id }); return send(chat, r.kind === 'reduce' ? `اكتب العدد اللي تقدر توافق عليه في اليوم (هو طالب ${r.cap})، ولو عايز تغيّر الأيام اكتبها كمان.\nمثال: 7\nأو: 7 من 10/12 لـ 11/12` : `اكتب الأيام اللي توافق عليها (هو طالب ${r.from_day} لـ ${r.to_day}).\nمثال: 10/12 لـ 11/12`); }
+    const x = await ACT.decideLeave(user, r.id, { act: b === 'a' ? 'approve' : 'reject' }); return ans(q, x.status === 'approved' ? 'اتوافق ✓' : 'اترفض');
+  } catch (e) { return ans(q, e.message); }
+}
+async function submitLeave(chat, tg, user, d) {
+  endFlow(tg);
+  try { await require('./actions').leave.newLeave(user, { kind: d.kind, from_day: d.from, to_day: d.to, cap: d.cap, reason: d.reason }); return send(chat, `اتبعت للمشرفين ✓ (${require('./actions').leave.leaveText({ kind: d.kind, from_day: d.from, to_day: d.to, cap: d.cap })})\nهيوصلك ردهم هنا.`); }
+  catch (e) { return send(chat, `ماتبعتش: ${e.message}`); }
+}
 async function onFlowInput(fl, m, user, chat, tg, text, mc) {
   const d = JSON.parse(fl.data || '{}');
+  if (fl.kind === 'leave' && text) {
+    if (fl.step === 'dates') { const r = parseDays(text); if (!r) return send(chat, 'مافهمتش التاريخ. اكتبه زي: 10/12 أو 10/12 لـ 12/12'); d.from = r.from; d.to = r.to;
+      if (d.kind === 'reduce') { setFlow(tg, 'leave', 'cap', d); return send(chat, `من ${d.from} لـ ${d.to}. تقدر تشرح كام محاضرة في اليوم الفترة دي؟ (رقم)`); }
+      setFlow(tg, 'leave', 'reason', d); return send(chat, 'السبب؟ (اختياري)', kb([[{ text: 'من غير سبب', callback_data: 'lvk:skip' }]])); }
+    if (fl.step === 'cap') { const n = Number(text.replace(/[٠-٩]/g, c => '٠١٢٣٤٥٦٧٨٩'.indexOf(c)).replace(/[^\d]/g, '')); if (!/\d/.test(text)) return send(chat, 'اكتب رقم.'); d.cap = n; setFlow(tg, 'leave', 'reason', d); return send(chat, 'السبب؟ (اختياري)', kb([[{ text: 'من غير سبب', callback_data: 'lvk:skip' }]])); }
+    if (fl.step === 'reason') { d.reason = text.slice(0, 300); return submitLeave(chat, tg, user, d); }
+  }
+  if (fl.kind === 'lvedit' && text) {
+    endFlow(tg); const r = one('SELECT * FROM leave_requests WHERE id=?', d.id); if (!r) return send(chat, 'الطلب مش موجود.');
+    const t = text.replace(/[٠-٩]/g, c => '٠١٢٣٤٥٦٧٨٩'.indexOf(c)), days = parseDays(t), body = { act: 'approve' };
+    if (days) { body.from_day = days.from; body.to_day = days.to; }
+    if (r.kind === 'reduce') { const n = /(?:^|\s)(\d{1,2})(?:\s|$)/.exec(t.replace(/\d{1,2}[\/.]\d{1,2}([\/.]\d{2,4})?|\d{4}-\d{1,2}-\d{1,2}/g, ' ')); if (n) body.cap = Number(n[1]); }
+    if (!days && body.cap == null) return send(chat, 'مافهمتش التعديل، جرّب تاني من الزرار.');
+    try { await require('./actions').leave.decideLeave(user, r.id, body); const x = one('SELECT * FROM leave_requests WHERE id=?', r.id); return send(chat, `اتوافق بعد التعديل ✓ ${require('./actions').leave.leaveText(x)}`); } catch (e) { return send(chat, e.message); }
+  }
   if (fl.kind === 'chat') {
     if (!text && !mc) return false; const to = one('SELECT * FROM users WHERE id=? AND active=1', d.to); endFlow(tg); if (!to) return send(chat, 'الشخص ده مش موجود.');
     const r = await require('./actions').sendChat(user, to, { body: text || m.caption || '', file: mc ? { file_id: mc[1], kind: mc[0] } : null });
@@ -587,6 +635,17 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
   }
   return false;
 }
+// doctors for a new lecture: ranked for the subject, with today's availability
+async function docPicker(q, chat, from, d) {
+  setFlow(from, 'new', 'doctor', d);
+  const mark = id => { const av = L.docAvail(id); return av.suspended ? '⛔' : av.leave ? '🌴' : av.full ? '🟠' : av.late ? `⏰${av.late}` : '✅'; };
+  let ds;
+  if (d.subject_id) ds = all("SELECT u.id, u.name FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.subject_id=? AND ds.status='approved' AND u.active=1 ORDER BY COALESCE(ds.rank, 999), u.name", d.subject_id);
+  if (!ds || !ds.length) { ds = all('SELECT DISTINCT u.id, u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.batch_id=? AND u.active=1 ORDER BY l.sent_at DESC LIMIT 12', d.batch_id);
+    for (const x of all("SELECT id, name FROM users WHERE role='doctor' AND active=1 ORDER BY name LIMIT 40")) if (!ds.some(y => y.id === x.id)) ds.push(x); }
+  const head = d.subject_id && ds.length ? 'الدكاترة بترتيب الأولوية في المادة دي:' : 'أنهي دكتور؟ (اللي شرحوا للدفعة دي فوق)';
+  return editMsg(q, head).then(() => send(chat, 'الدكتور:\n✅ فاضي · 🟠 وصل للعدد المتفق عليه · 🌴 إجازة · ⏰ متأخر · ⛔ مش متاح حاليًا', kb(pairs(ds.slice(0, 40).map((x, i) => ({ text: `${d.subject_id ? `${i + 1}) ` : ''}${mark(x.id)} ${x.name}`.slice(0, 34), callback_data: `nf:d:${x.id}` }))))));
+}
 async function onFlowCallback(q, from, chat) {
   const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user) return ans(q);
   const [k, a, b] = q.data.split(':'); const staff = ['admin', 'coordinator', 'supervisor'].includes(user.role);
@@ -594,10 +653,11 @@ async function onFlowCallback(q, from, chat) {
   if (k === 'nf') {
     if (!staff) return ans(q, 'مش مسموح'); const fl = one("SELECT * FROM bot_flows WHERE tg_id=? AND kind='new'", from); if (!fl) return ans(q, 'انتهت، ابدأ تاني بـ /new');
     const d = JSON.parse(fl.data || '{}'); await ans(q);
-    if (a === 'b') { if (!inScope(user, b)) return; d.batch_id = Number(b); setFlow(from, 'new', 'doctor', d);
-      let ds = all('SELECT DISTINCT u.id, u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.batch_id=? AND u.active=1 ORDER BY l.sent_at DESC LIMIT 12', d.batch_id);
-      for (const x of all("SELECT id, name FROM users WHERE role='doctor' AND active=1 ORDER BY name LIMIT 40")) if (!ds.some(y => y.id === x.id)) ds.push(x);
-      return editMsg(q, 'أنهي دكتور؟ (اللي شرحوا للدفعة دي فوق)').then(() => send(chat, 'الدكتور:', kb(pairs(ds.slice(0, 40).map(x => ({ text: x.name.slice(0, 30), callback_data: `nf:d:${x.id}` })))))); }
+    if (a === 'b') { if (!inScope(user, b)) return; d.batch_id = Number(b);
+      const subs = all('SELECT id, name FROM subjects WHERE active=1 ORDER BY name');
+      if (subs.length) { setFlow(from, 'new', 'subject', d); return editMsg(q, 'المادة؟').then(() => send(chat, 'المحاضرة في أنهي مادة؟', kb([...pairs(subs.slice(0, 40).map(x => ({ text: x.name.slice(0, 30), callback_data: `nf:s:${x.id}` }))), [{ text: 'من غير مادة', callback_data: 'nf:s:0' }]]))); }
+      return docPicker(q, chat, from, d); }
+    if (a === 's') { d.subject_id = Number(b) || null; return docPicker(q, chat, from, d); }
     if (a === 'd') { d.doctor_id = Number(b); setFlow(from, 'new', 'type', d); return editMsg(q, 'النوع؟').then(() => send(chat, 'النوع:', kb([[{ text: 'نظري', callback_data: 'nf:t:theory' }, { text: 'عملي', callback_data: 'nf:t:practical' }, { text: '📚 مراجعة', callback_data: 'nf:t:revision' }]]))); }
     if (a === 't') { if (!(b in L.TYPES)) return; d.type = b;
       if (b === 'revision') { d.kind = 'new'; d.covers = []; setFlow(from, 'new', 'covers', d); return editMsg(q, 'مراجعة 📚').then(() => send(chat, 'المراجعة على أنهي محاضرات؟ علّم عليها وبعدين دوس خلاص:', kb(coverRows(d)))); }
@@ -608,13 +668,13 @@ async function onFlowCallback(q, from, chat) {
     if (a === 'cd') { await editMsg(q, `اخترت ${(d.covers || []).length} محاضرة ✓`); return askLecName(chat, from, d); }
     if (a === 'f') { await editMsg(q, 'من غير ملف.'); return confirmLec(chat, from, d); }
     if (a === 'x') { endFlow(from); return editMsg(q, 'اتلغت.'); }
-    if (a === 'go') {
-      endFlow(from);
+    if (a === 'go' || a === 'gof') {
+      if (a === 'gof') d.force = 1;
       try {
-        const r = await require('./actions').createLecture(user, d, {});
+        const r = await require('./actions').createLecture(user, d, {}); endFlow(from);
         if (d.lec_file_id) { const doc = one('SELECT tg_id FROM users WHERE id=?', d.doctor_id); if (doc && doc.tg_id) await sendByKind(doc.tg_id, 'document', d.lec_file_id, `ملف المحاضرة #${r.id}`); run('UPDATE lectures SET lec_file=? WHERE id=?', d.lec_file_id, r.id); }
         return editMsg(q, `اتبعتت لـ ${r.doctor} ✓ #${r.id}${r.delivered_to_bot ? '' : ' (الدكتور مش رابط البوت، هيشوفها في اللوحة)'}${r.over_capacity ? `\n⚠️ الدكتور عدّى عدد المحاضرات المتفق عليه في اليوم (${r.today}/${r.capacity})` : ''}`);
-      } catch (e) { return send(chat, `ماتبعتتش: ${e.message}`); }
+      } catch (e) { if (e.warn) { setFlow(from, 'new', 'confirm', d); return send(chat, `⚠️ ${e.message}`, kb([[{ text: 'أيوه ابعتها', callback_data: 'nf:gof' }, { text: 'لأ', callback_data: 'nf:x' }]])); } endFlow(from); return send(chat, `ماتبعتتش: ${e.message}`); }
     }
     return;
   }
@@ -655,6 +715,7 @@ async function menuAction(a, user, chat, tg) {
   const ids = scopeIds(user), bw = ids ? `batch_id IN (${ids.length ? ids.join(',') : 0})` : '1=1', staff = ['admin', 'coordinator', 'supervisor'].includes(user.role);
   const bcode = id => (one('SELECT code FROM batches WHERE id=?', id) || {}).code || '';
   switch (a) {
+    case 'lv': if (user.role !== 'doctor') return null; return send(chat, 'عايز تطلب إيه؟', kb([[{ text: '🌴 إجازة', callback_data: 'lvk:leave' }], [{ text: '📉 تقليل عدد المحاضرات في اليوم', callback_data: 'lvk:reduce' }]]));
     case 'now': return send(chat, require('./digest').textFor(user) || '✨ مفيش حاجة مستنياك دلوقتي. كله تمام!');
     case 'ovr': if (!user.owner_id) return null; await send(chat, '🧭 بجهّز التقرير…'); return require('./overseer').deliverNow(await require('./overseer').report('now', { deliver: false }));
     case 'acad': return user.owner_id ? send(chat, 'تشتغل على أنهي أكاديمية في البوت؟', kb(shared().map(x => [{ text: `${x.id === D.aid() ? '✅ ' : ''}${x.name}`, callback_data: `acad:${x.id}` }]))) : null;

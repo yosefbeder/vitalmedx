@@ -79,14 +79,14 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok(tgCalls.some(c => c.method === 'sendDocument'), 'pdf sent');
     // other coordinator can't send to walaa batch
     const salah = new Client(); await salah.login('salah@vitalmedx.app', pw['salah@vitalmedx.app']);
-    await salah.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'x' }).then(() => ok(false, 'should fail'), e => ok(e.status === 403, 'scope enforced'));
+    await salah.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'x' }).then(() => ok(false, 'should fail'), e => ok(e.status === 403, 'scope enforced'));
     ok((await salah.req('GET', '/api/lectures')).length === 0, 'salah sees nothing');
     // repeat lecture: price must be typed manually
-    await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'theory', kind: 'repeat', name: 'x' }).then(() => ok(false), e => ok(e.status === 400, 'repeat needs manual price'));
-    await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'repeat', name: 'x', price: 1 }).then(() => ok(false), e => ok(e.status === 400, 'repeat no longer a type'));
-    const L2 = await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'theory', kind: 'repeat', price: 100, name: 'Anatomy – Lec 01 (معادة)' });
+    await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'theory', kind: 'repeat', name: 'x' }).then(() => ok(false), e => ok(e.status === 400, 'repeat needs manual price'));
+    await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'repeat', name: 'x', price: 1 }).then(() => ok(false), e => ok(e.status === 400, 'repeat no longer a type'));
+    const L2 = await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'theory', kind: 'repeat', price: 100, name: 'Anatomy – Lec 01 (معادة)' });
     let l2 = await walaa.req('GET', '/api/lectures/' + L2.id); ok(l2.price === 100 && l2.kind === 'repeat' && l2.type_label === 'نظري · معادة', 'repeat manual price + kind');
-    const LC = await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'practical', kind: 'continue', name: 'Physio – part 2' });
+    const LC = await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'practical', kind: 'continue', name: 'Physio – part 2' });
     ok((await walaa.req('GET', '/api/lectures/' + LC.id)).price === 250, 'continue uses type price'); await admin.req('PATCH', '/api/lectures/' + LC.id, { action: 'cancel' });
     // doctor delivers video for L1
     tgCalls.length = 0;
@@ -265,7 +265,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     // webhook secret enforced
     const bad = await fetch(`http://127.0.0.1:${PORT}/tg/${SECRET}`, { method: 'POST', body: '{}' }); ok(bad.status === 404, 'webhook needs header');
     // exemption: lecture without question file closes on video only
-    const LX = await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'practical', name: 'Practical – no Q', no_q: true });
+    const LX = await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'practical', name: 'Practical – no Q', no_q: true });
     tgCalls.length = 0;
     await hook(msg(5551, { document: { file_id: 'QQ', mime_type: 'application/pdf' } })); await sleep(100);
     const kq = tgCalls.filter(c => c.body.reply_markup && c.body.reply_markup.inline_keyboard).pop();
@@ -284,7 +284,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await admin.req('PUT', '/api/rankings', { month: rk.month, role: 'coordinator', user_id: last.id, position: 1 });
     rk = await admin.req('GET', '/api/rankings?month=' + mon); ok(rk.lists.coordinator[0].id === last.id && rk.lists.coordinator[0].manual && rk.lists.coordinator.length === 5, 'manual rank');
     // priority hidden from doctor, supervisor sets priority + excuse + queue
-    const LP = await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Urgent one', priority: 3 });
+    const LP = await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Urgent one', priority: 3 });
     ok((await walaa.req('GET', '/api/lectures/' + LP.id)).priority === 3, 'priority saved');
     ok(!('priority' in (await doc.req('GET', '/api/lectures/' + LP.id))), 'doctor cannot see priority');
     await sup.req('PATCH', '/api/lectures/' + LP.id, { action: 'priority', priority: 0 });
@@ -358,7 +358,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     const gt = (await admin.req('GET', '/api/tickets')).find(x => x.id === cq.id);
     console.log(JSON.stringify({by:gt.by,stage:gt.stage,pr:gt.priority,calls:tgCalls.map(c=>[c.body.chat_id,(c.body.text||'').slice(0,30)])})); ok(gt.by.returned.role === 'supervisor' && gt.stage === 'deliver' && gt.priority === 1 && tgCalls.some(c => String(c.body.chat_id) === '6001' && /رد جاهز/.test(c.body.text || '')), 'supervisor answered himself → CS');
     ok((await admin.req('GET', '/api/daily-report')).lateQ.every(x => x.id !== cq.id), 'answered not late anymore');
-    const LS = await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Sup takeover' });
+    const LS = await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Sup takeover' });
     DB.run('UPDATE lectures SET video_at=?, q_at=? WHERE id=?', Date.now(), Date.now(), LS.id);
     await sup.req('PATCH', '/api/lectures/' + LS.id, { action: 'approve', video: true, q: true });
     DB.run('UPDATE lectures SET video_ok_at=?, q_ok_at=? WHERE id=?', Date.now() - 2 * 3600e3, Date.now() - 2 * 3600e3, LS.id);
@@ -369,17 +369,17 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await doc.req('GET', '/api/lectures/' + LS.id)).uploaded_by_name === undefined, 'doctor not shown who uploaded');
     await admin.req('PATCH', '/api/lectures/' + LS.id, { action: 'cancel' });
     // supervisor has every coordinator permission on his batches
-    const SL = await sup.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'revision', name: 'Sent by supervisor' }); ok(SL.id, 'supervisor sends lecture');
+    const SL = await sup.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'revision', name: 'Sent by supervisor' }); ok(SL.id, 'supervisor sends lecture');
     await sup.req('PATCH', '/api/lectures/' + SL.id, { action: 'price', price: 123 }); ok((await sup.req('GET', '/api/lectures/' + SL.id)).price === 123, 'supervisor edits price');
     await sup.req('PATCH', '/api/lectures/' + SL.id, { action: 'cancel' }).then(() => ok(false), e => ok(e.status === 403, 'delete stays admin-only'));
     ok((await sup.req('POST', '/api/tickets', { kind: 'problem', batch_id: b11.id, body: 'مشكلة من المشرف' })).id, 'supervisor opens ticket');
     const supId = (await sup.req('GET', '/api/me')).id, notMine = (await admin.req('GET', '/api/batches')).find(b => b.supervisor_id && b.supervisor_id !== supId);
-    if (notMine) await sup.req('POST', '/api/lectures', { batch_id: notMine.id, doctor_id: d.id, type: 'theory', name: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'supervisor limited to his batches'));
+    if (notMine) await sup.req('POST', '/api/lectures', { force: 1,  batch_id: notMine.id, doctor_id: d.id, type: 'theory', name: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'supervisor limited to his batches'));
     await admin.req('PATCH', '/api/lectures/' + SL.id, { action: 'cancel' });
     // configurable reminders before deadline + one late alert per day
     await admin.req('PUT', '/api/settings', { remind_before_hours: '6, 3, 1' });
     await admin.req('PUT', '/api/settings', { upload_alert_minutes: '6,x' }).then(() => ok(false), e => ok(e.status === 400, 'alert list validated'));
-    const LR = await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Remind test' });
+    const LR = await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Remind test' });
     DB.run('UPDATE lectures SET sent_at=? WHERE id=?', Date.now() - D_ + 2 * 3600e3, LR.id);
     const rem = () => tgCalls.filter(c => String(c.body.chat_id) === '5551' && new RegExp(`تذكير.*#${LR.id}`).test(c.body.text || '')).length;
     tgCalls.length = 0; await jobs.reminders(); ok(rem() === 1, 'reminder at 3h mark (6h & 3h passed → one msg)');
@@ -414,7 +414,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     DB.run('UPDATE tickets SET sent_doctor_at=? WHERE id=?', Date.now() - 4 * 3600e3, dq8.id);
     tgCalls.length = 0; await jobs.reminders(); ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /مارد على/.test(c.body.text || '')), 'coordinator alerted doctor slow');
     // revision task with covers
-    const RV = await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'revision', name: 'Anatomy Revision', covers: `${L1.id},${L2.id}` });
+    const RV = await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'revision', name: 'Anatomy Revision', covers: `${L1.id},${L2.id}` });
     const rv = await walaa.req('GET', '/api/lectures/' + RV.id); ok(rv.covers_names.length === 2 && rv.type === 'revision' && rv.price > 0, 'revision covers + revision price');
     ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /مراجعة جديدة/.test(c.body.text || '') && /على المحاضرات/.test(c.body.text || '')), 'doctor told what the revision covers');
     // several exams per batch
@@ -446,6 +446,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await hook(msg(6002, { document: { file_id: 'LECPDF', mime_type: 'application/pdf' } })); await sleep(100);
     ok(tgCalls.some(c => /راجع قبل الإرسال/.test(c.body.text || '') && /Bot Revision/.test(c.body.text || '')), 'confirm summary');
     tgCalls.length = 0; await cbq(6002, 'nf:go:0');
+    if (tgCalls.some(c => /⚠️/.test(c.body.text || '') && /gof/.test(JSON.stringify(c.body.reply_markup || '')))) { ok(true, 'bot asks before sending to a busy doctor'); tgCalls.length = 0; await cbq(6002, 'nf:gof:0'); }
     const br = (await walaa.req('GET', '/api/lectures?limit=200')).find(l => l.name === 'Bot Revision'); ok(br && br.type === 'revision', 'lecture created from bot');
     ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && c.body.document === 'LECPDF'), 'pdf forwarded to doctor');
     ok((await walaa.req('GET', '/api/lectures/' + br.id)).covers_names[0] === 'Anatomy – Lec 01', 'bot covers saved');
@@ -681,6 +682,73 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     tgCalls.length = 0; await hook(msg(5551, { text: '/now' })); await sleep(80); ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /DG open lecture/.test(c.body.text || '')), '/now in the bot');
     tgCalls.length = 0; await hook(msg(5551, { text: '/menu' })); await sleep(80); ok(tgCalls.some(c => JSON.stringify(c.body.reply_markup || '').includes('mn:now')), 'menu has شغلك دلوقتي');
     DB.run('DELETE FROM lectures WHERE id=?', dgL); DB.core.prepare('UPDATE owners SET tg_id=NULL').run();
+    // ===== v2.6 quality sliders =====
+    const qL = Number(DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at,video_at,q_at) VALUES(?,?,?,'theory','QA lec',100,?,?,?)", b11.id, d.id, b11.coordinator_id, Date.now() - 3600e3, Date.now(), Date.now()).lastInsertRowid);
+    await walaa.req('PATCH', '/api/lectures/' + qL, { action: 'rate', qa: { sound: 8, image: null, clarity: 6, qq: 9 } });
+    const qx = DB.one('SELECT * FROM lectures WHERE id=?', qL); ok(qx.r_video === 28 && qx.r_q === 9 && qx.r_instr == null && JSON.parse(qx.qa).sound === 8 && !('image' in JSON.parse(qx.qa)), 'untouched sliders are not zero; averages map to the score');
+    await walaa.req('PATCH', '/api/lectures/' + qL, { action: 'rate', qa: { sound: 11 } }).then(() => ok(false), e => ok(e.status === 400, 'slider range 0-10'));
+    await sup.req('PATCH', '/api/lectures/' + qL, { action: 'rate', qa: { sound: 10, instr: 7, comm: 10 } }); const qy = DB.one('SELECT * FROM lectures WHERE id=?', qL); ok(qy.r_video === 40 && qy.r_instr === 7 && qy.r_comm === 5 && qy.r_q == null, 'supervisor can rate too');
+    ok((await admin.req('GET', '/api/me')).qa.length >= 8, 'criteria sent to the dashboard');
+    DB.run('DELETE FROM lectures WHERE id=?', qL);
+    // ===== v2.6 subjects + ranking + smart suggestion =====
+    await walaa.req('POST', '/api/subjects', { name: 'X' }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot add subjects'));
+    const sP = await admin.req('POST', '/api/subjects', { name: 'Pathology' }); await sup.req('POST', '/api/subjects', { name: 'pathology' }).then(() => ok(false), e => ok(e.status === 400, 'no duplicate subjects'));
+    await doc.req('POST', '/api/my-subjects', { subject_id: 99999, level: 'good' }).then(() => ok(false), e => ok(e.status === 400, 'doctor picks from the list only'));
+    await doc.req('POST', '/api/my-subjects', { subject_id: sP.id, level: 'excellent' });
+    ok((await doc.req('GET', '/api/subjects')).subjects.find(x => x.id === sP.id).mine.status === 'pending', 'doctor subject waits for approval');
+    let cand = await walaa.req('GET', `/api/subjects/${sP.id}/candidates`); ok(cand.doctors.length === 0, 'pending doctor not suggested');
+    tgCalls.length = 0; await sup.req('PUT', `/api/subjects/${sP.id}/doctors/${d.id}`, { status: 'approved' }); await sleep(50);
+    ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /اتوافق على مادة Pathology/.test(c.body.text || '')), 'doctor told about approval');
+    const d2 = await admin.req('POST', '/api/users', { name: 'د. تاني', email: 'dr2@test.com', role: 'doctor', password: 'doctor-pass-2', price_theory: 100, price_practical: 100, price_revision: 100, capacity: 3 });
+    await admin.req('PUT', `/api/subjects/${sP.id}/doctors/${d2.id}`, { status: 'approved', level: 'very_good' });
+    await sup.req('PATCH', `/api/subjects/${sP.id}`, { order: [d2.id, d.id] });
+    cand = await walaa.req('GET', `/api/subjects/${sP.id}/candidates`); ok(cand.doctors[0].id === d2.id && cand.doctors[1].id === d.id && cand.suggested === d2.id, 'ranked by our priority, top free doctor suggested');
+    // ===== v2.6 leave / fewer lectures =====
+    const today6 = Lg.dayStr(), tom6 = Lg.dayStr(Date.now() + 86400e3);
+    await doc.req('POST', '/api/leaves', { kind: 'leave', from_day: '2020-01-01' }).then(() => ok(false), e => ok(e.status === 400, 'past dates rejected'));
+    tgCalls.length = 0; const lv1 = await doc.req('POST', '/api/leaves', { kind: 'leave', from_day: today6, to_day: tom6, reason: 'سفر' }); await sleep(60);
+    ok((await sup.req('GET', '/api/leaves')).rows.some(r => r.id === lv1.id && r.can_decide) && !(await walaa.req('GET', '/api/leaves').then(() => true, () => false)), 'batch supervisor gets the request');
+    if (DB.one('SELECT tg_id FROM users WHERE email=?', 'mohamed.saleh@vitalmedx.app').tg_id) ok(tgCalls.some(c => /طلب من د. تجربة/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || '').includes(`lv:${lv1.id}:a`)), 'with approve buttons on the bot');
+    await walaa.req('POST', '/api/leaves/' + lv1.id, { act: 'approve' }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot decide'));
+    tgCalls.length = 0; await sup.req('POST', '/api/leaves/' + lv1.id, { act: 'approve', to_day: today6, note: 'يوم واحد بس' }); await sleep(50);
+    ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /بعد تعديل/.test(c.body.text || '') && /يوم واحد بس/.test(c.body.text || '')), 'doctor told about the modified approval');
+    cand = await walaa.req('GET', `/api/subjects/${sP.id}/candidates`); ok(cand.doctors.find(x => x.id === d.id).leave, 'leave shows in suggestions');
+    await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'During leave', subject_id: sP.id }).then(() => ok(false), e => ok(e.status === 409 && /إجازة/.test(e.message), 'warned before sending to a doctor on leave'));
+    const fz = await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'During leave', subject_id: sP.id, force: 1 });
+    const fzl = DB.one('SELECT * FROM lectures WHERE id=?', fz.id); ok(fzl.subject_id === sP.id && /إجازة/.test(fzl.forced), 'sent anyway, flagged, subject saved');
+    await sup.req('POST', '/api/leaves/' + lv1.id, { act: 'reject' }).then(() => ok(false), e => ok(e.status === 400, 'cannot decide twice'));
+    const lv2 = await (async () => { const x = await new Client(); await x.login('dr2@test.com', 'doctor-pass-2'); return x.req('POST', '/api/leaves', { kind: 'reduce', from_day: today6, to_day: tom6, cap: 1 }); })();
+    await admin.req('POST', '/api/leaves/' + lv2.id, { act: 'approve', cap: 2 }); cand = await walaa.req('GET', `/api/subjects/${sP.id}/candidates`);
+    ok(cand.doctors.find(x => x.id === d2.id).cap === 2 && cand.doctors.find(x => x.id === d2.id).reduced, 'reduced daily count applied');
+    // bot: doctor asks for leave, supervisor rejects from the bot
+    tgCalls.length = 0; await cbq(5551, 'mn:lv'); await cbq(5551, 'lvk:leave'); await hook(msg(5551, { text: 'بكرة' })); await sleep(80); await cbq(5551, 'lvk:skip'); await sleep(80);
+    const lv3 = DB.one('SELECT * FROM leave_requests WHERE doctor_id=? ORDER BY id DESC', d.id); ok(lv3.status === 'pending' && lv3.from_day === tom6, 'leave requested from the bot');
+    const supTg = DB.one('SELECT tg_id FROM users WHERE email=?', 'mohamed.saleh@vitalmedx.app').tg_id;
+    if (supTg) { await cbq(Number(supTg), `lv:${lv3.id}:r`); await sleep(60); ok(DB.one('SELECT status FROM leave_requests WHERE id=?', lv3.id).status === 'rejected', 'supervisor rejects from the bot'); }
+    DB.run("DELETE FROM lectures WHERE name='During leave'"); DB.run('DELETE FROM leave_requests'); DB.run('UPDATE users SET active=0 WHERE id=?', d2.id);
+    // ===== v2.6 temporary suspension =====
+    await walaa.req('POST', `/api/doctors/${d.id}/suspend`, { on: 1 }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot suspend'));
+    await sup.req('POST', `/api/doctors/${d.id}/suspend`, { on: 1, reason: 'مراجعة الجودة' });
+    await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Susp', force: 1 }).then(() => ok(false), e => ok(e.status === 400 && /مش متاح في الوقت الحالي/.test(e.message), 'cannot send to a suspended doctor, even forced'));
+    cand = await walaa.req('GET', `/api/subjects/${sP.id}/candidates`); ok(cand.doctors.find(x => x.id === d.id).suspended && cand.suggested !== d.id, 'suspended doctor never suggested');
+    ok((await admin.req('GET', '/api/doctors')).find(x => x.id === d.id).suspended === 1, 'shows as suspended');
+    await admin.req('POST', `/api/doctors/${d.id}/suspend`, { on: 0 }); const ok6 = await walaa.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Susp', force: 1 }); ok(ok6.id, 'back to work');
+    DB.run("DELETE FROM lectures WHERE name='Susp'");
+    // ===== v2.6 coordinator bonus, monthly PDF, weekly report, reminders =====
+    const MO = require('../src/monthly'); ok([[60, 0], [69, 0], [75, 1000], [100, 4000], [55, -1000], [50, -1000], [45, -2000]].every(([s, a]) => MO.perfBonus(s, { on: true, base: 60, step: 10, amount: 1000 }) === a), 'bonus steps: +1000 per full 10%, deduction below 60%');
+    const pb = await walaa.req('GET', '/api/perf-bonus'); ok(typeof pb.score === 'number' && typeof pb.amount === 'number', 'coordinator sees bonus preview');
+    const monX = Lg.dayStr().slice(0, 7), res6 = await DB.withAcademy(1, () => MO.applyMonthBonuses(monX)); const again6 = await DB.withAcademy(1, () => MO.applyMonthBonuses(monX));
+    ok(again6.length === 0 && res6.every(x => x.amount !== 0), 'month bonus applied once');
+    for (const x of res6) { DB.run('DELETE FROM bonuses WHERE user_id=? AND note LIKE ?', x.id, 'بونص التقييم%'); DB.run('DELETE FROM penalties WHERE user_id=? AND reason LIKE ?', x.id, 'خصم التقييم%'); }
+    const raw = (c, url) => fetch(`http://127.0.0.1:${PORT}${url}`, { headers: { cookie: c.cookie } });
+    const pr6 = await raw(doc, `/api/monthly-report/${d.id}?month=${monX}`); ok(pr6.status === 200 && pr6.headers.get('content-type') === 'application/pdf' && (await pr6.arrayBuffer()).byteLength > 1000, 'monthly report PDF');
+    ok((await raw(walaa, `/api/monthly-report/${d.id}`)).status === 403, 'cannot read someone else report');
+    const wk = await raw(admin, '/api/overseer/weekly'); const wkt = await wk.text(); ok(wk.status === 200 && /التقرير الأسبوعي الشامل/.test(wkt) && /## المحاضرات/.test(wkt) && /## الأسئلة والمشاكل/.test(wkt), 'weekly comprehensive report');
+    ok((await raw(walaa, '/api/overseer/weekly')).status === 403, 'weekly report is owner only');
+    ok((await walaa.req('GET', '/api/me')).dhikr === 30, 'reminders on by default');
+    await admin.req('PUT', '/api/settings', { dhikr_minutes: 700 }).then(() => ok(false), e => ok(e.status === 400, 'reminder interval checked'));
+    await admin.req('PUT', '/api/settings', { dhikr_minutes: 0 }); ok((await walaa.req('GET', '/api/me')).dhikr === 0, 'reminders can be turned off');
+    await admin.req('PUT', '/api/settings', { dhikr_minutes: 30 });
     // ===== v2.2 each academy can have its own bot =====
     await admin.req('PATCH', '/api/academies/2', { bot_token: 'nonsense' }).then(() => ok(false), e => ok(e.status === 400, 'bad token format'));
     await admin.req('PATCH', '/api/academies/2', { bot_token: '9999:BAD' + 'x'.repeat(30) }).then(() => ok(false), e => ok(e.status === 400 && /مش شغال/.test(e.message), 'token checked with telegram'));

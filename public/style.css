@@ -180,3 +180,16 @@ details>summary{cursor:pointer}details[open]>*:not(summary){animation:rise .35s 
 .bars .bar i{transform-origin:bottom;animation:barUp .9s var(--ease) both}.bars .bar:nth-child(n){animation-delay:0s}
 @keyframes barUp{from{transform:scaleY(0)}to{transform:none}}
 @media(prefers-reduced-motion:reduce){.rv,tr.rv,.meter div i.grow,#main.pg,.sk,.hello::after,.bell span,.bell:has(span) svg,dialog[open],dialog[open]::backdrop,details[open]>*,.bars .bar i,.kpi.bad::after{animation:none!important}.kpi:hover,.card:hover{transform:none}.ring{transition:none}}
+.qa{display:grid;grid-template-columns:minmax(120px,1fr) 2fr 34px 34px;align-items:center;gap:8px;padding:4px 0}
+.qa input[type=range]{width:100%;accent-color:var(--gold,#d4a537);opacity:.35;transition:opacity .2s}.qa.on input[type=range]{opacity:1}
+.qa .qv{text-align:center;font-variant-numeric:tabular-nums;color:var(--mut)}.qa.on .qv{color:var(--ink)}
+body.theme-sky .qa input[type=range]{accent-color:#378add}
+.dhikr{position:fixed;bottom:20px;inset-inline-start:20px;z-index:60;max-width:min(360px,calc(100vw - 40px));background:var(--panel);color:var(--ink);border:1px solid var(--line);border-inline-start:5px solid var(--gold,#d4a537);border-radius:16px;padding:14px 18px 12px;box-shadow:0 18px 40px -18px rgba(14,30,61,.45);animation:dkIn .6s var(--ease,ease) both;text-align:center}
+.dhikr .dk-t{font-size:17px;line-height:1.9}.dhikr .dk-s{font-size:12px;color:var(--mut);margin-top:4px}
+.dhikr button{position:absolute;top:6px;inset-inline-end:8px;border:0;background:none;color:var(--mut);cursor:pointer;font-size:13px}
+.dhikr.out{animation:dkOut .6s var(--ease,ease) both}
+@keyframes dkIn{from{opacity:0;transform:translateY(20px) scale(.96)}to{opacity:1;transform:none}}@keyframes dkOut{to{opacity:0;transform:translateY(14px)}}
+body.theme-sky .dhikr{border-inline-start-color:#378add}
+@media(max-width:600px){.dhikr{inset-inline:12px;bottom:76px;max-width:none}}
+@media(prefers-reduced-motion:reduce){.dhikr,.dhikr.out{animation:none}}
+@media(max-width:900px){.app{grid-template-rows:auto 1fr;align-content:start}}

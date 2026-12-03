@@ -30,10 +30,15 @@ async function createLecture(u, body, files = {}) {
   if (!(price >= 0)) fail(400, 'السعر غلط');
   const covers = type === 'revision' ? parseCovers(body.covers, bid) : [];
   const coord = u.role === 'coordinator' ? u.id : (one('SELECT coordinator_id FROM batches WHERE id=?', bid) || {}).coordinator_id || u.id;
+  const av = L.docAvail(did); if (av.suspended) fail(400, `${doc.name} مش متاح في الوقت الحالي (متعلّق مؤقتًا${av.suspended.reason ? `: ${av.suspended.reason}` : ''}). اختار دكتور تاني.`);
+  const warn = L.availNote(av, doc.name);
+  if (warn && !(body.force === true || body.force === '1' || body.force === 1)) { const e = new HttpError(409, warn + '. تبعت المحاضرة برضه؟'); e.warn = true; throw e; }
+  const subj = int(body.subject_id) || null; if (subj && !one('SELECT 1 FROM subjects WHERE id=?', subj)) fail(400, 'المادة مش موجودة');
   const noq = body.no_q === true || body.no_q === '1' || body.no_q === 'on', t0 = Date.now(), pr = Math.max(0, Math.min(3, int(body.priority) ?? 1));
   const r = run('INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,q_at,q_ok_at,priority,covers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
     bid, did, coord, type, kind, name, price, t0, noq ? 1 : 0, noq ? t0 : null, noq ? t0 : null, pr, covers.length ? JSON.stringify(covers) : null);
   const l = one('SELECT * FROM lectures WHERE id=?', Number(r.lastInsertRowid));
+  if (subj || warn) run('UPDATE lectures SET subject_id=?, forced=? WHERE id=?', subj, warn, l.id);
   const fl = [];
   if (files.lec) fl.push({ ...files.lec, field: 'lec_file', label: 'ملف المحاضرة' });
   if (files.qsrc) fl.push({ ...files.qsrc, field: 'src_q_file', label: 'مرجع ملف الأسئلة' });

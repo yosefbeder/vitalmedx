@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.5.0';
+const VERSION = '2.6.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -105,7 +105,7 @@ route('GET', '/api/me', async ({ u, req }) => {
   const ac = D.academy(D.aid());
   const bu = ac.bot_username || process.env.BOT_USERNAME || null;
   return { ...x, bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
-    impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
+    impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), pb: { on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     settings: { deadline_hours: setting('deadline_hours'), upload_minutes: setting('upload_minutes'), coord_reply_minutes: setting('coord_reply_minutes'), cs_reply_minutes: setting('cs_reply_minutes'), sup_grace_minutes: setting('sup_grace_minutes') }, kinds: L.KINDS, today: L.dayStr(), week: L.weekStr() };
 });
 route('POST', '/api/me/password', async ({ u, body }) => {
@@ -229,6 +229,13 @@ function doctorRow(id, u) {
   if (!['admin', 'coordinator', 'supervisor'].includes(u.role)) { delete r.price_theory; delete r.price_practical; delete r.price_revision; }
   return r;
 }
+// temporary suspension: we're not working with this doctor right now
+route('POST', '/api/doctors/:id/suspend', async ({ u, p, body }) => {
+  need(u, 'admin', 'supervisor'); const id = int(p.id); one("SELECT 1 FROM users WHERE id=? AND role='doctor'", id) || fail(404, 'الدكتور مش موجود');
+  const on = body.on === true || body.on === 1 || body.on === '1';
+  run('UPDATE doctors SET suspended=?, suspend_reason=?, suspended_at=?, suspended_by=? WHERE user_id=?', on ? 1 : 0, on ? str(body.reason, 300) : null, on ? Date.now() : null, on ? u.id : null, id);
+  return { ok: true, suspended: on };
+});
 route('GET', '/api/doctors', async ({ u }) => {
   need(u, 'admin', 'supervisor', 'coordinator', 'cs');
   const ids = ['admin', 'coordinator', 'supervisor', 'cs'].includes(u.role) ? all("SELECT id FROM users WHERE role='doctor' AND active=1").map(r => r.id) : L.scopedDoctorIds(u);
@@ -302,6 +309,10 @@ route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
       if (body.q && l.q_at && !l.q_ok_at) run('UPDATE lectures SET q_ok_at=?, ok_by=? WHERE id=?', t, u.id, l.id);
       break;
     case 'rate': {
+      if (body.qa && typeof body.qa === 'object') {
+        const qa = {}; for (const [k] of L.QA) { const v = body.qa[k]; if (v != null && v !== '') { const n = Number(v); if (!(n >= 0 && n <= 10)) fail(400, 'التقييم من 0 لـ 10'); qa[k] = Math.round(n); } }
+        const sc = L.qaScores(qa); run('UPDATE lectures SET qa=?, qa_by=?, qa_at=?, r_video=?, r_q=?, r_instr=?, r_comm=? WHERE id=?', JSON.stringify(qa), u.id, t, sc.r_video, sc.r_q, sc.r_instr, sc.r_comm, l.id); break;
+      }
       const c = (v, m) => Math.max(0, Math.min(m, Number(v) || 0));
       run('UPDATE lectures SET r_video=?, r_q=?, r_instr=?, r_comm=? WHERE id=?', c(body.r_video, 40), c(body.r_q, 10), c(body.r_instr, 10), c(body.r_comm, 5), l.id); break; }
     case 'uploaded': if (!(l.video_ok_at && l.q_ok_at)) fail(400, 'لازم الفيديو والأسئلة يتعتمدوا الأول'); run('UPDATE lectures SET uploaded_at=?, uploaded_by=? WHERE id=?', t, u.id, l.id); break;
@@ -614,6 +625,17 @@ function statementData(sid) {
     payout: one('SELECT * FROM payout_methods WHERE user_id=? ORDER BY id LIMIT 1', s.user_id) };
 }
 const statementPdf = sid => PDF.statementPdf(statementData(sid));
+const MON = () => require('./monthly');
+route('GET', '/api/monthly-report/:uid', async ({ u, p, q, res }) => {
+  const uid = int(p.uid); if (u.role !== 'admin' && uid !== u.id) fail(403, 'مش مسموح');
+  const m = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : MON().prevMonth(); const d = MON().reportData(uid, m) || fail(404, 'مش موجود');
+  res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="report-${m}.pdf"`, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' }); res.end(MON().reportPdf(d));
+});
+route('GET', '/api/perf-bonus', async ({ u, q }) => { const uid = u.role === 'admin' && q.user ? int(q.user) : u.id; return MON().bonusPreview(uid) || { none: true }; });
+route('GET', '/api/overseer/weekly', async ({ u, res }) => {
+  needOwner(u); const txt = MON().weekly(), day = L.dayStr();
+  res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`التقرير-الأسبوعي-${day}.md`)}`, 'cache-control': 'private, no-store' }); res.end(txt);
+});
 route('GET', '/api/settlements/:id/pdf', async ({ u, p, res }) => {
   const s = one('SELECT id, user_id, period FROM settlements WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
   if (u.role !== 'admin' && s.user_id !== u.id) fail(403, 'مش مسموح');
@@ -814,6 +836,9 @@ route('PUT', '/api/settings', async ({ u, body }) => {
   for (const k of ALERT_KEYS) if (k in body) { const v = String(body[k]).trim(); if (v && !/^[\d.]+([,،\s]+[\d.]+)*$/.test(v)) fail(400, 'التنبيهات: اكتب أرقام بينها فاصلة، زي 6, 3, 1'); if (k === 'sup_grace_minutes' && !(Number(v) > 0)) fail(400, 'مهلة المشرف لازم رقم'); }
   for (const k of ALERT_KEYS) if (k in body && String(body[k]).trim() === '' && k !== 'sup_grace_minutes') run("INSERT INTO settings(key,value) VALUES(?,'0') ON CONFLICT(key) DO UPDATE SET value='0'", k);
   if (str(body.brand, 60)) D.core.prepare('UPDATE academies SET name=? WHERE id=?').run(str(body.brand, 60), D.aid());
+  for (const [k, lo, hi] of [['pb_base', 0, 100], ['pb_step', 1, 100], ['pb_amount', 0, 1e6]]) if (k in body && body[k] !== '') { const n = Number(body[k]); if (!(n >= lo && n <= hi)) fail(400, 'أرقام البونص غلط'); run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(n)); }
+  if ('pb_on' in body) run("INSERT INTO settings(key,value) VALUES('pb_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.pb_on === '1' || body.pb_on === true || body.pb_on === 'on' ? '1' : '0');
+  if ('dhikr_minutes' in body) { const n = int(body.dhikr_minutes); if (!(n >= 0 && n <= 600)) fail(400, 'المدة غلط'); run("INSERT INTO settings(key,value) VALUES('dhikr_minutes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   if ('theme' in body) { if (!THEMES.includes(body.theme)) fail(400, 'اللون غلط'); run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme); }
   for (const k of ['deadline_hours', 'upload_minutes', 'coord_reply_minutes', 'cs_reply_minutes', 'exam_alert_days', 'report_time', 'backup_time', ...ALERT_KEYS])
     if (k in body && String(body[k]).trim() !== '') run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(body[k]).trim().slice(0, 60));
@@ -867,6 +892,100 @@ async function setAcademyBot(a, token) {
   await tg(token, 'setMyCommands', { commands: BOT_COMMANDS });
   D.core.prepare('UPDATE academies SET bot_token=?, bot_username=?, bot_secret=? WHERE id=?').run(token, me.result.username, secret, a.id);
 }
+/* ---------------- subjects + who teaches them (ranked) ---------------- */
+const STAFF = u => ['admin', 'supervisor'].includes(u.role);
+const LV = v => (v in L.LEVELS ? v : fail(400, 'المستوى غلط'));
+route('GET', '/api/subjects', async ({ u }) => {
+  const subs = all('SELECT * FROM subjects ORDER BY active DESC, name');
+  if (u.role === 'doctor') { const mine = Object.fromEntries(all('SELECT * FROM doctor_subjects WHERE doctor_id=?', u.id).map(x => [x.subject_id, x])); return { levels: L.LEVELS, subjects: subs.filter(x => x.active).map(x => ({ id: x.id, name: x.name, mine: mine[x.id] || null })) }; }
+  const ds = all("SELECT ds.*, u.name FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE u.active=1 ORDER BY ds.status='approved' DESC, COALESCE(ds.rank, 999), u.name");
+  return { levels: L.LEVELS, can_edit: STAFF(u), subjects: subs.map(x => ({ ...x, doctors: ds.filter(d => d.subject_id === x.id) })) };
+});
+route('POST', '/api/subjects', async ({ u, body }) => { if (!STAFF(u)) fail(403, 'مش مسموح'); const n = str(body.name, 80) || fail(400, 'اكتب اسم المادة'); if (one('SELECT 1 FROM subjects WHERE name=? COLLATE NOCASE', n)) fail(400, 'المادة موجودة'); return { id: Number(run('INSERT INTO subjects(name,created_at) VALUES(?,?)', n, Date.now()).lastInsertRowid) }; });
+route('PATCH', '/api/subjects/:id', async ({ u, p, body }) => {
+  if (!STAFF(u)) fail(403, 'مش مسموح'); const sid = int(p.id); one('SELECT 1 FROM subjects WHERE id=?', sid) || fail(404, 'مش موجودة');
+  if (str(body.name, 80)) { if (one('SELECT 1 FROM subjects WHERE name=? COLLATE NOCASE AND id!=?', str(body.name, 80), sid)) fail(400, 'فيه مادة بنفس الاسم'); run('UPDATE subjects SET name=? WHERE id=?', str(body.name, 80), sid); }
+  if ('active' in body) run('UPDATE subjects SET active=? WHERE id=?', int(body.active) ? 1 : 0, sid);
+  if (Array.isArray(body.order)) body.order.map(Number).forEach((did, i) => run("UPDATE doctor_subjects SET rank=? WHERE subject_id=? AND doctor_id=? AND status='approved'", i + 1, sid, did));
+  return { ok: true };
+});
+// staff: approve / reject / add a doctor to a subject
+route('PUT', '/api/subjects/:id/doctors/:did', async ({ u, p, body }) => {
+  if (!STAFF(u)) fail(403, 'مش مسموح'); const sid = int(p.id), did = int(p.did);
+  one("SELECT 1 FROM users WHERE id=? AND role='doctor'", did) || fail(404, 'الدكتور مش موجود'); one('SELECT 1 FROM subjects WHERE id=?', sid) || fail(404, 'المادة مش موجودة');
+  const st = ['approved', 'rejected', 'removed'].includes(body.status) ? body.status : 'approved', n = Date.now();
+  if (st === 'removed') { run('DELETE FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', did, sid); return { ok: true }; }
+  const ex = one('SELECT * FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', did, sid), lvl = body.level ? LV(body.level) : ex ? ex.level : 'good';
+  const rank = st === 'approved' ? (ex && ex.rank) || (one("SELECT COALESCE(MAX(rank),0)+1 r FROM doctor_subjects WHERE subject_id=? AND status='approved'", sid).r) : null;
+  run('INSERT INTO doctor_subjects(doctor_id,subject_id,level,status,rank,created_at,decided_by,decided_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(doctor_id,subject_id) DO UPDATE SET level=excluded.level, status=excluded.status, rank=excluded.rank, decided_by=excluded.decided_by, decided_at=excluded.decided_at', did, sid, lvl, st, rank, n, u.id, n);
+  const d = one('SELECT tg_id FROM users WHERE id=?', did), sn = one('SELECT name FROM subjects WHERE id=?', sid).name;
+  if (d && d.tg_id && (!ex || ex.status !== st)) bot.send(d.tg_id, st === 'approved' ? `✅ اتوافق على مادة ${sn} ليك (${L.LEVELS[lvl]}).` : `❌ مادة ${sn} ماتوافقش عليها دلوقتي.`).catch(() => {});
+  return { ok: true };
+});
+// doctor: the subjects I teach (from the list only)
+route('POST', '/api/my-subjects', async ({ u, body }) => {
+  need(u, 'doctor'); const sid = int(body.subject_id); one('SELECT 1 FROM subjects WHERE id=? AND active=1', sid) || fail(400, 'اختار مادة من القايمة');
+  const lvl = LV(body.level), ex = one('SELECT * FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', u.id, sid);
+  if (ex && ex.level === lvl && ex.status !== 'rejected') return { ok: true };
+  run("INSERT INTO doctor_subjects(doctor_id,subject_id,level,status,created_at) VALUES(?,?,?,'pending',?) ON CONFLICT(doctor_id,subject_id) DO UPDATE SET level=excluded.level, status='pending', rank=NULL", u.id, sid, lvl, Date.now());
+  return { ok: true, pending: true };
+});
+route('DELETE', '/api/my-subjects/:sid', async ({ u, p }) => { need(u, 'doctor'); run('DELETE FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', u.id, int(p.sid)); return { ok: true }; });
+// who should take a lecture of this subject: ranked + availability
+route('GET', '/api/subjects/:id/candidates', async ({ u, p }) => {
+  if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح');
+  const rows = all("SELECT ds.doctor_id id, ds.level, ds.rank, u.name, u.tg_id FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.subject_id=? AND ds.status='approved' AND u.active=1 ORDER BY COALESCE(ds.rank, 999), u.name", int(p.id));
+  const out = rows.map(r => { const a = L.docAvail(r.id); return { id: r.id, name: r.name, level: r.level, rank: r.rank, linked: !!r.tg_id, suspended: !!a.suspended, today: a.today, cap: a.cap, late: a.late, open: a.open, leave: a.leave ? { to: a.leave.to_day, reason: a.leave.reason } : null, reduced: a.reduced ? { cap: a.cap, to: a.reduced.to_day } : null, free: !a.leave && !a.full && !a.suspended }; });
+  const best = out.find(x => x.free && !x.late) || out.find(x => x.free) || null;
+  return { doctors: out, suggested: best && best.id };
+});
+
+/* ---------------- leave / fewer lectures requests ---------------- */
+const dayOk = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+// approvers: supervisors of the batches the doctor teaches (fallback: academy admins)
+function leaveApprovers(did) {
+  const sups = all("SELECT DISTINCT u.id, u.name, u.tg_id FROM lectures l JOIN batches b ON b.id=l.batch_id JOIN users u ON u.id=b.supervisor_id WHERE l.doctor_id=? AND u.active=1 AND (l.sent_at>? OR l.video_at IS NULL)", did, Date.now() - 60 * L.DAY);
+  return sups.length ? sups : all("SELECT id, name, tg_id FROM users WHERE role='admin' AND active=1");
+}
+const canDecideLeave = (u, r) => u.role === 'admin' || (u.role === 'supervisor' && leaveApprovers(r.doctor_id).some(x => x.id === u.id));
+const leaveText = r => `${r.kind === 'leave' ? 'إجازة' : `تقليل لـ ${r.cap} محاضرات في اليوم`} ${r.from_day === r.to_day ? `يوم ${r.from_day}` : `من ${r.from_day} لـ ${r.to_day}`}`;
+route('GET', '/api/leaves', async ({ u }) => {
+  const rows = all('SELECT r.*, u.name doctor, d.name decided_name FROM leave_requests r JOIN users u ON u.id=r.doctor_id LEFT JOIN users d ON d.id=r.decided_by ORDER BY r.status=\'pending\' DESC, r.id DESC LIMIT 200');
+  if (u.role === 'doctor') return { rows: rows.filter(r => r.doctor_id === u.id) };
+  if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح');
+  return { rows: rows.filter(r => u.role === 'admin' || canDecideLeave(u, r)).map(r => ({ ...r, can_decide: r.status === 'pending' && canDecideLeave(u, r) })) };
+});
+async function newLeave(u, body) {
+  const kind = body.kind === 'reduce' ? 'reduce' : 'leave', from = String(body.from_day || ''), to = String(body.to_day || body.from_day || '');
+  if (!dayOk(from) || !dayOk(to) || to < from) fail(400, 'التواريخ غلط'); if (to < L.dayStr()) fail(400, 'التاريخ فات');
+  const cap = kind === 'reduce' ? int(body.cap) : null; if (kind === 'reduce' && !(cap >= 0)) fail(400, 'اكتب عدد المحاضرات في اليوم');
+  const id = Number(run('INSERT INTO leave_requests(doctor_id,kind,from_day,to_day,cap,reason,created_at) VALUES(?,?,?,?,?,?,?)', u.id, kind, from, to, cap, str(body.reason, 300), Date.now()).lastInsertRowid);
+  const r = one('SELECT * FROM leave_requests WHERE id=?', id), base = (one('SELECT capacity FROM doctors WHERE user_id=?', u.id) || {}).capacity;
+  for (const a of leaveApprovers(u.id)) if (a.tg_id) { const m = await bot.send(a.tg_id, `🗓️ طلب من ${u.name}:\n${leaveText(r)}${kind === 'reduce' ? ` (المتفق عليه ${base})` : ''}${r.reason ? `\nالسبب: ${r.reason}` : ''}`, { reply_markup: { inline_keyboard: [[{ text: '✅ موافق', callback_data: `lv:${id}:a` }, { text: '❌ رفض', callback_data: `lv:${id}:r` }], [{ text: '✏️ عدّل ووافق', callback_data: `lv:${id}:e` }]] } }); if (m) run('INSERT INTO leave_msgs(req_id,chat,msg_id) VALUES(?,?,?)', id, String(a.tg_id), m.message_id); }
+  return { id };
+}
+async function decideLeave(u, id, body) {
+  const r = one('SELECT * FROM leave_requests WHERE id=?', id) || fail(404, 'الطلب مش موجود'); if (r.status !== 'pending') fail(400, 'الطلب اتاخد فيه قرار قبل كده');
+  if (!canDecideLeave(u, r)) fail(403, 'مش مسموح');
+  const act = body.act; let note = str(body.note, 300);
+  if (act === 'reject') { run("UPDATE leave_requests SET status='rejected', note=?, decided_by=?, decided_at=? WHERE id=?", note, u.id, Date.now(), id); }
+  else if (act === 'approve') {
+    const from = body.from_day || r.from_day, to = body.to_day || r.to_day, cap = r.kind === 'reduce' ? (int(body.cap) ?? r.cap) : null;
+    if (!dayOk(from) || !dayOk(to) || to < from) fail(400, 'التواريخ غلط'); if (r.kind === 'reduce' && !(cap >= 0)) fail(400, 'العدد غلط');
+    const changed = from !== r.from_day || to !== r.to_day || cap !== r.cap;
+    run("UPDATE leave_requests SET status='approved', from_day=?, to_day=?, cap=?, note=?, orig=?, decided_by=?, decided_at=? WHERE id=?", from, to, cap, note, changed ? JSON.stringify({ from_day: r.from_day, to_day: r.to_day, cap: r.cap }) : null, u.id, Date.now(), id);
+  } else fail(400, 'قرار غلط');
+  const x = one('SELECT * FROM leave_requests WHERE id=?', id), d = one('SELECT tg_id FROM users WHERE id=?', r.doctor_id);
+  const txt = x.status === 'approved' ? `✅ ${x.orig ? 'اتوافق بعد تعديل' : 'اتوافق على'} طلبك: ${leaveText(x)}${x.orig ? `\n(إنت كنت طالب: ${leaveText({ ...r })})` : ''}` : `❌ طلبك (${leaveText(r)}) اترفض`;
+  if (d && d.tg_id) await bot.send(d.tg_id, `${txt}${x.note ? `\nملاحظة ${u.name}: ${x.note}` : ''}`);
+  for (const m of all('SELECT * FROM leave_msgs WHERE req_id=?', id)) bot.call('editMessageReplyMarkup', { chat_id: m.chat, message_id: m.msg_id, reply_markup: { inline_keyboard: [[{ text: `${x.status === 'approved' ? '✅ اتوافق' : '❌ اترفض'} · ${u.name}`, callback_data: 'noop' }]] } }).catch(() => {});
+  return { ok: true, status: x.status };
+}
+route('POST', '/api/leaves', async ({ u, body }) => { need(u, 'doctor'); return newLeave(u, body); });
+route('POST', '/api/leaves/:id', async ({ u, p, body }) => decideLeave(u, int(p.id), body));
+route('DELETE', '/api/leaves/:id', async ({ u, p }) => { need(u, 'doctor'); const r = one("SELECT * FROM leave_requests WHERE id=? AND doctor_id=? AND status='pending'", int(p.id), u.id) || fail(400, 'مينفعش تلغيه'); run("UPDATE leave_requests SET status='cancelled' WHERE id=?", r.id); return { ok: true }; });
+ACT_.leave = { newLeave, decideLeave, leaveText };
+
 /* ---------------- المشرف العام (platform owners only) ---------------- */
 const OV = () => { const o = require('./overseer'); o.ensureTables(); return o; };
 route('GET', '/api/overseer', async ({ u, q }) => {
