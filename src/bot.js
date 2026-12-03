@@ -142,7 +142,8 @@ async function notifyCoordNew(t) {
   if (t.lecture_id) { const d = one('SELECT u.id, u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.id=?', t.lecture_id); if (d) docs.push(d); }
   for (const d of all("SELECT DISTINCT u.id, u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.batch_id=? AND u.active=1 ORDER BY l.sent_at DESC LIMIT 12", t.batch_id)) if (!docs.some(x => x.id === d.id)) docs.push(d);
   if (!docs.length) for (const d of all("SELECT id, name FROM users WHERE role='doctor' AND active=1 ORDER BY name LIMIT 30")) docs.push(d);
-  await send(c.tg_id, `سؤال جديد من خدمة العملاء #${t.id}\n${tkHead(t)}\n\n${t.body}\n\nتقدر ترد بنفسك، أو تبعته لدكتور:`, { reply_markup: { inline_keyboard: [[{ text: '✍️ هرد أنا', callback_data: `tsr:${t.id}` }], ...docs.map((d, i) => [{ text: `${i === 0 && t.lecture_id ? '⭐ ' : ''}${d.name}`, callback_data: `td:${t.id}:${d.id}` }])] } });
+  const cm0 = await send(c.tg_id, `سؤال جديد من خدمة العملاء #${t.id}\n${tkHead(t)}\n\n${t.body}\n\nتقدر ترد بنفسك (دوس «هرد أنا» أو اعمل Reply على الرسالة دي)، أو تبعته لدكتور:`, { reply_markup: { inline_keyboard: [[{ text: '✍️ هرد أنا', callback_data: `tsr:${t.id}` }, { text: '💬 اسأل خدمة العملاء', callback_data: `tkq:${t.id}:${t.created_by}` }], ...docs.map((d, i) => [{ text: `${i === 0 && t.lecture_id ? '⭐ ' : ''}${d.name}`, callback_data: `td:${t.id}:${d.id}` }])] } });
+  if (cm0 && cm0.message_id) run('UPDATE tickets SET coord_msg_id=? WHERE id=?', cm0.message_id, t.id);
   if (t.att_file_id || t.att_path) await sendAtt(c.tg_id, t, `السؤال #${t.id}`);
 }
 async function notifyCoordDirect(t) {
@@ -183,7 +184,7 @@ async function notifyCsReturn(t) {
   const kb = { reply_markup: { inline_keyboard: [[{ text: 'اتبعت للطالب ✓', callback_data: `tc:${t.id}` }]] } };
   for (const c of all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL")) {
     t = await ensureReplyFile(t, c.tg_id);
-    await send(c.tg_id, `رد جاهز للطالب #${t.id}\n${tkHead(t)}\n\nالسؤال: ${t.body}\n\nالرد: ${t.reply}${t.reply_file_id ? '\n(الرد الصوتي/الملف تحت الرسالة دي، اعمله Forward للطالب)' : ''}\n\nمعاك ${setting('cs_reply_minutes')} دقيقة.`, t.reply_file_id ? {} : kb);
+    await send(c.tg_id, `✅ الرد على السؤال #${t.id} — جاهز للطالب\n${tkHead(t)}\n\nالسؤال: ${t.body}\n\nالرد: ${t.reply}${t.reply_file_id ? '\n(الرد الصوتي/الملف تحت الرسالة دي، اعمله Forward للطالب)' : ''}\n\nمعاك ${setting('cs_reply_minutes')} دقيقة.`, t.reply_file_id ? {} : kb);
     if (t.reply_file_id && t._sentTo !== String(c.tg_id)) await sendByKind(c.tg_id, t.reply_kind, t.reply_file_id, `رد على السؤال #${t.id}`, kb);
   }
 }
@@ -286,7 +287,8 @@ async function handleUpdate(u) {
   if (trp && text) return recordTransferProblem(trp, user, text, chat);
   const mc = msgContent(m);
   // coordinator answering a question himself
-  if (rTo) { const tq = one('SELECT * FROM tickets WHERE cr_msg_id=? AND reply_at IS NULL', rTo);
+  if (rTo) { let tq = one('SELECT * FROM tickets WHERE (cr_msg_id=? OR (coord_msg_id=? AND kind=\'question\')) AND reply_at IS NULL', rTo, rTo);
+    if (tq && !(user.role === 'admin' || one('SELECT 1 FROM batches WHERE id=? AND (coordinator_id=? OR supervisor_id=?)', tq.batch_id, user.id, user.id))) tq = null;
     if (tq && (text || mc)) { const n = Date.now(); run('UPDATE tickets SET reply=?, reply_at=?, reply_file_id=?, reply_kind=?, replied_by=?, returned_at=?, returned_by=? WHERE id=?', text || m.caption || '[رد صوتي/ملف]', n, mc ? mc[1] : null, mc ? mc[0] : null, user.id, n, user.id, tq.id);
       audit(user.id, 'ticket_self_reply', { id: tq.id }); await notifyCsReturn(one('SELECT * FROM tickets WHERE id=?', tq.id)); return send(chat, `ردك على #${tq.id} راح لخدمة العملاء ✓`); } }
   // reply to a chat message → back to the sender
@@ -309,22 +311,23 @@ async function handleUpdate(u) {
     const c0 = msgContent(m), body0 = (text || m.caption || '').trim();
     // Reply on "السؤال اتسجل #.." → add to that question
     if (rTo && (c0 || body0)) { const tk = one('SELECT * FROM tickets WHERE cs_msg_id=? AND created_by=? ORDER BY id DESC', rTo, user.id); if (tk) { const r = await addPart(tk, user, { body: body0, file_id: c0 && c0[1], file_kind: c0 && c0[0] }); return send(chat, r.msg); } }
-    // a question still being filled in (last 15 min): more messages join it
-    const cur = one('SELECT * FROM bot_drafts WHERE tg_id=? AND created_at>? ORDER BY id DESC', from, Date.now() - 15 * 60e3);
-    if (cur && (c0 || body0)) {
-      if (cur.await_student && text && !c0 && text.length <= 120) { run('UPDATE bot_drafts SET student=?, await_student=0 WHERE id=?', text, cur.id); return askPriority(null, chat, cur.id); }
-      const ex = JSON.parse(cur.extra || '[]'); ex.push({ body: body0 || null, file_id: c0 ? c0[1] : null, file_kind: c0 ? c0[0] : null });
-      run('UPDATE bot_drafts SET extra=?, created_at=? WHERE id=?', JSON.stringify(ex), Date.now(), cur.id);
-      return send(chat, `اتضافت للسؤال ✓ (${ex.length + 1} رسايل). كمّل الاختيار من الأزرار اللي فوق.`);
+    // everything is explicit: the bot never guesses where a message belongs
+    if (!c0 && !body0) return send(chat, 'ابعت رسالة الطالب هنا (نص أو ريكورد أو صورة أو ملف).');
+    const part = { body: body0 || null, file_id: c0 ? c0[1] : null, file_kind: c0 ? c0[0] : null };
+    for (const old of all('SELECT * FROM bot_drafts WHERE tg_id=? AND created_at<?', from, Date.now() - 12 * L.H)) run('DELETE FROM bot_drafts WHERE id=?', old.id);
+    const cur = one('SELECT * FROM bot_drafts WHERE tg_id=? ORDER BY id DESC', from);
+    if (cur && (cur.stage === 'collect' || cur.stage === 'inbox' || cur.stage === 'msgpick')) {
+      const n = draftAdd(cur, part);
+      if (cur.stage === 'collect') return send(chat, `📝 اتضافت للسؤال الجديد (${n} ${n === 1 ? 'رسالة' : 'رسايل'}).\nلو فيه رسايل تانية للطالب ابعتها، ولما تخلص دوس «✅ خلصت».`, collectKb(cur.id));
+      run("UPDATE bot_drafts SET stage='inbox' WHERE id=?", cur.id); return askWhat(chat, cur.id, n);
     }
-    // older unfinished ones: save those that have a batch with defaults, drop the rest
-    for (const old of all('SELECT * FROM bot_drafts WHERE tg_id=? ORDER BY id', from)) { if (old.batch_id) await createFromDraft(null, chat, user, old); else run('DELETE FROM bot_drafts WHERE id=?', old.id); }
-  }
-  if (user.role === 'cs' || (user.role === 'admin' && !text.startsWith('/'))) {
-    const c = msgContent(m), body = (text || m.caption || '').trim();
-    if (!c && !body) return send(chat, 'ابعت سؤال الطالب هنا (نص أو ريكورد أو صورة)، وأنا هوصّله لمسؤول الدفعة.');
-    const r = run('INSERT INTO bot_drafts(tg_id,body,file_id,file_kind,created_at) VALUES(?,?,?,?,?)', from, body || null, c ? c[1] : null, c ? c[0] : null, Date.now());
-    return send(chat, 'تمام. ده سؤال لدكتور ولا مشكلة؟', { reply_markup: { inline_keyboard: [[{ text: 'سؤال لدكتور', callback_data: `k:${r.lastInsertRowid}:question` }, { text: 'مشكلة', callback_data: `k:${r.lastInsertRowid}:problem` }]] } });
+    if (cur) {
+      if (cur.await_student && text && !c0 && text.length <= 120) { run('UPDATE bot_drafts SET student=?, await_student=0 WHERE id=?', text, cur.id); return askPriority(null, chat, cur.id); }
+      run('UPDATE bot_drafts SET hold=? WHERE id=?', JSON.stringify(part), cur.id);
+      return send(chat, `⏳ إنت في نص تسجيل سؤال (${draftCount(cur)} ${draftCount(cur) === 1 ? 'رسالة' : 'رسايل'}) ولسه مخلصتهوش.\nالرسالة اللي لسه باعتها أعمل فيها إيه؟`, kb([[{ text: '➕ ضيفها على السؤال ده', callback_data: `cq:hold:${cur.id}` }], [{ text: '↩️ سيبها، هبعتها بعدين', callback_data: `cq:drop:${cur.id}` }], [{ text: '❌ إلغاء السؤال ده خالص', callback_data: `cq:x:${cur.id}` }]]));
+    }
+    const r = run("INSERT INTO bot_drafts(tg_id,body,file_id,file_kind,stage,created_at) VALUES(?,?,?,?,'inbox',?)", from, part.body, part.file_id, part.file_kind, Date.now());
+    return askWhat(chat, Number(r.lastInsertRowid), 1);
   }
   if (user.role !== 'doctor') return showMenu(chat, user, `أهلاً ${user.name} 👋 ده اللي تقدر تعمله من البوت:`);
   if (text === '/tasks') return send(chat, tasksText(user));
@@ -369,6 +372,8 @@ async function onCallback(q) {
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
   if (/^lvk?:/.test(q.data || '')) return onLeaveCallback(q, from, chat);
   if (/^ov[ms]:/.test(q.data || '')) return require('./overseer').onCallback(q, one('SELECT * FROM users WHERE tg_id=? AND active=1', from));
+  if (/^cq:/.test(q.data || '')) return onCsCallback(q, from, chat);
+  if (/^tkq:\d+:\d+$/.test(q.data || '')) return onTkqCallback(q, from, chat);
   if (/^lf:\d+$/.test(q.data || '')) {
     const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from), l = u && one('SELECT * FROM lectures WHERE id=?', Number(q.data.slice(3)));
     const okU = l && (u.role === 'doctor' ? l.doctor_id === u.id : ['admin', 'coordinator', 'supervisor'].includes(u.role) && (!L.batchIds(u) || L.batchIds(u).includes(l.batch_id)));
@@ -397,6 +402,71 @@ async function onCallback(q) {
 }
 const ans = (q, text) => call('answerCallbackQuery', { callback_query_id: q.id, ...(text ? { text } : {}) });
 const editMsg = (q, text) => (q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).then(() => send(q.message.chat.id, text)) : null);
+// ---- customer service: explicit choices ----
+const draftCount = d => (d.body || d.file_id ? 1 : 0) + JSON.parse(d.extra || '[]').length;
+function draftAdd(d, p) {
+  if (!d.body && !d.file_id) run('UPDATE bot_drafts SET body=?, file_id=?, file_kind=?, created_at=? WHERE id=?', p.body, p.file_id, p.file_kind, Date.now(), d.id);
+  else { const ex = JSON.parse(d.extra || '[]'); ex.push(p); run('UPDATE bot_drafts SET extra=?, created_at=? WHERE id=?', JSON.stringify(ex), Date.now(), d.id); }
+  return draftCount(one('SELECT * FROM bot_drafts WHERE id=?', d.id));
+}
+const collectKb = id => kb([[{ text: '✅ خلصت، كمّل', callback_data: `cq:done:${id}` }], [{ text: '❌ إلغاء', callback_data: `cq:x:${id}` }]]);
+const askWhat = (chat, id, n) => send(chat, `وصلتني ${n === 1 ? 'رسالتك' : `${n} رسايل`}. دي إيه؟`, kb([[{ text: '➕ سؤال جديد', callback_data: `cq:new:${id}` }], [{ text: '📎 تكملة لسؤال اتبعت قبل كده', callback_data: `cq:old:${id}` }], [{ text: '💬 رسالة عادية لحد', callback_data: `cq:msg:${id}` }], [{ text: '❌ إلغاء', callback_data: `cq:x:${id}` }]]));
+const endKb = (label = '⏹ خلصت') => kb([[{ text: label, callback_data: 'cq:end:0' }]]);
+const tkLine = t => { const l = t.lecture_id ? one('SELECT name FROM lectures WHERE id=?', t.lecture_id) : null, b = one('SELECT code FROM batches WHERE id=?', t.batch_id) || {}; return `#${t.id}${t.student ? ` · ${t.student}` : ''} · ${b.code || ''}${l ? ` · ${l.name}` : ''}`; };
+async function onTkqCallback(q, from, chat) {
+  const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user) return ans(q);
+  const [, a, b] = q.data.split(':'), t = one('SELECT * FROM tickets WHERE id=?', Number(a)), to = one('SELECT * FROM users WHERE id=? AND active=1', Number(b));
+  if (!t || !to) return ans(q, 'مش موجود');
+  const mineCs = ['cs', 'admin'].includes(user.role), mineCo = user.role === 'admin' || one('SELECT 1 FROM batches WHERE id=? AND (coordinator_id=? OR supervisor_id=?)', t.batch_id, user.id, user.id);
+  if (!(mineCs || mineCo) || !require('./actions').canChat(user, to)) return ans(q, 'مش مسموح');
+  await ans(q); setFlow(from, 'tkq', 'text', { t: t.id, to: to.id });
+  return send(chat, `💬 بتكلم ${to.name} بخصوص السؤال ${tkLine(t)}\nاكتب رسالتك (نص أو ريكورد أو صورة أو ملف). كل رسايلك هتوصله بنفس الكود لحد ما تدوس «⏹ خلصت».`, endKb('⏹ خلصت'));
+}
+async function onCsCallback(q, from, chat) {
+  const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user) return ans(q);
+  const [, a, b, c] = q.data.split(':');
+  if (a === 'end') { endFlow(from); await ans(q, 'تمام ✓'); return editMsg(q, 'تمام، اتقفلت ✓'); }
+  const dr = one('SELECT * FROM bot_drafts WHERE id=? AND tg_id=?', Number(b), from); if (!dr) return ans(q, 'الطلب ده انتهى');
+  await ans(q);
+  if (a === 'x') { run('DELETE FROM bot_drafts WHERE id=?', dr.id); return editMsg(q, '❌ اتلغى. محدش وصله حاجة.'); }
+  if (a === 'new') { run("UPDATE bot_drafts SET stage='collect' WHERE id=?", dr.id); const n = draftCount(dr); return editMsg(q, '➕ سؤال جديد.').then(() => send(chat, `📝 بجمّع رسايل السؤال الجديد (${n} ${n === 1 ? 'رسالة' : 'رسايل'}).\nلو الطالب بعت رسايل تانية لنفس السؤال ابعتها هنا، ولما تخلص دوس «✅ خلصت».`, collectKb(dr.id))); }
+  if (a === 'done') {
+    if (!draftCount(dr)) return send(chat, 'لسه مبعتش أي رسالة للسؤال. ابعتها الأول.', collectKb(dr.id));
+    run("UPDATE bot_drafts SET stage='kind' WHERE id=?", dr.id);
+    return editMsg(q, `✅ السؤال فيه ${draftCount(dr)} ${draftCount(dr) === 1 ? 'رسالة' : 'رسايل'}.`).then(() => send(chat, 'ده سؤال لدكتور ولا مشكلة؟', kb([[{ text: 'سؤال لدكتور', callback_data: `k:${dr.id}:question` }, { text: 'مشكلة', callback_data: `k:${dr.id}:problem` }], [{ text: '❌ إلغاء', callback_data: `cq:x:${dr.id}` }]])));
+  }
+  if (a === 'hold' || a === 'drop') {
+    const h = dr.hold ? JSON.parse(dr.hold) : null; run('UPDATE bot_drafts SET hold=NULL WHERE id=?', dr.id);
+    if (a === 'drop' || !h) return editMsg(q, '↩️ سبتها. كمّل تسجيل السؤال من الأزرار اللي فوق، وبعدين ابعتها تاني.');
+    const n = draftAdd(dr, h); return editMsg(q, `➕ اتضافت على السؤال اللي بتسجله (${n} رسايل). كمّل من الأزرار اللي فوق.`);
+  }
+  if (a === 'old') {
+    const mine = all('SELECT * FROM tickets WHERE created_by=? AND reply_at IS NULL AND closed_at IS NULL ORDER BY id DESC LIMIT 12', user.id);
+    const ts = mine.length ? mine : all("SELECT * FROM tickets WHERE reply_at IS NULL AND closed_at IS NULL AND created_by IN (SELECT id FROM users WHERE role IN ('cs','admin')) ORDER BY id DESC LIMIT 12");
+    if (!ts.length) return send(chat, 'مفيش أسئلة مفتوحة مستنية رد. لو دي حاجة جديدة اختار «سؤال جديد».', kb([[{ text: '➕ سؤال جديد', callback_data: `cq:new:${dr.id}` }], [{ text: '❌ إلغاء', callback_data: `cq:x:${dr.id}` }]]));
+    return editMsg(q, '📎 تكملة لسؤال قديم.').then(() => send(chat, 'تكملة لأنهي سؤال؟', kb([...ts.map(t => [{ text: tkLine(t).slice(0, 60), callback_data: `cq:to:${dr.id}:${t.id}` }]), [{ text: '⬅️ رجوع', callback_data: `cq:back:${dr.id}` }]])));
+  }
+  if (a === 'back') { run("UPDATE bot_drafts SET stage='inbox' WHERE id=?", dr.id); return editMsg(q, '⬅️').then(() => askWhat(chat, dr.id, draftCount(dr))); }
+  if (a === 'to') {
+    const t = one('SELECT * FROM tickets WHERE id=?', Number(c)); if (!t) return send(chat, 'السؤال مش موجود.');
+    const parts = [{ body: dr.body, file_id: dr.file_id, file_kind: dr.file_kind }, ...JSON.parse(dr.extra || '[]')].filter(p => p.body || p.file_id);
+    let r = { ok: true }; for (const p of parts) { r = await addPart(t, user, p); if (r.ok === false) break; }
+    run('DELETE FROM bot_drafts WHERE id=?', dr.id); if (r.ok === false) return editMsg(q, r.msg);
+    setFlow(from, 'addto', 'add', { t: t.id });
+    return editMsg(q, `📎 اتضافت على السؤال ${tkLine(t)} ✓ (${parts.length} ${parts.length === 1 ? 'رسالة' : 'رسايل'})`).then(() => send(chat, `أي رسالة تبعتها دلوقتي هتتضاف على السؤال #${t.id}، لحد ما تدوس «✅ خلصت».`, endKb('✅ خلصت')));
+  }
+  if (a === 'msg') { run("UPDATE bot_drafts SET stage='msgpick' WHERE id=?", dr.id); await editMsg(q, '💬 رسالة عادية.'); return chatPicker(chat, user); }
+}
+// message about a specific question, between the coordinator/supervisor and customer service
+async function tkMessage(from, to, t, content) {
+  const head = `💬 ${from.name} (${RN[from.role] || ''}) بخصوص السؤال ${tkLine(t)}`;
+  run('INSERT INTO messages(from_id,to_id,body,file_id,file_kind,created_at) VALUES(?,?,?,?,?,?)', from.id, to.id, `[بخصوص السؤال #${t.id}] ${content.body || ''}`.trim(), content.file_id || null, content.file_kind || null, Date.now());
+  if (!to.tg_id) return false;
+  const k = kb([[{ text: `↩️ رد بخصوص #${t.id}`, callback_data: `tkq:${t.id}:${from.id}` }]]);
+  if (content.file_id) { await send(to.tg_id, head); await sendByKind(to.tg_id, content.file_kind, content.file_id, (content.body || '').slice(0, 1000), k); }
+  else await send(to.tg_id, `${head}\n\n${content.body}`, k);
+  return true;
+}
 async function onTicketCallback(q, from, chat) {
   const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user) return ans(q);
   const [k, a, b] = q.data.split(':'); const n = Date.now();
@@ -496,7 +566,7 @@ async function createFromDraft(q, chat, user, dr) {
   for (const p of JSON.parse(dr.extra || '[]')) run('INSERT INTO ticket_parts(ticket_id,body,file_id,file_kind,by,created_at) VALUES(?,?,?,?,?,?)', Number(r.lastInsertRowid), p.body, p.file_id, p.file_kind, user.id, n);
   const t = one('SELECT * FROM tickets WHERE id=?', Number(r.lastInsertRowid));
   audit(user.id, 'ticket_bot_new', { id: t.id });
-  const done = async msg => { msg += '\n\n↩️ لو الطالب بعت حاجة زيادة على نفس السؤال، اعمل Reply على الرسالة دي وابعتها.'; const x = q ? await editMsg(q, msg) : await send(chat, msg); const mid = q && q.message ? q.message.message_id : x && x.message_id; if (mid) run('UPDATE tickets SET cs_msg_id=? WHERE id=?', mid, t.id); return x; };
+  const done = async msg => { msg += `\n\n📎 لو الطالب بعت حاجة زيادة على نفس السؤال: ابعتها هنا واختار «تكملة لسؤال اتبعت قبل كده» ← #${t.id}، أو اعمل Reply على الرسالة دي.`; const x = q ? await editMsg(q, msg) : await send(chat, msg); const mid = q && q.message ? q.message.message_id : x && x.message_id; if (mid) run('UPDATE tickets SET cs_msg_id=? WHERE id=?', mid, t.id); return x; };
   if (gdoc) {
     const ok = await sendTicket(t); await notifyCoordDirect(t);
     const msg = `السؤال اتسجل #${t.id} ✓\nواتبعت مباشرة لـ ${gdoc.name}${ok ? '' : ' (مش رابط البوت، هيشوفه في لوحته)'}، ومسؤول الدفعة بيتابعه.\nالرد هيوصلك هنا على طول.`;
@@ -544,11 +614,11 @@ const inScope = (u, bid) => { const ids = scopeIds(u); return !ids || ids.includ
 async function deliverChat(m) {
   const to = one('SELECT tg_id FROM users WHERE id=? AND active=1', m.to_id), fr = one('SELECT name, role FROM users WHERE id=?', m.from_id) || {};
   if (!to || !to.tg_id) return false;
-  const cap = `💬 رسالة من ${fr.name} (${RN[fr.role] || ''}):${m.body ? '\n' + m.body : ''}\n\n↩️ اعمل Reply على الرسالة دي عشان ترد.`;
+  const cap = `💬 رسالة من ${fr.name} (${RN[fr.role] || ''}):${m.body ? '\n' + m.body : ''}`, rk = kb([[{ text: `↩️ رد على ${fr.name}`.slice(0, 40), callback_data: `cm:${m.from_id}` }]]);
   let r = null;
-  if (m.file_id && m.file_kind !== 'video_note') r = await sendByKind(to.tg_id, m.file_kind, m.file_id, cap.slice(0, 1000));
-  else if (m.path && require('node:fs').existsSync(m.path)) { const mime = m.mime || '', [mt, f] = mime.startsWith('image/') ? ['sendPhoto', 'photo'] : /ogg|opus/.test(mime) && !/webm/.test(mime) ? ['sendVoice', 'voice'] : ['sendDocument', 'document']; r = await sendFile(mt, f, to.tg_id, require('node:fs').readFileSync(m.path), m.name || 'file', cap.slice(0, 1000), mime); }
-  else { if (m.file_id) await sendByKind(to.tg_id, m.file_kind, m.file_id, ''); r = await send(to.tg_id, cap); }
+  if (m.file_id && m.file_kind !== 'video_note') r = await sendByKind(to.tg_id, m.file_kind, m.file_id, cap.slice(0, 1000), rk);
+  else if (m.path && require('node:fs').existsSync(m.path)) { const mime = m.mime || '', [mt, f] = mime.startsWith('image/') ? ['sendPhoto', 'photo'] : /ogg|opus/.test(mime) && !/webm/.test(mime) ? ['sendVoice', 'voice'] : ['sendDocument', 'document']; r = await sendFile(mt, f, to.tg_id, require('node:fs').readFileSync(m.path), m.name || 'file', cap.slice(0, 1000), mime, null, rk.reply_markup); }
+  else { if (m.file_id) await sendByKind(to.tg_id, m.file_kind, m.file_id, ''); r = await send(to.tg_id, cap, rk); }
   if (r && r.message_id) run('UPDATE messages SET tg_msg_id=? WHERE id=?', r.message_id, m.id);
   return !!r;
 }
@@ -640,9 +710,20 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
     try { await require('./actions').leave.decideLeave(user, r.id, body); const x = one('SELECT * FROM leave_requests WHERE id=?', r.id); return send(chat, `اتوافق بعد التعديل ✓ ${require('./actions').leave.leaveText(x)}`); } catch (e) { return send(chat, e.message); }
   }
   if (fl.kind === 'chat') {
-    if (!text && !mc) return false; const to = one('SELECT * FROM users WHERE id=? AND active=1', d.to); endFlow(tg); if (!to) return send(chat, 'الشخص ده مش موجود.');
+    if (!text && !mc) return false; const to = one('SELECT * FROM users WHERE id=? AND active=1', d.to); if (!to) { endFlow(tg); return send(chat, 'الشخص ده مش موجود.'); }
+    setFlow(tg, 'chat', 'text', d);
     const r = await require('./actions').sendChat(user, to, { body: text || m.caption || '', file: mc ? { file_id: mc[1], kind: mc[0] } : null });
-    return send(chat, r.delivered ? `اتبعتت لـ ${to.name} ✓` : `اتسجلت لـ ${to.name}، بس هو مش رابط البوت (هيشوفها في اللوحة).`);
+    return send(chat, r.delivered ? `↗️ اتبعتت لـ ${to.name} ✓` : `↗️ اتسجلت لـ ${to.name}، بس هو مش رابط البوت (هيشوفها في اللوحة).`, endKb('⏹ إنهاء المحادثة'));
+  }
+  if (fl.kind === 'addto') {
+    if (!text && !mc) return false; const t = one('SELECT * FROM tickets WHERE id=?', d.t); if (!t) { endFlow(tg); return false; }
+    setFlow(tg, 'addto', 'add', d); const r = await addPart(t, user, { body: text || m.caption || null, file_id: mc ? mc[1] : null, file_kind: mc ? mc[0] : null });
+    if (r.ok === false) endFlow(tg); return send(chat, r.ok === false ? r.msg : `📎 اتضافت على السؤال #${t.id} ✓`, r.ok === false ? {} : endKb('✅ خلصت'));
+  }
+  if (fl.kind === 'tkq') {
+    if (!text && !mc) return false; const t = one('SELECT * FROM tickets WHERE id=?', d.t), to = one('SELECT * FROM users WHERE id=? AND active=1', d.to); if (!t || !to) { endFlow(tg); return false; }
+    setFlow(tg, 'tkq', 'text', d); const ok = await tkMessage(user, to, t, { body: text || m.caption || '', file_id: mc ? mc[1] : null, file_kind: mc ? mc[0] : null });
+    return send(chat, `↗️ اتبعتت لـ ${to.name} بخصوص السؤال #${t.id} ✓${ok ? '' : ' (مش رابط البوت، هيشوفها في اللوحة)'}`, endKb('⏹ خلصت'));
   }
   if (fl.kind === 'exam' && text) {
     const mm = /^(\d{4}-\d{2}-\d{2})\s*(.*)$/.exec(text.replace(/\//g, '-')); if (!mm) return send(chat, 'اكتبها بالشكل ده: 2026-12-11 باطنة');
@@ -675,7 +756,12 @@ async function docPicker(q, chat, from, d) {
 async function onFlowCallback(q, from, chat) {
   const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user) return ans(q);
   const [k, a, b] = q.data.split(':'); const staff = ['admin', 'coordinator', 'supervisor'].includes(user.role);
-  if (k === 'cm') { const to = one('SELECT * FROM users WHERE id=? AND active=1', Number(a)); if (!to || !require('./actions').canChat(user, to)) return ans(q, 'مش مسموح'); await ans(q); setFlow(from, 'chat', 'text', { to: to.id }); return editMsg(q, `اكتب رسالتك لـ ${to.name} (نص أو ريكورد أو صورة أو ملف):`); }
+  if (k === 'cm') { const to = one('SELECT * FROM users WHERE id=? AND active=1', Number(a)); if (!to || !require('./actions').canChat(user, to)) return ans(q, 'مش مسموح'); await ans(q); setFlow(from, 'chat', 'text', { to: to.id });
+    const pd = one("SELECT * FROM bot_drafts WHERE tg_id=? AND stage='msgpick' ORDER BY id DESC", from);
+    if (pd) { const ps = [{ body: pd.body, file_id: pd.file_id, file_kind: pd.file_kind }, ...JSON.parse(pd.extra || '[]')].filter(p => p.body || p.file_id); run('DELETE FROM bot_drafts WHERE id=?', pd.id);
+      for (const p of ps) await require('./actions').sendChat(user, to, { body: p.body || '', file: p.file_id ? { file_id: p.file_id, kind: p.file_kind } : null });
+      await editMsg(q, `↗️ اتبعتت لـ ${to.name} ✓`); return send(chat, `💬 إنت دلوقتي في محادثة مع ${to.name}. أي رسالة تبعتها هتروحله، لحد ما تدوس «⏹ إنهاء المحادثة».`, endKb('⏹ إنهاء المحادثة')); }
+    return editMsg(q, `💬 محادثة مع ${to.name}. اكتب رسالتك (نص أو ريكورد أو صورة أو ملف). كل رسايلك هتروحله لحد ما تدوس «⏹ إنهاء المحادثة».`); }
   if (k === 'nf') {
     if (!staff) return ans(q, 'مش مسموح'); const fl = one("SELECT * FROM bot_flows WHERE tg_id=? AND kind='new'", from); if (!fl) return ans(q, 'انتهت، ابدأ تاني بـ /new');
     const d = JSON.parse(fl.data || '{}'); await ans(q);
@@ -779,7 +865,10 @@ async function menuAction(a, user, chat, tg) {
     case 'exam': { if (!staff) return; const bs = L.batchRows(user); return send(chat, 'امتحان لأنهي دفعة؟', kb(pairs(bs.map(b => ({ text: `${b.code}${b.exam_date ? ` (أقرب: ${b.exam_date})` : ''}`.slice(0, 40), callback_data: `ex:${b.id}` }))))); }
     case 'ck': return send(chat, `مهام النهارده — دوس على المهمة عشان تعلّم عليها:`, kb(checklistRows(user)));
     case 'rep': return send(chat, L.dailyReportText(L.dailyReport(user)));
-    case 'newq': return send(chat, 'ابعت سؤال الطالب هنا على طول (نص أو ريكورد أو صورة)، وأنا هسألك عن الدفعة والمحاضرة والباقي.');
+    case 'newq': { const old = one('SELECT * FROM bot_drafts WHERE tg_id=? ORDER BY id DESC', tg); if (old && !['inbox', 'msgpick'].includes(old.stage || '')) return send(chat, `عندك سؤال لسه بتسجله (${draftCount(old)} رسايل). تكمّله ولا تلغيه؟`, kb([[{ text: '▶️ أكمّله', callback_data: old.stage === 'collect' ? `cq:done:${old.id}` : 'noop' }], [{ text: '❌ ألغيه وابدأ جديد', callback_data: `cq:x:${old.id}` }]]));
+      if (old) run('DELETE FROM bot_drafts WHERE id=?', old.id);
+      const r = run("INSERT INTO bot_drafts(tg_id,stage,created_at) VALUES(?,'collect',?)", String(tg), Date.now());
+      return send(chat, '➕ سؤال جديد.\n📝 ابعت رسايل الطالب هنا (نص أو ريكورد أو صورة أو ملف)، ولما تخلص دوس «✅ خلصت».', collectKb(Number(r.lastInsertRowid))); }
     case 'dlv': { const ts = all('SELECT * FROM tickets WHERE returned_at IS NOT NULL AND delivered_at IS NULL AND closed_at IS NULL ORDER BY priority DESC, returned_at LIMIT 10');
       if (!ts.length) return send(chat, 'مفيش ردود مستنية تتبعت ✓');
       for (const t of ts) await notifyCsReturn(t); return; }

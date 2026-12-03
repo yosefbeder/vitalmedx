@@ -141,7 +141,9 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     const lastKb = () => tgCalls.filter(c => c.body.reply_markup && c.body.reply_markup.inline_keyboard && c.body.reply_markup.inline_keyboard.length).pop();
     const cbq = async (from, data) => { await hook({ update_id: upd++, callback_query: { id: 'c' + upd, from: { id: from }, data, message: { message_id: 77, chat: { id: from } } } }); await sleep(120); };
     tgCalls.length = 0;
-    await hook(msg(6001, { voice: { file_id: 'CSVOICE' }, caption: 'طالب: محمد' })); await sleep(120);
+    const btn = (k, pre) => k.body.reply_markup.inline_keyboard.flat().find(x => x.callback_data.startsWith(pre)).callback_data;
+    const csNew = async () => { let k = lastKb(); ok(k && /cq:new/.test(JSON.stringify(k.body.reply_markup)) && /دي إيه/.test(k.body.text), 'cs is asked what the message is (no guessing)'); await cbq(6001, btn(k, 'cq:new')); k = lastKb(); ok(/✅ خلصت/.test(JSON.stringify(k.body.reply_markup)), 'collecting with a done button'); await cbq(6001, btn(k, 'cq:done')); };
+    await hook(msg(6001, { voice: { file_id: 'CSVOICE' }, caption: 'طالب: محمد' })); await sleep(120); await csNew();
     let kbm = lastKb(); ok(kbm && String(kbm.body.chat_id) === '6001' && /سؤال لدكتور/.test(JSON.stringify(kbm.body.reply_markup)), 'cs asked kind');
     await cbq(6001, kbm.body.reply_markup.inline_keyboard[0][0].callback_data);
     kbm = lastKb(); const bBtn = kbm.body.reply_markup.inline_keyboard.flat().find(x => x.text.startsWith('1-1 '));
@@ -167,7 +169,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     tgCalls.length = 0;
     await hook(msg(5551, { text: 'الإجابة كذا', reply_to_message: { message_id: dq ? msgId - 1 : 0 } })); await sleep(150);
     const toC2 = tgCalls.find(c => String(c.body.chat_id) === '6002' && /رد على السؤال/.test(c.body.text || '')); ok(toC2 && /الإجابة كذا/.test(toC2.body.text) && /راح لخدمة العملاء/.test(toC2.body.text), 'coordinator informed of reply');
-    const toCs = tgCalls.find(c => String(c.body.chat_id) === '6001' && /رد جاهز للطالب/.test(c.body.text || '')); ok(toCs, 'cs got reply');
+    const toCs = tgCalls.find(c => String(c.body.chat_id) === '6001' && /الرد على السؤال #\d+ — جاهز للطالب/.test(c.body.text || '')); ok(toCs, 'cs got reply');
     await cbq(6001, toCs.body.reply_markup.inline_keyboard[0][0].callback_data);
     const bt = (await admin.req('GET', '/api/tickets')).find(t => t.id === btid); ok(bt.stage === 'closed' && bt.att_kind === 'voice' && bt.lecture_id === L1.id && bt.student === 'أحمد 0555123456', 'bot flow closed (with student)');
     ok(bt.priority === 3 && bt.due_at && Math.abs(bt.due_at - bt.created_at - 24 * 3600e3) < 5000, 'priority + 24h deadline from bot');
@@ -356,7 +358,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     DB.run('UPDATE tickets SET created_at=? WHERE id=?', Date.now() - 3 * 3600e3, cq.id);
     tgCalls.length = 0; await sup.req('PATCH', '/api/tickets/' + cq.id, { action: 'self_reply', reply: 'الإجابة من المشرف' }); await sleep(100);
     const gt = (await admin.req('GET', '/api/tickets')).find(x => x.id === cq.id);
-    console.log(JSON.stringify({by:gt.by,stage:gt.stage,pr:gt.priority,calls:tgCalls.map(c=>[c.body.chat_id,(c.body.text||'').slice(0,30)])})); ok(gt.by.returned.role === 'supervisor' && gt.stage === 'deliver' && gt.priority === 1 && tgCalls.some(c => String(c.body.chat_id) === '6001' && /رد جاهز/.test(c.body.text || '')), 'supervisor answered himself → CS');
+    ok(gt.by.returned.role === 'supervisor' && gt.stage === 'deliver' && gt.priority === 1 && tgCalls.some(c => String(c.body.chat_id) === '6001' && /جاهز للطالب/.test(c.body.text || '')), 'supervisor answered himself → CS');
     ok((await admin.req('GET', '/api/daily-report')).lateQ.every(x => x.id !== cq.id), 'answered not late anymore');
     const LS = await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Sup takeover' });
     DB.run('UPDATE lectures SET video_at=?, q_at=? WHERE id=?', Date.now(), Date.now(), LS.id);
@@ -509,7 +511,13 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     tgCalls.length = 0; await hook(msg(6001, { text: '/msg' })); await sleep(100);
     const pick = lastKb(); const wBtn = pick.body.reply_markup.inline_keyboard.flat().find(x => x.text.includes('ولاء')); ok(wBtn, 'cs contacts include coordinator');
     await cbq(6001, wBtn.callback_data); tgCalls.length = 0; await hook(msg(6001, { text: 'الطالب محمد مستني' })); await sleep(120);
-    ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /الطالب محمد مستني/.test(c.body.text || '')), 'bot chat relayed');
+    const rel = tgCalls.find(c => String(c.body.chat_id) === '6002' && /الطالب محمد مستني/.test(c.body.text || '')); ok(rel, 'bot chat relayed');
+    ok(/cm:/.test(JSON.stringify(rel.body.reply_markup)), 'chat message has a reply button');
+    tgCalls.length = 0; await hook(msg(6001, { text: 'وكمان مستعجل' })); await sleep(120);
+    ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /وكمان مستعجل/.test(c.body.text || '')), 'chat stays open for the next message');
+    await cbq(6001, 'cq:end:0'); tgCalls.length = 0; await hook(msg(6001, { text: 'رسالة بعد الإنهاء' })); await sleep(120);
+    ok(!tgCalls.some(c => String(c.body.chat_id) === '6002') && tgCalls.some(c => /دي إيه/.test(c.body.text || '')), 'after ending, the bot asks instead of guessing');
+    await cbq(6001, btn(lastKb(), 'cq:x'));
     // bot: /new revision from coordinator
     tgCalls.length = 0; await hook(msg(6002, { text: '/new' })); await sleep(100);
     let k8 = lastKb(); await cbq(6002, k8.body.reply_markup.inline_keyboard.flat().find(x => x.text.startsWith('1-1')).callback_data);
@@ -543,17 +551,21 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     const sq = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال سهل', to: 'coord' });
     tgCalls.length = 0; await cbq(6002, 'tsr:' + sq.id); const pr8 = tgCalls.find(c => c.body.reply_markup && c.body.reply_markup.force_reply); ok(pr8, 'self reply prompt');
     tgCalls.length = 0; await hook(msg(6002, { text: 'الإجابة سهلة', reply_to_message: { message_id: msgId - 0 } })); await sleep(120);
-    ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && /رد جاهز للطالب/.test(c.body.text || '') && /الإجابة سهلة/.test(c.body.text || '')), 'self reply reached CS');
+    ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && /الرد على السؤال #\d+ — جاهز للطالب/.test(c.body.text || '') && /الإجابة سهلة/.test(c.body.text || '')), 'self reply reached CS');
     // ===== v1.8.1: a question in several messages =====
     tgCalls.length = 0;
-    await Promise.all([hook(msg(6001, { voice: { file_id: 'PV1' } })), hook(msg(6001, { text: 'وكمان ليه الضغط بيعلى؟' }))]); await sleep(150);
-    ok(tgCalls.filter(c => /ده سؤال لدكتور ولا مشكلة/.test(c.body.text || '')).length === 1 && tgCalls.some(c => /اتضافت للسؤال ✓ \(2 رسايل\)/.test(c.body.text || '')), 'burst merged into one question');
+    await hook(msg(6001, { voice: { file_id: 'PV1' } })); await sleep(100); await cbq(6001, btn(lastKb(), 'cq:new'));
+    tgCalls.length = 0; await hook(msg(6001, { text: 'وكمان ليه الضغط بيعلى؟' })); await sleep(120);
+    ok(tgCalls.some(c => /اتضافت للسؤال الجديد \(2 رسايل\)/.test(c.body.text || '')), 'second message joins the new question (he chose it)');
+    const dn9 = btn(lastKb(), 'cq:done'); tgCalls.length = 0; await cbq(6001, dn9);
     let k9 = tgCalls.find(c => /ده سؤال لدكتور ولا مشكلة/.test(c.body.text || ''));
     tgCalls.length = 0; await cbq(6001, k9.body.reply_markup.inline_keyboard[0][0].callback_data);
     k9 = lastKb(); await cbq(6001, k9.body.reply_markup.inline_keyboard.flat().find(x => x.text.startsWith('1-1')).callback_data);
     k9 = lastKb(); await cbq(6001, k9.body.reply_markup.inline_keyboard.flat().find(x => x.callback_data.endsWith(':' + L1.id)).callback_data);
-    await hook(msg(6001, { text: 'صورة كمان' })); await sleep(60); // arrives mid-flow → joins too
-    k9 = tgCalls.filter(c => /يروح لمين/.test(c.body.text || '')).at(-1); await cbq(6001, k9.body.reply_markup.inline_keyboard[0][0].callback_data);
+    const route9 = tgCalls.filter(c => /يروح لمين/.test(c.body.text || '')).at(-1);
+    tgCalls.length = 0; await hook(msg(6001, { text: 'صورة كمان' })); await sleep(80); // arrives mid-flow → he is asked
+    const hk = tgCalls.find(c => /في نص تسجيل سؤال/.test(c.body.text || '')); ok(hk, 'mid-registration message: bot asks'); await cbq(6001, btn(hk, 'cq:hold'));
+    k9 = route9; await cbq(6001, k9.body.reply_markup.inline_keyboard[0][0].callback_data);
     await cbq(6001, lastKb().body.reply_markup.inline_keyboard[0][0].callback_data); // skip student
     await cbq(6001, lastKb().body.reply_markup.inline_keyboard[1][0].callback_data); // priority عادي
     const nodl = lastKb().body.reply_markup.inline_keyboard[2][0].callback_data; tgCalls.length = 0; await cbq(6001, nodl); await sleep(120); // no deadline
@@ -572,6 +584,26 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await walaa.req('GET', '/api/tickets')).find(x => x.id === mt.id).reply === 'الرد على كله', 'reply on a part counts');
     tgCalls.length = 0; await hook(msg(6001, { text: 'حاجة بعد الرد', reply_to_message: { message_id: confId } })); await sleep(80);
     ok(tgCalls.some(c => /اترد عليه خلاص/.test(c.body.text || '')), 'no additions after reply');
+    // v2.9: follow-up chosen explicitly from the list of open questions; coordinator talks about a question by its code
+    { const oq = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال مفتوح', student: 'كريم' });
+      tgCalls.length = 0; await hook(msg(6001, { text: 'تكملة كريم' })); await sleep(100); await cbq(6001, btn(lastKb(), 'cq:old'));
+      const lst = lastKb(); ok(lst.body.reply_markup.inline_keyboard.flat().some(x => x.callback_data.endsWith(':' + oq.id) && /كريم/.test(x.text)), 'open questions listed with code + student');
+      await cbq(6001, lst.body.reply_markup.inline_keyboard.flat().find(x => x.callback_data.endsWith(':' + oq.id)).callback_data);
+      tgCalls.length = 0; await hook(msg(6001, { text: 'وكمان دي' })); await sleep(120); ok(tgCalls.some(c => /اتضافت على السؤال #/.test(c.body.text || '')), 'next message joins the chosen question until done');
+      await cbq(6001, 'cq:end:0'); ok((await cs.req('GET', `/api/tickets/${oq.id}/parts`)).length === 2, 'both follow-ups saved on the question');
+      tgCalls.length = 0; await cbq(6002, `tkq:${oq.id}:${(await cs.req('GET', '/api/me')).id}`); await hook(msg(6002, { text: 'الطالب يقصد أنهي جزء؟' })); await sleep(120);
+      const tq = tgCalls.find(c => String(c.body.chat_id) === '6001' && /بخصوص السؤال #/.test(c.body.text || '') && /كريم/.test(c.body.text || ''));
+      ok(tq && /tkq:/.test(JSON.stringify(tq.body.reply_markup)), 'coordinator message arrives with the question code and a reply button');
+      await cbq(6002, 'cq:end:0');
+      tgCalls.length = 0; await cbq(6001, btn(tq, 'tkq:')); await hook(msg(6001, { text: 'الجزء التاني' })); await sleep(120);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /بخصوص السؤال #/.test(c.body.text || '') && /الجزء التاني/.test(c.body.text || '')), 'CS answer goes back with the same code');
+      await cbq(6001, 'cq:end:0');
+      const rq = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال للرد بـ Reply', to: 'coord', student: 'سارة' }); await sleep(100);
+      const cmid = DB.one('SELECT coord_msg_id FROM tickets WHERE id=?', rq.id).coord_msg_id; ok(cmid, 'coordinator card id saved');
+      tgCalls.length = 0; await hook(msg(6001, { text: 'مش ليا', reply_to_message: { message_id: cmid } })); await sleep(100);
+      ok(!(await cs.req('GET', '/api/tickets')).find(x => x.id === rq.id).reply, 'someone else replying to that id is ignored'); await cbq(6001, btn(lastKb(), 'cq:x'));
+      tgCalls.length = 0; await hook(msg(6002, { text: 'الإجابة بالـ Reply', reply_to_message: { message_id: cmid } })); await sleep(150);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && new RegExp(`الرد على السؤال #${rq.id} — جاهز للطالب`).test(c.body.text || '') && /سارة/.test(c.body.text || '')), 'coordinator Reply on the question card is the answer, CS gets it with code + student'); }
     // dashboard: add a part + doctor sees parts
     const dq9 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال من اللوحة' });
     const pfd = new FormData(); pfd.append('body', 'تكملة من اللوحة'); await cs.req('POST', `/api/tickets/${dq9.id}/parts`, pfd);
@@ -584,7 +616,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await walaa.req('PATCH', '/api/tickets/' + cp.id, { action: 'close' }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot touch complaint'));
     await sup.req('PATCH', '/api/tickets/' + cp.id, { action: 'close', resolution: 'اتكلمت معاه' }); ok((await sup.req('GET', '/api/tickets')).find(x => x.id === cp.id).closed_at, 'supervisor closed complaint');
     // bot: problem → route question
-    tgCalls.length = 0; await hook(msg(6001, { text: 'المسؤول مابيردش' })); await sleep(80);
+    tgCalls.length = 0; await hook(msg(6001, { text: 'المسؤول مابيردش' })); await sleep(80); await csNew();
     let kp = tgCalls.find(c => /ده سؤال لدكتور ولا مشكلة/.test(c.body.text || '')); await cbq(6001, kp.body.reply_markup.inline_keyboard[0][1].callback_data);
     kp = lastKb(); await cbq(6001, kp.body.reply_markup.inline_keyboard.flat().find(x => x.text.startsWith('1-1')).callback_data);
     kp = tgCalls.filter(c => /المشكلة تروح لمين/.test(c.body.text || '')).at(-1); ok(kp, 'bot asks complaint route');
