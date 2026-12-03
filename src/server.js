@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -103,7 +103,8 @@ route('GET', '/api/me', async ({ u, req }) => {
   const x = one('SELECT id,name,email,role,tg_id,link_code,tg_username,whatsapp FROM users WHERE id=?', u.id);
   const imp = x.role !== 'admin' ? A.impFromReq(req) : null;
   const ac = D.academy(D.aid());
-  return { ...x, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
+  const bu = ac.bot_username || process.env.BOT_USERNAME || null;
+  return { ...x, bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
     impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     settings: { deadline_hours: setting('deadline_hours'), upload_minutes: setting('upload_minutes'), coord_reply_minutes: setting('coord_reply_minutes'), cs_reply_minutes: setting('cs_reply_minutes'), sup_grace_minutes: setting('sup_grace_minutes') }, kinds: L.KINDS, today: L.dayStr(), week: L.weekStr() };
 });
@@ -797,6 +798,7 @@ route('GET', '/api/audit', async ({ u, q }) => {
 });
 route('GET', '/api/settings', async ({ u }) => { need(u, 'admin'); return { ...Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'last_%'").map(r => [r.key, r.value])), auto_pen: require('./autopen').rules(), auto_pen_kinds: require('./autopen').KINDS, weights: Object.fromEntries(Object.keys(L.DEF_W).map(r => [r, L.weights(r)])), weight_labels: L.W_LABELS }; });
 const THEMES = ['navy', 'sky'];
+const BOT_COMMANDS = [{ command: 'menu', description: 'كل اللي تقدر تعمله' }, { command: 'new', description: 'محاضرة جديدة (للمسؤول والمشرف)' }, { command: 'msg', description: 'ابعت رسالة' }, { command: 'tasks', description: 'المحاضرات المفتوحة (للدكتور)' }, { command: 'cancel', description: 'إلغاء' }];
 const ALERT_KEYS = ['doctor_reply_alert_hours', 'remind_before_hours', 'upload_alert_minutes', 'send_alert_minutes', 'return_alert_minutes', 'deliver_alert_minutes', 'due_alert_minutes', 'sup_grace_minutes'];
 route('PUT', '/api/settings', async ({ u, body }) => {
   need(u, 'admin');
@@ -820,7 +822,7 @@ route('PUT', '/api/settings', async ({ u, body }) => {
 const needOwner = u => { if (!u.owner_id) fail(403, 'مالك المنصة بس'); };
 route('GET', '/api/academies', async ({ u }) => {
   needOwner(u);
-  return D.academies(true).map(a => ({ id: a.id, name: a.name, active: a.active, created_at: a.created_at, current: a.id === D.aid(),
+  return D.academies(true).map(a => ({ id: a.id, name: a.name, active: a.active, created_at: a.created_at, current: a.id === D.aid(), bot: a.bot_username || null,
     ...D.withAcademy(a.id, () => ({ theme: setting('theme') || 'navy', users: one("SELECT COUNT(*) n FROM users WHERE active=1 AND owner_id IS NULL").n, managers: all("SELECT name, email FROM users WHERE role='admin' AND owner_id IS NULL AND active=1"), batches: one('SELECT COUNT(*) n FROM batches').n, lectures: one('SELECT COUNT(*) n FROM lectures').n })) }));
 });
 route('POST', '/api/academies', async ({ u, body }) => {
@@ -843,9 +845,27 @@ route('PATCH', '/api/academies/:id', async ({ u, body, p }) => {
   needOwner(u); const a = D.academy(int(p.id)) || fail(404, 'مش موجود');
   if ('name' in body) { const n = str(body.name, 60) || fail(400, 'اكتب الاسم'); D.core.prepare('UPDATE academies SET name=? WHERE id=?').run(n, a.id); }
   if ('active' in body) { const on = int(body.active) ? 1 : 0; if (!on && D.academies().filter(x => x.id !== a.id).length === 0) fail(400, 'لازم تفضل أكاديمية واحدة شغالة على الأقل'); D.core.prepare('UPDATE academies SET active=? WHERE id=?').run(on, a.id); }
+  if ('bot_token' in body) await setAcademyBot(a, String(body.bot_token || '').trim());
   if ('theme' in body) { if (!THEMES.includes(body.theme)) fail(400, 'اللون غلط'); D.withAcademy(a.id, () => run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme)); }
   return { ok: true };
 });
+// connect an academy to its own Telegram bot (or back to the main bot when token is empty)
+async function setAcademyBot(a, token) {
+  const tg = (tok, m, b) => fetch(`${bot.TG}/bot${tok}/${m}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b || {}) }).then(r => r.json()).catch(() => ({ ok: false, description: 'مقدرناش نوصل لتليجرام' }));
+  if (!token) {
+    if (a.bot_token) await tg(a.bot_token, 'deleteWebhook', {});
+    D.core.prepare('UPDATE academies SET bot_token=NULL, bot_username=NULL, bot_secret=NULL WHERE id=?').run(a.id); return;
+  }
+  if (!/^\d+:[A-Za-z0-9_-]{30,}$/.test(token)) fail(400, 'التوكن شكله غلط. انسخه زي ما هو من @BotFather');
+  if (token === process.env.BOT_TOKEN || D.academies(true).some(x => x.id !== a.id && x.bot_token === token)) fail(400, 'البوت ده مستخدم لأكاديمية تانية');
+  const me = await tg(token, 'getMe'); if (!me.ok) fail(400, 'التوكن مش شغال: ' + (me.description || ''));
+  const base = (process.env.PUBLIC_URL || '').replace(/\/$/, ''); if (!base) fail(400, 'PUBLIC_URL مش متظبط في .env على السيرفر');
+  const secret = require('node:crypto').randomBytes(24).toString('hex');
+  const wh = await tg(token, 'setWebhook', { url: `${base}/tg/a${a.id}/${secret}`, secret_token: secret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: true });
+  if (!wh.ok) fail(400, 'تليجرام رفض ربط البوت: ' + (wh.description || ''));
+  await tg(token, 'setMyCommands', { commands: BOT_COMMANDS });
+  D.core.prepare('UPDATE academies SET bot_token=?, bot_username=?, bot_secret=? WHERE id=?').run(token, me.result.username, secret, a.id);
+}
 route('POST', '/api/academies/:id/switch', async ({ u, p, res }) => {
   needOwner(u); const a = D.academy(int(p.id)); if (!a || !a.active) fail(400, 'الأكاديمية دي مش شغالة');
   D.withAcademy(a.id, () => D.ensureOwner(u.owner_id));
@@ -890,6 +910,14 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;
   try {
     if (req.method === 'GET' && pathname === '/healthz') return send(res, 200, { ok: true, version: VERSION });
+    const ab = /^\/tg\/a(\d+)\/([A-Za-z0-9_-]{16,})$/.exec(pathname);
+    if (ab) {
+      const a = D.academy(Number(ab[1]));
+      if (!a || !a.bot_token || !a.active || ab[2] !== a.bot_secret || req.headers['x-telegram-bot-api-secret-token'] !== a.bot_secret) return send(res, 404, 'not found');
+      const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      send(res, 200, { ok: true });
+      return bot.handleAcademyUpdate(a.id, upd).catch(e => console.error('update', e));
+    }
     if (pathname.startsWith('/tg/')) {
       if (!WEBHOOK || pathname !== '/tg/' + WEBHOOK || req.headers['x-telegram-bot-api-secret-token'] !== WEBHOOK) return send(res, 404, 'not found');
       const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}');
@@ -930,7 +958,7 @@ if (require.main === module) {
   if (process.env.NODE_ENV === 'production' && (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)) { console.error('SESSION_SECRET لازم يكون 32 حرف على الأقل في ملف .env'); process.exit(1); }
   server.listen(PORT, () => {
     console.log(`VitalMedX on :${PORT}`);
-    if (bot.enabled()) bot.call('setMyCommands', { commands: [{ command: 'menu', description: 'كل اللي تقدر تعمله' }, { command: 'new', description: 'محاضرة جديدة (للمسؤول والمشرف)' }, { command: 'msg', description: 'ابعت رسالة' }, { command: 'tasks', description: 'المحاضرات المفتوحة (للدكتور)' }, { command: 'cancel', description: 'إلغاء' }] }).catch(() => {});
+    if (bot.enabled()) { bot.call('setMyCommands', { commands: BOT_COMMANDS }).catch(() => {}); if (!process.env.BOT_USERNAME) bot.call('getMe', {}).then(m => { if (m && m.username) process.env.BOT_USERNAME = m.username; }).catch(() => {}); }
   });
   if (process.env.NO_JOBS !== '1') jobs.start();
 }

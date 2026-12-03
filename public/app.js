@@ -120,7 +120,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.1.0</small>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.2.0</small>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -562,6 +562,7 @@ V.academies = async () => {
   <div class="grid2">${rows.map(a => `<section class="panel" style="${a.active ? '' : 'opacity:.6'}">
     <div class="row sp"><h3 style="margin:0">🏫 ${esc(a.name)}</h3>${a.current ? '<span class="p ok">إنت عليها دلوقتي</span>' : a.active ? '' : '<span class="p bad">موقوفة</span>'}</div>
     <p class="mut" style="margin:6px 0">${a.users} شخص · ${a.batches} دفعة · ${a.lectures} محاضرة · ${THEME[a.theme] || a.theme}</p>
+    <p style="margin:4px 0">البوت: ${a.bot ? `<a href="https://t.me/${esc(a.bot)}" target="_blank" rel="noopener" dir="ltr">@${esc(a.bot)}</a> (بوت خاص)` : '<span class="mut">البوت الرئيسي المشترك</span>'} <button class="btn g sm" data-bot="${a.id}" data-has="${a.bot ? 1 : ''}">${a.bot ? 'تغيير' : 'اربط بوت خاص'}</button></p>
     <p style="margin:4px 0">المدير: ${a.managers.length ? a.managers.map(m => `${esc(m.name)} <span class="mut" dir="ltr">${esc(m.email)}</span>`).join('، ') : '<span class="mut">مفيش، إنت اللي بتديرها</span>'}</p>
     <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">${a.active && !a.current ? `<button class="btn sm" data-go="${a.id}">ادخل عليها</button>` : ''}
       <button class="btn g sm" data-ren="${a.id}" data-n="${esc(a.name)}">تغيير الاسم</button>
@@ -576,6 +577,10 @@ V.academies = async () => {
   const reboot = async () => { ME = await api('GET', '/api/me'); boot(); };
   document.querySelectorAll('[data-go]').forEach(b => (b.onclick = async () => { await api('POST', `/api/academies/${b.dataset.go}/switch`); location.hash = ''; boot(); }));
   document.querySelectorAll('[data-ren]').forEach(b => (b.onclick = async () => { const n = prompt('الاسم الجديد:', b.dataset.n); if (!n) return; await api('PATCH', '/api/academies/' + b.dataset.ren, { name: n }); toast('اتغيّر'); reboot(); }));
+  document.querySelectorAll('[data-bot]').forEach(b => (b.onclick = async () => {
+    const t = prompt(b.dataset.has ? 'حط توكن البوت الجديد من @BotFather، أو سيبها فاضية عشان ترجع للبوت الرئيسي:' : 'اعمل بوت جديد من @BotFather (أمر /newbot)، وانسخ التوكن هنا:');
+    if (t === null) return; if (!t.trim() && !confirm('ترجّع الأكاديمية دي للبوت الرئيسي؟ الفريق هيحتاج يربط تاني هناك.')) return;
+    await api('PATCH', '/api/academies/' + b.dataset.bot, { bot_token: t.trim() }); toast(t.trim() ? 'البوت اتربط ✓ الفريق يربط من صفحة حسابي' : 'رجعت للبوت الرئيسي'); reboot(); }));
   document.querySelectorAll('[data-th]').forEach(x => (x.onchange = async () => { await api('PATCH', '/api/academies/' + x.dataset.th, { theme: x.value }); toast('اتحفظ'); reboot(); }));
   document.querySelectorAll('[data-act]').forEach(b => (b.onclick = async () => { if (b.dataset.v === '0' && !confirm('توقف الأكاديمية دي؟ محدش من فريقها هيقدر يدخل لحد ما تشغّلها تاني.')) return; await api('PATCH', '/api/academies/' + b.dataset.act, { active: b.dataset.v }); reboot(); }));
   $('#acf').onsubmit = async e => { e.preventDefault(); const x = Object.fromEntries(new FormData(e.target)); if (!x.manager_email) { delete x.manager_name; delete x.manager_password; }
@@ -652,7 +657,7 @@ V.account = async () => {
   if (ME.role !== 'admin') { const f = await api('GET', '/api/finance/' + ME.id); fin = `<section class="panel"><h3>حسابي المالي (الفترة الحالية)</h3>${finBody(f, false)}</section>`; }
   const rc = ME.role !== 'admin' ? await rankCard() : '';
   $('#main').innerHTML = `<h2>${esc(ME.name)}</h2><p class="note">${esc(ME.email)} · ${ROLE[ME.role]}</p>${rc}
-  <section class="panel"><h3>بوت تليجرام</h3>${ME.linked ? '<p class="ok">حسابك مربوط بالبوت ✓</p>' : `<p>افتح بوت ${esc(ME.brand)} على تليجرام، ودوس Start، وابعت الكود ده:</p><p style="font-size:22px"><code>${esc(ME.link_code || '')}</code></p>`}</section>
+  <section class="panel"><h3>بوت تليجرام</h3>${ME.linked ? '<p class="ok">حسابك مربوط بالبوت ✓</p>' : `<p>افتح ${ME.bot ? `البوت <a href="https://t.me/${esc(ME.bot)}" target="_blank" rel="noopener" dir="ltr">@${esc(ME.bot)}</a>` : `بوت ${esc(ME.brand)}`} على تليجرام، ودوس Start، وابعت الكود ده:</p><p style="font-size:22px"><code>${esc(ME.link_code || '')}</code></p>`}</section>
   ${fin}
   ${ME.role !== 'admin' ? `<form id="ctf" class="panel"><h3>بيانات التواصل</h3><p class="mut">الإدارة هتكلمك عليها لو فيه أي حاجة في التحويل.</p><div class="two"><label>يوزر التليجرام<input name="tg_username" dir="ltr" placeholder="@username" value="${esc(ME.tg_username ? '@' + ME.tg_username : '')}"></label><label>رقم الواتساب<input name="whatsapp" dir="ltr" inputmode="tel" placeholder="01xxxxxxxxx" value="${esc(ME.whatsapp || '')}"></label></div><button class="btn sm">حفظ</button></form>
   <section class="panel" id="trl" hidden><h3>رسايل الحسابات</h3><div id="trc"></div></section>` : ''}

@@ -15,15 +15,17 @@ const tg = http.createServer((req, res) => {
     if (req.url.startsWith('/file/')) { res.setHeader('content-type', 'audio/ogg'); return res.end('OGGDATA'); }
     const method = req.url.split('/').pop(); const raw = Buffer.concat(chunks);
     let body = {}; try { body = JSON.parse(raw.toString()); } catch { body = { multipart: true, size: raw.length, text: raw.toString('latin1').slice(0, 3000) }; }
-    tgCalls.push({ method, body });
+    const token = (req.url.split('/')[1] || '').replace(/^bot/, '');
+    tgCalls.push({ method, body, token });
     let result = true;
+    if (method === 'getMe') { if (/BAD/.test(token)) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ ok: false, description: 'Unauthorized' })); } result = { id: 1, username: token.startsWith('7777') ? 'drs_team_bot' : 'main_team_bot' }; }
     if (['sendMessage', 'sendDocument', 'sendVideo', 'sendVoice', 'sendAudio', 'sendPhoto'].includes(method)) result = { message_id: ++msgId, document: { file_id: 'FILE' + msgId } };
     if (method === 'getFile') result = { file_path: 'voice/file.ogg' };
     res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, result }));
   });
 });
 
-const env = { ...process.env, DATA_DIR: DATA, PORT: String(PORT), TG_API: `http://127.0.0.1:${TGP}`, BOT_TOKEN: 'TEST', WEBHOOK_SECRET: SECRET, SESSION_SECRET: 'x'.repeat(32), COOKIE_SECURE: '0', NO_JOBS: '1', ADMIN_EMAIL: 'admin@vitalmedx.app', ADMIN_PASSWORD: 'admin-pass-123', ADMIN_CHAT_ID: '999', BACKUP_CHAT_ID: '998' };
+const env = { ...process.env, PUBLIC_URL: 'https://team.test', DATA_DIR: DATA, PORT: String(PORT), TG_API: `http://127.0.0.1:${TGP}`, BOT_TOKEN: 'TEST', WEBHOOK_SECRET: SECRET, SESSION_SECRET: 'x'.repeat(32), COOKIE_SECURE: '0', NO_JOBS: '1', ADMIN_EMAIL: 'admin@vitalmedx.app', ADMIN_PASSWORD: 'admin-pass-123', ADMIN_CHAT_ID: '999', BACKUP_CHAT_ID: '998' };
 const root = path.join(__dirname, '..');
 function runSync(file) { return new Promise((ok, no) => { const p = spawn(process.execPath, ['--no-warnings', file], { env, cwd: root }); let out = ''; p.stdout.on('data', d => (out += d)); p.stderr.on('data', d => (out += d)); p.on('exit', c => (c ? no(new Error(out)) : ok(out))); }); }
 
@@ -595,6 +597,35 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     tgCalls.length = 0; await DB.withAcademy(2, () => require('../src/bot').sendAdmin('تجربة'));
     ok(tgCalls.some(c => String(c.body.chat_id) === '999' && /^🏫 DRs Academy\nتجربة/.test(c.body.text || '')), 'owner alerts labeled with academy');
     await jobs.tick(); ok(true, 'jobs run for every academy');
+    // ===== v2.2 each academy can have its own bot =====
+    await admin.req('PATCH', '/api/academies/2', { bot_token: 'nonsense' }).then(() => ok(false), e => ok(e.status === 400, 'bad token format'));
+    await admin.req('PATCH', '/api/academies/2', { bot_token: '9999:BAD' + 'x'.repeat(30) }).then(() => ok(false), e => ok(e.status === 400 && /مش شغال/.test(e.message), 'token checked with telegram'));
+    await mgr.req('PATCH', '/api/academies/2', { bot_token: '7777:' + 'A'.repeat(35) }).then(() => ok(false), e => ok(e.status === 403, 'manager cannot set bot'));
+    tgCalls.length = 0; await admin.req('PATCH', '/api/academies/2', { bot_token: '7777:' + 'A'.repeat(35) });
+    const whc = tgCalls.find(c => c.method === 'setWebhook'); ok(whc && whc.token.startsWith('7777') && /^https:\/\/team\.test\/tg\/a2\/[0-9a-f]{48}$/.test(whc.body.url) && whc.body.secret_token, 'webhook set for academy bot');
+    ok(tgCalls.some(c => c.method === 'setMyCommands' && c.token.startsWith('7777')), 'commands set on academy bot');
+    ok((await admin.req('GET', '/api/academies')).find(a => a.id === 2).bot === 'drs_team_bot' && (await mgr.req('GET', '/api/me')).bot === 'drs_team_bot', 'academy shows its bot');
+    await admin.req('PATCH', '/api/academies/1', { bot_token: '7777:' + 'A'.repeat(35) }).then(() => ok(false), e => ok(e.status === 400, 'one bot per academy'));
+    const sec2 = DB.core.prepare('SELECT bot_secret FROM academies WHERE id=2').get().bot_secret;
+    const hook2 = (upd, s = sec2) => fetch(`http://127.0.0.1:${PORT}/tg/a2/${s}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': s }, body: JSON.stringify(upd) });
+    ok((await hook2(msg(7101, { text: '/menu' }), 'f'.repeat(48))).status === 404, 'wrong academy secret rejected');
+    // someone working in both academies: walaa (MedX, tg 6002) gets a DRs account too
+    const w2 = await mgr.req('POST', '/api/users', { name: 'ولاء', email: 'walaa@drs.app', role: 'coordinator', password: 'abcdefgh1' });
+    const w2code = DB.withAcademy(2, () => DB.one('SELECT link_code FROM users WHERE id=?', w2.id).link_code);
+    tgCalls.length = 0; await hook(msg(6002, { text: w2code })); await sleep(80);
+    ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /@drs_team_bot/.test(c.body.text || '')), 'main bot points to the academy bot');
+    tgCalls.length = 0; await hook2(msg(6002, { text: w2code })); await sleep(120);
+    ok(DB.withAcademy(2, () => DB.one('SELECT tg_id FROM users WHERE id=?', w2.id).tg_id) === '6002', 'linked in DRs bot');
+    ok(DB.one("SELECT tg_id FROM users WHERE email='walaa@vitalmedx.app'").tg_id === '6002', 'still linked to MedX on the main bot');
+    ok(tgCalls.filter(c => String(c.body.chat_id) === '6002').every(c => c.token.startsWith('7777')), 'DRs bot answers with its own token');
+    tgCalls.length = 0; await hook(msg(6002, { text: '/menu' })); await sleep(80);
+    ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && c.token === 'TEST'), 'main bot still serves her MedX work');
+    tgCalls.length = 0; await DB.withAcademy(2, () => require('../src/bot').sendAdmin('تجربة2'));
+    ok(tgCalls.length && tgCalls.every(c => c.token.startsWith('7777')) && tgCalls.some(c => c.body.text === 'تجربة2'), 'DRs alerts go through DRs bot, no label');
+    tgCalls.length = 0; await DB.withAcademy(1, () => require('../src/bot').sendAdmin('تجربة1'));
+    ok(tgCalls.every(c => c.token === 'TEST'), 'MedX alerts through main bot');
+    await admin.req('PATCH', '/api/academies/2', { bot_token: '' }); ok(!(await admin.req('GET', '/api/academies')).find(a => a.id === 2).bot, 'academy back on main bot');
+    ok((await hook2(msg(6002, { text: '/menu' }))).status === 404, 'old academy webhook closed');
     // stopping an academy locks its team out
     await admin.req('PATCH', '/api/academies/2', { active: 0 });
     await mgr.req('GET', '/api/me').then(() => ok(false), e => ok(e.status === 403, 'stopped academy locked'));

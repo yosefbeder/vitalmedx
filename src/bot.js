@@ -3,15 +3,19 @@ const D = require('./db');
 const { one, all, run, setting, audit } = D;
 const L = require('./logic');
 
-const API = (process.env.TG_API || 'https://api.telegram.org') + '/bot' + (process.env.BOT_TOKEN || 'missing');
-const enabled = () => !!process.env.BOT_TOKEN;
+const TG = process.env.TG_API || 'https://api.telegram.org';
+// each academy can have its own bot; academies without one share the main bot (BOT_TOKEN)
+const tokenFor = aid => { const a = aid ? D.academy(aid) : null; return (a && a.bot_token) || process.env.BOT_TOKEN || null; };
+const curToken = () => { const s = D.ctx(); return tokenFor(s && s.aid); };
+const enabled = () => !!curToken();
+const shared = () => D.academies().filter(a => !a.bot_token);
 const fmt = t => new Intl.DateTimeFormat('en-GB', { timeZone: L.TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(t);
 const money = n => (Math.round(n * 100) / 100).toLocaleString('en-US');
 
 async function call(method, params) {
   if (!enabled()) return null;
   try {
-    const r = await fetch(`${API}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params) });
+    const r = await fetch(`${TG}/bot${curToken()}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params) });
     const j = await r.json();
     if (!j.ok) console.error('tg', method, j.description);
     return j.ok ? j.result : null;
@@ -26,7 +30,7 @@ async function sendFile(method, field, chat_id, buf, filename, caption, mime, re
     if (replyTo) fd.append('reply_to_message_id', String(replyTo));
     if (markup) fd.append('reply_markup', JSON.stringify(markup));
     fd.append(field, new Blob([buf], { type: mime || 'application/octet-stream' }), filename);
-    const r = await fetch(`${API}/${method}`, { method: 'POST', body: fd });
+    const r = await fetch(`${TG}/bot${curToken()}/${method}`, { method: 'POST', body: fd });
     const j = await r.json();
     if (!j.ok) console.error('tg', method, j.description);
     return j.ok ? j.result : null;
@@ -34,7 +38,7 @@ async function sendFile(method, field, chat_id, buf, filename, caption, mime, re
 }
 // owners get messages from every academy: label the ones that aren't from the academy they're on in the bot
 function tagAcademy(chat, text) {
-  const s = D.ctx(); if (!s || typeof text !== 'string' || D.academies().length < 2) return text;
+  const s = D.ctx(); if (!s || typeof text !== 'string' || (D.academy(s.aid) || {}).bot_token || shared().length < 2) return text;
   const o = D.core.prepare('SELECT bot_aid FROM owners WHERE tg_id=? AND active=1').get(String(chat));
   const env = String(chat) === String(process.env.ADMIN_CHAT_ID || '');
   if (o ? o.bot_aid === s.aid : !env) return text;
@@ -210,10 +214,10 @@ const tgCache = new Map();
 const hasTg = (aid, tg) => !!D.open(aid).prepare('SELECT 1 FROM users WHERE tg_id=? AND active=1 AND owner_id IS NULL').get(tg);
 // which academy does this telegram account belong to? (owners: the one they picked in the bot)
 function academyForTg(tg, text) {
-  const list = D.academies(), first = (list[0] || { id: 1 }).id, live = id => list.some(a => a.id === id);
+  const list = shared(), first = (list[0] || D.academies()[0] || { id: 1 }).id, live = id => list.some(a => a.id === id);
   const o = D.core.prepare('SELECT * FROM owners WHERE tg_id=? AND active=1').get(tg);
   if (o) return { aid: live(o.bot_aid) ? o.bot_aid : first, owner: o.id };
-  if (/^VM-[A-Z0-9]{5}$/i.test(text || '')) for (const a of list) { const t = D.open(a.id).prepare('SELECT owner_id FROM users WHERE link_code=?').get(text.toUpperCase()); if (t) return { aid: a.id }; }
+  if (/^VM-[A-Z0-9]{5}$/i.test(text || '')) for (const a of D.academies()) { const t = D.open(a.id).prepare('SELECT owner_id FROM users WHERE link_code=?').get(text.toUpperCase()); if (t) return a.bot_token ? { aid: a.id, redirect: a.bot_username } : { aid: a.id }; }
   const c = tgCache.get(tg); if (c && live(c) && hasTg(c, tg)) return { aid: c };
   for (const a of list) if (hasTg(a.id, tg)) { tgCache.set(tg, a.id); return { aid: a.id }; }
   return { aid: first };
@@ -227,8 +231,16 @@ async function switchAcademy(q, ownerId, aid) {
 function inAcademy(u) {
   const from = u.message ? u.message.from : u.callback_query ? u.callback_query.from : null; if (!from) return null;
   const r = academyForTg(String(from.id), u.message && u.message.text ? u.message.text.trim() : '');
+  if (r.redirect) return call('sendMessage', { chat_id: from.id, text: `الكود ده لبوت الأكاديمية بتاعتك: @${r.redirect}\nافتحه ودوس Start وابعت الكود هناك.` });
   const q = u.callback_query; if (r.owner && q && /^acad:\d+$/.test(q.data || '')) return switchAcademy(q, r.owner, Number(q.data.slice(5)));
   return D.withAcademy(r.aid, () => { if (r.owner) D.ensureOwner(r.owner); return handleUpdate(u); });
+}
+// updates that came through an academy's own bot: the academy is known from the bot
+function handleAcademyUpdate(aid, u) {
+  const m = u.message || (u.callback_query && u.callback_query.message), key = `a${aid}:` + String(m && m.chat ? m.chat.id : u.callback_query ? u.callback_query.from.id : 0);
+  const p = (queues.get(key) || Promise.resolve()).then(() => D.withAcademy(aid, () => handleUpdate(u))).catch(e => console.error('update', e));
+  queues.set(key, p); p.finally(() => { if (queues.get(key) === p) queues.delete(key); });
+  return p;
 }
 function handleUpdateQueued(u) {
   const m = u.message || (u.callback_query && u.callback_query.message), key = String(m && m.chat ? m.chat.id : u.callback_query ? u.callback_query.from.id : 0);
@@ -245,7 +257,7 @@ async function handleUpdate(u) {
   if (code) {
     const target = one('SELECT * FROM users WHERE link_code=?', text.toUpperCase());
     if (!target) return send(chat, 'الكود ده مش صحيح. اتأكد منه وابعته تاني.');
-    for (const a of D.academies(true)) D.open(a.id).prepare('UPDATE users SET tg_id=NULL WHERE tg_id=? AND owner_id IS NULL').run(from);
+    if (!(D.academy(D.aid()) || {}).bot_token) for (const a of D.academies(true).filter(x => !x.bot_token)) D.open(a.id).prepare('UPDATE users SET tg_id=NULL WHERE tg_id=? AND owner_id IS NULL').run(from); // same bot → one account per telegram
     run('UPDATE users SET tg_id=NULL WHERE tg_id=?', from);
     run('UPDATE users SET tg_id=? WHERE id=?', from, target.id); tgCache.set(from, D.aid());
     if (target.owner_id) D.syncOwner(target.owner_id, { tg_id: from });
@@ -481,7 +493,7 @@ async function onTransferCallback(q, from, chat) {
   const m = await send(chat, 'اكتب المشكلة في التحويل (اعمل Reply على الرسالة دي):', { reply_markup: { force_reply: true } });
   run('UPDATE transfer_msgs SET problem_msg_id=?, problem_wait=? WHERE id=?', m ? m.message_id : null, Date.now(), tr.id);
 }
-async function getFileUrl(fileId) { const f = await call('getFile', { file_id: fileId }); return f ? `${(process.env.TG_API || 'https://api.telegram.org')}/file/bot${process.env.BOT_TOKEN}/${f.file_path}` : null; }
+async function getFileUrl(fileId) { const f = await call('getFile', { file_id: fileId }); return f ? `${TG}/file/bot${curToken()}/${f.file_path}` : null; }
 async function forwardFile(chat_id, fileId, kind, caption) { return call(kind === 'video' ? 'sendVideo' : 'sendDocument', { chat_id, [kind === 'video' ? 'video' : 'document']: fileId, caption }); }
 
 /* ================= v1.8: chats, /new, /menu ================= */
@@ -516,7 +528,7 @@ function menuRows(u) {
   const staff = [[b('➕ محاضرة جديدة', 'new'), b('⏰ المتأخر', 'late')], [b('✅ مستني اعتماد', 'appr'), b('⬆️ مستني رفع', 'upl')], [b('❓ الأسئلة والمشاكل', 'tk'), b('📅 امتحان', 'exam')]];
   if (u.role === 'coordinator') return [...staff, [b('📝 مهام اليوم', 'ck'), b('💬 ابعت رسالة', 'msg')]];
   if (u.role === 'supervisor') return [...staff, [b('📊 التقرير اليومي', 'rep'), b('💬 ابعت رسالة', 'msg')]];
-  return [[b('📊 التقرير اليومي', 'rep'), b('⚖️ قرارات مستنية', 'pen')], [b('💰 ملخص الحسابات', 'fin'), b('💬 ابعت رسالة', 'msg')], ...staff, ...(u.owner_id && D.academies().length > 1 ? [[b(`🏫 الأكاديمية: ${setting('brand')}`.slice(0, 40), 'acad')]] : [])];
+  return [[b('📊 التقرير اليومي', 'rep'), b('⚖️ قرارات مستنية', 'pen')], [b('💰 ملخص الحسابات', 'fin'), b('💬 ابعت رسالة', 'msg')], ...staff, ...(u.owner_id && !(D.academy(D.aid()) || {}).bot_token && shared().length > 1 ? [[b(`🏫 الأكاديمية: ${setting('brand')}`.slice(0, 40), 'acad')]] : [])];
 }
 const showMenu = (chat, u, title) => send(chat, title || 'اختار:', kb(menuRows(u)));
 function tasksText(u) {
@@ -633,7 +645,7 @@ async function menuAction(a, user, chat, tg) {
   const ids = scopeIds(user), bw = ids ? `batch_id IN (${ids.length ? ids.join(',') : 0})` : '1=1', staff = ['admin', 'coordinator', 'supervisor'].includes(user.role);
   const bcode = id => (one('SELECT code FROM batches WHERE id=?', id) || {}).code || '';
   switch (a) {
-    case 'acad': return user.owner_id ? send(chat, 'تشتغل على أنهي أكاديمية في البوت؟', kb(D.academies().map(x => [{ text: `${x.id === D.aid() ? '✅ ' : ''}${x.name}`, callback_data: `acad:${x.id}` }]))) : null;
+    case 'acad': return user.owner_id ? send(chat, 'تشتغل على أنهي أكاديمية في البوت؟', kb(shared().map(x => [{ text: `${x.id === D.aid() ? '✅ ' : ''}${x.name}`, callback_data: `acad:${x.id}` }]))) : null;
     case 'msg': return chatPicker(chat, user);
     case 'tasks': return send(chat, tasksText(user));
     case 'myq': { const ts = all('SELECT * FROM tickets WHERE doctor_id=? AND sent_doctor_at IS NOT NULL AND reply_at IS NULL ORDER BY priority DESC, sent_doctor_at', user.id);
@@ -675,4 +687,4 @@ async function menuAction(a, user, chat, tg) {
   return null;
 }
 
-module.exports = { addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
