@@ -75,7 +75,7 @@ const NAV = {
   doctor: [['home', 'مهامي'], ['myq', 'الأسئلة'], ['penalties', 'القرارات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
 };
 const nav = () => [...NAV[ME.role], ...(ME.owner ? [['academies', 'الأكاديميات']] : [])];
-const initials = n => { const w = String(n || '').trim().split(/\s+/); return w[0] && w[0].length <= 4 ? w[0] : w.map(x => x[0]).join('').slice(0, 3).toUpperCase(); };
+const initials = n => { const w = String(n || '').trim().split(/\s+/), caps = (w[0] || '').replace(/[^A-Z]/g, ''); return w[0] && w[0].length <= 4 ? w[0] : w.length === 1 && caps.length >= 2 ? caps.slice(0, 3) : w.map(x => x[0]).join('').slice(0, 3).toUpperCase(); };
 const TY = () => ME.types;
 const PRI = { 0: ['غير مهم', 'pd'], 1: ['عادي', 'rv'], 2: ['مهم', 'warn'], 3: ['مهم جداً', 'bad'] };
 const ORD = ['', 'الأول', 'التاني', 'التالت', 'الرابع', 'الخامس', 'السادس', 'السابع', 'التامن', 'التاسع', 'العاشر'];
@@ -120,7 +120,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.2.0</small>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.2.1</small>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });

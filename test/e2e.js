@@ -559,7 +559,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     DB.run('DELETE FROM tickets WHERE id=?', apT); DB.run('DELETE FROM penalties WHERE auto_key IS NOT NULL'); DB.run("UPDATE settings SET value=? WHERE key='auto_pen_since'", String(Date.now())); DB.run('DELETE FROM lectures WHERE id IN (?,?)', apL, oldL);
     await admin.req('PUT', '/api/settings', { auto_pen: { video: [], qfile: [], answer: [] } });
     // ===== v2.0 academies =====
-    const me0 = await admin.req('GET', '/api/me'); ok(me0.owner && me0.academy.name === 'MedX ACADEMY' && me0.brand === 'MedX ACADEMY' && me0.theme === 'navy', 'existing data is MedX ACADEMY, admin is owner');
+    const me0 = await admin.req('GET', '/api/me'); ok(me0.owner && me0.academy.name === 'VitalMedX' && me0.brand === 'VitalMedX' && me0.theme === 'navy', 'existing data is the VitalMedX academy, admin is owner');
     await admin.req('POST', '/api/academies', { name: 'DRs Academy', manager_name: 'x', manager_email: 'walaa@vitalmedx.app', manager_password: 'mgrpass123' }).then(() => ok(false), e => ok(e.status === 400, 'manager email must be unique platform-wide'));
     const ac2 = await admin.req('POST', '/api/academies', { name: 'DRs Academy', theme: 'sky', manager_name: 'مدير DRs', manager_email: 'mgr@drs.app', manager_password: 'mgrpass123' });
     ok(ac2.id === 2 && /^VM-/.test(ac2.manager_link_code), 'academy created with manager');

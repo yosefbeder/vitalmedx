@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const { AsyncLocalStorage } = require('node:async_hooks');
-const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'vitalmedx.db'); // academy #1 (MedX ACADEMY) keeps the original file
+const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'vitalmedx.db'); // academy #1 keeps the original file
 
 const DEFAULTS = {
   deadline_hours: '24', remind_hours: '6', upload_minutes: '30', coord_reply_minutes: '60', cs_reply_minutes: '30',
@@ -20,9 +20,10 @@ const core = new DatabaseSync(path.join(DATA_DIR, 'core.db'));
 core.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
 core.exec(`CREATE TABLE IF NOT EXISTS academies(id INTEGER PRIMARY KEY, name TEXT NOT NULL, file TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS owners(id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE, pass TEXT NOT NULL, tg_id TEXT, active INTEGER NOT NULL DEFAULT 1, bot_aid INTEGER, created_at INTEGER NOT NULL);`);
+core.prepare("UPDATE academies SET name='VitalMedX' WHERE id=1 AND name='MedX ACADEMY'").run(); // old default name
 for (const c of ['bot_token', 'bot_username', 'bot_secret']) { try { core.exec(`ALTER TABLE academies ADD COLUMN ${c} TEXT`); } catch {} }
 if (!core.prepare('SELECT 1 FROM academies').get())
-  core.prepare('INSERT INTO academies(id,name,file,created_at) VALUES(1,?,?,?)').run('MedX ACADEMY', path.relative(DATA_DIR, DB_PATH).startsWith('..') ? DB_PATH : path.relative(DATA_DIR, DB_PATH), Date.now());
+  core.prepare('INSERT INTO academies(id,name,file,created_at) VALUES(1,?,?,?)').run('VitalMedX', path.relative(DATA_DIR, DB_PATH).startsWith('..') ? DB_PATH : path.relative(DATA_DIR, DB_PATH), Date.now());
 
 function migrate(db) {
 
