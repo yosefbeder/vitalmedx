@@ -8,13 +8,13 @@ const fmt = t => { if (!t) return '—'; const d = new Date(t); return d.toLocal
 const dur = ms => { if (ms == null || isNaN(ms)) return '—'; ms = Math.max(0, ms); const h = Math.floor(ms / H), m = Math.floor(ms % H / 6e4); return h >= 48 ? `${Math.floor(h / 24)} يوم ${h % 24}س` : h ? `${h}س ${m}د` : `${m}د`; };
 const money = n => (Math.round((n || 0) * 100) / 100).toLocaleString('en-US');
 const pct = x => Math.round((x || 0) * 100) + '%';
-const confetti = () => { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return; const c = document.body.classList.contains('theme-sky') ? ['#378add', '#f0997b', '#5dcaa5', '#ef9f27', '#85b7eb'] : ['#d4a537', '#e9cf87', '#1d3a72', '#7ea3e6', '#b8860b'];
+const confetti = () => { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return; const cs = getComputedStyle(document.body), c = ['--p', '--hi', '--side1', '--hero3', '--ok'].map(v => cs.getPropertyValue(v).trim() || '#d4a537');
   for (let i = 0; i < 40; i++) { const e = document.createElement('i'); e.className = 'confetti'; e.style.left = Math.random() * 100 + 'vw'; e.style.background = c[i % c.length]; e.style.animationDelay = Math.random() * .5 + 's'; document.body.appendChild(e); setTimeout(() => e.remove(), 2600); } };
 const myWork = async () => { if (ME.owner) return ''; try { const r = await api('GET', '/api/my-work'); return `<details class="panel" ${r.text ? 'open' : ''}><summary><b>📋 شغلك دلوقتي</b>${r.text ? '' : ' <span class="mut">· مفيش حاجة مستنياك ✨</span>'}</summary>${r.text ? `<div style="white-space:pre-wrap;line-height:1.9;margin-top:8px">${esc(r.text.split('\n').slice(2, -2).join('\n'))}</div>` : ''}</details>`; } catch { return ''; } };
 const hello = (sub = '', ring = null) => { const h = new Date().getHours(), [g, em] = h < 12 ? ['صباح الخير', '☀️'] : h < 18 ? ['يومك سعيد', '🌤️'] : ['مساء الخير', '🌙'];
   const C = 163.4, v = ring == null ? null : Math.max(0, Math.min(100, Math.round(ring.v)));
   const rg = v == null ? `<span class="em">${em}</span>` : `<div class="ringw" title="${esc(ring.l)}"><svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="26" class="rbg"/><circle cx="32" cy="32" r="26" class="ring${v < 70 ? ' low' : ''}" stroke-dasharray="${C}" stroke-dashoffset="${CALM() ? C * (1 - v / 100) : C}" data-to="${C * (1 - v / 100)}" transform="rotate(-90 32 32)"/></svg><b class="ringn">${v}%</b></div>`;
-  return `<div class="hello">${rg}<div><b>${v != null ? em + ' ' : ''}${g} يا ${esc((ME.name || '').split(' ')[0])}</b>${sub ? `<div class="mut">${sub}</div>` : ''}${v != null ? `<div class="mut" style="font-size:12px">${esc(ring.l)}</div>` : ''}</div></div>`; };
+  return `<div class="hello">${rg}<div><b>${v != null ? em + ' ' : ''}${g} يا ${esc(/^د\.?$/.test((ME.name || '').split(' ')[0]) ? (ME.name || '').split(' ').slice(0, 2).join(' ') : (ME.name || '').split(' ')[0])}</b>${sub ? `<div class="mut">${sub}</div>` : ''}${v != null ? `<div class="mut" style="font-size:12px">${esc(ring.l)}</div>` : ''}</div></div>`; };
 const toast = m => { if (/اتسلم|^اتقفل|اتحل|الرد اتبعت|التقرير اترفع|كل المهام/.test(m)) confetti(); const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2800); };
 const opts = (list, sel, all) => (all != null ? `<option value="">${esc(all)}</option>` : '') + list.map(([v, l]) => `<option value="${esc(v)}"${String(v) === String(sel ?? '') ? ' selected' : ''}>${esc(l)}</option>`).join('');
 /* ---------- icons (inline, no libraries) ---------- */
@@ -41,11 +41,7 @@ function countUp(el) {
 }
 function animateIn(root) {
   if (!root || CALM()) return;
-  let i = 0; const step = el => { el.style.setProperty('--d', `${Math.min(i++, 14) * 55}ms`); el.classList.add('rv'); };
-  root.querySelectorAll(':scope > .hello, :scope > h2, :scope > .kpis > .kpi, :scope > .grid2 > .panel, :scope > .panel, :scope > section, :scope > .grid2 > section, :scope > details, :scope > .tabs, :scope > .row, :scope > .cards > .card, :scope > .kpis').forEach(el => { if (el.classList.contains('kpis') && el.querySelector('.kpi')) return; step(el); });
-  root.querySelectorAll('tbody').forEach(tb => [...tb.rows].slice(0, 18).forEach((r, k) => { r.style.setProperty('--d', `${120 + k * 30}ms`); r.classList.add('rv'); }));
   root.querySelectorAll('.kpi b, .hello .ringn, .row.sp > b').forEach(countUp);
-  root.querySelectorAll('.meter div i').forEach(b => b.classList.add('grow'));
   const r = root.querySelector('.hello .ring'); if (r) requestAnimationFrame(() => requestAnimationFrame(() => r.style.strokeDashoffset = r.dataset.to));
 }
 const skeleton = () => `<div class="sk" style="height:84px;margin-bottom:16px"></div><div class="kpis">${'<div class="sk" style="height:86px"></div>'.repeat(4)}</div><div class="grid2"><div class="sk" style="height:220px"></div><div class="sk" style="height:220px"></div></div>`;
@@ -76,6 +72,12 @@ const NAV = {
   cs: [['tickets', 'التذاكر'], ['subs', 'الاشتراكات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   doctor: [['home', 'مهامي'], ['myq', 'الأسئلة'], ['mysubjects', 'موادي'], ['leaves', 'الإجازات'], ['penalties', 'القرارات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
 };
+const NAV_EM = { home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
+const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'lectures', 'tickets', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['overseer', 'academies']]];
+const navHtml = () => { const items = nav(); return NAV_GR.map(([g, keys]) => { const it = items.filter(([k]) => keys.includes(k)); return it.length ? `<small>${g}</small>` + it.map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">${NAV_EM[k] || '•'}</span><span>${l}</span></a>`).join('') : ''; }).join('') + items.filter(([k]) => !NAV_GR.some(([, ks]) => ks.includes(k))).map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">•</span><span>${l}</span></a>`).join(''); };
+const openNav = () => document.body.classList.add('nav-open'), closeNav = () => document.body.classList.remove('nav-open');
+$('#menubtn').onclick = openNav; $('#backdrop').onclick = closeNav; addEventListener('keydown', e => { if (e.key === 'Escape') closeNav(); });
+$('#nav').addEventListener('click', e => { if (e.target.closest('a')) closeNav(); });
 const nav = () => [...NAV[ME.role], ...(ME.owner ? [['overseer', 'المشرف العام'], ['academies', 'الأكاديميات']] : [])];
 const initials = n => { const w = String(n || '').trim().split(/\s+/), caps = (w[0] || '').replace(/[^A-Z]/g, ''); return w[0] && w[0].length <= 4 ? w[0] : w.length === 1 && caps.length >= 2 ? caps.slice(0, 3) : w.map(x => x[0]).join('').slice(0, 3).toUpperCase(); };
 const TY = () => ME.types;
@@ -114,7 +116,7 @@ $('#bell').onclick = () => openAlerts();
 async function boot() {
   try { ME = await api('GET', '/api/me'); } catch { return showLogin(); }
   document.querySelectorAll('#app .brandname').forEach(b => (b.textContent = ME.brand)); document.querySelectorAll('#app .mark').forEach(m => (m.textContent = initials(ME.brand))); document.title = ME.brand;
-  document.body.classList.toggle('theme-sky', ME.theme === 'sky'); dhikrLoop();
+  document.body.dataset.theme = ME.theme || 'navy'; dhikrLoop();
   let sw = document.getElementById('acsw'); if (sw) sw.remove();
   if (ME.owner && (ME.academies || []).length > 1) { sw = document.createElement('select'); sw.id = 'acsw'; sw.title = 'الأكاديمية'; sw.innerHTML = ME.academies.map(a => `<option value="${a.id}" ${a.id === ME.academy.id ? 'selected' : ''}>🏫 ${esc(a.name)}</option>`).join('');
     sw.onchange = async () => { await api('POST', `/api/academies/${sw.value}/switch`); location.hash = ''; boot(); }; $('#mebox').before(sw); }
@@ -122,15 +124,15 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.6.0</small>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.7.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
 async function render() {
-  $('#nav').innerHTML = nav().map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}">${ico(NAV_IC[k])}<span>${l}</span></a>`).join('');
+  $('#nav').innerHTML = navHtml(); $('#today').textContent = new Date().toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' });
   $('#crumb').textContent = nav().find(n => n[0] === view)[1];
-  const M = $('#main'); M.classList.remove('pg'); M.innerHTML = skeleton();
-  try { await V[view](); if (ME.role === 'cs' && view === 'tickets') M.insertAdjacentHTML('afterbegin', await myWork()); if (!CALM()) { void M.offsetWidth; M.classList.add('pg'); } animateIn(M); } catch (e) { if (ME) $('#main').innerHTML = empty('حصل خطأ: ' + e.message); }
+  const M = $('#main'); M.innerHTML = skeleton();
+  try { await V[view](); if (ME.role === 'cs' && view === 'tickets') M.insertAdjacentHTML('afterbegin', await myWork()); animateIn(M); } catch (e) { if (ME) $('#main').innerHTML = empty('حصل خطأ: ' + e.message); }
   refreshBell();
 }
 async function refreshBell() { if (ME.role === 'cs') { $('#bell').hidden = true; return; } try { const h = await api('GET', '/api/home'); cache.alerts = h.alerts; $('#bell').innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>' + (h.alerts.length ? `<span>${h.alerts.length}</span>` : ''); } catch {} }
@@ -572,7 +574,7 @@ function bindNoteDel(after) { document.querySelectorAll('[data-ndel]').forEach(b
 const apRow = (x = {}) => `<div class="row" data-aprow style="margin:6px 0;flex-wrap:nowrap"><span class="mut">بعد</span><input type="number" min="0" step="0.5" data-aph value="${x.h ?? ''}" placeholder="24" style="width:6em" dir="ltr"><span class="mut" style="white-space:nowrap">ساعة ←</span><input type="number" min="1" max="100" step="1" data-app value="${x.p ?? ''}" placeholder="10" style="width:5em" dir="ltr"><span class="mut">%</span><button type="button" class="btn g sm" data-aprm aria-label="امسح">✕</button></div>`;
 V.academies = async () => {
   const rows = await api('GET', '/api/academies');
-  const THEME = { navy: 'كحلي ودهبي', sky: 'أزرق ومرجاني' };
+  const THEME = { navy: 'كحلي ودهبي', green: 'أخضر وأصفر', sky: 'أزرق ومرجاني', grape: 'بنفسجي وأصفر', rose: 'وردي غامق وأصفر' };
   $('#main').innerHTML = `<p class="mut">كل أكاديمية معزولة تمامًا: فريقها ودفعاتها ومحاضراتها وحساباتها وإعداداتها. مدير الأكاديمية بيشوف أكاديميته بس، وإنت (مالك المنصة) تقدر تدخل على أي واحدة.</p>
   <div class="grid2">${rows.map(a => `<section class="panel" style="${a.active ? '' : 'opacity:.6'}">
     <div class="row sp"><h3 style="margin:0">🏫 ${esc(a.name)}</h3>${a.current ? '<span class="p ok">إنت عليها دلوقتي</span>' : a.active ? '' : '<span class="p bad">موقوفة</span>'}</div>

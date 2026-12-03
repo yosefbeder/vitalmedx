@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>VitalMedX</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/style.css?v=2.6.0">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+Bhaijaan+2:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css?v=2.7.0">
 </head>
 <body>
 <section class="login" id="login" hidden>
@@ -32,19 +32,20 @@
     <p style="text-align:center;margin:12px 0 0"><a href="#" id="fback">رجوع لتسجيل الدخول</a></p>
   </form>
 </section>
+<div class="drawer-backdrop" id="backdrop"></div>
 <div class="app" id="app" hidden>
-  <aside class="side">
+  <aside class="side" id="side" aria-label="القايمة">
     <div class="brand"><span class="mark">VM</span><div><b class="brandname">VitalMedX</b><small>نظام متابعة الفريق</small></div></div>
     <nav class="nav" id="nav"></nav>
     <div class="mebox" id="mebox"></div>
   </aside>
   <div class="content">
-    <div class="tbar"><b id="crumb"></b><div class="bar-r"><button class="bell" id="bell" aria-label="التنبيهات"></button><button class="btn g sm" id="logout">خروج</button></div></div>
+    <header class="tbar"><button class="btn g sm menu-btn" id="menubtn" aria-label="فتح القايمة">☰ القايمة</button><div class="ttl"><div class="eyebrow" id="today"></div><div class="h1" id="crumb"></div></div><div class="bar-r"><button class="bell" id="bell" aria-label="التنبيهات"></button><span class="userpill" id="upill"></span><button class="btn g sm" id="logout">خروج</button></div></header>
     <main id="main"></main>
   </div>
 </div>
 <dialog id="dlg"><div id="dlgc"></div></dialog>
 <div class="toast" id="toast" role="status"></div>
-<script src="/app.js?v=2.6.0"></script>
+<script src="/app.js?v=2.7.0"></script>
 </body>
 </html>
