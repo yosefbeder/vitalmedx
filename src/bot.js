@@ -284,6 +284,7 @@ async function handleUpdate(u) {
     if (!process.env.ANTHROPIC_API_KEY) return send(chat, 'الأسئلة الذكية محتاجة مفتاح Claude API على السيرفر (ANTHROPIC_API_KEY).');
     await send(chat, '🤔 ثانية بشوف البيانات…'); const a = await require('./overseer').ask(qn); return send(chat, a || 'معرفتش أجاوب دلوقتي، جرّب تاني كمان شوية.');
   }
+  if (text === '/now' || text === 'شغلي') return send(chat, require('./digest').textFor(user) || '✨ مفيش حاجة مستنياك دلوقتي. كله تمام!');
   if (user.owner_id && text === '/report') { await send(chat, '🧭 بجهّز التقرير…'); const r = await require('./overseer').report('now', { deliver: false }); const o = require('./overseer'); return o.deliverNow(r); }
   if (text === '/msg') return chatPicker(chat, user);
   if (text === '/new' && ['admin', 'coordinator', 'supervisor'].includes(user.role)) return newFlowStart(chat, user, from);
@@ -529,7 +530,8 @@ async function chatPicker(chat, user) {
   if (!cs.length) return send(chat, 'مفيش حد تقدر تبعتله رسالة دلوقتي.');
   return send(chat, 'تبعت رسالة لمين؟', kb(pairs(cs.map(c => ({ text: `${c.name} · ${RN[c.role]}`.slice(0, 40), callback_data: `cm:${c.id}` })))));
 }
-function menuRows(u) {
+function menuRows(u) { const r = menuRows0(u); return u.owner_id ? r : [[{ text: '📋 شغلك دلوقتي', callback_data: 'mn:now' }], ...r]; }
+function menuRows0(u) {
   const b = (text, a) => ({ text, callback_data: `mn:${a}` });
   if (u.role === 'doctor') return [[b('📋 مهامي', 'tasks'), b('❓ أسئلتي', 'myq')], [b('💰 حسابي', 'money'), b('⭐ تقييمي', 'rate')], [b('💬 ابعت رسالة', 'msg')]];
   if (u.role === 'cs') return [[b('➕ سؤال جديد', 'newq'), b('📨 ردود مستنية تتبعت', 'dlv')], [b('❓ الأسئلة المفتوحة', 'tk'), b('👥 تسجيل اشتراكات', 'subs')], [b('💬 ابعت رسالة', 'msg')]];
@@ -653,6 +655,7 @@ async function menuAction(a, user, chat, tg) {
   const ids = scopeIds(user), bw = ids ? `batch_id IN (${ids.length ? ids.join(',') : 0})` : '1=1', staff = ['admin', 'coordinator', 'supervisor'].includes(user.role);
   const bcode = id => (one('SELECT code FROM batches WHERE id=?', id) || {}).code || '';
   switch (a) {
+    case 'now': return send(chat, require('./digest').textFor(user) || '✨ مفيش حاجة مستنياك دلوقتي. كله تمام!');
     case 'ovr': if (!user.owner_id) return null; await send(chat, '🧭 بجهّز التقرير…'); return require('./overseer').deliverNow(await require('./overseer').report('now', { deliver: false }));
     case 'acad': return user.owner_id ? send(chat, 'تشتغل على أنهي أكاديمية في البوت؟', kb(shared().map(x => [{ text: `${x.id === D.aid() ? '✅ ' : ''}${x.name}`, callback_data: `acad:${x.id}` }]))) : null;
     case 'msg': return chatPicker(chat, user);

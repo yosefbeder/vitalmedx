@@ -677,6 +677,9 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await admin.req('PUT', '/api/overseer/digest', { times: '10:00,16:00', silent: '', roles: ['doctor'] }); ok((await admin.req('GET', '/api/overseer')).digest.roles.join() === 'doctor', 'digest settings saved');
     tgCalls.length = 0; await DB.withAcademy(1, () => DG.run('10:00', false)); ok(tgCalls.every(c => String(c.body.chat_id) === '5551'), 'only chosen roles get it');
     ok(/DG open lecture/.test((await admin.req('GET', '/api/overseer/digest/preview?user=' + d.id)).text), 'preview a person\'s message');
+    ok(/DG open lecture/.test((await doc.req('GET', '/api/my-work')).text) && (await admin.req('GET', '/api/my-work')).text === null, 'my work on demand in the dashboard');
+    tgCalls.length = 0; await hook(msg(5551, { text: '/now' })); await sleep(80); ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /DG open lecture/.test(c.body.text || '')), '/now in the bot');
+    tgCalls.length = 0; await hook(msg(5551, { text: '/menu' })); await sleep(80); ok(tgCalls.some(c => JSON.stringify(c.body.reply_markup || '').includes('mn:now')), 'menu has شغلك دلوقتي');
     DB.run('DELETE FROM lectures WHERE id=?', dgL); DB.core.prepare('UPDATE owners SET tg_id=NULL').run();
     // ===== v2.2 each academy can have its own bot =====
     await admin.req('PATCH', '/api/academies/2', { bot_token: 'nonsense' }).then(() => ok(false), e => ok(e.status === 400, 'bad token format'));

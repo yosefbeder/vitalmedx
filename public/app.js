@@ -10,6 +10,7 @@ const money = n => (Math.round((n || 0) * 100) / 100).toLocaleString('en-US');
 const pct = x => Math.round((x || 0) * 100) + '%';
 const confetti = () => { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return; const c = document.body.classList.contains('theme-sky') ? ['#378add', '#f0997b', '#5dcaa5', '#ef9f27', '#85b7eb'] : ['#d4a537', '#e9cf87', '#1d3a72', '#7ea3e6', '#b8860b'];
   for (let i = 0; i < 40; i++) { const e = document.createElement('i'); e.className = 'confetti'; e.style.left = Math.random() * 100 + 'vw'; e.style.background = c[i % c.length]; e.style.animationDelay = Math.random() * .5 + 's'; document.body.appendChild(e); setTimeout(() => e.remove(), 2600); } };
+const myWork = async () => { if (ME.owner) return ''; try { const r = await api('GET', '/api/my-work'); return `<details class="panel" ${r.text ? 'open' : ''}><summary><b>📋 شغلك دلوقتي</b>${r.text ? '' : ' <span class="mut">· مفيش حاجة مستنياك ✨</span>'}</summary>${r.text ? `<div style="white-space:pre-wrap;line-height:1.9;margin-top:8px">${esc(r.text.split('\n').slice(2, -2).join('\n'))}</div>` : ''}</details>`; } catch { return ''; } };
 const hello = (sub = '', ring = null) => { const h = new Date().getHours(), [g, em] = h < 12 ? ['صباح الخير', '☀️'] : h < 18 ? ['يومك سعيد', '🌤️'] : ['مساء الخير', '🌙'];
   const C = 163.4, v = ring == null ? null : Math.max(0, Math.min(100, Math.round(ring.v)));
   const rg = v == null ? `<span class="em">${em}</span>` : `<div class="ringw" title="${esc(ring.l)}"><svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="26" class="rbg"/><circle cx="32" cy="32" r="26" class="ring${v < 70 ? ' low' : ''}" stroke-dasharray="${C}" stroke-dashoffset="${CALM() ? C * (1 - v / 100) : C}" data-to="${C * (1 - v / 100)}" transform="rotate(-90 32 32)"/></svg><b class="ringn">${v}%</b></div>`;
@@ -120,7 +121,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.4.1</small>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.5.0</small>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -128,7 +129,7 @@ async function render() {
   $('#nav').innerHTML = nav().map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}">${ico(NAV_IC[k])}<span>${l}</span></a>`).join('');
   $('#crumb').textContent = nav().find(n => n[0] === view)[1];
   const M = $('#main'); M.classList.remove('pg'); M.innerHTML = skeleton();
-  try { await V[view](); if (!CALM()) { void M.offsetWidth; M.classList.add('pg'); } animateIn(M); } catch (e) { if (ME) $('#main').innerHTML = empty('حصل خطأ: ' + e.message); }
+  try { await V[view](); if (ME.role === 'cs' && view === 'tickets') M.insertAdjacentHTML('afterbegin', await myWork()); if (!CALM()) { void M.offsetWidth; M.classList.add('pg'); } animateIn(M); } catch (e) { if (ME) $('#main').innerHTML = empty('حصل خطأ: ' + e.message); }
   refreshBell();
 }
 async function refreshBell() { if (ME.role === 'cs') { $('#bell').hidden = true; return; } try { const h = await api('GET', '/api/home'); cache.alerts = h.alerts; $('#bell').innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>' + (h.alerts.length ? `<span>${h.alerts.length}</span>` : ''); } catch {} }
@@ -153,8 +154,9 @@ V.home = async () => {
   const s = h.summary, late = s.lateNow;
   const dd = h.days || [], on = dd.reduce((a, d) => a + d.ontime, 0), lt = dd.reduce((a, d) => a + d.late, 0);
   const ring = on + lt ? { v: on / (on + lt) * 100, l: 'نسبة المحاضرات اللي اتسلمت في معادها آخر 14 يوم' } : h.mine && typeof h.mine.score === 'object' ? { v: h.mine.score.total, l: 'تقييمك آخر 30 يوم' } : h.mine && typeof h.mine.score === 'number' ? { v: h.mine.score, l: 'تقييمك آخر 30 يوم' } : null;
+  const mw = await myWork();
   let html = `${hello(late ? 'فيه حاجات محتاجة متابعة، يلا بينا 💪' : 'كله ماشي تمام النهارده 🎉', ring)}<h2>${late ? `${late} محاضرة متأخرة دلوقتي محتاجة متابعة` : 'كل المحاضرات ماشية في مواعيدها'}</h2><p class="note">أرقام النهارده · ${esc(ME.today)}</p>
-  <div class="kpis">${kpi(s.sent, 'اتبعتت النهارده')}${kpi(s.videos, 'فيديوهات اتسلمت')}${kpi(s.qfiles, 'ملفات أسئلة اتسلمت')}${kpi(s.uploaded, 'اترفعت')}${kpi(late, 'متأخرة الآن', late)}${kpi(s.toUpload, 'مستنية رفع', s.toUpload)}${kpi(s.questions, 'أسئلة جديدة')}${kpi(s.ticketsLate, 'تذاكر عدّت المهلة', s.ticketsLate)}${kpi(s.problemsOpen, 'مشاكل مفتوحة', s.problemsOpen)}</div>`;
+  ${mw}<div class="kpis">${kpi(s.sent, 'اتبعتت النهارده')}${kpi(s.videos, 'فيديوهات اتسلمت')}${kpi(s.qfiles, 'ملفات أسئلة اتسلمت')}${kpi(s.uploaded, 'اترفعت')}${kpi(late, 'متأخرة الآن', late)}${kpi(s.toUpload, 'مستنية رفع', s.toUpload)}${kpi(s.questions, 'أسئلة جديدة')}${kpi(s.ticketsLate, 'تذاكر عدّت المهلة', s.ticketsLate)}${kpi(s.problemsOpen, 'مشاكل مفتوحة', s.problemsOpen)}</div>`;
   if (ME.role !== 'admin') html += await rankCard();
   if (h.mine) html += myScore(h.mine);
   html += `<div class="grid2"><section class="panel"><h3>تنبيهات تحتاج متابعة</h3>${alertRows(h.alerts.slice(0, 15))}</section>`;
@@ -171,7 +173,8 @@ function myScore(m) {
 }
 async function doctorHome(h) {
   const s = h.stats, sc = s.score, rc = await rankCard();
-  $('#main').innerHTML = `${hello('شكرًا على مجهودك 💙', { v: (s.compliance || 0) * 100, l: 'التزامك بالمواعيد' })}<p class="note">المحاضرات بتوصلك وبتسلّمها على البوت. هنا تقدر تتابع مهامك وتقييمك.</p>
+  const mw = await myWork();
+  $('#main').innerHTML = `${hello('شكرًا على مجهودك 💙', { v: (s.compliance || 0) * 100, l: 'التزامك بالمواعيد' })}${mw}<p class="note">المحاضرات بتوصلك وبتسلّمها على البوت. هنا تقدر تتابع مهامك وتقييمك.</p>
   ${rc}<div class="kpis">${kpi(sc.total, 'تقييمك من 100', sc.total < 70)}${kpi(s.assigned, 'كل المحاضرات')}${kpi(s.delivered, 'سلّمتها')}${kpi(s.lateNow, 'متأخرة الآن', s.lateNow)}${kpi(pct(s.compliance), 'التزامك بالمواعيد')}${kpi(`${s.sentToday}/${s.capacity}`, 'المتفق عليه النهارده')}</div>
   <div class="grid2"><section class="panel"><h3>المحاضرات المفتوحة</h3><div id="dl"></div></section><section class="panel"><h3>تفاصيل التقييم</h3>${scoreMeters(sc)}<p class="mut">${ME.linked ? 'حسابك مربوط بالبوت ✓' : 'حسابك لسه مش مربوط بالبوت. ادخل "حسابي" وخد الكود.'}</p></section></div>
   <section class="panel"><h3>آخر المحاضرات</h3><div id="dall"></div></section>`;

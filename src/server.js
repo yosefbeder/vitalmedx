@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.4.1';
+const VERSION = '2.5.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -799,7 +799,7 @@ route('GET', '/api/audit', async ({ u, q }) => {
 });
 route('GET', '/api/settings', async ({ u }) => { need(u, 'admin'); return { ...Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'last_%'").map(r => [r.key, r.value])), auto_pen: require('./autopen').rules(), auto_pen_kinds: require('./autopen').KINDS, weights: Object.fromEntries(Object.keys(L.DEF_W).map(r => [r, L.weights(r)])), weight_labels: L.W_LABELS }; });
 const THEMES = ['navy', 'sky'];
-const BOT_COMMANDS = [{ command: 'menu', description: 'كل اللي تقدر تعمله' }, { command: 'new', description: 'محاضرة جديدة (للمسؤول والمشرف)' }, { command: 'msg', description: 'ابعت رسالة' }, { command: 'tasks', description: 'المحاضرات المفتوحة (للدكتور)' }, { command: 'cancel', description: 'إلغاء' }];
+const BOT_COMMANDS = [{ command: 'now', description: 'شغلك دلوقتي' }, { command: 'menu', description: 'كل اللي تقدر تعمله' }, { command: 'new', description: 'محاضرة جديدة (للمسؤول والمشرف)' }, { command: 'msg', description: 'ابعت رسالة' }, { command: 'tasks', description: 'المحاضرات المفتوحة (للدكتور)' }, { command: 'cancel', description: 'إلغاء' }];
 const ALERT_KEYS = ['doctor_reply_alert_hours', 'remind_before_hours', 'upload_alert_minutes', 'send_alert_minutes', 'return_alert_minutes', 'deliver_alert_minutes', 'due_alert_minutes', 'sup_grace_minutes'];
 route('PUT', '/api/settings', async ({ u, body }) => {
   need(u, 'admin');
@@ -906,6 +906,7 @@ route('PUT', '/api/overseer/digest', async ({ u, body }) => {
   const put = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, v);
   put('dg_times', times.join(',')); put('dg_silent', silent.join(',')); put('dg_roles', roles.join(',')); return { ok: true };
 });
+route('GET', '/api/my-work', async ({ u }) => ({ text: u.owner_id ? null : require('./digest').textFor(one('SELECT * FROM users WHERE id=?', u.id)) }));
 route('GET', '/api/overseer/digest/preview', async ({ u, q }) => { needOwner(u); const t = one('SELECT * FROM users WHERE id=? AND owner_id IS NULL', int(q.user)) || fail(404, 'مش موجود'); return { text: require('./digest').textFor(t) || 'مفيش حاجة تتبعتله دلوقتي (الرسالة مش هتتبعت).' }; });
 route('POST', '/api/academies/:id/switch', async ({ u, p, res }) => {
   needOwner(u); const a = D.academy(int(p.id)); if (!a || !a.active) fail(400, 'الأكاديمية دي مش شغالة');
