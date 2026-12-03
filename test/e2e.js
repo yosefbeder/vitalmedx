@@ -396,6 +396,60 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await hook({ update_id: upd++, callback_query: { id: 'qy', from: { id: 6002 }, data: 'lxy:' + WL3.id, message: { message_id: 3, chat: { id: 6002 } } } }); await sleep(150);
       await walaa.req('GET', '/api/lectures/' + WL3.id).then(() => ok(false), e => ok(e.status === 404, 'coordinator deletes from the bot'));
     }
+    // v2.8 lecture file: kept on the server; doctor opens it from the dashboard or asks the bot again
+    { const fdl = new FormData(); fdl.append('force', '1'); fdl.append('batch_id', b11.id); fdl.append('doctor_id', d.id); fdl.append('type', 'theory'); fdl.append('name', 'With file'); fdl.append('lec', new Blob([Buffer.from('%PDF-1.4 test')], { type: 'application/pdf' }), 'heart.pdf');
+      const LF = await walaa.req('POST', '/api/lectures', fdl);
+      const dl = await doc.req('GET', '/api/lectures/' + LF.id); ok(dl.has_lec_file && !('lec_path' in dl) && !('lec_file' in dl), 'doctor sees the lecture has a file');
+      tgCalls.length = 0; await hook(msg(5551, { text: '/file' })); await sleep(120);
+      const fk = lastKb(); ok(fk && JSON.stringify(fk.body.reply_markup).includes('lf:' + LF.id), 'bot /file lists lectures with files');
+      tgCalls.length = 0; await hook({ update_id: upd++, callback_query: { id: 'qf', from: { id: 5551 }, data: 'lf:' + LF.id, message: { message_id: 5, chat: { id: 5551 } } } }); await sleep(150);
+      ok(tgCalls.some(c => (c.method === 'sendDocument') && String(c.body.chat_id || '') .includes('5551') || (c.method === 'sendDocument' && /5551/.test(c.body.text || ''))), 'bot sends the lecture file again');
+      await hook({ update_id: upd++, callback_query: { id: 'qf2', from: { id: 6001 }, data: 'lf:' + LF.id, message: { message_id: 6, chat: { id: 6001 } } } }); await sleep(100);
+      ok(tgCalls.filter(c => c.method === 'sendDocument').length === 1, 'other people cannot pull the file');
+      await admin.req('PATCH', '/api/lectures/' + LF.id, { action: 'cancel' });
+      const Lv = require('../src/logic'), st = require('../src/db').withAcademy(1, () => Lv.doctorStats(d.id)); ok(typeof st.score.vol === 'number' && st.score.max.vol === 10, 'work volume is part of the doctor score'); }
+    // v2.8 meetings: invite by role/person, link to all, join only after start + after opening, attendance → score
+    { const DBm = require('../src/db'), Lm = require('../src/logic'), MT = require('../src/meetings'), tomorrow = Lm.dayStr(Date.now() + 2 * Lm.DAY), H = `http://127.0.0.1:${PORT}`;
+      await walaa.req('POST', '/api/meetings', { title: 'x', kind: 'once', date: tomorrow, hm: '20:00', roles: ['cs'] }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot make meetings'));
+      await admin.req('POST', '/api/meetings', { title: 'x', kind: 'once', date: tomorrow, hm: '20:00' }).then(() => ok(false), e => ok(e.status === 400, 'meeting needs people'));
+      const mt = await admin.req('POST', '/api/meetings', { title: 'ميتنج خدمة العملاء', kind: 'once', date: tomorrow, hm: '20:00', roles: ['cs'] }); ok(mt.invited >= 1, 'meeting for a whole role');
+      const occ = (await admin.req('GET', '/api/meetings')).org.occs.find(o => o.title === 'ميتنج خدمة العملاء'); ok(occ && occ.n === mt.invited && !occ.link, 'occurrence created');
+      let mine = (await cs.req('GET', '/api/meetings')).mine.find(o => o.id === occ.id); ok(mine && mine.status === 'soon' && !mine.open_url, 'cs sees it, no link yet');
+      ok(!(await walaa.req('GET', '/api/meetings')).mine.some(o => o.id === occ.id), 'not invited → not shown');
+      await admin.req('POST', `/api/meeting-occ/${occ.id}/link`, { link: 'javascript:alert(1)' }).then(() => ok(false), e => ok(e.status === 400, 'bad link refused'));
+      tgCalls.length = 0; const sl = await admin.req('POST', `/api/meeting-occ/${occ.id}/link`, { link: 'https://meet.google.com/abc-defg-hij' });
+      const lm = tgCalls.find(c => String(c.body.chat_id) === '6001' && /رابط ميتنج/.test(c.body.text || ''));
+      ok(sl.sent >= 1 && lm && /team\.test\/m\/1\//.test(JSON.stringify(lm.body.reply_markup)), 'link sent to everyone on the bot (tracked url)');
+      mine = (await cs.req('GET', '/api/meetings')).mine.find(o => o.id === occ.id); ok(mine.open_url && !mine.can_join, 'link shown under the meeting');
+      await cs.req('POST', `/api/meeting-occ/${occ.id}/join`).then(() => ok(false), e => ok(e.status === 400 && /لسه مبدأش/.test(e.message), 'cannot confirm before start'));
+      DBm.run('UPDATE meeting_occ SET start_at=? WHERE id=?', Date.now() - 60e3, occ.id);
+      await cs.req('POST', `/api/meeting-occ/${occ.id}/join`).then(() => ok(false), e => ok(e.status === 400 && /افتح الميتنج الأول/.test(e.message), 'must open the link first'));
+      const bad = await fetch(H + mine.open_url.replace(/\/[^/]+$/, '/AAAAAAAAAAAAAAAAAAAA'), { redirect: 'manual' }); ok(bad.status === 404, 'forged open link refused');
+      const op = await fetch(H + mine.open_url, { redirect: 'manual' }); ok(op.status === 302 && op.headers.get('location') === 'https://meet.google.com/abc-defg-hij', 'open link redirects to the meeting');
+      ok((await cs.req('POST', `/api/meeting-occ/${occ.id}/join`)).status === 'ok', 'joined on time');
+      ok((await cs.req('POST', `/api/meeting-occ/${occ.id}/join`)).already, 'second confirm ignored');
+      const wid = (await walaa.req('GET', '/api/me')).id;
+      await admin.req('POST', '/api/meetings', { title: 'ميتنج المسؤولين', kind: 'once', date: tomorrow, hm: '21:00', users: [wid] });
+      const o2 = (await admin.req('GET', '/api/meetings')).org.occs.find(o => o.title === 'ميتنج المسؤولين'); await admin.req('POST', `/api/meeting-occ/${o2.id}/link`, { link: 'https://zoom.us/j/1' });
+      DBm.run('UPDATE meeting_occ SET start_at=? WHERE id=?', Date.now() - 10 * 60e3, o2.id);
+      const m2 = (await walaa.req('GET', '/api/meetings')).mine.find(o => o.id === o2.id); await fetch(H + m2.open_url, { redirect: 'manual' });
+      tgCalls.length = 0; await hook({ update_id: upd++, callback_query: { id: 'qm', from: { id: 6002 }, data: 'mj:' + o2.id, message: { message_id: 4, chat: { id: 6002 } } } }); await sleep(150);
+      ok(tgCalls.some(c => c.method === 'answerCallbackQuery' && /متأخر/.test(c.body.text || '')), 'late confirm from the bot');
+      const rk = (await admin.req('GET', '/api/rankings?month=' + Lm.dayStr().slice(0, 7))).lists;
+      const csId = (await cs.req('GET', '/api/me')).id; ok(rk.cs.find(x => x.id === csId).meet_auto === 1 && rk.coordinator.find(x => x.id === wid).meet_auto === 0.5, 'meeting % computed automatically');
+      // reminders: 1 hour before (+ organiser warned when no link), cancel tells everyone
+      await admin.req('POST', '/api/meetings', { title: 'ميتنج سريع', kind: 'once', date: Lm.dayStr(Date.now() + 50 * 60e3), hm: Lm.localHM(Date.now() + 50 * 60e3), roles: ['cs'] });
+      tgCalls.length = 0; await DBm.withAcademy(1, () => MT.tick()); await sleep(100);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && /كمان ساعة/.test(c.body.text || '')), 'reminder 1 hour before');
+      ok(tgCalls.some(c => String(c.body.chat_id) === '999' && /لسه مبعتش الرابط/.test(c.body.text || '')), 'organiser warned: no link yet');
+      tgCalls.length = 0; await DBm.withAcademy(1, () => MT.tick()); ok(!tgCalls.some(c => /كمان ساعة/.test(c.body.text || '')), 'reminder sent once');
+      const o3 = (await admin.req('GET', '/api/meetings')).org.occs.find(o => o.title === 'ميتنج سريع');
+      tgCalls.length = 0; await admin.req('POST', `/api/meeting-occ/${o3.id}/cancel`); ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && /اتلغى/.test(c.body.text || '')), 'cancel tells everyone');
+      const wk = await admin.req('POST', '/api/meetings', { title: 'أسبوعي', kind: 'weekly', dow: 2, hm: '19:00', roles: ['coordinator', 'supervisor'] });
+      ok((await admin.req('GET', '/api/meetings')).org.occs.filter(o => o.title === 'أسبوعي').length >= 1, 'weekly meeting dates created');
+      await admin.req('DELETE', '/api/meetings/' + wk.id); ok(!(await admin.req('GET', '/api/meetings')).org.meetings.some(m => m.id === wk.id), 'weekly meeting stopped');
+      DBm.run('DELETE FROM meeting_att'); DBm.run('DELETE FROM meeting_occ'); DBm.run('DELETE FROM meetings');
+    }
     // configurable reminders before deadline + one late alert per day
     await admin.req('PUT', '/api/settings', { remind_before_hours: '6, 3, 1' });
     await admin.req('PUT', '/api/settings', { upload_alert_minutes: '6,x' }).then(() => ok(false), e => ok(e.status === 400, 'alert list validated'));
@@ -539,20 +593,20 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     const nd = lastKb().body.reply_markup.inline_keyboard[2][0].callback_data; await cbq(6001, nd); await sleep(100);
     ok((await sup.req('GET', '/api/tickets')).some(x => x.to_sup && x.body === 'المسؤول مابيردش'), 'bot complaint to supervisor');
     // weights + meeting + manual adjustment
-    const st0 = await admin.req('GET', '/api/settings'); ok(st0.weights.doctor.dl === 35 && st0.weights.cs.ontime === 100, 'default weights');
+    const st0 = await admin.req('GET', '/api/settings'); ok(st0.weights.doctor.dl === 30 && st0.weights.doctor.vol === 10 && st0.weights.cs.ontime === 100, 'default weights (with work volume)');
     await admin.req('PUT', '/api/settings', { weights: { doctor: { dl: 30, video: 40, q: 10, instr: 10, comm: 5, meet: 10 } } }).then(() => ok(false), e => ok(e.status === 400, 'weights must sum 100'));
     await admin.req('PUT', '/api/settings', { weights: { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, meet: 10 } } });
     const mon9 = Lg.dayStr().slice(0, 7);
     const before = (await admin.req('GET', '/api/rankings?month=' + mon9)).lists.doctor.find(x => x.id === d.id).score;
     await admin.req('PUT', '/api/score-extra', { month: mon9, user_id: d.id, meet_pct: 50 });
     const afterMeet = (await admin.req('GET', '/api/rankings?month=' + mon9)).lists.doctor.find(x => x.id === d.id);
-    ok(afterMeet.meet_pct === 50 && afterMeet.score === before - 5, 'meeting 50% of weight 10 → -5');
+    ok(afterMeet.score === before, 'manual meeting % no longer counts (automatic from meetings now)');
     await admin.req('PUT', '/api/score-extra', { month: mon9, user_id: d.id, adj: 7, reason: 'مجهود زيادة' });
     const afterAdj = (await admin.req('GET', '/api/rankings?month=' + mon9)).lists.doctor.find(x => x.id === d.id);
-    ok(afterAdj.score === Math.min(100, before - 5 + 7) && afterAdj.adj_reason === 'مجهود زيادة' && afterAdj.meet_pct === 50, 'manual adjustment kept with meeting');
+    ok(afterAdj.score === Math.min(100, before + 7) && afterAdj.adj_reason === 'مجهود زيادة', 'manual adjustment kept');
     const my = await doc.req('GET', '/api/myrank'); ok(my.score === afterAdj.score && !('adj' in my) && !('adj_reason' in my), 'person sees final score only');
     await doc.req('PUT', '/api/score-extra', { month: mon9, user_id: d.id, adj: 50 }).then(() => ok(false), e => ok(e.status === 403, 'only admin adjusts'));
-    await admin.req('PUT', '/api/settings', { weights: { doctor: { dl: 35, video: 40, q: 10, instr: 10, comm: 5, meet: 0 } } });
+    await admin.req('PUT', '/api/settings', { weights: { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, vol: 10, meet: 0 } } });
     await admin.req('PUT', '/api/score-extra', { month: mon9, user_id: d.id, adj: '', meet_pct: '' });
     // ===== v1.10 auto penalties =====
     await admin.req('PUT', '/api/settings', { auto_pen: { video: [{ h: 24, p: 10 }, { h: 24, p: 20 }] } }).then(() => ok(false), e => ok(e.status === 400, 'duplicate tier rejected'));

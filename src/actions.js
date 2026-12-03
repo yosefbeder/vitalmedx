@@ -40,6 +40,11 @@ async function createLecture(u, body, files = {}) {
   const l = one('SELECT * FROM lectures WHERE id=?', Number(r.lastInsertRowid));
   run('UPDATE lectures SET created_by=? WHERE id=?', u.id, l.id);
   if (subj || warn) run('UPDATE lectures SET subject_id=?, forced=? WHERE id=?', subj, warn, l.id);
+  if (files.lec) { // keep the lecture file on the server too, so the doctor can get it again any time
+    const path = require('node:path'), fs = require('node:fs'), aid = require('./db').aid(), dir = path.join(require('./db').DATA_DIR, 'attachments', ...(aid === 1 ? [] : [`a${aid}`]));
+    fs.mkdirSync(dir, { recursive: true }); const fp = path.join(dir, `lec-${l.id}-${String(files.lec.name || 'file').replace(/[^\w.\-]+/g, '_').slice(-60)}`);
+    fs.writeFileSync(fp, files.lec.buf); run('UPDATE lectures SET lec_path=?, lec_name=?, lec_mime=? WHERE id=?', fp, files.lec.name || 'file', files.lec.mime || 'application/octet-stream', l.id);
+  }
   const fl = [];
   if (files.lec) fl.push({ ...files.lec, field: 'lec_file', label: 'ملف المحاضرة' });
   if (files.qsrc) fl.push({ ...files.qsrc, field: 'src_q_file', label: 'مرجع ملف الأسئلة' });

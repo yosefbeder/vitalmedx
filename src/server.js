@@ -14,13 +14,14 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.7.1';
+const VERSION = '2.8.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
 const MAX_BODY = 50 * 1024 * 1024;
 
 const ACT_ = require('./actions');
+const MEET = require('./meetings');
 const { HttpError, fail } = ACT_;
 const need = (u, ...roles) => { if (!roles.includes(u.role)) fail(403, 'مش مسموح'); };
 const int = v => (v === '' || v == null ? null : Number.parseInt(v, 10));
@@ -294,10 +295,32 @@ route('GET', '/api/lectures', async ({ u, q }) => {
 route('GET', '/api/lectures/:id', async ({ u, p }) => {
   const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
   if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
-  const d = sanitizeLecture(l, u); if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
+  const d = sanitizeLecture(l, u); d.has_lec_file = !!(l.lec_file || l.lec_path); delete d.lec_path; if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
   return d;
 });
 route('POST', '/api/lectures', async ({ u, body, files }) => ACT_.createLecture(u, body, files));
+route('GET', '/api/lectures/:id/file', async ({ u, p, res }) => {
+  const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
+  if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
+  const hdr = (mime, name) => ({ 'content-type': mime || 'application/octet-stream', 'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(name || `lecture-${l.id}`)}`, 'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=3600' });
+  if (l.lec_path && fs.existsSync(l.lec_path)) { res.writeHead(200, hdr(l.lec_mime, l.lec_name)); return fs.createReadStream(l.lec_path).pipe(res); }
+  if (!l.lec_file) fail(404, 'المحاضرة دي مفيهاش ملف');
+  const url = await bot.getFileUrl(l.lec_file), r = url && await fetch(url); if (!r || !r.ok) fail(502, 'تليجرام مارجعش الملف، استخدم زرار «ابعتلي الملف على تليجرام»');
+  res.writeHead(200, hdr('application/pdf', `lecture-${l.id}.pdf`)); res.end(Buffer.from(await r.arrayBuffer()));
+});
+route('POST', '/api/lectures/:id/file/tg', async ({ u, p }) => {
+  const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
+  if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
+  const me = one('SELECT tg_id FROM users WHERE id=?', u.id); if (!me.tg_id) fail(400, 'اربط حسابك بالبوت الأول من صفحة حسابي');
+  if (!(await bot.sendLecFile(me.tg_id, l))) fail(404, 'المحاضرة دي مفيهاش ملف'); return { ok: true };
+});
+/* meetings (v2.8) */
+route('GET', '/api/meetings', async ({ u }) => { MEET.ensure(); return { mine: MEET.mine(u), org: MEET.organiser(u), pct: MEET.meetPct(u.id, L.monthWin(L.dayStr().slice(0, 7))) }; });
+route('POST', '/api/meetings', async ({ u, body }) => MEET.create(u, body));
+route('DELETE', '/api/meetings/:id', async ({ u, p }) => { MEET.stop(u, int(p.id)); return { ok: true }; });
+route('POST', '/api/meeting-occ/:id/link', async ({ u, p, body }) => MEET.sendLink(u, int(p.id), body.link));
+route('POST', '/api/meeting-occ/:id/cancel', async ({ u, p }) => { await MEET.cancelOcc(u, int(p.id)); return { ok: true }; });
+route('POST', '/api/meeting-occ/:id/join', async ({ u, p }) => MEET.join(u, int(p.id)));
 route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
   const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
   if (!canBatch(u, l.batch_id) || !['admin', 'coordinator', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); // supervisor = everything the coordinator can do, on his batches
@@ -326,6 +349,7 @@ route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
       if (!me.tg_id) fail(400, 'اربط حسابك بالبوت الأول من صفحة حسابي');
       if (l.video_file) await bot.forwardFile(me.tg_id, l.video_file, 'video', `#${l.id} ${l.name} · فيديو`);
       if (l.q_file) await bot.forwardFile(me.tg_id, l.q_file, 'doc', `#${l.id} ${l.name} · ملف الأسئلة`);
+      if (l.lec_file || l.lec_path) await bot.sendLecFile(me.tg_id, l);
       break; }
     case 'priority': run('UPDATE lectures SET priority=? WHERE id=?', Math.max(0, Math.min(3, int(body.priority) ?? 1)), l.id); break;
     case 'excuse': run('UPDATE lectures SET excused=1, excuse_note=? WHERE id=?', str(body.note, 300), l.id); break;
@@ -710,7 +734,7 @@ function rankings(month) {
       else if (role === 'coordinator') { const s = L.coordinatorStats(x.id, w); score = s.score.total; detail = `ردود اتأخرت ${s.replyLate} · رفع اتأخر ${s.uploadLate}`; }
       else if (role === 'supervisor') { const s = L.supervisorStats(x.id, w); score = s.score.total; detail = `${s.batches} دفعة · مشاكل مفتوحة ${s.openProblems}`; }
       else { const s = L.csStats(x.id, w); score = s.handled ? s.score : null; detail = `${s.handled} تذكرة · اتأخر ${s.late}`; }
-      return { id: x.id, name: x.name, score, detail };
+      return { id: x.id, name: x.name, score, detail, meet_auto: MEET.meetPct(x.id, w) };
     }).sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
     rows.forEach((r, i) => (r.auto = i + 1));
     const ov = Object.fromEntries(all('SELECT user_id, position FROM rank_overrides WHERE month=? AND role=?', month, role).map(o => [o.user_id, o.position]));
@@ -771,7 +795,7 @@ route('PATCH', '/api/users/:id', async ({ u, body, p }) => {
   return { ok: true };
 });
 const ACT = {
-  'POST /api/lectures': 'بعت محاضرة جديدة', 'PATCH /api/lectures/:id': { approve: 'اعتمد ملفات محاضرة', rate: 'قيّم محاضرة', uploaded: 'سجّل رفع محاضرة على Nerdio', price: 'عدّل سعر محاضرة', forward: 'طلب ملفات محاضرة على تليجرام', priority: 'غيّر أولوية محاضرة', excuse: 'استثنى محاضرة من التأخير', unexcuse: 'شال استثناء التأخير', exempt_q: 'أعفى محاضرة من ملف الأسئلة', unexempt_q: 'لغى إعفاء ملف الأسئلة', cancel: 'مسح محاضرة' },
+  'POST /api/lectures': 'بعت محاضرة جديدة', 'POST /api/meetings': 'عمل ميتنج', 'DELETE /api/meetings/:id': 'وقّف ميتنج', 'POST /api/meeting-occ/:id/link': 'بعت رابط ميتنج', 'POST /api/meeting-occ/:id/cancel': 'لغى ميتنج', 'POST /api/meeting-occ/:id/join': 'أكد دخول ميتنج', 'PATCH /api/lectures/:id': { approve: 'اعتمد ملفات محاضرة', rate: 'قيّم محاضرة', uploaded: 'سجّل رفع محاضرة على Nerdio', price: 'عدّل سعر محاضرة', forward: 'طلب ملفات محاضرة على تليجرام', priority: 'غيّر أولوية محاضرة', excuse: 'استثنى محاضرة من التأخير', unexcuse: 'شال استثناء التأخير', exempt_q: 'أعفى محاضرة من ملف الأسئلة', unexempt_q: 'لغى إعفاء ملف الأسئلة', cancel: 'مسح محاضرة' },
   'POST /api/tickets': 'فتح تذكرة', 'PATCH /api/tickets/:id': { send_doctor: 'بعت سؤال للدكتور', set_reply: 'سجّل رد الدكتور', return: 'رجّع الرد لخدمة العملاء', deliver: 'سجّل إن الرد وصل للطالب', delete: 'مسح تذكرة', forward: 'طلب تذكرة على تليجرام', close: 'قفل مشكلة' },
   'PATCH /api/doctors/:id': 'عدّل تعاقد دكتور', 'POST /api/doctors/:id/queue': 'رتّب محاضرات دكتور', 'POST /api/doctors/:id/notes': 'كتب ملاحظة على دكتور', 'DELETE /api/notes/:id': 'مسح ملاحظة على دكتور',
   'PUT /api/checklist': 'حدّث مهام اليوم', 'PUT /api/reports': 'رفع التقرير اليومي', 'POST /api/subs': 'سجّل اشتراكات', 'POST /api/shift': 'كتب ملاحظة شيفت',
@@ -821,7 +845,7 @@ route('GET', '/api/audit', async ({ u, q }) => {
 });
 route('GET', '/api/settings', async ({ u }) => { need(u, 'admin'); return { ...Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'last_%'").map(r => [r.key, r.value])), auto_pen: require('./autopen').rules(), auto_pen_kinds: require('./autopen').KINDS, weights: Object.fromEntries(Object.keys(L.DEF_W).map(r => [r, L.weights(r)])), weight_labels: L.W_LABELS }; });
 const THEMES = ['navy', 'green', 'sky', 'grape', 'rose'];
-const BOT_COMMANDS = [{ command: 'now', description: 'شغلك دلوقتي' }, { command: 'menu', description: 'كل اللي تقدر تعمله' }, { command: 'new', description: 'محاضرة جديدة (للمسؤول والمشرف)' }, { command: 'msg', description: 'ابعت رسالة' }, { command: 'tasks', description: 'المحاضرات المفتوحة (للدكتور)' }, { command: 'cancel', description: 'إلغاء' }];
+const BOT_COMMANDS = [{ command: 'now', description: 'شغلك دلوقتي' }, { command: 'menu', description: 'كل اللي تقدر تعمله' }, { command: 'new', description: 'محاضرة جديدة (للمسؤول والمشرف)' }, { command: 'msg', description: 'ابعت رسالة' }, { command: 'tasks', description: 'المحاضرات المفتوحة (للدكتور)' }, { command: 'file', description: 'ابعتلي ملف محاضرة (للدكتور)' }, { command: 'cancel', description: 'إلغاء' }];
 const ALERT_KEYS = ['doctor_reply_alert_hours', 'remind_before_hours', 'upload_alert_minutes', 'send_alert_minutes', 'return_alert_minutes', 'deliver_alert_minutes', 'due_alert_minutes', 'sup_grace_minutes'];
 route('PUT', '/api/settings', async ({ u, body }) => {
   need(u, 'admin');
@@ -840,6 +864,8 @@ route('PUT', '/api/settings', async ({ u, body }) => {
   if ('pb_on' in body) run("INSERT INTO settings(key,value) VALUES('pb_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.pb_on === '1' || body.pb_on === true || body.pb_on === 'on' ? '1' : '0');
   if ('dhikr_minutes' in body) { const n = int(body.dhikr_minutes); if (!(n >= 0 && n <= 600)) fail(400, 'المدة غلط'); run("INSERT INTO settings(key,value) VALUES('dhikr_minutes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   if ('theme' in body) { if (!THEMES.includes(body.theme)) fail(400, 'اللون غلط'); run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme); }
+  if ('meet_grace_minutes' in body && body.meet_grace_minutes !== '') { const n = int(body.meet_grace_minutes); if (!(n >= 0 && n <= 60)) fail(400, 'مهلة الميتنج غلط'); run("INSERT INTO settings(key,value) VALUES('meet_grace_minutes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
+  if ('meet_morning_time' in body && /^([01]\d|2[0-3]):[0-5]\d$/.test(body.meet_morning_time || '')) run("INSERT INTO settings(key,value) VALUES('meet_morning_time',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.meet_morning_time);
   for (const k of ['deadline_hours', 'upload_minutes', 'coord_reply_minutes', 'cs_reply_minutes', 'exam_alert_days', 'report_time', 'backup_time', ...ALERT_KEYS])
     if (k in body && String(body[k]).trim() !== '') run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(body[k]).trim().slice(0, 60));
   return { ok: true };
@@ -1084,6 +1110,13 @@ const server = http.createServer(async (req, res) => {
       const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}');
       send(res, 200, { ok: true });
       return bot.handleUpdate(upd).catch(e => console.error('update', e));
+    }
+    const mo = /^\/m\/(\d+)\/(\d+)\/(\d+)\/([A-Za-z0-9_-]{20})$/.exec(pathname);
+    if (mo && req.method === 'GET') {
+      const a = D.academy(Number(mo[1])); if (!a || !a.active) return send(res, 404, 'not found');
+      const r = MEET.openRedirect(a.id, Number(mo[2]), Number(mo[3]), mo[4]);
+      if (r.status === 302) { res.writeHead(302, { location: r.location, 'cache-control': 'no-store' }); return res.end(); }
+      res.writeHead(r.status, { 'content-type': 'text/html; charset=utf-8' }); return res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body dir="rtl" style="font:18px Tahoma,sans-serif;text-align:center;padding:60px 20px">${r.text}</body>`);
     }
     if (!pathname.startsWith('/api/')) return serveStatic(req, res, pathname);
     if (req.method !== 'GET' && req.headers['x-requested-with'] !== 'vm') fail(403, 'طلب غير مسموح'); // CSRF guard

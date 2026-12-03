@@ -141,7 +141,11 @@ CREATE TABLE IF NOT EXISTS doctor_subjects(doctor_id INTEGER NOT NULL, subject_i
 CREATE TABLE IF NOT EXISTS leave_requests(id INTEGER PRIMARY KEY, doctor_id INTEGER NOT NULL, kind TEXT NOT NULL, from_day TEXT NOT NULL, to_day TEXT NOT NULL, cap INTEGER, reason TEXT, status TEXT NOT NULL DEFAULT 'pending', note TEXT, orig TEXT, decided_by INTEGER, decided_at INTEGER, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS leave_msgs(req_id INTEGER NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS lecture_msgs(lecture_id INTEGER NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL);`);
-addCol('lectures', 'created_by', 'INTEGER');
+addCol('lectures', 'created_by', 'INTEGER'); addCol('lectures', 'lec_path', 'TEXT'); addCol('lectures', 'lec_name', 'TEXT'); addCol('lectures', 'lec_mime', 'TEXT');
+// v2.8 meetings
+db.exec(`CREATE TABLE IF NOT EXISTS meetings(id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER, dow INTEGER, dom INTEGER, hm TEXT NOT NULL, roles TEXT, users TEXT, created_by INTEGER, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS meeting_occ(id INTEGER PRIMARY KEY, meeting_id INTEGER NOT NULL, start_at INTEGER NOT NULL, link TEXT, link_at INTEGER, sent TEXT NOT NULL DEFAULT '', cancelled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, UNIQUE(meeting_id, start_at));
+CREATE TABLE IF NOT EXISTS meeting_att(occ_id INTEGER NOT NULL, user_id INTEGER NOT NULL, opened_at INTEGER, joined_at INTEGER, PRIMARY KEY(occ_id, user_id));`);
 for (const [c, d] of [['suspended', 'INTEGER NOT NULL DEFAULT 0'], ['suspend_reason', 'TEXT'], ['suspended_at', 'INTEGER'], ['suspended_by', 'INTEGER']]) addCol('doctors', c, d);
 for (const [c, d] of [['qa', 'TEXT'], ['qa_by', 'INTEGER'], ['qa_at', 'INTEGER'], ['subject_id', 'INTEGER'], ['forced', 'TEXT']]) addCol('lectures', c, d);
 for (const r of db.prepare("SELECT id FROM users WHERE link_code LIKE 'OW-%'").all()) db.prepare('UPDATE users SET link_code=? WHERE id=?').run(vmCode(), r.id); // owners link to the bot like everyone

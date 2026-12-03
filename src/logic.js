@@ -68,15 +68,21 @@ function ticketHolder(t) {
   if (t.returned_at) return 'cs'; if (!t.sent_doctor_at) return 'coordinator'; if (!t.reply_at) return 'doctor'; if (!t.returned_at) return 'coordinator'; return 'cs';
 }
 /* ---------- score weights (admin-editable), meetings, manual adjustment ---------- */
-const DEF_W = { doctor: { dl: 35, video: 40, q: 10, instr: 10, comm: 5, meet: 0 }, coordinator: { subs: 30, deadlines: 30, problems: 20, checklist: 20, meet: 0 }, supervisor: { subs: 40, delays: 30, problems: 20, reports: 10, meet: 0 }, cs: { ontime: 100, meet: 0 } };
-const W_LABELS = { dl: 'الالتزام بالمهلة', video: 'جودة الفيديو', q: 'ملف الأسئلة', instr: 'الالتزام بالتعليمات', comm: 'التواصل', subs: 'الاشتراكات مقابل المتوقع', deadlines: 'المهل', problems: 'المشاكل', checklist: 'مهام اليوم', delays: 'التأخيرات', reports: 'التقرير اليومي', ontime: 'الردود في معادها', meet: 'الالتزام بالميتينج' };
-function weights(role) { let w = {}; try { w = JSON.parse(setting('score_weights') || '{}')[role] || {}; } catch {} return { ...DEF_W[role], ...w }; }
+const DEF_W = { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, vol: 10, meet: 0 }, coordinator: { subs: 30, deadlines: 30, problems: 20, checklist: 20, meet: 0 }, supervisor: { subs: 40, delays: 30, problems: 20, reports: 10, meet: 0 }, cs: { ontime: 100, meet: 0 } };
+const W_LABELS = { dl: 'الالتزام بالمهلة', video: 'جودة الفيديو', q: 'ملف الأسئلة', instr: 'الالتزام بالتعليمات', comm: 'التواصل', subs: 'الاشتراكات مقابل المتوقع', deadlines: 'المهل', problems: 'المشاكل', checklist: 'مهام اليوم', delays: 'التأخيرات', reports: 'التقرير اليومي', ontime: 'الردود في معادها', vol: 'حجم الشغل (عدد المحاضرات)', meet: 'الالتزام بالميتينج' };
+function weights(role) {
+  let w = {}; try { w = JSON.parse(setting('score_weights') || '{}')[role] || {}; } catch {}
+  // weights saved before v2.8 have no "vol": make room for it (others scaled to 90)
+  if (role === 'doctor' && Object.keys(w).length && w.vol == null) { const k = 0.9; for (const x of Object.keys(w)) w[x] = Math.round(w[x] * k * 10) / 10; w.vol = 10; }
+  return { ...DEF_W[role], ...w };
+}
 const scoreMonth = w => dayStr(w ? Math.min(w.to - 1, now()) : now()).slice(0, 7);
 function scoreExtra(id, month) { return one('SELECT meet_pct, adj FROM score_extra WHERE user_id=? AND month=?', id, month) || {}; }
 // parts already in points (except null = not measured → full marks); adds meeting + manual adjustment, clamps 0..100
 function finishScore(sc, role, id, w, extraAdj = 0) {
   const W = weights(role), x = scoreExtra(id, scoreMonth(w));
-  sc.meet = W.meet * clamp(x.meet_pct == null ? 1 : x.meet_pct / 100, 0, 1);
+  const mp = require('./meetings').meetPct(id, w || monthWin(scoreMonth(w))); sc.meet_pct = mp;
+  sc.meet = W.meet * (mp == null ? 1 : clamp(mp, 0, 1));
   const parts = Object.keys(W).reduce((s, k) => s + (sc[k] ?? W[k]), 0);
   sc.adj = (x.adj || 0) + extraAdj; sc.max = W; sc.total = Math.round(clamp(parts + sc.adj, 0, 100));
   return sc;
@@ -94,6 +100,12 @@ const coversOf = l => { try { const ids = JSON.parse(l.covers || '[]').map(Numbe
 const nameRole = id => { const x = one('SELECT name, role FROM users WHERE id=?', id); return x ? `${x.name}${x.role === 'supervisor' ? ' (المشرف)' : x.role === 'admin' ? ' (الأدمن)' : ''}` : null; };
 
 /* ---------- doctors ---------- */
+// most lectures delivered by any doctor in the same window (volume is measured against him)
+function volRef(w) {
+  const rows = w ? all('SELECT doctor_id, COUNT(*) n FROM lectures WHERE sent_at>=? AND sent_at<? AND video_at IS NOT NULL AND (q_at IS NOT NULL OR no_q=1) GROUP BY doctor_id', w.from, w.to)
+    : all('SELECT doctor_id, COUNT(*) n FROM lectures WHERE video_at IS NOT NULL AND (q_at IS NOT NULL OR no_q=1) GROUP BY doctor_id');
+  return rows.reduce((m, r) => Math.max(m, r.n), 0);
+}
 function doctorStats(id, w) {
   const ls = w ? all('SELECT * FROM lectures WHERE doctor_id=? AND sent_at>=? AND sent_at<?', id, w.from, w.to) : all('SELECT * FROM lectures WHERE doctor_id=?', id);
   const doc = one('SELECT * FROM doctors WHERE user_id=?', id) || { capacity: 3, adj: 0 };
@@ -114,10 +126,14 @@ function doctorStats(id, w) {
   let shortDays = 0;
   for (const arr of Object.values(byDay)) { const capped = arr.sort((a, b) => a.sent_at - b.sent_at).slice(0, doc.capacity); if (capped.some(l => isLate(l.video_at, l.sent_at, l.excused) || isLate(l.q_at, l.sent_at, l.excused))) shortDays++; }
   const rated = ls.filter(l => l.r_video != null);
-  const avgOf = k => (rated.length ? rated.reduce((s, l) => s + (l[k] || 0), 0) / rated.length : null);
   const comp = ratio(onTime, due);
-  const W = weights('doctor'), fr = (k, max) => { const a = avgOf(k); return a == null ? null : clamp(a / max, 0, 1); }, pt = (f, k) => (f == null ? null : W[k] * f);
-  const sc = finishScore({ dl: W.dl * comp, video: pt(fr('r_video', 40), 'video'), q: pt(fr('r_q', 10), 'q'), instr: pt(fr('r_instr', 10), 'instr'), comm: pt(fr('r_comm', 5), 'comm') }, 'doctor', id, w, doc.adj || 0);
+  // few lectures = not proven yet: results are pulled toward an average until there's enough work
+  // (compliance: like 6 extra files at 75%; quality: like 3 extra lectures at 75%)
+  const shrink = (sum, n, k) => (sum + k * 0.75) / (n + k);
+  const W = weights('doctor'), pt = (f, k) => (f == null ? null : W[k] * f);
+  const fr = (k, max) => (rated.length ? clamp(shrink(rated.reduce((s, l) => s + clamp((l[k] || 0) / max, 0, 1), 0), rated.length, 3), 0, 1) : null);
+  const vol = W.vol ? clamp(deliveredN / Math.max(1, volRef(w)), 0, 1) : 0;
+  const sc = finishScore({ dl: W.dl * (due ? shrink(onTime, due, 6) : 1), video: pt(fr('r_video', 40), 'video'), q: pt(fr('r_q', 10), 'q'), instr: pt(fr('r_instr', 10), 'instr'), comm: pt(fr('r_comm', 5), 'comm'), vol: W.vol * vol }, 'doctor', id, w, doc.adj || 0);
   const sentToday = ls.filter(l => l.sent_at >= t0).length;
   return { assigned: ls.length, delivered: deliveredN, open: ls.filter(l => !delivered(l)).length, lateNow, lateEver, compliance: comp,
     avgVideo: vT.length ? vT.reduce((a, b) => a + b, 0) / vT.length : null, avgQ: qT.length ? qT.reduce((a, b) => a + b, 0) / qT.length : null,
@@ -360,5 +376,5 @@ function docAvail(did, t = now()) {
   return { day, suspended: d.suspended ? { reason: d.suspend_reason } : null, leave, reduced: red, cap, baseCap: d.capacity, today, open: open.length, late: open.filter(x => t - x.sent_at > D).length, full: today >= cap };
 }
 const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} اتبعتله النهارده ${a.today} من ${a.cap}${a.reduced ? ` (مخفّض لـ ${a.cap} بدل ${a.baseCap} لحد ${a.reduced.to_day})` : ''} المتفق عليهم` : null);
-module.exports = { LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+module.exports = { tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

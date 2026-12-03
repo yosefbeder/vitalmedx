@@ -64,6 +64,7 @@ main{padding:0 28px 40px;max-width:1440px;width:100%;margin:0 auto}
 .btn.g.sm{box-shadow:0 2px 0 var(--sh)}.btn.a.sm{box-shadow:0 2px 0 var(--hi-d)}.btn.r.sm{box-shadow:0 2px 0 #ffcfc8}
 .btn.sm:active{transform:translateY(2px);box-shadow:none}
 .btn.wide{width:100%}
+a.btn{text-decoration:none}
 .btn:disabled{opacity:.55;cursor:default;transform:none}
 
 /* ---------- الكروت ---------- */

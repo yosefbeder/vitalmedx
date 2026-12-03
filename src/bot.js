@@ -62,6 +62,13 @@ async function sendLecture(l, files = []) {
   }
   return true;
 }
+// the doctor (or staff) asks for the lecture file again
+async function sendLecFile(chat, l) {
+  if (l.lec_file) { const r = await sendByKind(chat, 'document', l.lec_file, `📎 ملف المحاضرة #${l.id}\n${l.name}`); if (r) return true; }
+  const fs = require('node:fs');
+  if (l.lec_path && fs.existsSync(l.lec_path)) { const r = await sendFile('sendDocument', 'document', chat, fs.readFileSync(l.lec_path), l.lec_name || 'file', `📎 ملف المحاضرة #${l.id}\n${l.name}`, l.lec_mime); if (r && r.document) { run('UPDATE lectures SET lec_file=? WHERE id=?', r.document.file_id, l.id); return true; } }
+  return false;
+}
 // a lecture was deleted: remove its old messages from the doctor's chat and tell him
 async function lectureCancelled(l, msgs = []) {
   for (const m of msgs) await call('deleteMessage', { chat_id: m.chat, message_id: m.msg_id }).catch(() => null);
@@ -321,6 +328,11 @@ async function handleUpdate(u) {
   }
   if (user.role !== 'doctor') return showMenu(chat, user, `أهلاً ${user.name} 👋 ده اللي تقدر تعمله من البوت:`);
   if (text === '/tasks') return send(chat, tasksText(user));
+  if (text === '/file' || /^ابعت(لي)? ?ملف المحاضر/.test(text || '')) {
+    const ls = all('SELECT id, name FROM lectures WHERE doctor_id=? AND (lec_file IS NOT NULL OR lec_path IS NOT NULL) ORDER BY sent_at DESC LIMIT 10', user.id);
+    if (!ls.length) return send(chat, 'مفيش محاضرات معاها ملف دلوقتي.');
+    return send(chat, 'عايز ملف أنهي محاضرة؟', kb(ls.map(l => [{ text: `📎 #${l.id} ${l.name}`.slice(0, 60), callback_data: `lf:${l.id}` }])));
+  }
   // reply to a student question
   const replyTo = m.reply_to_message && m.reply_to_message.message_id;
   let ticket = replyTo ? one('SELECT * FROM tickets WHERE (tg_msg_id=? OR att_msg_id=? OR id IN (SELECT ticket_id FROM ticket_parts WHERE tg_msg_id=?)) AND doctor_id=? AND reply_at IS NULL', replyTo, replyTo, replyTo, user.id) : null;
@@ -357,6 +369,13 @@ async function onCallback(q) {
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
   if (/^lvk?:/.test(q.data || '')) return onLeaveCallback(q, from, chat);
   if (/^ov[ms]:/.test(q.data || '')) return require('./overseer').onCallback(q, one('SELECT * FROM users WHERE tg_id=? AND active=1', from));
+  if (/^lf:\d+$/.test(q.data || '')) {
+    const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from), l = u && one('SELECT * FROM lectures WHERE id=?', Number(q.data.slice(3)));
+    const okU = l && (u.role === 'doctor' ? l.doctor_id === u.id : ['admin', 'coordinator', 'supervisor'].includes(u.role) && (!L.batchIds(u) || L.batchIds(u).includes(l.batch_id)));
+    if (!okU) return call('answerCallbackQuery', { callback_query_id: q.id, text: 'مش موجودة' });
+    await call('answerCallbackQuery', { callback_query_id: q.id }); if (!(await sendLecFile(chat, l))) return send(chat, `المحاضرة #${l.id} مفيهاش ملف. كلّم مسؤول الدفعة.`); return;
+  }
+  if (/^mj:/.test(q.data || '')) return require('./meetings').onCallback(q, one('SELECT * FROM users WHERE tg_id=? AND active=1', from));
   if (q.data === 'noop') return call('answerCallbackQuery', { callback_query_id: q.id });
   const m = /^p:(\d+):(\d+)$/.exec(q.data || '');
   const user = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from);
@@ -735,7 +754,8 @@ async function menuAction(a, user, chat, tg) {
     case 'ovr': if (!user.owner_id) return null; await send(chat, '🧭 بجهّز التقرير…'); return require('./overseer').deliverNow(await require('./overseer').report('now', { deliver: false }));
     case 'acad': return user.owner_id ? send(chat, 'تشتغل على أنهي أكاديمية في البوت؟', kb(shared().map(x => [{ text: `${x.id === D.aid() ? '✅ ' : ''}${x.name}`, callback_data: `acad:${x.id}` }]))) : null;
     case 'msg': return chatPicker(chat, user);
-    case 'tasks': return send(chat, tasksText(user));
+    case 'tasks': { const ls = all('SELECT id, name FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) AND (lec_file IS NOT NULL OR lec_path IS NOT NULL) ORDER BY queue_pos IS NULL, queue_pos, sent_at LIMIT 10', user.id);
+      return send(chat, tasksText(user), ls.length ? kb(ls.map(l => [{ text: `📎 ابعتلي ملف #${l.id} ${l.name}`.slice(0, 60), callback_data: `lf:${l.id}` }])) : {}); }
     case 'myq': { const ts = all('SELECT * FROM tickets WHERE doctor_id=? AND sent_doctor_at IS NOT NULL AND reply_at IS NULL ORDER BY priority DESC, sent_doctor_at', user.id);
       if (!ts.length) return send(chat, 'مفيش أسئلة مستنية ردك ✓');
       return send(chat, `أسئلة مستنية ردك (${ts.length}):\n\n${ts.map(t => `#${t.id}${t.priority >= 2 ? ' 🔴 مستعجل' : ''}${t.due_at ? ` · قبل ${fmt(t.due_at)}` : ''}\n${t.body.slice(0, 200)}`).join('\n\n')}\n\nاعمل Reply على رسالة السؤال الأصلية، أو رد من صفحة "الأسئلة" في اللوحة.`); }
@@ -775,4 +795,4 @@ async function menuAction(a, user, chat, tg) {
   return null;
 }
 
-module.exports = { lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
