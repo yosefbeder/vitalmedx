@@ -21,7 +21,7 @@ let SILENT = false;
 async function sendMany(chats, text) { if (SILENT) return; const seen = new Set(); for (const c of chats) if (c && !seen.has(String(c))) { seen.add(String(c)); await bot.send(c, text); } }
 const csChats = () => all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL").map(x => x.tg_id);
 const adminChats = () => [process.env.ADMIN_CHAT_ID, ...all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL").map(x => x.tg_id)];
-const fmtT = t => new Intl.DateTimeFormat('ar-EG', { timeZone: L.TZ, hour: 'numeric', minute: '2-digit', day: 'numeric', month: 'numeric' }).format(t);
+const fmtT = t => new Intl.DateTimeFormat('ar-EG-u-nu-latn', { timeZone: L.TZ, hour: 'numeric', minute: '2-digit', day: 'numeric', month: 'numeric' }).format(t);
 async function reminders(silent = false) {
   SILENT = silent; try { await remindersInner(); } finally { SILENT = false; }
 }

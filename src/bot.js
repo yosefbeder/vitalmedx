@@ -14,6 +14,7 @@ const money = n => (Math.round(n * 100) / 100).toLocaleString('en-US');
 
 async function call(method, params) {
   if (!enabled()) return null;
+  if (params && typeof params.text === 'string') params = { ...params, text: L.toEn(params.text) }; if (params && typeof params.caption === 'string') params = { ...params, caption: L.toEn(params.caption) };
   try {
     const r = await fetch(`${TG}/bot${curToken()}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params) });
     const j = await r.json();
@@ -26,7 +27,7 @@ async function sendFile(method, field, chat_id, buf, filename, caption, mime, re
   try {
     const fd = new FormData();
     fd.append('chat_id', String(chat_id));
-    if (caption) fd.append('caption', caption.slice(0, 1024));
+    if (caption) fd.append('caption', L.toEn(caption).slice(0, 1024));
     if (replyTo) fd.append('reply_to_message_id', String(replyTo));
     if (markup) fd.append('reply_markup', JSON.stringify(markup));
     fd.append(field, new Blob([buf], { type: mime || 'application/octet-stream' }), filename);
@@ -266,6 +267,7 @@ function handleUpdateQueued(u) {
 async function handleUpdate(u) {
   if (u.callback_query) return onCallback(u.callback_query);
   const m = u.message; if (!m || !m.chat) return;
+  if (typeof m.text === 'string') m.text = L.toEn(m.text); if (typeof m.caption === 'string') m.caption = L.toEn(m.caption);
   const chat = m.chat.id, from = String(m.from && m.from.id);
   const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from);
   const text = (m.text || '').trim();

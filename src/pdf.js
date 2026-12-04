@@ -104,6 +104,7 @@ class Doc {
   fit(text, size, max, rtl = true) { text = String(text ?? ''); if (this.width(text, size, rtl) <= max) return text; let t = text; while (t.length > 1 && this.width(t + '…', size, rtl) > max) t = t.slice(0, -1); return t + '…'; }
   // align: 'r' (x = right edge), 'l' (x = left edge), 'c'
   text(text, x, y, { size = 10, align = 'r', bold = false, color = [0.1, 0.12, 0.16], rtl = true } = {}) {
+    text = require('./logic').toEn(String(text ?? ''));
     const g = this.gids(visual(text, rtl)), w = g.reduce((s, k) => s + this.F.adv[k], 0) * size / this.F.upm;
     const x0 = align === 'r' ? x - w : align === 'c' ? x - w / 2 : x;
     const hex = g.map(k => k.toString(16).padStart(4, '0')).join('');

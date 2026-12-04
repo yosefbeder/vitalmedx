@@ -428,6 +428,14 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; await cbq(6002, 'rvx:' + sr.id);
       ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /اتلغت من مسؤول الدفعة/.test(c.body.text || '')), 'coordinator refused it, doctor told');
       const sr2 = await doc.req('POST', '/api/my-revisions', { coordinator_id: wid0, name: 'مراجعة 2' }); await walaa.req('PATCH', '/api/lectures/' + sr2.id, { action: 'cancel' }); }
+    // v2.11 numbers always English; phone app manifest/icons follow the academy
+    { const tn = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال رقم ١٢٣ و ۴۵', student: 'طالب ٧' });
+      const tk = (await cs.req('GET', '/api/tickets')).find(x => x.id === tn.id); ok(tk.body === 'سؤال رقم 123 و 45' && tk.student === 'طالب 7', 'Arabic digits saved as English');
+      tgCalls.length = 0; await hook(msg(6001, { text: 'رقم ٩٩' })); await sleep(100); ok(tgCalls.every(c => !/[\u0660-\u0669]/.test(c.body.text || '')), 'bot never sends Arabic digits');
+      await cbq(6001, btn(lastKb(), 'cq:x'));
+      const mf = await fetch(`http://127.0.0.1:${PORT}/manifest.webmanifest`); const mj = await mf.json();
+      ok(mf.ok && mj.display === 'standalone' && /\/icons\/\w+-512\.png/.test(mj.icons[1].src), 'phone app manifest');
+      const ic = await fetch(`http://127.0.0.1:${PORT}/apple-touch-icon.png`); ok(ic.ok && ic.headers.get('content-type') === 'image/png', 'home-screen icon'); }
     // v2.8 meetings: invite by role/person, link to all, join only after start + after opening, attendance → score
     { const DBm = require('../src/db'), Lm = require('../src/logic'), MT = require('../src/meetings'), tomorrow = Lm.dayStr(Date.now() + 2 * Lm.DAY), H = `http://127.0.0.1:${PORT}`;
       await walaa.req('POST', '/api/meetings', { title: 'x', kind: 'once', date: tomorrow, hm: '20:00', roles: ['cs'] }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot make meetings'));

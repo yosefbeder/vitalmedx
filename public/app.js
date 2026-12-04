@@ -2,7 +2,16 @@
 {
 /* ================= helpers ================= */
 const $ = s => document.querySelector(s);
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// every number in English digits (typed or shown): ٠١٢٣ / ۰۱۲۳ → 0123
+const toEn = s => String(s ?? '').replace(/[\u0660-\u0669]/g, d => d.charCodeAt(0) - 0x660).replace(/[\u06F0-\u06F9]/g, d => d.charCodeAt(0) - 0x6F0).replace(/\u066B/g, '.').replace(/\u066C/g, ',');
+document.addEventListener('input', e => {
+  const el = e.target; if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.type === 'password') return;
+  const v = toEn(el.value); if (v === el.value) return; const p = el.selectionStart; el.value = v; try { el.setSelectionRange(p, p); } catch {}
+}, true);
+// number boxes accept Arabic digits too (a type=number box drops them), so they become text boxes with a number keyboard
+const fixNum = root => root.querySelectorAll && root.querySelectorAll('input[type=number]').forEach(i => { i.type = 'text'; i.inputMode = i.step && !/\./.test(i.step) && i.step !== 'any' ? 'numeric' : 'decimal'; i.dir = 'ltr'; i.autocomplete = 'off'; });
+new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => n.nodeType === 1 && fixNum(n.parentNode || n)))).observe(document.documentElement, { childList: true, subtree: true });
+const esc = s => toEn(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const H = 36e5;
 const fmt = t => { if (!t) return '—'; const d = new Date(t); return d.toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); };
 const dur = ms => { if (ms == null || isNaN(ms)) return '—'; ms = Math.max(0, ms); const h = Math.floor(ms / H), m = Math.floor(ms % H / 6e4); return h >= 48 ? `${Math.floor(h / 24)} يوم ${h % 24}س` : h ? `${h}س ${m}د` : `${m}د`; };
@@ -72,6 +81,14 @@ const NAV = {
   cs: [['tickets', 'التذاكر'], ['subs', 'الاشتراكات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   doctor: [['home', 'مهامي'], ['myq', 'الأسئلة'], ['mysubjects', 'موادي'], ['leaves', 'الإجازات'], ['penalties', 'القرارات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
 };
+// light / dark mode (button ☀️/🌙; until pressed it follows the phone)
+const isDark = () => document.body.classList.contains('dark');
+const paintMode = () => { const b = $('#modebtn'); if (b) { b.textContent = isDark() ? '☀️' : '🌙'; b.title = isDark() ? 'الوضع الفاتح' : 'الوضع الغامق'; }
+  const tc = document.querySelector('meta[name=theme-color]'); if (tc) tc.content = isDark() ? '#0b0f17' : (getComputedStyle(document.body).getPropertyValue('--side1').trim() || '#1a3363'); };
+$('#modebtn').onclick = () => { const d = !isDark(); document.body.classList.toggle('dark', d); try { localStorage.setItem('vm-mode', d ? 'dark' : 'light'); } catch {} paintMode(); };
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => { let m = null; try { m = localStorage.getItem('vm-mode'); } catch {} if (!m) { document.body.classList.toggle('dark', e.matches); paintMode(); } });
+paintMode();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
 const NAV_EM = { meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
 const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'lectures', 'tickets', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['overseer', 'academies']]];
 const navHtml = () => { const items = nav(); return NAV_GR.map(([g, keys]) => { const it = items.filter(([k]) => keys.includes(k)); return it.length ? `<small>${g}</small>` + it.map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">${NAV_EM[k] || '•'}</span><span>${l}</span></a>`).join('') : ''; }).join('') + items.filter(([k]) => !NAV_GR.some(([, ks]) => ks.includes(k))).map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">•</span><span>${l}</span></a>`).join(''); };
@@ -116,7 +133,7 @@ $('#bell').onclick = () => openAlerts();
 async function boot() {
   try { ME = await api('GET', '/api/me'); } catch { return showLogin(); }
   document.querySelectorAll('#app .brandname').forEach(b => (b.textContent = ME.brand)); document.querySelectorAll('#app .mark').forEach(m => (m.textContent = initials(ME.brand))); document.title = ME.brand;
-  document.body.dataset.theme = ME.theme || 'navy'; dhikrLoop();
+  document.body.dataset.theme = ME.theme || 'navy'; paintMode(); dhikrLoop();
   let sw = document.getElementById('acsw'); if (sw) sw.remove();
   if (ME.owner && (ME.academies || []).length > 1) { sw = document.createElement('select'); sw.id = 'acsw'; sw.title = 'الأكاديمية'; sw.innerHTML = ME.academies.map(a => `<option value="${a.id}" ${a.id === ME.academy.id ? 'selected' : ''}>🏫 ${esc(a.name)}</option>`).join('');
     sw.onchange = async () => { await api('POST', `/api/academies/${sw.value}/switch`); location.hash = ''; boot(); }; $('#mebox').before(sw); }
@@ -124,12 +141,12 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.10.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.11.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
 async function render() {
-  $('#nav').innerHTML = navHtml(); $('#today').textContent = new Date().toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' });
+  $('#nav').innerHTML = navHtml(); $('#today').textContent = new Date().toLocaleDateString('ar-EG-u-nu-latn', { weekday: 'long', day: 'numeric', month: 'long' });
   $('#crumb').textContent = nav().find(n => n[0] === view)[1];
   const M = $('#main'); M.innerHTML = skeleton();
   try { await V[view](); if (ME.role === 'cs' && view === 'tickets') M.insertAdjacentHTML('afterbegin', await myWork()); animateIn(M); } catch (e) { if (ME) $('#main').innerHTML = empty('حصل خطأ: ' + e.message); }

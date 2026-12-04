@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.10.0';
+const VERSION = '2.11.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1082,12 +1082,31 @@ async function parse(req) {
       else if (v.size) out.files[k] = { buf: Buffer.from(await v.arrayBuffer()), name: v.name || 'file', mime: v.type };
     }
   }
+  const norm = (o, k = '') => (typeof o === 'string' ? (/pass/i.test(k) ? o : L.toEn(o)) : Array.isArray(o) ? o.map(x => norm(x, k)) : o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([kk, v]) => [kk, norm(v, kk)])) : o);
+  out.body = norm(out.body);
   return out;
 }
 function send(res, code, data, headers = {}) {
   const body = typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data);
   res.writeHead(code, { 'content-type': typeof data === 'object' && !Buffer.isBuffer(data) ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', ...headers });
   res.end(body);
+}
+// phone home-screen app: name + colors + icon follow the academy of whoever is signed in
+const THEME_HEX = { navy: ['#1a3363', '#f6f4ee'], green: ['#134a3a', '#f4f7f6'], sky: ['#1f6fbf', '#f2f7fc'], grape: ['#3d2c86', '#f6f4fd'], rose: ['#7a1f3d', '#fbf4f5'] };
+function appIcon(req, res, pathname) {
+  const s = A.sessionFromReq(req); let aid = null;
+  if (s && s.owner) { const o = D.owner(s.owner); const m = /(?:^|;\s*)ac=(\d+)/.exec(req.headers.cookie || ''); aid = o && o.active ? pickAcademy(o, m && Number(m[1])) : null; }
+  else if (s) { const a = D.academy(s.aid); aid = a && a.active ? a.id : null; }
+  if (!aid) aid = (D.academies()[0] || { id: 1 }).id;
+  const { theme, brand } = D.withAcademy(aid, () => ({ theme: D.setting('theme') || 'navy', brand: D.setting('brand') || 'VitalMedX' }));
+  const t = THEME_HEX[theme] ? theme : 'navy';
+  if (pathname === '/manifest.webmanifest') {
+    const m = { name: brand, short_name: brand.slice(0, 12), description: 'نظام متابعة الفريق', lang: 'ar', dir: 'rtl', start_url: '/', scope: '/', display: 'standalone', orientation: 'portrait', theme_color: THEME_HEX[t][0], background_color: THEME_HEX[t][1],
+      icons: [{ src: `/icons/${t}-192.png`, sizes: '192x192', type: 'image/png', purpose: 'any' }, { src: `/icons/${t}-512.png`, sizes: '512x512', type: 'image/png', purpose: 'any' }, { src: `/icons/${t}-512.png`, sizes: '512x512', type: 'image/png', purpose: 'maskable' }] };
+    res.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8', 'cache-control': 'no-cache' }); return res.end(JSON.stringify(m));
+  }
+  const f = path.join(PUBLIC, 'icons', `${t}-${pathname === '/icon.png' ? 64 : 180}.png`);
+  res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-cache' }); return fs.createReadStream(f).pipe(res);
 }
 function serveStatic(req, res, pathname) {
   let f = path.normalize(path.join(PUBLIC, pathname === '/' ? 'index.html' : pathname));
@@ -1120,6 +1139,7 @@ const server = http.createServer(async (req, res) => {
       if (r.status === 302) { res.writeHead(302, { location: r.location, 'cache-control': 'no-store' }); return res.end(); }
       res.writeHead(r.status, { 'content-type': 'text/html; charset=utf-8' }); return res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body dir="rtl" style="font:18px Tahoma,sans-serif;text-align:center;padding:60px 20px">${r.text}</body>`);
     }
+    if (req.method === 'GET' && /^\/(manifest\.webmanifest|icon\.png|apple-touch-icon(-precomposed)?\.png)$/.test(pathname)) return appIcon(req, res, pathname);
     if (!pathname.startsWith('/api/')) return serveStatic(req, res, pathname);
     if (req.method !== 'GET' && req.headers['x-requested-with'] !== 'vm') fail(403, 'طلب غير مسموح'); // CSRF guard
     const r = routes.find(x => x.method === req.method && x.re.test(pathname)) || fail(404, 'مش موجود');
@@ -1135,7 +1155,7 @@ async function handle(req, res, r, url, pathname) {
     const u = A.userFromReq(req); if (!r.public && !u) fail(401, 'سجل دخول الأول');
     const { body, files } = req.method === 'GET' ? { body: {}, files: {} } : await parse(req);
     const p = r.re.exec(pathname).groups || {};
-    const out = await r.fn({ req, res, u, body, files, q: Object.fromEntries(url.searchParams), p });
+    const out = await r.fn({ req, res, u, body, files, q: Object.fromEntries([...url.searchParams].map(([k, v]) => [k, L.toEn(v)])), p });
     if (req.method !== 'GET' && u && !r.noAudit) try { logAction(req, u, r, pathname, p, body); } catch (e) { console.error('audit', e.message); }
     if (!res.headersSent) send(res, 200, out ?? { ok: true });
   } catch (e) { return fail500(res, e); }

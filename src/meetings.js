@@ -18,8 +18,8 @@ const J = s => { try { return JSON.parse(s || '[]'); } catch { return []; } };
 const fail = (code, msg) => { const { HttpError } = require('./actions'); throw new HttpError(code, msg); };
 
 const localAt = (day, hm) => Date.parse(`${day}T${hm}:00${L.tzOffset(Date.parse(day + 'T12:00:00Z'))}`);
-const fmtWhen = t => new Intl.DateTimeFormat('ar-EG', { timeZone: L.TZ, weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }).format(t);
-const fmtHM = t => new Intl.DateTimeFormat('ar-EG', { timeZone: L.TZ, hour: 'numeric', minute: '2-digit' }).format(t);
+const fmtWhen = t => new Intl.DateTimeFormat('ar-EG-u-nu-latn', { timeZone: L.TZ, weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }).format(t);
+const fmtHM = t => new Intl.DateTimeFormat('ar-EG-u-nu-latn', { timeZone: L.TZ, hour: 'numeric', minute: '2-digit' }).format(t);
 function scheduleText(m) {
   if (m.kind === 'weekly') return `كل ${DOW[m.dow]} الساعة ${fmtHM(localAt(L.dayStr(), m.hm))}`;
   if (m.kind === 'monthly') return `يوم ${m.dom} من كل شهر الساعة ${fmtHM(localAt(L.dayStr(), m.hm))}`;
