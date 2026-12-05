@@ -33,7 +33,7 @@ function coordinator(u, T) {
   if (pr.length) { out.push('', `❗ مشاكل مفتوحة (${pr.length}):`); out.push(...cap(pr, 6, t => `• #${t.id} · دفعة ${t.code} · من ${fmtDur(T - t.created_at)}: ${String(t.body).slice(0, 50)}`)); }
   if (late.length) { out.push('', `⏰ دكاترة متأخرين في دفعاتك (${late.length}):`); out.push(...cap(late, 6, l => `• ${l.dname} · ${l.name} · متأخر ${fmtDur(T - l.sent_at - Dl)}`)); }
   const h = Number(L.localHM(T).slice(0, 2));
-  if (h >= 12) { const day = L.dayStr(T), done = new Set(all('SELECT item FROM checklist WHERE user_id=? AND period=? AND done=1', u.id, day).map(r => r.item)); const miss = Object.entries(L.DAILY).filter(([k]) => !done.has(k)).map(([, v]) => v); if (miss.length) { out.push('', `📝 مهام النهارده اللي لسه (${miss.length}):`); out.push(...miss.slice(0, 8).map(m => `• ${m}`)); } }
+  if (h >= 12) { const day = L.dayStr(T), done = new Set(all('SELECT item FROM checklist WHERE user_id=? AND period=? AND done=1', u.id, day).map(r => r.item)); const miss = Object.entries(L.DAILY).filter(([k]) => !done.has(k)).map(([, v]) => v); if (miss.length) { out.push('', `📝 مهام النهارده اللي لسه (${miss.length})${L.ckDue(day) ? ' — عدّى المعاد 🔴' : ` — قدامك لحد ${L.localHM(L.ckDeadline(day))}`}:`); out.push(...miss.slice(0, 8).map(m => `• ${m}`)); } }
   return out;
 }
 function supervisor(u, T) {

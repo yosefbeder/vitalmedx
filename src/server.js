@@ -14,7 +14,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.11.0';
+const VERSION = '2.12.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -173,6 +173,7 @@ route('POST', '/api/me/payout', async ({ u, body }) => {
 route('DELETE', '/api/me/payout/:id', async ({ u, p }) => { const x = one('SELECT kind FROM payout_methods WHERE id=? AND user_id=?', int(p.id), u.id); if (x) { run('DELETE FROM payout_methods WHERE id=?', int(p.id)); notifyChange(u, `مسح طريقة تحويل (${PAYOUT[x.kind]})`); } return { ok: true }; }, { noAudit: true });
 
 /* home */
+route('GET', '/api/home/list', async ({ u, q }) => { need(u, 'admin', 'supervisor', 'coordinator', 'cs'); return L.summaryList(u, String(q.k || '')); });
 route('GET', '/api/home', async ({ u }) => {
   const out = { summary: u.role === 'doctor' ? null : L.daySummary(u), alerts: L.alerts(u).slice(0, 60) };
   if (u.role !== 'doctor') out.batches = L.batchRows(u);
@@ -275,7 +276,10 @@ route('POST', '/api/doctors/:id/queue', async ({ u, body, p }) => {
 route('GET', '/api/myrank', async ({ u }) => {
   if (u.role === 'admin') return { rank: null };
   const m = L.dayStr().slice(0, 7), list = rankings(m)[u.role] || [], me = list.find(x => x.id === u.id);
-  return { month: m, rank: me ? me.rank : null, of: list.length, score: me ? me.score : null };
+  // what staff see: the manager can push everyone down N places and show a bigger field (real ranking stays on the ranking page)
+  let sh = {}; try { sh = JSON.parse(setting('rank_shift') || '{}')[u.role] || {}; } catch {}
+  const shift = Math.max(0, Number(sh.shift) || 0), of = Math.max(list.length, Number(sh.total) || 0);
+  return { month: m, rank: me ? Math.min(me.rank + shift, of) : null, of, score: me ? me.score : null };
 });
 
 /* lectures */
@@ -316,6 +320,9 @@ route('POST', '/api/lectures/:id/file/tg', async ({ u, p }) => {
 });
 route('GET', '/api/my-revisions/coordinators', async ({ u }) => { need(u, 'doctor'); return ACT_.revCoordinators(u); });
 route('POST', '/api/my-revisions', async ({ u, body }) => ACT_.doctorRevision(u, body));
+/* open threads (v2.12): same list the bot shows under the chat */
+route('GET', '/api/threads', async ({ u }) => require('./threads').openFor(u).map(x => ({ key: x.key, kind: x.kind, id: x.id, label: x.label, unread: x.unread })));
+route('POST', '/api/threads/:key/seen', async ({ u, p }) => { if (!/^[tc]\d+$/.test(p.key)) fail(400, 'غلط'); require('./threads').markSeen(u.id, p.key); require('./threads').refresh(u).catch(() => null); return { ok: true }; });
 /* meetings (v2.8) */
 route('GET', '/api/meetings', async ({ u }) => { MEET.ensure(); return { mine: MEET.mine(u), org: MEET.organiser(u), pct: MEET.meetPct(u.id, L.monthWin(L.dayStr().slice(0, 7))) }; });
 route('POST', '/api/meetings', async ({ u, body }) => MEET.create(u, body));
@@ -867,6 +874,9 @@ route('PUT', '/api/settings', async ({ u, body }) => {
   if ('dhikr_minutes' in body) { const n = int(body.dhikr_minutes); if (!(n >= 0 && n <= 600)) fail(400, 'المدة غلط'); run("INSERT INTO settings(key,value) VALUES('dhikr_minutes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   if ('theme' in body) { if (!THEMES.includes(body.theme)) fail(400, 'اللون غلط'); run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme); }
   if ('meet_grace_minutes' in body && body.meet_grace_minutes !== '') { const n = int(body.meet_grace_minutes); if (!(n >= 0 && n <= 60)) fail(400, 'مهلة الميتنج غلط'); run("INSERT INTO settings(key,value) VALUES('meet_grace_minutes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
+  if (body.rank_shift && typeof body.rank_shift === 'object') { const o = {}; for (const r of ['doctor', 'coordinator', 'supervisor']) { const x = body.rank_shift[r] || {}; o[r] = { shift: Math.max(0, Math.min(500, int(x.shift) || 0)), total: Math.max(0, Math.min(5000, int(x.total) || 0)) }; } run("INSERT INTO settings(key,value) VALUES('rank_shift',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(o)); }
+  for (const k of ['checklist_deadline']) if (k in body && /^([01]\d|2[0-3]):[0-5]\d$/.test(body[k] || '')) run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, body[k]);
+  for (const [k, lo, hi] of [['cs_remind_hours', 1, 48], ['cs_autoclose_hours', 2, 168], ['issue_sla_hours', 1, 168]]) if (k in body && body[k] !== '') { const n = int(body[k]); if (!(n >= lo && n <= hi)) fail(400, 'رقم غلط'); run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, String(n)); }
   if ('meet_morning_time' in body && /^([01]\d|2[0-3]):[0-5]\d$/.test(body.meet_morning_time || '')) run("INSERT INTO settings(key,value) VALUES('meet_morning_time',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.meet_morning_time);
   for (const k of ['deadline_hours', 'upload_minutes', 'coord_reply_minutes', 'cs_reply_minutes', 'exam_alert_days', 'report_time', 'backup_time', ...ALERT_KEYS])
     if (k in body && String(body[k]).trim() !== '') run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(body[k]).trim().slice(0, 60));

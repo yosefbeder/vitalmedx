@@ -24,7 +24,8 @@ const hello = (sub = '', ring = null) => { const h = new Date().getHours(), [g, 
   const C = 163.4, v = ring == null ? null : Math.max(0, Math.min(100, Math.round(ring.v)));
   const rg = v == null ? `<span class="em">${em}</span>` : `<div class="ringw" title="${esc(ring.l)}"><svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="26" class="rbg"/><circle cx="32" cy="32" r="26" class="ring${v < 70 ? ' low' : ''}" stroke-dasharray="${C}" stroke-dashoffset="${CALM() ? C * (1 - v / 100) : C}" data-to="${C * (1 - v / 100)}" transform="rotate(-90 32 32)"/></svg><b class="ringn">${v}%</b></div>`;
   return `<div class="hello">${rg}<div><b>${v != null ? em + ' ' : ''}${g} يا ${esc(/^د\.?$/.test((ME.name || '').split(' ')[0]) ? (ME.name || '').split(' ').slice(0, 2).join(' ') : (ME.name || '').split(' ')[0])}</b>${sub ? `<div class="mut">${sub}</div>` : ''}${v != null ? `<div class="mut" style="font-size:12px">${esc(ring.l)}</div>` : ''}</div></div>`; };
-const toast = m => { if (/اتسلم|^اتقفل|اتحل|الرد اتبعت|التقرير اترفع|كل المهام/.test(m)) confetti(); const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2800); };
+let lastToast = 0;
+const toast = m => { lastToast = Date.now(); if (/اتسلم|^اتقفل|اتحل|الرد اتبعت|التقرير اترفع|كل المهام/.test(m)) confetti(); const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2800); };
 const opts = (list, sel, all) => (all != null ? `<option value="">${esc(all)}</option>` : '') + list.map(([v, l]) => `<option value="${esc(v)}"${String(v) === String(sel ?? '') ? ' selected' : ''}>${esc(l)}</option>`).join('');
 /* ---------- icons (inline, no libraries) ---------- */
 const IP = {
@@ -54,7 +55,11 @@ function animateIn(root) {
   const r = root.querySelector('.hello .ring'); if (r) requestAnimationFrame(() => requestAnimationFrame(() => r.style.strokeDashoffset = r.dataset.to));
 }
 const skeleton = () => `<div class="sk" style="height:84px;margin-bottom:16px"></div><div class="kpis">${'<div class="sk" style="height:86px"></div>'.repeat(4)}</div><div class="grid2"><div class="sk" style="height:220px"></div><div class="sk" style="height:220px"></div></div>`;
-const kpi = (n, l, bad) => `<div class="kpi${bad ? ' bad' : ''}">${kpiIc(l)}<b>${esc(n)}</b><span>${esc(l)}</span></div>`;
+const kpi = (n, l, bad, key) => `<div class="kpi${bad ? ' bad' : ''}${key ? ' click' : ''}"${key ? ` data-kk="${key}" role="button" tabindex="0" title="اضغط عشان تشوفهم"` : ''}>${kpiIc(l)}<b>${esc(n)}</b><span>${esc(l)}${key && Number(n) ? ' ‹' : ''}</span></div>`;
+const ST_L = { late: ['متأخرة', 'bad'], progress: ['قيد التنفيذ', 'pd'], upload: ['مستنية رفع', 'warn'], review: ['مستنية اعتماد', 'rv'], done: ['خلصت', 'ok'] };
+document.addEventListener('click', async e => { const k = e.target.closest('[data-kk]'); if (!k) return; const label = k.querySelector('span').textContent.replace(' ‹', ''), its = await api('GET', '/api/home/list?k=' + k.dataset.kk);
+  modal(`<b>${esc(label)} (${its.length})</b>`, its.length ? `<table class="stack"><thead><tr><th>${its[0].type === 'lecture' ? 'المحاضرة' : 'السؤال / المشكلة'}</th><th>عند مين</th><th>الدفعة</th><th>${k.dataset.kk === 'lateNow' ? 'متأخرة' : its[0].type === 'lecture' ? 'اتبعتت' : 'من'}</th></tr></thead><tbody>${its.map(x => `<tr class="click" ${x.type === 'lecture' ? `data-lec="${x.id}"` : `data-tk="${x.id}"`}><td><b>${esc(x.title)}</b>${x.body ? `<div class="mut">${esc(x.body)}</div>` : ''}${x.state && ST_L[x.state] ? ' ' + pill(...ST_L[x.state]) : ''}</td><td>${esc(x.who)}${x.coord ? `<div class="mut">المسؤول: ${esc(x.coord)}</div>` : ''}</td><td dir="ltr">${esc(x.batch)}</td><td class="${x.late_ms ? 'red' : ''}">${x.late_ms ? dur(x.late_ms) : x.age_ms ? dur(x.age_ms) : fmt(x.at)}</td></tr>`).join('')}</tbody></table><p class="mut">اضغط على أي سطر عشان تفتحه.</p>` : empty('مفيش حاجة هنا ✓')); });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-kk]')) e.target.click(); });
 const meter = (l, v, max, txt) => `<div class="meter"><span>${l}</span><div><i style="width:${max ? Math.max(0, Math.min(100, v / max * 100)) : 0}%"></i></div><b class="n">${esc(txt ?? v)}</b></div>`;
 const pill = (t, c) => `<span class="p ${c}">${esc(t)}</span>`;
 const empty = t => `<div class="empty">${esc(t)}</div>`;
@@ -64,7 +69,19 @@ async function api(method, url, body) {
   const r = await fetch(url, o); let j = {}; try { j = await r.json(); } catch {}
   if (r.status === 401 && url !== '/api/login') { showLogin(); throw new Error(j.error || 'سجل دخول'); }
   if (!r.ok) { if (r.status !== 409) toast(j.error || 'حصل خطأ'); throw Object.assign(new Error(j.error || 'error'), { status: r.status }); }
+  if (method !== 'GET' && !/\/(seen|login|logout)$|\/api\/threads\//.test(url)) afterSave();
   return j;
+}
+// professional saving: a form submitted in a window → once saved the window closes, «اتحفظ ✓», the page and counters refresh
+let saveForm = null, saveTimer = null;
+document.addEventListener('submit', e => { const f = e.target; saveForm = f.closest('#dlg') && !f.hasAttribute('data-keep') ? f : null; }, true);
+function afterSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const f = saveForm; saveForm = null;
+    if (f && dlg.open && document.contains(f)) { dlg.close(); if (Date.now() - lastToast > 1500) toast('اتحفظ ✓'); if (ME) render(); }
+    if (ME) { refreshThreads(); refreshBell(); }
+  }, 250);
 }
 const dlg = $('#dlg');
 const modal = (title, body) => { $('#dlgc').innerHTML = `<div class="dh"><div>${title}</div><button class="btn g sm" data-close>إغلاق</button></div><div class="db">${body}</div>`; if (!dlg.open) dlg.showModal(); };
@@ -141,7 +158,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.11.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.12.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -150,11 +167,25 @@ async function render() {
   $('#crumb').textContent = nav().find(n => n[0] === view)[1];
   const M = $('#main'); M.innerHTML = skeleton();
   try { await V[view](); if (ME.role === 'cs' && view === 'tickets') M.insertAdjacentHTML('afterbegin', await myWork()); animateIn(M); } catch (e) { if (ME) $('#main').innerHTML = empty('حصل خطأ: ' + e.message); }
-  refreshBell();
+  refreshBell(); refreshThreads();
 }
+// open questions / problems / chats (same list the bot shows under the chat)
+async function refreshThreads() {
+  let its = []; try { its = await api('GET', '/api/threads'); } catch { return; }
+  const box = $('#threads'); box.hidden = !its.length;
+  box.innerHTML = its.length ? `<small>📥 مفتوح عندك (${its.length})</small>` + its.slice(0, 8).map(x => `<button class="${x.unread ? 'u' : ''}" data-th="${x.key}" title="${esc(x.label)}">${esc(x.label)}</button>`).join('') + (its.length > 8 ? `<button data-thall="1">… و${its.length - 8} كمان</button>` : '') : '';
+  box.querySelectorAll('[data-th]').forEach(b => (b.onclick = async () => {
+    const k = b.dataset.th; closeNav(); api('POST', `/api/threads/${k}/seen`).catch(() => null);
+    if (k[0] === 't') await openTicket(Number(k.slice(1)));
+    else { const r = await api('GET', '/api/chats'), p = r.contacts.find(c => c.id === Number(k.slice(1))); if (p) await openChat(ME.id, p.id, p); }
+    setTimeout(refreshThreads, 400);
+  }));
+  const all_ = box.querySelector('[data-thall]'); if (all_) all_.onclick = () => modal('<b>📥 كل المفتوح عندك</b>', its.map(x => `<button class="card" style="margin-bottom:6px" data-th2="${x.key}">${esc(x.label)}</button>`).join(''));
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-th2]'); if (!b) return; const k = b.dataset.th2; dlg.close(); api('POST', `/api/threads/${k}/seen`).catch(() => null); if (k[0] === 't') openTicket(Number(k.slice(1))); else api('GET', '/api/chats').then(r => { const p = r.contacts.find(c => c.id === Number(k.slice(1))); if (p) openChat(ME.id, p.id, p); }); });
 async function refreshBell() { if (ME.role === 'cs') { $('#bell').hidden = true; return; } try { const h = await api('GET', '/api/home'); cache.alerts = h.alerts; $('#bell').innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>' + (h.alerts.length ? `<span>${h.alerts.length}</span>` : ''); } catch {} }
 function alertRows(list) {
-  return list.length ? `<table class="stack"><tbody>${list.map(a => `<tr><td>${esc(a.text)}</td><td class="n">${a.lecture_id ? `<button class="btn g sm" data-lec="${a.lecture_id}">فتح</button>` : a.ticket_id ? `<button class="btn g sm" data-tk="${a.ticket_id}">فتح</button>` : a.penalty_id ? '<a class="btn g sm" href="#penalties" data-close style="display:inline-flex;align-items:center;text-decoration:none">عرض</a>' : a.user_id ? `<button class="btn g sm" data-finu="${a.user_id}">عرض</button>` : ''}</td></tr>`).join('')}</tbody></table>` : empty('مفيش تنبيهات');
+  return list.length ? `<table class="stack"><tbody>${list.map(a => `<tr><td>${esc(a.text)}</td><td class="n">${a.lecture_id ? `<button class="btn g sm" data-lec="${a.lecture_id}">فتح</button>` : a.ticket_id ? `<button class="btn g sm" data-tk="${a.ticket_id}">فتح</button>` : a.type === 'exam' && a.batch_id ? '<a class="btn g sm" href="#lectures" data-close style="text-decoration:none">ابعت مراجعة</a>' : a.penalty_id ? '<a class="btn g sm" href="#penalties" data-close style="display:inline-flex;align-items:center;text-decoration:none">عرض</a>' : a.user_id ? `<button class="btn g sm" data-finu="${a.user_id}">عرض</button>` : ''}</td></tr>`).join('')}</tbody></table>` : empty('مفيش تنبيهات');
 }
 function openAlerts() { modal(`<b>التنبيهات (${(cache.alerts || []).length})</b>`, alertRows(cache.alerts || [])); }
 document.addEventListener('click', e => {
@@ -176,7 +207,7 @@ V.home = async () => {
   const ring = on + lt ? { v: on / (on + lt) * 100, l: 'نسبة المحاضرات اللي اتسلمت في معادها آخر 14 يوم' } : h.mine && typeof h.mine.score === 'object' ? { v: h.mine.score.total, l: 'تقييمك آخر 30 يوم' } : h.mine && typeof h.mine.score === 'number' ? { v: h.mine.score, l: 'تقييمك آخر 30 يوم' } : null;
   const mw = await myWork();
   let html = `${hello(late ? 'فيه حاجات محتاجة متابعة، يلا بينا 💪' : 'كله ماشي تمام النهارده 🎉', ring)}<h2>${late ? `${late} محاضرة متأخرة دلوقتي محتاجة متابعة` : 'كل المحاضرات ماشية في مواعيدها'}</h2><p class="note">أرقام النهارده · ${esc(ME.today)}</p>
-  ${mw}<div class="kpis">${kpi(s.sent, 'اتبعتت النهارده')}${kpi(s.videos, 'فيديوهات اتسلمت')}${kpi(s.qfiles, 'ملفات أسئلة اتسلمت')}${kpi(s.uploaded, 'اترفعت')}${kpi(late, 'متأخرة الآن', late)}${kpi(s.toUpload, 'مستنية رفع', s.toUpload)}${kpi(s.questions, 'أسئلة جديدة')}${kpi(s.ticketsLate, 'تذاكر عدّت المهلة', s.ticketsLate)}${kpi(s.problemsOpen, 'مشاكل مفتوحة', s.problemsOpen)}</div>`;
+  ${mw}<div class="kpis">${kpi(s.sent, 'اتبعتت النهارده', 0, 'sent')}${kpi(s.videos, 'فيديوهات اتسلمت', 0, 'videos')}${kpi(s.qfiles, 'ملفات أسئلة اتسلمت', 0, 'qfiles')}${kpi(s.uploaded, 'اترفعت', 0, 'uploaded')}${kpi(late, 'متأخرة الآن', late, 'lateNow')}${kpi(s.toUpload, 'مستنية رفع', s.toUpload, 'toUpload')}${kpi(s.questions, 'أسئلة جديدة', 0, 'questions')}${kpi(s.ticketsLate, 'تذاكر عدّت المهلة', s.ticketsLate, 'ticketsLate')}${kpi(s.problemsOpen, 'مشاكل مفتوحة', s.problemsOpen, 'problemsOpen')}</div>`;
   if (ME.role !== 'admin') html += await rankCard();
   if (h.mine) html += myScore(h.mine);
   if (ME.role === 'coordinator') setTimeout(async () => { const b = await api('GET', '/api/perf-bonus').catch(() => null); if (b && !b.none && $('#pbx')) $('#pbx').innerHTML = `<p style="margin-top:10px">💰 لو الشهر خلص دلوقتي: تقييمك الشهر ده ${b.score}% ← ${b.amount > 0 ? `<b class="ok">بونص +${money(b.amount)}</b>` : b.amount < 0 ? `<b class="red">خصم ${money(-b.amount)}</b>` : 'مفيش بونص'} <span class="mut">(الأساسي عند ${b.cfg.base}%، وكل ${b.cfg.step}% = ${money(b.cfg.amount)})</span></p>`; }, 0);
@@ -265,7 +296,7 @@ async function openChat(a, b, peer, pairInfo) {
   const title = mine ? `${esc(peer.name)} · ${ROLE[peer.role]}` : `${esc(pairInfo.a_name)} ↔ ${esc(pairInfo.b_name)}`;
   const bubble = m => { const me = m.from_id === a; return `<div style="display:flex;justify-content:${me ? 'flex-start' : 'flex-end'};margin:6px 0"><div style="max-width:80%;padding:8px 10px;border-radius:12px;background:${me ? 'var(--accent-soft, #e3f3f1)' : 'var(--panel-2, #f1f0ec)'}"><div style="white-space:pre-wrap">${esc(m.body || '')}</div>${m.has_file ? media(`/api/messages/${m.id}/file`, m.mime || ({ voice: 'audio/ogg', photo: 'image/jpeg', video: 'video/mp4' }[m.file_kind] || ''), m.name) : ''}<div class="mut" style="font-size:11px;margin-top:2px">${mine ? (me ? 'انت' : esc(peer.name)) : (m.from_id === pairInfo.a ? esc(pairInfo.a_name) : esc(pairInfo.b_name))} · ${fmt(m.created_at)}</div></div></div>`; };
   modal(`<b>${title}</b>`, `<div id="cbox" style="max-height:55vh;overflow:auto">${ms.length ? ms.map(bubble).join('') : '<p class="mut">مفيش رسايل لسه.</p>'}</div>
-    ${mine ? `<form id="cf2" style="margin-top:10px"><textarea name="body" placeholder="اكتب رسالتك" rows="2"></textarea><div class="row sp"><input type="file" name="file" style="max-width:60%"><button class="btn a">إرسال</button></div>${peer.linked ? '' : '<p class="mut">مش رابط البوت: هيشوف الرسالة في اللوحة بس.</p>'}</form>` : '<p class="mut">انت بتتابع المحادثة دي بس.</p>'}`);
+    ${mine ? `<form id="cf2" data-keep style="margin-top:10px"><textarea name="body" placeholder="اكتب رسالتك" rows="2"></textarea><div class="row sp"><input type="file" name="file" style="max-width:60%"><button class="btn a">إرسال</button></div>${peer.linked ? '' : '<p class="mut">مش رابط البوت: هيشوف الرسالة في اللوحة بس.</p>'}</form>` : '<p class="mut">انت بتتابع المحادثة دي بس.</p>'}`);
   const box = $('#cbox'); box.scrollTop = box.scrollHeight;
   if (mine) $('#cf2').onsubmit = async e => { e.preventDefault(); const fd = new FormData(e.target); if (!String(fd.get('body')).trim() && !(fd.get('file') && fd.get('file').size)) return toast('اكتب الرسالة'); if (!(fd.get('file') && fd.get('file').size)) fd.delete('file');
     const btn = e.target.querySelector('.btn.a'); btn.disabled = true; try { const r = await api('POST', '/api/chats/' + b, fd); toast(r.delivered ? 'اتبعتت ✓' : 'اتسجلت (مش رابط البوت)'); openChat(a, b, peer); } catch { btn.disabled = false; } };
@@ -292,8 +323,8 @@ function lecTable(ls) {
 }
 function sendLectureForm() {
   const bs = cache.batches, ds = cache.doctors;
-  modal('<b>إرسال محاضرة جديدة</b>', `<form id="sf"><div class="two"><label>الدفعة<select name="batch_id" id="sb" required>${opts(bs.map(b => [b.id, b.code + ' · ' + b.uni + ' ' + b.year]), '', 'اختار الدفعة')}</select></label><label>الدكتور<select name="doctor_id" id="sd" required>${opts(ds.filter(d => !d.suspended).map(d => [d.id, d.name + (d.linked ? '' : ' (مش مربوط بالبوت)')]), '', 'اختار الدكتور')}</select></label></div>
-  <label id="ssw" hidden>المادة<select name="subject_id" id="ssub"></select></label><div id="scand"></div>
+  modal('<b>إرسال محاضرة جديدة</b>', `<form id="sf"><div id="ssw" class="panel" style="padding:10px 14px;margin-bottom:10px" hidden><label style="margin:0">📚 المادة<input id="sq" placeholder="اكتب أي حروف: اناتومي، تشريح، فارما…" autocomplete="off" dir="auto"></label><div id="sqr" class="row" style="gap:6px;margin-top:6px"></div><select name="subject_id" id="ssub" hidden></select><div id="ssel" class="mut" style="margin-top:4px"></div></div><div class="two"><label>الدفعة<select name="batch_id" id="sb" required>${opts(bs.map(b => [b.id, b.code + ' · ' + b.uni + ' ' + b.year]), '', 'اختار الدفعة')}</select></label><label>الدكتور<select name="doctor_id" id="sd" required>${opts(ds.filter(d => !d.suspended).map(d => [d.id, d.name + (d.linked ? '' : ' (مش مربوط بالبوت)')]), '', 'اختار الدكتور')}</select></label></div>
+  <div id="scand"></div>
   <p class="mut" id="cap"></p><label>الأولوية (مش بتظهر للدكتور)<select name="priority">${opts(Object.entries(PRI).map(([k, v]) => [k, v[0]]).reverse(), '1')}</select></label><div class="two"><label>نوع الشرح<select name="kind" id="sk">${opts(Object.entries(ME.kinds || { new: 'محاضرة جديدة', continue: 'استكمال شرح', repeat: 'معادة' }), 'new')}</select></label><label>النوع<select name="type" id="st">${opts(Object.entries(TY()), 'theory')}</select></label></div><label>السعر<input name="price" id="sp" type="number" step="0.01" min="0" required></label><p class="mut" id="sph"></p>
   <div id="scov" hidden class="panel" style="padding:8px 12px"><b>المراجعة على أنهي محاضرات؟</b><div id="scl" class="mut">اختار الدفعة الأول</div></div>
   <label>اسم المحاضرة<input name="name" required dir="auto" placeholder="Anatomy – Lec 12: Thorax"></label>
@@ -310,7 +341,14 @@ function sendLectureForm() {
     const ls = (await api('GET', '/api/lectures?limit=200&batch=' + $('#sb').value)).filter(l => l.type !== 'revision');
     $('#scl').innerHTML = ls.length ? ls.map(l => `<label class="chk" style="margin:4px 0"><input type="checkbox" data-cov="${l.id}"> ${esc(l.name)} <span class="mut">· ${esc(l.doctor)}</span></label>`).join('') : 'مفيش محاضرات في الدفعة دي لسه'; };
   $('#sb').onchange = covers; $('#st').addEventListener('change', covers);
-  api('GET', '/api/subjects').then(r => { const ss = (r.subjects || []).filter(x => x.active); if (!ss.length) return; $('#ssw').hidden = false; $('#ssub').innerHTML = opts(ss.map(x => [x.id, x.name]), '', 'اختار المادة (عشان نقترحلك الدكتور)'); });
+  api('GET', '/api/subjects').then(r => {
+    const ss = (r.subjects || []).filter(x => x.active); if (!ss.length) return; $('#ssw').hidden = false; $('#ssub').innerHTML = opts(ss.map(x => [x.id, x.name]), '', 'المادة'); $('#ssub').required = true;
+    const pick = s => { $('#ssub').value = s.id; $('#ssel').innerHTML = `✓ <b>${esc(s.name)}</b>`; $('#sq').value = ''; $('#sqr').innerHTML = ''; $('#ssub').onchange(); };
+    const show = q => { const hits = q.trim() ? window.subjMatch(q, ss, 6) : ss.slice(0, 12); $('#sqr').innerHTML = hits.length ? hits.map(s => `<button type="button" class="btn g sm" data-sp="${s.id}">${esc(s.name)}</button>`).join('') : '<span class="mut">مفيش مادة قريبة من كده</span>';
+      $('#sqr').querySelectorAll('[data-sp]').forEach(b => (b.onclick = () => pick(ss.find(s => s.id === Number(b.dataset.sp))))); };
+    $('#sq').oninput = () => show($('#sq').value); $('#sq').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const f = $('#sqr [data-sp]'); if (f) f.click(); } }; show('');
+    $('#sf').addEventListener('submit', e => { if (!$('#ssub').value) { e.preventDefault(); e.stopImmediatePropagation(); toast('اختار المادة الأول'); $('#sq').focus(); } }, true);
+  });
   $('#ssub').onchange = async () => { const id = $('#ssub').value; if (!id) { $('#scand').innerHTML = ''; return; } const c = await api('GET', `/api/subjects/${id}/candidates`);
     $('#scand').innerHTML = c.doctors.length ? `<div class="panel" style="padding:8px 12px"><b>دكاترة المادة بالترتيب</b>${c.doctors.map((x, i) => `<div class="row sp" style="padding:4px 0;border-bottom:1px solid var(--line)"><span>${i + 1}) ${esc(x.name)} <span class="mut">· ${esc(LVL[x.level] || '')}</span>${x.id === c.suggested ? ' <span class="p ok">مقترح</span>' : ''}<br><small class="mut">${x.suspended ? '⛔ مش متاح في الوقت الحالي' : x.leave ? `🌴 إجازة لحد ${x.leave.to}` : x.today >= x.cap ? `🟠 النهارده ${x.today}/${x.cap}${x.reduced ? ' (مخفّض)' : ''}` : `✅ النهارده ${x.today}/${x.cap}`}${x.late ? ` · ⏰ متأخر في ${x.late}` : ''}</small></span><button type="button" class="btn g sm" data-pick="${x.id}">اختار</button></div>`).join('')}</div>` : '<p class="mut">لسه مفيش دكاترة متوافق عليهم في المادة دي.</p>';
     document.querySelectorAll('[data-pick]').forEach(b => (b.onclick = () => { $('#sd').value = b.dataset.pick; $('#sd').dispatchEvent(new Event('change')); }));
@@ -459,17 +497,20 @@ V.checklist = async () => {
 
 /* ----- reports ----- */
 async function autoReport(day) {
-  const r = await api('GET', '/api/daily-report?day=' + day), d = r.delivered, miss = r.team.filter(x => x.missing.length);
+  const r = await api('GET', '/api/daily-report?day=' + day), d = r.delivered, miss = r.team.filter(x => x.missing.length), O = r.outcome || { ok: [], late: [], open: [] };
   const tbl = (head, rows) => `<table class="stack"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
   const html = `<section class="panel" id="autorep"><div class="row sp"><h3 style="margin:0">التقرير التلقائي · ${esc(r.day)}</h3><span class="row"><button class="btn g sm" id="arcp">نسخ كنص</button><button class="btn g sm" id="artg">ابعتهولي على تليجرام</button></span></div>
   <p class="mut">بيتعمل لوحده من الداتا. ${day === ME.today ? 'الأرقام لحد دلوقتي.' : 'الأرقام زي ما كانت آخر اليوم ده.'}</p>
-  <div class="kpis">${kpi(d.n, 'محاضرة اتشرحت')}${kpi(money(d.total), 'إجمالي سعرهم')}${kpi(r.late.length, 'محاضرة متأخرة', r.late.length)}${kpi(r.problems.length, 'مشكلة مفتوحة', r.problems.length)}${kpi(r.lateQ.length, 'سؤال متأخر', r.lateQ.length)}${kpi(miss.length, 'ناقصهم تاسكات', miss.length)}</div>
+  <div class="kpis">${kpi(d.n, 'محاضرة اتشرحت')}${kpi(money(d.total), 'إجمالي سعرهم')}${kpi(r.late.length, 'محاضرة متأخرة', r.late.length)}${kpi(r.problems.length, 'مشكلة مفتوحة', r.problems.length)}${kpi(r.lateQ.length, 'سؤال متأخر', r.lateQ.length)}${kpi(miss.length, r.ck_due ? 'ناقصهم تاسكات' : 'ناقصهم تاسكات (لسه قدامهم وقت)', miss.length)}</div>
   ${Object.keys(d.byType).length ? `<p>${Object.entries(d.byType).map(([t, x]) => `${TY()[t]}: ${x.n} = ${money(x.sum)}`).join(' · ')}</p>` : ''}
   <h3>المحاضرات المتأخرة (${r.late.length})</h3>${r.late.length ? tbl(['المحاضرة', 'الدكتور', 'متأخرة من', 'ناقص', 'المسؤول', 'المشرف'], r.late.map(l => `<tr class="click" data-lec="${l.id}"><td><b>#${l.id} ${esc(l.name)}</b><div class="mut"><span dir="ltr">${esc(l.batch_code)}</span> · الديدلاين ${fmt(l.since)}${l.priority >= 2 ? ' · ' + PRI[l.priority][0] : ''}</div></td><td>${esc(l.doctor)}</td><td class="red">${dur(l.late_ms)}</td><td>${esc(l.missing.join(' و'))}</td><td>${esc(l.coordinator)}</td><td>${esc(l.supervisor)}</td></tr>`)) : '<p class="ok">مفيش محاضرات متأخرة ✓</p>'}
   <h3>المشاكل المفتوحة (${r.problems.length})</h3>${r.problems.length ? tbl(['#', 'الدفعة', 'المشكلة', 'مفتوحة من', 'المسؤول'], r.problems.map(x => `<tr class="click" data-tk="${x.id}"><td>${x.id}</td><td dir="ltr">${esc(x.batch_code)}</td><td>${esc(x.body)}${x.student ? `<div class="mut">${esc(x.student)}</div>` : ''}</td><td>${dur(x.age_ms)}</td><td>${esc(x.coordinator)}</td></tr>`)) : '<p class="ok">مفيش ✓</p>'}
   <h3>الأسئلة المتأخرة (${r.lateQ.length})</h3>${r.lateQ.length ? tbl(['#', 'الدفعة', 'فين واقف', 'متأخر', 'على مين'], r.lateQ.map(x => `<tr class="click" data-tk="${x.id}"><td>${x.id}</td><td dir="ltr">${esc(x.batch_code)}</td><td>${esc(x.stage)}${x.student ? `<div class="mut">${esc(x.student)}</div>` : ''}</td><td class="red">${dur(x.late_ms)}</td><td>${esc(x.owner)}</td></tr>`)) : '<p class="ok">مفيش ✓</p>'}
   ${r.waitingDoctor.length ? `<details><summary>أسئلة مستنية رد الدكتور (${r.waitingDoctor.length})</summary>${tbl(['#', 'الدفعة', 'الدكتور', 'مستني من'], r.waitingDoctor.map(x => `<tr class="click" data-tk="${x.id}"><td>${x.id}</td><td dir="ltr">${esc(x.batch_code)}</td><td>${esc(x.doctor || '—')}</td><td>${dur(x.age_ms)}</td></tr>`))}</details>` : ''}
-  <h3>التاسكات الناقصة النهارده</h3>${r.team.length ? tbl(['الشخص', 'خلّص', 'الناقص'], r.team.map(x => `<tr><td><b>${esc(x.name)}</b><div class="mut">${ROLE[x.role] || ''}</div></td><td class="n${x.missing.length ? ' red' : ''}">${x.done}/${x.total}</td><td>${x.missing.length ? x.missing.map(m => `<div>✗ ${esc(m)}</div>`).join('') : '<span class="ok">كله تمام ✓</span>'}</td></tr>`)) : empty('مفيش تيم')}
+  <h3>📋 مشاكل ${day === ME.today ? 'النهارده' : 'اليوم ده'} وحصلها إيه</h3>
+  <div class="kpis">${kpi(O.ok.length, '✅ اتحلت في وقتها')}${kpi(O.late.length, '⏰ اتحلت متأخر', O.late.length)}${kpi(O.open.length, '🔴 لسه مفتوحة لحد دلوقتي', O.open.length)}</div>
+  ${[['open', '🔴 لسه مفتوحة'], ['late', '⏰ اتحلت متأخر'], ['ok', '✅ اتحلت في وقتها']].map(([k, h]) => O[k].length ? `<details ${k === 'open' ? 'open' : ''} style="margin-bottom:8px"><summary><b>${h} (${O[k].length})</b></summary>${tbl(['الحاجة', 'الدفعة / المسؤول', k === 'open' ? 'مفتوحة من' : 'خدت', 'التأخير'], O[k].map(x => `<tr class="click" ${x.type === 'lecture' ? `data-lec="${x.id}"` : `data-tk="${x.id}"`}><td><b>${esc(x.title)}</b><div class="mut">${esc(x.body)}</div></td><td><span dir="ltr">${esc(x.batch_code || '')}</span><div class="mut">${esc(x.coordinator || '')}</div></td><td>${dur(x.took_ms)}</td><td class="${x.late_ms ? 'red' : 'ok'}">${x.late_ms ? dur(x.late_ms) : '—'}</td></tr>`))}</details>` : '').join('') || '<p class="mut">مكانش فيه مشاكل اليوم ده ✓</p>'}
+  <h3>التاسكات ${day === ME.today ? 'النهارده' : 'اليوم ده'}${r.ck_due ? '' : ` <span class="mut">(بتتحسب بعد الساعة ${new Date(r.ck_deadline).toLocaleTimeString('ar-EG-u-nu-latn', { hour: 'numeric', minute: '2-digit' })})</span>`}</h3>${r.team.length ? tbl(['الشخص', 'خلّص', 'الناقص'], r.team.map(x => `<tr><td><b>${esc(x.name)}</b><div class="mut">${ROLE[x.role] || ''}</div></td><td class="n${x.missing.length ? ' red' : ''}">${x.done}/${x.total}</td><td>${x.missing.length ? x.missing.map(m => `<div>✗ ${esc(m)}</div>`).join('') : x.pending && x.pending.length ? `<span class="mut">⏳ لسه قدامه وقت (${x.pending.length} مهام)</span>` : '<span class="ok">كله تمام ✓</span>'}</td></tr>`)) : empty('مفيش تيم')}
   ${d.list.length ? `<details style="margin-top:10px"><summary>المحاضرات اللي اتشرحت (${d.n}) · ${money(d.total)}</summary>${tbl(['المحاضرة', 'الدكتور', 'النوع', 'السعر'], d.list.map(l => `<tr class="click" data-lec="${l.id}"><td>#${l.id} ${esc(l.name)}<div class="mut" dir="ltr">${esc(l.batch_code || '')}</div></td><td>${esc(l.doctor)}${l.late ? ' <span class="p bad">متأخر</span>' : ''}</td><td>${TY()[l.type]}</td><td class="n">${money(l.price)}</td></tr>`))}</details>` : ''}
   </section>`;
   return { html, text: r.text };
@@ -480,7 +521,8 @@ function bindAutoReport(rep, day) {
 }
 V.reports = async () => {
   const day = cache.rday || ME.today; const [r, rep] = await Promise.all([api('GET', '/api/reports?day=' + day), autoReport(day)]);
-  const dayPick = `<input type="date" id="rday" value="${esc(day)}" style="width:auto">`;
+  const shift = n => { const t = new Date(day + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); }, y1 = (() => { const t = new Date(ME.today + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() - 1); return t.toISOString().slice(0, 10); })(), y2 = (() => { const t = new Date(ME.today + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() - 2); return t.toISOString().slice(0, 10); })();
+  const dayPick = `<span class="row" style="gap:6px"><button class="btn g sm" data-rd="${shift(-1)}" aria-label="اليوم اللي قبله">◀</button>${[[ME.today, 'النهارده'], [y1, 'امبارح'], [y2, 'أول امبارح']].map(([d0, l]) => `<button class="btn sm ${d0 === day ? '' : 'g'}" data-rd="${d0}">${l}</button>`).join('')}<input type="date" id="rday" value="${esc(day)}" max="${ME.today}" style="width:auto">${day < ME.today ? `<button class="btn g sm" data-rd="${shift(1)}" aria-label="اليوم اللي بعده">▶</button>` : ''}</span>`;
   if (ME.role === 'supervisor') {
     const s = r.draft, draft = r.mine?.body || `ملخص ${day}:\n- اتبعتت ${s.sent} محاضرة، واتسلم ${s.videos} فيديو و${s.qfiles} ملف أسئلة، واترفعت ${s.uploaded}.\n- متأخر دلوقتي ${s.lateNow}، ومشاكل مفتوحة ${s.problemsOpen}.\n- `;
     $('#main').innerHTML = `<div class="row sp"><h2>التقرير اليومي</h2>${dayPick}</div>${rep.html}
@@ -496,6 +538,7 @@ V.reports = async () => {
   }
   bindAutoReport(rep, day);
   $('#rday').onchange = () => { cache.rday = $('#rday').value; V.reports(); };
+  document.querySelectorAll('[data-rd]').forEach(b => (b.onclick = () => { cache.rday = b.dataset.rd; V.reports(); }));
 };
 
 /* ----- doctors ----- */
@@ -631,6 +674,23 @@ V.academies = async () => {
   $('#acf').onsubmit = async e => { e.preventDefault(); const x = Object.fromEntries(new FormData(e.target)); if (!x.manager_email) { delete x.manager_name; delete x.manager_password; }
     const r = await api('POST', '/api/academies', x); toast('الأكاديمية اتعملت 🎉'); if (r.manager_link_code) alert(`كود ربط البوت للمدير: ${r.manager_link_code}\nابعتهوله مع الإيميل وكلمة السر في الخاص.`); reboot(); };
 };
+// every problem has a way to look at it and fix it
+function issueBtns(x) {
+  const [k, id] = String(x.key || '').split(':');
+  if (['late', 'apr', 'upl', 'inact', 'price'].includes(k)) return `<button class="btn g sm" data-lec="${id}">عرض</button>`;
+  if (['prob', 'dlv', 'drep', 'due', 'fwd'].includes(k)) return `<button class="btn g sm" data-tk="${id}">عرض</button>`;
+  if (k === 'nocoord') return `<button class="btn a sm" data-asg="${id}:coordinator_id">👤 عيّن مسؤول دفعة</button>`;
+  if (k === 'nosup') return `<button class="btn a sm" data-asg="${id}:supervisor_id">👤 عيّن مشرف</button>`;
+  if (k === 'nobot') return `<button class="btn g sm" data-doc="${id}">عرض الدكتور</button>`;
+  if (k === 'nobotu') return `<a class="btn g sm" href="#team" style="text-decoration:none">عرض الفريق</a>`;
+  return x.user_id ? `<button class="btn g sm" data-finu="${x.user_id}">عرض</button>` : '';
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-asg]'); if (!b) return; const [bid, field] = b.dataset.asg.split(':'), role = field === 'supervisor_id' ? 'supervisor' : 'coordinator';
+  const us = (await api('GET', '/api/users')).filter(x => x.role === role && x.active), bt = (await api('GET', '/api/batches')).find(x => x.id === Number(bid)) || { code: '' };
+  modal(`<b>${role === 'supervisor' ? 'مشرف' : 'مسؤول'} دفعة <span dir="ltr">${esc(bt.code)}</span></b>`, us.length ? `<form id="asgf"><label>${role === 'supervisor' ? 'المشرف' : 'مسؤول الدفعة'}<select name="v" required>${opts(us.map(x => [x.id, x.name]), '', 'اختار')}</select></label><button class="btn a wide">حفظ</button></form>` : `${empty('مفيش حد بالدور ده لسه.')}<a class="btn a wide" href="#team" data-close style="text-decoration:none">➕ ضيف شخص من صفحة الفريق</a>`);
+  if ($('#asgf')) $('#asgf').onsubmit = async ev => { ev.preventDefault(); await api('PATCH', '/api/batches/' + bid, { [field]: Number(ev.target.v.value) }); toast('اتحفظ ✓'); };
+});
 V.overseer = async (rid) => {
   const o = await api('GET', '/api/overseer' + (rid ? `?report=${rid}` : '')), R = { doctor: 'دكتور', coordinator: 'مسؤول دفعة', cs: 'خدمة عملاء', supervisor: 'مشرف' };
   const ST = { pending: '<span class="p warn">مستني قرارك</span>', approved: '<span class="p bad">اتخصم</span>', warned: '<span class="p">اتحذر</span>', ignored: '<span class="p">اتجاهل</span>' };
@@ -642,7 +702,7 @@ V.overseer = async (rid) => {
     <div class="row" style="gap:6px;flex-wrap:wrap"><input type="number" min="0" step="1" data-amt="${x.id}" value="${x.amount ?? ''}" placeholder="مبلغ الخصم" style="width:9em" dir="ltr"><button class="btn sm r" data-ovs="${x.id}" data-a="a">اعتمد الخصم</button><button class="btn sm" data-ovs="${x.id}" data-a="w">ابعتله تحذير</button><button class="btn g sm" data-ovs="${x.id}" data-a="i">تجاهل</button></div></div>`).join('')}</section>` : ''}
   ${o.report ? `<section class="panel"><h3>التقرير</h3><div style="white-space:pre-wrap;line-height:1.9">${esc(o.report.text)}</div></section>` : `<div class="empty">لسه مفيش تقارير. دوس "شغّل المراجعة دلوقتي".</div>`}
   ${o.msgs.length ? `<section class="panel"><h3>✉️ رسايل المشرفين</h3>${o.msgs.map(m => `<details style="border-bottom:1px solid var(--line);padding:8px 0"><summary><b>${esc(m.sup_name)}</b> ${m.sent_at ? `<span class="p ok">اتبعتت ${fmt(m.sent_at)}</span>` : ''}</summary><div style="white-space:pre-wrap;margin:8px 0">${esc(m.text)}</div><div class="row" style="gap:6px">${m.sent_at ? '' : `<button class="btn sm" data-ovm="${m.id}">${m.linked ? 'ابعتها على البوت' : 'مش مربوط بالبوت'}</button>`}<button class="btn g sm" data-copy="${m.id}">انسخ</button></div></details>`).join('')}</section>` : ''}
-  <section class="panel"><h3>📌 المشاكل المفتوحة دلوقتي (${o.open.length})</h3>${o.open.length ? o.open.map(x => `<div style="padding:8px 0;border-bottom:1px solid var(--line)">${x.sev >= 3 ? '🔴' : x.sev === 2 ? '🟠' : '🟡'} ${esc(x.text)} <span class="mut" style="font-size:12px">· من ${dur(Date.now() - x.first_seen)}</span></div>`).join('') : empty('مفيش مشاكل مفتوحة ✓')}</section>
+  <section class="panel"><h3>📌 المشاكل المفتوحة دلوقتي (${o.open.length})</h3>${o.open.length ? o.open.map(x => `<div class="row sp" style="padding:8px 0;border-bottom:1px solid var(--line);gap:8px"><span style="flex:1;min-width:200px">${x.sev >= 3 ? '🔴' : x.sev === 2 ? '🟠' : '🟡'} ${esc(x.text)} <span class="mut" style="font-size:12px">· من ${dur(Date.now() - x.first_seen)}</span></span><span class="row" style="gap:6px">${issueBtns(x)}</span></div>`).join('') : empty('مفيش مشاكل مفتوحة ✓')}</section>
   ${old.length ? `<details class="panel"><summary><b>قرارات قبل كده (${old.length})</b></summary>${old.map(x => `<p>${ST[x.status] || ''} ${esc(x.name)} · ${x.kind === 'deduct' ? 'خصم' : 'تحذير'}${x.amount && x.status === 'approved' ? ` ${money(x.amount)}` : ''} · <span class="mut">${fmt(x.decided_at || x.created_at)}</span></p>`).join('')}</details>` : ''}
   <form id="ovd" class="panel"><h3>📋 رسايل الفريق ("شغلك دلوقتي")</h3><p class="mut">كل واحد بيوصله شغله هو بس على البوت في المواعيد دي. اللي ماعندوش حاجة مابيوصلوش رسالة.</p>
     <div class="two"><label>المواعيد<input name="times" dir="ltr" value="${esc(o.digest.times)}" placeholder="10:00,16:00,22:00,04:00"></label><label>منهم صامت (من غير صوت)<input name="silent" dir="ltr" value="${esc(o.digest.silent)}" placeholder="04:00"></label></div>
@@ -686,7 +746,8 @@ V.subjects = async () => {
 };
 V.mysubjects = async () => {
   const r = await api('GET', '/api/subjects'), ST = { approved: '<span class="p ok">متوافق عليها</span>', pending: '<span class="p warn">مستنية موافقة</span>', rejected: '<span class="p bad">مرفوضة</span>' };
-  $('#main').innerHTML = `<p class="mut">علّم على المواد اللي بتشرحها واختار مستواك فيها. الإدارة بتوافق، وبعدها المحاضرات بتاعة المادة بتتعرض عليك.</p>${r.subjects.length ? `<section class="panel">${r.subjects.map(x => `<div class="row sp" style="padding:8px 0;border-bottom:1px solid var(--line)"><span><b>${esc(x.name)}</b> ${x.mine ? ST[x.mine.status] || '' : ''}</span><span class="row" style="gap:6px"><select data-my="${x.id}" style="width:auto">${opts([['', 'مش بشرحها'], ...Object.entries(LVL)], x.mine ? x.mine.level : '')}</select></span></div>`).join('')}</section>` : empty('الإدارة لسه ماضافتش مواد.')}`;
+  $('#main').innerHTML = `<p class="mut">علّم على المواد اللي بتشرحها واختار مستواك فيها. الإدارة بتوافق، وبعدها المحاضرات بتاعة المادة بتتعرض عليك.</p>${r.subjects.length > 6 ? `<input id="msq" placeholder="🔎 دوّر على المادة (اناتومي، تشريح، فارما…)" dir="auto" style="margin-bottom:10px">` : ''}${r.subjects.length ? `<section class="panel">${r.subjects.map(x => `<div class="row sp" data-srow="${x.id}" style="padding:8px 0;border-bottom:1px solid var(--line)"><span><b>${esc(x.name)}</b> ${x.mine ? ST[x.mine.status] || '' : ''}</span><span class="row" style="gap:6px"><select data-my="${x.id}" style="width:auto">${opts([['', 'مش بشرحها'], ...Object.entries(LVL)], x.mine ? x.mine.level : '')}</select></span></div>`).join('')}</section>` : empty('الإدارة لسه ماضافتش مواد.')}`;
+  if ($('#msq')) $('#msq').oninput = () => { const q = $('#msq').value.trim(), ok = q ? new Set(window.subjMatch(q, r.subjects, 50).map(x => x.id)) : null; document.querySelectorAll('[data-srow]').forEach(rw => (rw.hidden = !!ok && !ok.has(Number(rw.dataset.srow)))); };
   document.querySelectorAll('[data-my]').forEach(x => (x.onchange = async () => { if (!x.value) await api('DELETE', '/api/my-subjects/' + x.dataset.my); else await api('POST', '/api/my-subjects', { subject_id: x.dataset.my, level: x.value }); toast(x.value ? 'اتبعت للموافقة ✓' : 'اتشالت'); V.mysubjects(); }));
 };
 V.leaves = async () => {
@@ -863,6 +924,9 @@ V.settings = async () => {
     body = `<form id="gf" class="panel"><div class="two">${f('brand', 'الاسم', 'text')}${f('deadline_hours', 'مهلة الدكتور (ساعات)')}${f('upload_minutes', 'مهلة الرفع (دقايق)')}${f('coord_reply_minutes', 'مهلة مسؤول الدفعة في الرد (دقايق)')}${f('cs_reply_minutes', 'مهلة خدمة العملاء (دقايق)')}${f('exam_alert_days', 'تنبيه الامتحان قبلها بـ (أيام)')}${f('report_time', 'ميعاد التقرير اليومي', 'time')}${f('backup_time', 'ميعاد الباك أب', 'time')}</div>
     <h3 style="margin-top:16px">💰 بونص التقييم لمسؤولين الدفعات</h3><p class="mut">بيتحسب لوحده أول كل شهر على الشهر اللي فات: عند الأساسي بياخد مرتبه، وكل خطوة زيادة بياخد المبلغ ده، وتحت الأساسي كل خطوة أو جزء منها بيتخصم نفس المبلغ.</p>
     <div class="four"><label>شغال؟<select name="pb_on">${opts([['1', 'أيوه'], ['0', 'لأ']], ME.pb && ME.pb.on ? '1' : '0')}</select></label><label>الأساسي عند (%)<input type="number" name="pb_base" min="0" max="100" value="${ME.pb ? ME.pb.base : 60}"></label><label>كل كام %<input type="number" name="pb_step" min="1" max="100" value="${ME.pb ? ME.pb.step : 10}"></label><label>المبلغ لكل خطوة<input type="number" name="pb_amount" min="0" value="${ME.pb ? ME.pb.amount : 1000}"></label></div>
+    <h3 style="margin-top:16px">🏆 الترتيب اللي بيظهر للفريق</h3><p class="mut">بتأخّر المركز اللي كل واحد بيشوفه، وتكبّر العدد الإجمالي، عشان المنافسة. الترتيب الحقيقي بيفضل ظاهر عندك في صفحة «الترتيب» بس، والتقييم والنسب والبونص مش بيتأثروا.</p>
+    ${[['doctor', 'الدكاترة'], ['supervisor', 'المشرفين'], ['coordinator', 'مسؤولين الدفعات']].map(([r, l]) => { const v = (() => { try { return JSON.parse(s.rank_shift || '{}')[r] || {}; } catch { return {}; } })(); return `<div class="two"><label>${l}: أخّرهم كام مركز؟<input type="number" min="0" max="500" data-rs="${r}" data-f="shift" value="${esc(v.shift ?? 0)}"></label><label>${l}: العدد اللي يظهر (0 = الحقيقي)<input type="number" min="0" max="5000" data-rs="${r}" data-f="total" value="${esc(v.total ?? 0)}"></label></div>`; }).join('')}
+    <h3 style="margin-top:16px">📋 مهام اليوم والأسئلة</h3><div class="two"><label>آخر معاد لمهام اليوم (قبله متتحسبش متأخرة)<input type="time" name="checklist_deadline" value="${esc(s.checklist_deadline || '22:00')}"></label><label>المشكلة/السؤال يتحسب متأخر بعد كام ساعة (لو مالوش مهلة)<input type="number" name="issue_sla_hours" min="1" max="168" value="${esc(s.issue_sla_hours ?? 24)}"></label></div><div class="two"><label>تذكير خدمة العملاء بالرد الجاهز بعد (ساعات)<input type="number" name="cs_remind_hours" min="1" max="48" value="${esc(s.cs_remind_hours ?? 3)}"></label><label>الرد يتقفل لوحده بعد (ساعات)<input type="number" name="cs_autoclose_hours" min="2" max="168" value="${esc(s.cs_autoclose_hours ?? 24)}"></label></div>
     <h3 style="margin-top:16px">📅 الميتنجات</h3><div class="two"><label>بعد البداية بكام دقيقة يتحسب متأخر؟<input type="number" name="meet_grace_minutes" min="0" max="60" value="${esc(s.meet_grace_minutes ?? 5)}"></label><label>تذكير يوم الميتنج الساعة كام؟<input type="time" name="meet_morning_time" value="${esc(s.meet_morning_time || '09:00')}"></label></div>
     <h3 style="margin-top:16px">🤲 رسايل دينية</h3><label>تظهر كل كام دقيقة لكل الفريق؟ (0 = مقفولة)<input type="number" name="dhikr_minutes" min="0" max="600" value="${ME.dhikr ?? 30}"></label>
     <h3 style="margin-top:16px">أوزان التقييم</h3><p class="mut">كل دور مجموعه لازم يبقى 100. خلي "الالتزام بالميتينج" 0 لو مش عايز تحسبه.</p>
@@ -898,6 +962,7 @@ V.settings = async () => {
   if ($('#gf')) $('#gf').onsubmit = async e => { e.preventDefault(); const body = Object.fromEntries(new FormData(e.target)), w = {};
     document.querySelectorAll('[data-w]').forEach(i => { const [r, k] = i.dataset.w.split(':'); (w[r] ||= {})[k] = Number(i.value || 0); }); if (Object.keys(w).length) body.weights = w;
     const ap = {}; document.querySelectorAll('[data-apk]').forEach(g => (ap[g.dataset.apk] = [...g.querySelectorAll('[data-aprow]')].filter(r => r.querySelector('[data-aph]').value !== '' || r.querySelector('[data-app]').value !== '').map(r => ({ h: Number(r.querySelector('[data-aph]').value), p: Number(r.querySelector('[data-app]').value) })))); if (Object.keys(ap).length) body.auto_pen = ap;
+    const rs = {}; document.querySelectorAll('[data-rs]').forEach(i => ((rs[i.dataset.rs] ||= {})[i.dataset.f] = Number(i.value || 0))); if (Object.keys(rs).length) body.rank_shift = rs;
     await api('PUT', '/api/settings', body); toast('اتحفظ'); ME = await api('GET', '/api/me'); };
   if ($('#rst')) {
     api('GET', '/api/reset').then(ps => { $('#rstp').innerHTML = ps.map(x => `<label class="chk" style="display:block;margin:6px 0"><input type="checkbox" name="parts" value="${x.key}" data-needs="${x.needs.join(',')}"> <b>${esc(x.label)}</b> <span class="mut">(${x.count})</span>${x.note ? `<br><small class="mut" style="margin-right:24px">${esc(x.note)}</small>` : ''}</label>`).join('');
@@ -954,5 +1019,6 @@ V.meetings = async () => {
 };
 
 boot();
+setInterval(() => { if (ME && document.visibilityState === 'visible') { refreshThreads(); refreshBell(); } }, 30000);
 setInterval(() => { if (ME && !dlg.open && !document.activeElement?.matches('input,textarea,select') && ['home', 'lectures', 'tickets'].includes(view)) render(); }, 60000);
 }

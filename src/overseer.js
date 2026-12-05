@@ -232,7 +232,8 @@ const sugKb = s => ({ inline_keyboard: [[...(s.kind === 'deduct' && s.amount ? [
 async function send(text, msgs, sugs) {
   const bot = require('./bot');
   for (const chat of ownerChats()) {
-    await bot.send(chat, text);
+    const site = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+    await bot.send(chat, text, /^https:\/\//.test(site) ? { reply_markup: { inline_keyboard: [[{ text: '📊 افتح المشاكل في المنصة (عرض + حل)', url: `${site}/#overseer` }]] } } : {});
     for (const m of msgs) await bot.send(chat, `✉️ رسالة جاهزة لـ ${m.sup.name}:\n\n${m.text}`, { reply_markup: { inline_keyboard: [[{ text: `📤 ابعتها لـ ${m.sup.name}`, callback_data: `ovm:${m.id}` }]] } });
     for (const s of sugs) await bot.send(chat, sugText(s), { reply_markup: sugKb(s) });
   }

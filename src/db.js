@@ -141,7 +141,12 @@ CREATE TABLE IF NOT EXISTS doctor_subjects(doctor_id INTEGER NOT NULL, subject_i
 CREATE TABLE IF NOT EXISTS leave_requests(id INTEGER PRIMARY KEY, doctor_id INTEGER NOT NULL, kind TEXT NOT NULL, from_day TEXT NOT NULL, to_day TEXT NOT NULL, cap INTEGER, reason TEXT, status TEXT NOT NULL DEFAULT 'pending', note TEXT, orig TEXT, decided_by INTEGER, decided_at INTEGER, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS leave_msgs(req_id INTEGER NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS lecture_msgs(lecture_id INTEGER NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL);`);
-addCol('lectures', 'created_by', 'INTEGER'); addCol('bot_drafts', 'hold', 'TEXT'); addCol('lectures', 'self_rev', 'INTEGER NOT NULL DEFAULT 0'); addCol('tickets', 'coord_msg_id', 'INTEGER'); addCol('lectures', 'lec_path', 'TEXT'); addCol('lectures', 'lec_name', 'TEXT'); addCol('lectures', 'lec_mime', 'TEXT');
+addCol('lectures', 'created_by', 'INTEGER'); addCol('bot_drafts', 'hold', 'TEXT');
+// v2.12 open threads
+db.exec(`CREATE TABLE IF NOT EXISTS thread_seen(user_id INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(user_id, key));
+CREATE TABLE IF NOT EXISTS thread_kb(tg_id TEXT PRIMARY KEY, map TEXT, sig TEXT, at INTEGER);
+CREATE TABLE IF NOT EXISTS chat_state(a INTEGER NOT NULL, b INTEGER NOT NULL, closed_at INTEGER, closed_by INTEGER, PRIMARY KEY(a, b));`);
+addCol('tickets', 'cs_reminded_at', 'INTEGER'); addCol('tickets', 'auto_closed', 'INTEGER NOT NULL DEFAULT 0'); addCol('tickets', 'reopen_count', 'INTEGER NOT NULL DEFAULT 0'); addCol('lectures', 'self_rev', 'INTEGER NOT NULL DEFAULT 0'); addCol('tickets', 'coord_msg_id', 'INTEGER'); addCol('lectures', 'lec_path', 'TEXT'); addCol('lectures', 'lec_name', 'TEXT'); addCol('lectures', 'lec_mime', 'TEXT');
 // v2.8 meetings
 db.exec(`CREATE TABLE IF NOT EXISTS meetings(id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER, dow INTEGER, dom INTEGER, hm TEXT NOT NULL, roles TEXT, users TEXT, created_by INTEGER, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meeting_occ(id INTEGER PRIMARY KEY, meeting_id INTEGER NOT NULL, start_at INTEGER NOT NULL, link TEXT, link_at INTEGER, sent TEXT NOT NULL DEFAULT '', cancelled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, UNIQUE(meeting_id, start_at));

@@ -152,6 +152,9 @@ function subsRatio(bids, upto) {
 
 /* ---------- team ratings ---------- */
 const defWin = () => ({ from: now() - 30 * DAY, to: now() + 1 });
+// daily tasks count as missing only after their deadline (default 10 pm) — before that they're "still has time"
+const ckDeadline = (day = dayStr()) => { const hm = /^\d{2}:\d{2}$/.test(setting('checklist_deadline') || '') ? setting('checklist_deadline') : '22:00'; return Date.parse(`${day}T${hm}:00${tzOffset(Date.parse(day + 'T12:00:00Z'))}`); };
+const ckDue = (day, t = now()) => day < dayStr(t) || t >= ckDeadline(day);
 const winDays = w => Math.max(1, Math.ceil((Math.min(w.to, now()) - w.from) / DAY));
 function coordinatorStats(id, w = defWin()) {
   const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id);
@@ -161,7 +164,8 @@ function coordinatorStats(id, w = defWin()) {
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to).filter(l => l.video_ok_at && l.q_ok_at);
   const upOk = ls.filter(l => !uploadLate(l));
   const probs = tk.filter(t => t.kind === 'problem'), probsClosed = probs.filter(t => t.closed_at);
-  const days = Math.min(winDays(w), 31), items = Object.keys(DAILY).length * days;
+  let days = Math.min(winDays(w), 31); if (w.from <= now() && now() < w.to && !ckDue(dayStr())) days = Math.max(1, days - 1); // today counts only after the deadline
+  const items = Object.keys(DAILY).length * days;
   const done = (one(`SELECT COUNT(*) n FROM checklist WHERE user_id=? AND done=1 AND period>=? AND period<=? AND period NOT LIKE 'W%'`, id, dayStr(w.from), dayStr(Math.min(w.to - 1, now()))) || {}).n;
   const W = weights('coordinator'), s = finishScore({ subs: W.subs * subsRatio(bids, dayStr(Math.min(w.to - 1, now()))), deadlines: W.deadlines * ratio(repOk.length + upOk.length, rep.length + ls.length), problems: W.problems * ratio(probsClosed.length, probs.length), checklist: W.checklist * clamp(done / items, 0, 1) }, 'coordinator', id, w);
   return { batches: bids.length, replyLate: rep.length - repOk.length, uploadLate: ls.length - upOk.length, openProblems: probs.length - probsClosed.length, score: s };
@@ -208,6 +212,24 @@ function payable(userId, until = now(), sentBefore = 9e15) { // sentBefore: mont
 }
 
 /* ---------- daily summary + AI prompt ---------- */
+// what's behind each number on the dashboard (opened by tapping the card)
+function summaryList(u, key, t = now()) {
+  const t0 = dayStart(t), t1 = t0 + DAY, inDay = x => x && x >= t0 && x < t1, T = now();
+  const names = Object.fromEntries(all('SELECT id, name FROM users').map(x => [x.id, x.name])), bm = Object.fromEntries(all('SELECT id, code, coordinator_id FROM batches').map(b => [b.id, b]));
+  const lec = l => ({ type: 'lecture', id: l.id, title: `#${l.id} ${l.name}`, who: names[l.doctor_id] || '—', batch: (bm[l.batch_id] || {}).code || '', coord: names[(bm[l.batch_id] || {}).coordinator_id] || '—',
+    at: l.sent_at, state: lectureState(l), late_ms: lectureState(l) === 'late' ? T - l.sent_at - deadline() : 0 });
+  const tkt = x => ({ type: 'ticket', id: x.id, title: `${x.kind === 'problem' ? 'مشكلة' : 'سؤال'} #${x.id}${x.student ? ` · ${x.student}` : ''}`, body: String(x.body).slice(0, 100), who: ticketHolder(x) === 'doctor' ? names[x.doctor_id] : ticketHolder(x) === 'cs' ? 'خدمة العملاء' : names[(bm[x.batch_id] || {}).coordinator_id] || '—', batch: (bm[x.batch_id] || {}).code || '', at: x.created_at, age_ms: T - x.created_at });
+  const ls = scopedLectures(u), ids = batchIds(u), tk = all(`SELECT * FROM tickets WHERE ${ids ? `batch_id IN (${inList(ids)})` : '1=1'}`);
+  const lim = num('coord_reply_minutes') * 60e3, csLim = num('cs_reply_minutes') * 60e3;
+  const M = {
+    sent: () => ls.filter(l => inDay(l.sent_at)).map(lec), videos: () => ls.filter(l => inDay(l.video_at)).map(lec), qfiles: () => ls.filter(l => inDay(l.q_at) && !l.no_q).map(lec),
+    uploaded: () => ls.filter(l => inDay(l.uploaded_at)).map(lec), lateNow: () => ls.filter(l => lectureState(l) === 'late').map(lec).sort((a, b) => b.late_ms - a.late_ms),
+    toUpload: () => ls.filter(l => lectureState(l) === 'upload').map(lec), questions: () => tk.filter(x => x.kind === 'question' && inDay(x.created_at)).map(tkt),
+    ticketsLate: () => tk.filter(x => (x.reply_at && (x.returned_at || T) - x.reply_at > lim) || (x.returned_at && (x.delivered_at || T) - x.returned_at > csLim)).filter(x => inDay(x.created_at) || !x.closed_at).map(tkt),
+    problemsOpen: () => tk.filter(x => x.kind === 'problem' && !x.closed_at).map(tkt).sort((a, b) => b.age_ms - a.age_ms),
+  };
+  return (M[key] || (() => []))();
+}
 function daySummary(u, t = now()) {
   const t0 = dayStart(t), t1 = t0 + DAY, ls = scopedLectures(u);
   const inDay = x => x && x >= t0 && x < t1;
@@ -319,9 +341,10 @@ function dailyReport(u, t = now()) {
   for (const c of coords) {
     const done = new Set(all('SELECT item FROM checklist WHERE user_id=? AND done=1 AND period IN (?,?)', c.id, day, weekStr(t)).map(r => r.item));
     let miss = Object.entries(DAILY).filter(([k]) => !done.has(k)).map(([, v]) => v);
-    if (miss.length === Object.keys(DAILY).length) miss = [`ماعلّمش على أي مهمة من الـ${miss.length} النهارده`];
+    if (miss.length === Object.keys(DAILY).length) miss = [`ماعلّمش على أي مهمة من الـ${miss.length} ${day === dayStr() ? 'النهارده' : 'اليوم ده'}`];
     if (lastDayOfWeek) for (const [k, v] of Object.entries(WEEKLY)) if (!done.has(k)) miss.push(v + ' (أسبوعي)');
-    team.push({ id: c.id, name: c.name, role: 'coordinator', missing: miss, total: Object.keys(DAILY).length, done: Object.keys(DAILY).filter(k => done.has(k)).length });
+    const due = ckDue(day);
+    team.push({ id: c.id, name: c.name, role: 'coordinator', missing: due ? miss : [], pending: due ? [] : miss, deadline: ckDeadline(day), total: Object.keys(DAILY).length, done: Object.keys(DAILY).filter(k => done.has(k)).length });
   }
   if (u.role === 'admin') {
     for (const s of all("SELECT id, name FROM users WHERE role='supervisor' AND active=1 ORDER BY name")) {
@@ -335,7 +358,17 @@ function dailyReport(u, t = now()) {
   const dl = all(`SELECT * FROM lectures WHERE ${bw} AND video_at IS NOT NULL AND q_at IS NOT NULL AND MAX(video_at,q_at)>=? AND MAX(video_at,q_at)<?`, t0, t1)
     .map(l => ({ id: l.id, name: l.name, type: l.type, price: l.price, doctor: names[l.doctor_id] || '—', batch_code: (bmap[l.batch_id] || {}).code, late: isLate(l.video_at, l.sent_at, l.excused) || isLate(l.q_at, l.sent_at, l.excused) }));
   const byType = {}; for (const l of dl) { const x = (byType[l.type] ||= { n: 0, sum: 0 }); x.n++; x.sum += l.price; }
-  return { day, at: T, late, problems, lateQ, waitingDoctor, team, delivered: { n: dl.length, total: dl.reduce((s, l) => s + l.price, 0), byType, list: dl } };
+  // what was going on that day, and how it ended up: solved on time / solved late / still open now
+  const NOW = now(), SLA = (Number(setting('issue_sla_hours') ?? 24) || 24) * 3600e3, outcome = [];
+  for (const x of all(`SELECT * FROM tickets WHERE ${bw} AND created_at<? AND (closed_at IS NULL OR closed_at>=?) AND (returned_at IS NULL OR returned_at>=? OR closed_at IS NULL)`, t1, t0, t0)) {
+    const done = x.kind === 'question' ? (x.returned_at || x.closed_at) : x.closed_at, lim = x.due_at || x.created_at + SLA;
+    outcome.push({ type: x.kind, id: x.id, title: `${x.kind === 'problem' ? (x.to_sup ? 'شكوى' : 'مشكلة') : 'سؤال'} #${x.id}${x.student ? ` · ${x.student}` : ''}`, body: String(x.body).slice(0, 120), ...who(x.batch_id),
+      status: !done ? 'open' : done > lim ? 'late' : 'ok', done_at: done || null, took_ms: (done || NOW) - x.created_at, late_ms: Math.max(0, (done || NOW) - lim) });
+  }
+  for (const l of late) { const L2 = one('SELECT video_at, q_at, no_q FROM lectures WHERE id=?', l.id) || {}, fin = L2.video_at && (L2.no_q || L2.q_at) ? Math.max(L2.video_at, L2.q_at || 0) : null;
+    outcome.push({ type: 'lecture', id: l.id, title: `محاضرة #${l.id} · ${l.name}`, body: `${l.doctor} · ناقص: ${l.missing.join(' و')}`, batch_code: l.batch_code, coordinator: l.coordinator, supervisor: l.supervisor, status: fin ? 'late' : 'open', done_at: fin, took_ms: (fin || NOW) - l.since, late_ms: (fin || NOW) - l.since }); }
+  const outc = { ok: outcome.filter(x => x.status === 'ok'), late: outcome.filter(x => x.status === 'late'), open: outcome.filter(x => x.status === 'open') };
+  return { day, at: T, late, problems, lateQ, waitingDoctor, team, outcome: outc, ck_deadline: ckDeadline(day), ck_due: ckDue(day), delivered: { n: dl.length, total: dl.reduce((s, l) => s + l.price, 0), byType, list: dl } };
 }
 function dailyReportText(r, brand = setting('brand')) {
   const m = n => (Math.round(n * 100) / 100).toLocaleString('en-US'), cap = (arr, n, f) => [...arr.slice(0, n).map(f), ...(arr.length > n ? [`… و${arr.length - n} كمان في اللوحة`] : [])];
@@ -378,5 +411,5 @@ function docAvail(did, t = now()) {
   return { day, suspended: d.suspended ? { reason: d.suspend_reason } : null, leave, reduced: red, cap, baseCap: d.capacity, today, open: open.length, late: open.filter(x => t - x.sent_at > D).length, full: today >= cap };
 }
 const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} اتبعتله النهارده ${a.today} من ${a.cap}${a.reduced ? ` (مخفّض لـ ${a.cap} بدل ${a.baseCap} لحد ${a.reduced.to_day})` : ''} المتفق عليهم` : null);
-module.exports = { toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+module.exports = { summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

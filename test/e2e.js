@@ -316,7 +316,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     const dr = await admin.req('GET', '/api/daily-report');
     const lr = dr.late.find(x => x.id === L2.id); ok(lr && lr.coordinator === 'ولاء' && lr.supervisor !== '—' && lr.doctor === 'د. تجربة' && lr.missing.includes('الفيديو'), 'report: late with owners');
     ok(!dr.late.some(x => x.id === LP.id), 'report: excused not late');
-    ok(dr.team.some(x => x.role === 'coordinator' && x.missing.length) && dr.team.some(x => x.role === 'supervisor') && dr.delivered.n >= 1 && dr.delivered.total > 0, 'report: team + delivered');
+    ok(dr.team.some(x => x.role === 'coordinator' && (x.missing.length || x.pending.length) && (dr.ck_due ? x.missing.length : !x.missing.length)) && dr.outcome && Array.isArray(dr.outcome.open) && dr.team.some(x => x.role === 'supervisor') && dr.delivered.n >= 1 && dr.delivered.total > 0, 'report: team + delivered');
     ok(/تقرير/.test(dr.text) && /متأخرة/.test(dr.text), 'report text');
     const drs = await sup.req('GET', '/api/daily-report'); ok(drs.team.every(x => x.role === 'coordinator'), 'supervisor report scoped');
     await walaa.req('GET', '/api/daily-report').then(() => ok(false), e => ok(e.status === 403, 'coordinator no report'));
@@ -436,6 +436,52 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const mf = await fetch(`http://127.0.0.1:${PORT}/manifest.webmanifest`); const mj = await mf.json();
       ok(mf.ok && mj.display === 'standalone' && /\/icons\/\w+-512\.png/.test(mj.icons[1].src), 'phone app manifest');
       const ic = await fetch(`http://127.0.0.1:${PORT}/apple-touch-icon.png`); ok(ic.ok && ic.headers.get('content-type') === 'image/png', 'home-screen icon'); }
+    // v2.12 open threads as buttons under the chat (no guessing), close / reopen with the same code, reminders
+    { const THm = require('../src/threads'), kbOf = chat => { const c = tgCalls.filter(x => String(x.body.chat_id) === chat && x.body.reply_markup && x.body.reply_markup.keyboard).pop(); return c ? c.body.reply_markup.keyboard.flat().map(b => b.text) : null; };
+      const lab = (chat, id) => (kbOf(chat) || []).find(x => new RegExp(`#${id}\\b`).test(x));
+      const tq = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'ليه الـ preload بيقل؟', student: 'أحمد', to: 'coord' }); await sleep(150);
+      tgCalls.length = 0; await hook(msg(6002, { text: '/start' })); await sleep(100);
+      const cl = lab('6002', tq.id); ok(cl, 'coordinator sees the open question as a button');
+      tgCalls.length = 0; await hook(msg(6002, { text: cl })); await sleep(120);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /إنت دلوقتي في #/.test(c.body.text || '')), 'tapping it opens the thread');
+      tgCalls.length = 0; await hook(msg(6002, { text: 'عشان الـ venous return بيقل' })); await sleep(150);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && new RegExp(`الرد على السؤال #${tq.id}`).test(c.body.text || '') && /tn:/.test(JSON.stringify(c.body.reply_markup || {}))), 'typing in the thread = the answer, CS gets it with close / not-clear buttons');
+      ok(!lab('6002', tq.id), 'answered question leaves the coordinator buttons');
+      await hook(msg(6001, { text: '/start' })); await sleep(100); const csl = lab('6001', tq.id); ok(csl && /^✅|^🔴/.test(csl), 'CS sees it marked as answered');
+      tgCalls.length = 0; await hook(msg(6001, { text: csl })); await sleep(120);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && /tc:/.test(JSON.stringify(c.body.reply_markup || {})) && /venous return/.test(c.body.text || '')), 'CS card: question + answer + buttons');
+      await cbq(6001, 'tn:' + tq.id); tgCalls.length = 0; await hook(msg(6001, { text: 'مش فاهم يعني إيه venous return' })); await sleep(150);
+      let tk = DB.one('SELECT * FROM tickets WHERE id=?', tq.id); ok(!tk.reply_at && tk.reopen_count === 1, 'not clear → back to whoever answered, same code');
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /رجعلك/.test(c.body.text || '')), 'coordinator told it came back');
+      await hook(msg(6002, { text: lab('6002', tq.id) || '/start' })); await sleep(100); await hook(msg(6002, { text: 'يعني الدم اللي راجع للقلب' })); await sleep(150);
+      ok(DB.one('SELECT reply FROM tickets WHERE id=?', tq.id).reply === 'يعني الدم اللي راجع للقلب', 'second answer recorded');
+      tgCalls.length = 0; await cbq(6001, 'tc:' + tq.id); await sleep(100);
+      ok(DB.one('SELECT closed_at FROM tickets WHERE id=?', tq.id).closed_at && !lab('6001', tq.id), 'closed → gone from the buttons');
+      // a message with nothing open: the bot asks, never guesses
+      tgCalls.length = 0; await hook(msg(6001, { text: 'رسالة تايهة' })); await sleep(100); ok(tgCalls.some(c => /دي إيه/.test(c.body.text || '')), 'no thread chosen → asks'); await cbq(6001, btn(lastKb(), 'cq:x'));
+      // chats as threads
+      tgCalls.length = 0; await walaa.req('POST', '/api/chats/' + (await cs.req('GET', '/api/me')).id, { body: 'محتاجة أكلمك' }); await sleep(100);
+      const chl = (kbOf('6001') || []).find(x => /💬/.test(x)); ok(chl && /^🔴/.test(chl), 'new chat shows as 🔴 button');
+      tgCalls.length = 0; await hook(msg(6001, { text: chl })); await sleep(100); await hook(msg(6001, { text: 'أيوه اتفضلي' })); await sleep(120);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /أيوه اتفضلي/.test(c.body.text || '')), 'typing in the chat thread goes to her');
+      await cbq(6001, 'thx:' + (await walaa.req('GET', '/api/me')).id); await sleep(80); ok(!(kbOf('6001') || []).some(x => /💬/.test(x)), 'closed chat leaves the buttons');
+      // reminder after 3h, closes by itself after 24h
+      const rq2 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال تاني', to: 'coord' });
+      DB.run('UPDATE tickets SET reply=?, reply_at=?, returned_at=? WHERE id=?', 'رد', Date.now() - 4 * 3600e3, Date.now() - 4 * 3600e3, rq2.id);
+      tgCalls.length = 0; await DB.withAcademy(1, () => THm.tick()); ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && new RegExp(`#${rq2.id}.*جاهز من 3 ساعات`).test(c.body.text || '')), 'reminder after 3 hours');
+      DB.run('UPDATE tickets SET returned_at=? WHERE id=?', Date.now() - 25 * 3600e3, rq2.id); await DB.withAcademy(1, () => THm.tick());
+      tk = DB.one('SELECT * FROM tickets WHERE id=?', rq2.id); ok(tk.closed_at && tk.auto_closed === 1, 'closed by itself after 24 hours'); }
+    // v2.12 shown rank: pushed down N places with a bigger field; the real ranking stays for the manager
+    { const r0 = await doc.req('GET', '/api/myrank');
+      await admin.req('PUT', '/api/settings', { rank_shift: { doctor: { shift: 4, total: 50 } } });
+      const r1 = await doc.req('GET', '/api/myrank'); ok(r1.of === 50 && (r0.rank == null || r1.rank === Math.min(r0.rank + 4, 50)), 'doctor sees shifted rank of 50');
+      await admin.req('PUT', '/api/settings', { rank_shift: { doctor: { shift: 0, total: 0 } } }); ok((await doc.req('GET', '/api/myrank')).of === r0.of, 'back to real'); }
+    // v2.12 dashboard numbers open their list; yesterday's report has outcomes; fuzzy subject search
+    { const hs = (await admin.req('GET', '/api/home')).summary, ll = await admin.req('GET', '/api/home/list?k=lateNow'), pr = await admin.req('GET', '/api/home/list?k=problemsOpen');
+      ok(ll.length === hs.lateNow && pr.length === hs.problemsOpen && (!ll[0] || ll[0].type === 'lecture'), 'KPI number = its list');
+      const yd = new Date(Date.now() - 864e5).toISOString().slice(0, 10), yr = await admin.req('GET', '/api/daily-report?day=' + yd); ok(yr.outcome && 'late' in yr.outcome && yr.ck_due === true, 'past day report with outcomes, tasks counted');
+      const SS = require('../public/subjsearch.js'), SB = [{ id: 1, name: 'Anatomy' }, { id: 2, name: 'Pharmacology' }, { id: 3, name: 'Internal Medicine' }];
+      ok(SS.subjMatch('اناتومي', SB)[0].id === 1 && SS.subjMatch('تشريح', SB)[0].id === 1 && SS.subjMatch('فارما', SB)[0].id === 2 && SS.subjMatch('باطنة', SB)[0].id === 3, 'subject search understands Arabic'); }
     // v2.8 meetings: invite by role/person, link to all, join only after start + after opening, attendance → score
     { const DBm = require('../src/db'), Lm = require('../src/logic'), MT = require('../src/meetings'), tomorrow = Lm.dayStr(Date.now() + 2 * Lm.DAY), H = `http://127.0.0.1:${PORT}`;
       await walaa.req('POST', '/api/meetings', { title: 'x', kind: 'once', date: tomorrow, hm: '20:00', roles: ['cs'] }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot make meetings'));
@@ -527,7 +573,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     // chats: coordinator ↔ doctor (dashboard + bot reply)
     tgCalls.length = 0; const cm = await walaa.req('POST', '/api/chats/' + d.id, { body: 'هتنزل المراجعة إمتى؟' });
     const cmsg = tgCalls.find(c => String(c.body.chat_id) === '5551' && /رسالة من ولاء/.test(c.body.text || '')); ok(cm.delivered && cmsg, 'chat delivered on bot');
-    await hook(msg(5551, { text: 'بكرة إن شاء الله', reply_to_message: { message_id: msgId - 0 } })); await sleep(120);
+    await hook(msg(5551, { text: 'بكرة إن شاء الله', reply_to_message: { message_id: DB.one('SELECT tg_msg_id FROM messages WHERE id=?', cm.id).tg_msg_id } })); await sleep(120);
     const wid8 = (await walaa.req("GET", "/api/me")).id; let th = await walaa.req("GET", `/api/chats/${wid8}/${d.id}`);
     ok(th.length === 2 && th[1].body === 'بكرة إن شاء الله' && th[1].from_id === d.id, 'doctor replied via bot reply');
     ok((await admin.req('GET', '/api/chats?all=1')).others.some(o => (o.a === wid8 && o.b === d.id) || (o.b === wid8 && o.a === d.id)), 'admin sees team chats');
@@ -576,7 +622,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     // bot: coordinator answers himself
     const sq = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال سهل', to: 'coord' });
     tgCalls.length = 0; await cbq(6002, 'tsr:' + sq.id); const pr8 = tgCalls.find(c => c.body.reply_markup && c.body.reply_markup.force_reply); ok(pr8, 'self reply prompt');
-    tgCalls.length = 0; await hook(msg(6002, { text: 'الإجابة سهلة', reply_to_message: { message_id: msgId - 0 } })); await sleep(120);
+    tgCalls.length = 0; await hook(msg(6002, { text: 'الإجابة سهلة', reply_to_message: { message_id: DB.one('SELECT cr_msg_id FROM tickets WHERE id=?', sq.id).cr_msg_id } })); await sleep(120);
     ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && /الرد على السؤال #\d+ — جاهز للطالب/.test(c.body.text || '') && /الإجابة سهلة/.test(c.body.text || '')), 'self reply reached CS');
     // ===== v1.8.1: a question in several messages =====
     tgCalls.length = 0;

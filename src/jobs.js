@@ -107,6 +107,7 @@ async function tickOne() {
     try { await require('./digest').tick(); } catch (e) { console.error('digest', e); }
     try { await require('./monthly').tick(); } catch (e) { console.error('monthly', e); }
     try { await require('./meetings').tick(); } catch (e) { console.error('meetings', e); }
+    try { await require('./threads').tick(); } catch (e) { console.error('threads', e); }
     const hm = L.localHM(), today = L.dayStr();
     if (hm >= setting('report_time') && last('last_report') !== today) { mark('last_report', today); await bot.sendAdmin(dailySummaryText()); }
     if (hm >= setting('backup_time') && last('last_backup') !== today) { mark('last_backup', today); await backup(); }
