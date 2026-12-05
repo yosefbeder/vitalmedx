@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.13.0';
+const VERSION = '2.14.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -280,7 +280,10 @@ route('POST', '/api/doctors/:id/queue', async ({ u, body, p }) => {
 });
 route('GET', '/api/myrank', async ({ u }) => {
   if (u.role === 'admin') return { rank: null };
-  const m = L.dayStr().slice(0, 7), list = rankings(m)[u.role] || [], me = list.find(x => x.id === u.id);
+  const m = L.dayStr().slice(0, 7);
+  if (jointRoles()[u.role]) { const all_ = jointRankings(m, u.role), me = all_.find(x => x.aid === D.aid() && x.id === u.id), sh = jointShift(u.role), of = Math.max(all_.length, sh.total);
+    return { month: m, rank: me ? Math.min(me.rank + sh.shift, of) : null, of, score: me ? me.score : null, joint: true }; }
+  const list = rankings(m)[u.role] || [], me = list.find(x => x.id === u.id);
   // what staff see: the manager can push everyone down N places and show a bigger field (real ranking stays on the ranking page)
   let sh = {}; try { sh = JSON.parse(setting('rank_shift') || '{}')[u.role] || {}; } catch {}
   const shift = Math.max(0, Number(sh.shift) || 0), of = Math.max(list.length, Number(sh.total) || 0);
@@ -771,7 +774,34 @@ route('PUT', '/api/score-extra', async ({ u, body }) => {
     uid, m, meet, adj, 'reason' in body ? str(body.reason, 300) : cur.reason ?? null, u.id, Date.now());
   return { ok: true };
 });
-route('GET', '/api/rankings', async ({ u, q }) => { need(u, 'admin'); const m = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7); return { month: m, roles: RANK_ROLES, lists: rankings(m) }; });
+/* v2.14 الترتيب المشترك: the main owner can make a role compete across all academies */
+D.core.exec('CREATE TABLE IF NOT EXISTS platform_settings(key TEXT PRIMARY KEY, value TEXT)');
+const pget = (k, d) => { const r = D.core.prepare('SELECT value FROM platform_settings WHERE key=?').get(k); try { return r ? JSON.parse(r.value) : d; } catch { return d; } };
+const pset = (k, v) => D.core.prepare('INSERT INTO platform_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, JSON.stringify(v));
+const jointRoles = () => pget('joint_rank', {});
+function jointRankings(month, role) {
+  const rows = [];
+  for (const a of D.academies()) { try { for (const r of D.withAcademy(a.id, () => rankings(month)[role] || [])) rows.push({ ...r, aid: a.id, academy: a.name, local_rank: r.rank }); } catch (e) { console.error('joint', e.message); } }
+  rows.sort((x, y) => (y.score ?? -1) - (x.score ?? -1) || x.local_rank - y.local_rank);
+  return rows.map((r, i) => ({ ...r, rank: i + 1 }));
+}
+const jointShift = role => { const s = pget('joint_shift', {})[role] || {}; return { shift: Math.max(0, Number(s.shift) || 0), total: Math.max(0, Number(s.total) || 0) }; };
+route('GET', '/api/rankings', async ({ u, q }) => {
+  need(u, 'admin'); const m = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), lists = rankings(m), J = jointRoles(), joint = {};
+  for (const role of Object.keys(RANK_ROLES)) if (J[role]) {
+    const all_ = jointRankings(m, role), here = D.aid();
+    if (u.owner_id) joint[role] = all_;
+    // the academy manager only sees «X of N» for his own people, nothing about the other academy
+    const pos = Object.fromEntries(all_.filter(r => r.aid === here).map(r => [r.id, r.rank]));
+    for (const x of lists[role]) { x.joint_rank = pos[x.id] ?? null; x.joint_of = all_.length; }
+  }
+  return { month: m, roles: RANK_ROLES, lists, joint_on: J, joint: u.owner_id ? joint : undefined, joint_shift: u.owner_id ? pget('joint_shift', {}) : undefined, academies: u.owner_id ? D.academies().map(a => a.name) : undefined };
+});
+route('PUT', '/api/rankings/joint', async ({ u, body }) => {
+  need(u, 'admin'); needOwner(u);
+  const on = {}, sh = {}; for (const r of Object.keys(RANK_ROLES)) { on[r] = !!(body.on && body.on[r]); const x = (body.shift && body.shift[r]) || {}; sh[r] = { shift: Math.max(0, Math.min(50, int(x.shift) || 0)), total: Math.max(0, Math.min(500, int(x.total) || 0)) }; }
+  pset('joint_rank', on); pset('joint_shift', sh); return { ok: true };
+});
 route('PUT', '/api/rankings', async ({ u, body }) => {
   need(u, 'admin'); const m = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : fail(400, 'الشهر غلط');
   if (!(body.role in RANK_ROLES)) fail(400, 'الدور غلط');

@@ -987,6 +987,21 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await admin.req('GET', '/api/batches')).length === 19, 'structure kept');
     ok((await mgr.req('GET', '/api/users')).some(x => x.email === 'coord@drs.app'), 'other academy untouched');
     await walaa.req('GET', '/api/me').then(x => ok(x.email === 'walaa@vitalmedx.app', 'staff still logged in'));
+    /* ---------- v2.14 الترتيب المشترك ---------- */
+    {
+      await mgr.req('PUT', '/api/rankings/joint', { on: { coordinator: true } }).then(() => ok(false), e => ok(e.status === 403, 'only main owner sets joint ranking'));
+      const before = await walaa.req('GET', '/api/myrank'); ok(!before.joint, 'not joint by default');
+      await admin.req('PUT', '/api/rankings/joint', { on: { coordinator: true }, shift: {} });
+      const jr = await walaa.req('GET', '/api/myrank'), loc1 = (await admin.req('GET', '/api/rankings')).lists.coordinator.length, loc2 = (await mgr.req('GET', '/api/rankings')).lists.coordinator.length, N = loc1 + loc2; ok(jr.joint && jr.of === N && N > loc1 && jr.rank >= 1, 'coordinator ranked across both academies');
+      const dc2 = new Client(); await dc2.login('coord@drs.app', 'abcdefgh1'); const jr2 = await dc2.req('GET', '/api/myrank'); ok(jr2.of === N, 'other academy sees same field size');
+      const mr = await mgr.req('GET', '/api/rankings'); ok(mr.lists.coordinator.every(x => x.joint_of === N) && mr.lists.coordinator[0].joint_rank >= 1 && mr.joint === undefined, 'manager sees only X of N');
+      const ar = await admin.req('GET', '/api/rankings'); ok(ar.joint.coordinator.length === N && new Set(ar.joint.coordinator.map(x => x.academy)).size === 2, 'owner sees full joint table');
+      ok(!(await doc.req('GET', '/api/myrank')).joint, 'doctors stay per academy');
+      await admin.req('PUT', '/api/rankings/joint', { on: { coordinator: true }, shift: { coordinator: { shift: 2, total: 20 } } });
+      const js = await walaa.req('GET', '/api/myrank'); ok(js.of === 20 && js.rank === Math.min(jr.rank + 2, 20), 'joint shift applied');
+      await admin.req('PUT', '/api/rankings/joint', { on: {}, shift: {} });
+      ok(!(await walaa.req('GET', '/api/myrank')).joint, 'joint off again');
+    }
     /* ---------- v2.13 بنك الدكاترة ---------- */
     {
       const BKm = require('../src/bank'); BKm.importAll();
