@@ -9,12 +9,13 @@ const L = require('./logic');
 const bot = require('./bot');
 const jobs = require('./jobs');
 const PDF = require('./pdf');
+const BANK = require('./bank');
 const { DATA_DIR } = require('./db');
 const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive: true });
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.12.0';
+const VERSION = '2.13.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -57,7 +58,11 @@ const ownerOk = (o, id) => { const a = id && D.academy(id); return a && a.active
 function pickAcademy(o, want) { return ownerOk(o, want) || ownerOk(o, o.bot_aid) || (D.academies()[0] || { id: 1 }).id; }
 route('POST', '/api/login', async ({ body, res }) => {
   const f = findLogin(str(body.email) || ''), bad = () => fail(401, 'الإيميل أو كلمة المرور غلط');
-  if (!f) bad();
+  if (!f) { // بنك الدكاترة: external team accounts
+    const m = BANK.one('SELECT * FROM bank_members WHERE login=? AND active=1', (str(body.email) || '').toLowerCase());
+    if (!m || !m.pass || !A.verify(body.pass || '', m.pass)) bad();
+    res.setHeader('Set-Cookie', [A.makeCookie(`b${m.id}`), A.clearImp()]); return { ok: true, bank: true };
+  }
   if (f.owner) { const o = D.owner(f.owner); if (!o.active || !A.verify(body.pass || '', o.pass)) bad(); res.setHeader('Set-Cookie', [A.makeCookie(`o${o.id}`), A.clearImp()]); asLogin(f, u => audit(u.id, 'login')); return { ok: true }; }
   const ok = asLogin(f, u => { if (!A.verify(body.pass || '', u.pass)) return false; audit(u.id, 'login'); return true; }); if (!ok) bad();
   res.setHeader('Set-Cookie', [A.makeCookie(`a${f.aid}u${f.uid}`), A.clearImp()]);
@@ -105,7 +110,7 @@ route('GET', '/api/me', async ({ u, req }) => {
   const imp = x.role !== 'admin' ? A.impFromReq(req) : null;
   const ac = D.academy(D.aid());
   const bu = ac.bot_username || process.env.BOT_USERNAME || null;
-  return { ...x, bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
+  return { ...x, bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
     impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), pb: { on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     settings: { deadline_hours: setting('deadline_hours'), upload_minutes: setting('upload_minutes'), coord_reply_minutes: setting('coord_reply_minutes'), cs_reply_minutes: setting('cs_reply_minutes'), sup_grace_minutes: setting('sup_grace_minutes') }, kinds: L.KINDS, today: L.dayStr(), week: L.weekStr() };
 });
@@ -790,6 +795,7 @@ route('POST', '/api/users', async ({ u, body }) => {
     if (role === 'doctor') run('INSERT INTO doctors(user_id,price_theory,price_practical,price_revision,capacity) VALUES(?,?,?,?,?)', id, real(body.price_theory) || 0, real(body.price_practical) || 0, real(body.price_revision) || 0, int(body.capacity) || 3);
     return id;
   });
+  if (role === 'doctor') try { const nu = one('SELECT * FROM users WHERE id=?', id); BANK.importUser(D.aid(), nu, { capacity: int(body.capacity) || 3 }); } catch (e) { console.error('bank import', e.message); }
   return { id, link_code: one('SELECT link_code FROM users WHERE id=?', id).link_code };
 });
 route('PATCH', '/api/users/:id', async ({ u, body, p }) => {
@@ -1124,10 +1130,17 @@ function serveStatic(req, res, pathname) {
   res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'cache-control': f.endsWith('index.html') ? 'no-cache' : 'public, max-age=300', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' });
   fs.createReadStream(f).pipe(res);
 }
+require('./bankRoutes')(route);
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;
   try {
     if (req.method === 'GET' && pathname === '/healthz') return send(res, 200, { ok: true, version: VERSION });
+    const bk = /^\/tg\/bank\/([A-Za-z0-9_-]{16,})$/.exec(pathname);
+    if (bk) {
+      const c = BANK.cfg(); if (!c.bot_token || bk[1] !== c.bot_secret || req.headers['x-telegram-bot-api-secret-token'] !== c.bot_secret) return send(res, 404, 'not found');
+      const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}'); send(res, 200, { ok: true });
+      return BANK.onUpdate(upd).catch(e => console.error('bank update', e));
+    }
     const ab = /^\/tg\/a(\d+)\/([A-Za-z0-9_-]{16,})$/.exec(pathname);
     if (ab) {
       const a = D.academy(Number(ab[1]));
@@ -1155,7 +1168,7 @@ const server = http.createServer(async (req, res) => {
     const r = routes.find(x => x.method === req.method && x.re.test(pathname)) || fail(404, 'مش موجود');
     const s = A.sessionFromReq(req); let ctxA;
     if (s && s.owner) { const o = D.owner(s.owner); const m = /(?:^|;\s*)ac=(\d+)/.exec(req.headers.cookie || ''); ctxA = o && o.active ? pickAcademy(o, m && Number(m[1])) : null; }
-    else if (s) { const a = D.academy(s.aid); if (a && !a.active && !r.public) fail(403, 'الأكاديمية دي موقوفة، كلّم الإدارة'); ctxA = a && a.active ? a.id : null; }
+    else if (s && s.aid) { const a = D.academy(s.aid); if (a && !a.active && !r.public) fail(403, 'الأكاديمية دي موقوفة، كلّم الإدارة'); ctxA = a && a.active ? a.id : null; }
     if (!ctxA) ctxA = (D.academies()[0] || { id: 1 }).id;
     return await D.withAcademy(ctxA, () => handle(req, res, r, url, pathname));
   } catch (e) { return fail500(res, e); }

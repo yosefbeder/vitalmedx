@@ -33,6 +33,7 @@ function readSigned(req, name, prefix = '') {
   if (sig.length !== exp.length || !crypto.timingSafeEqual(sig, exp) || Number(parts[1]) < Date.now()) return null;
   if (/^\d+$/.test(parts[0])) return { aid: 1, uid: Number(parts[0]) }; // sessions from before academies
   const o = /^o(\d+)$/.exec(parts[0]); if (o) return { owner: Number(o[1]) };
+  const b = /^b(\d+)$/.exec(parts[0]); if (b) return { bank: Number(b[1]) };
   const a = /^a(\d+)u(\d+)$/.exec(parts[0]); if (a) return { aid: Number(a[1]), uid: Number(a[2]) };
   return null;
 }

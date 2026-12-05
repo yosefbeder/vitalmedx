@@ -987,6 +987,98 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await admin.req('GET', '/api/batches')).length === 19, 'structure kept');
     ok((await mgr.req('GET', '/api/users')).some(x => x.email === 'coord@drs.app'), 'other academy untouched');
     await walaa.req('GET', '/api/me').then(x => ok(x.email === 'walaa@vitalmedx.app', 'staff still logged in'));
+    /* ---------- v2.13 بنك الدكاترة ---------- */
+    {
+      const BKm = require('../src/bank'); BKm.importAll();
+      const bme = await admin.req('GET', '/api/bank/me'); ok(bme.owner && bme.tabs.includes('team') && bme.tabs.includes('risk'), 'owner sees all bank tabs');
+      ok((await admin.req('GET', '/api/me')).bank === true, 'owner has bank in nav');
+      await walaa.req('GET', '/api/bank/me').then(() => ok(false), e => ok(e.status === 401, 'staff not in bank → no access'));
+      const all0 = await admin.req('GET', '/api/bank/doctors?st=work'); ok(all0.list.length >= 1 && all0.list.every(d => d.imported), 'academy doctors imported as working');
+      await admin.req('POST', '/api/bank/bot', { token: '123456:' + 'A'.repeat(35) }); const sec = BKm.cfg().bot_secret; ok(sec && BKm.cfg().bot_username, 'recruit bot linked');
+      const bh = u => fetch(`http://127.0.0.1:${PORT}/tg/bank/${sec}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': sec }, body: JSON.stringify(u) }).then(() => sleep(120));
+      const bm = (from, text, extra) => bh({ update_id: upd++, message: { message_id: upd, from: { id: from, username: 'u' + from }, chat: { id: from, type: 'private' }, date: 0, ...(text != null ? { text } : {}), ...extra } });
+      const bc = (from, data) => bh({ update_id: upd++, callback_query: { id: 'q' + upd, from: { id: from }, data, message: { message_id: 1, chat: { id: from, type: 'private' } } } });
+      const st = await admin.req('GET', '/api/bank/staff?q=' + encodeURIComponent('ولاء')); ok(st.length >= 1, 'search academy staff');
+      await admin.req('POST', '/api/bank/team', { aid: st[0].aid, uid: st[0].uid, roles: ['sup'] });
+      await admin.req('POST', '/api/bank/team', { name: 'مشرف خارجي', login: 'sup2@bank.test', password: 'bank-pass-1', roles: ['sup'] });
+      await admin.req('POST', '/api/bank/team', { name: 'سي اس', login: 'cs@bank.test', password: 'bank-pass-1', roles: ['cs'] });
+      await admin.req('POST', '/api/bank/team', { name: 'قصير', login: 'x@bank.test', password: 'short', roles: ['sup'] }).then(() => ok(false), e => ok(e.status === 400, 'password length'));
+      ok((await walaa.req('GET', '/api/me')).bank === true && (await walaa.req('GET', '/api/bank/me')).tabs.includes('review'), 'staff member sees bank with her own login');
+      const sup2 = new Client(); const lg = await sup2.login('sup2@bank.test', 'bank-pass-1'); ok(lg.bank, 'external bank login');
+      await sup2.req('GET', '/api/me').then(() => ok(false), e => ok(e.status === 401, 'external has no academy'));
+      const s2me = await sup2.req('GET', '/api/bank/me'); ok(s2me.external && !s2me.tabs.includes('team'), 'external sup limited tabs');
+      await sup2.req('GET', '/api/bank/team').then(() => ok(false), e => ok(e.status === 403, 'only owner manages team'));
+      // apply through the bot (from the academy doctor's telegram → الخونة)
+      const A1 = 5551; tgCalls.length = 0;
+      await bm(A1, '/start'); ok(tgCalls.some(c => /اكتب اسمك/.test(c.body.text || '')), 'bot asks name');
+      ok(!tgCalls.some(c => /VitalMedX|DRs/i.test(c.body.text || '')), 'no academy name in recruit bot');
+      await bm(A1, 'أحمد سمير'); await bm(A1, '٠١٠١٢٣٤٥٦٧٨'); await bc(A1, 'bk:same'); await bc(A1, 'bk:t:1'); await bc(A1, 'bk:s:1');
+      await bc(A1, 'bk:sbd'); ok(tgCalls.some(c => /مادة واحدة على الأقل/.test(c.body.text || '')), 'must pick a subject');
+      await bc(A1, 'bk:sb:0'); await bc(A1, 'bk:sb:1'); await bc(A1, 'bk:sbd'); await bc(A1, 'bk:d:3');
+      await bc(A1, 'bk:smd'); ok(tgCalls.some(c => /عينة واحدة على الأقل/.test(c.body.text || '')), 'sample required');
+      await bm(A1, null, { video: { file_id: 'VID1' } }); await bc(A1, 'bk:ss:0'); await bm(A1, 'https://youtu.be/x'); await bc(A1, 'bk:ss:1');
+      await bc(A1, 'bk:smd'); ok(tgCalls.some(c => /نظام الشغل/.test(c.body.text || '')) && !tgCalls.some(c => /ملف الأسئلة/.test(c.body.text || '')), 'work system shown, no questions file');
+      await bc(A1, 'bk:a:note'); await bc(A1, 'bk:o:0'); await bm(A1, 'أقدر أبدأ من 650');
+      ok(tgCalls.some(c => /طلبك وصل/.test(c.body.text || '')), 'application finished');
+      let L1 = await admin.req('GET', '/api/bank/doctors?q=' + encodeURIComponent('أحمد سمير')); const d1 = L1.list[0];
+      ok(d1 && d1.status === 'q1' && d1.trt && d1.phone === '01012345678' && d1.agree === 'note' && d1.oc === 'السعر' && d1.samples.length === 2 && d1.daily === 3, 'application stored with flags');
+      // first rating by whoever got it
+      const sups = { w: walaa, s: sup2 }; const who1 = (await walaa.req('GET', '/api/bank/queue')).list.some(x => x.id === d1.id) ? 'w' : 's', who2 = who1 === 'w' ? 's' : 'w';
+      ok((await sups[who1].req('GET', '/api/bank/queue')).list.some(x => x.id === d1.id) && !(await sups[who2].req('GET', '/api/bank/queue')).list.some(x => x.id === d1.id), 'assigned to one sup');
+      await sups[who2].req('POST', `/api/bank/doctors/${d1.id}/review`, { scores: { exp: 9, del: 9, pre: 9, snd: 9 } }).then(() => ok(false), e => ok(e.status === 403, 'not yours'));
+      await sups[who1].req('POST', `/api/bank/doctors/${d1.id}/review`, { scores: { exp: 9, del: 9, pre: 9, snd: 9 }, final: 95 }).then(() => ok(false), e => ok(e.status === 400 && /سبب/.test(e.message), 'override needs reason'));
+      const r1 = await sups[who1].req('POST', `/api/bank/doctors/${d1.id}/review`, { scores: { exp: 9, del: 9, pre: 9, snd: 9 }, final: 92, note: 'شرح ممتاز' }); ok(r1.status === 'q2' && r1.suggested === 89, 'first rating → second sup');
+      const q2 = await sups[who2].req('GET', '/api/bank/queue'); ok(q2.list.some(x => x.id === d1.id && x.round === 2 && x.score == null), 'second sup gets it without seeing score');
+      const r2 = await sups[who2].req('POST', `/api/bank/doctors/${d1.id}/review`, { scores: { exp: 6, del: 6, pre: 6, snd: 6 } }); ok(r2.status === 'adm' && r2.final === 92, 'big gap → higher score → admins');
+      const full = await admin.req('GET', '/api/bank/doctors/' + d1.id); ok(full.gap && full.reviews.length === 2 && full.reviews[0].note === 'شرح ممتاز', 'file shows both ratings + gap');
+      const sv = await sup2.req('GET', '/api/bank/doctors/' + d1.id); ok(sv.reviews.length === 1 && !sv.phone, 'sup sees own rating only, no phones');
+      // admin decides → result message
+      tgCalls.length = 0; await admin.req('PATCH', '/api/bank/doctors/' + d1.id, { status: 'res' }); await sleep(150);
+      ok(tgCalls.some(c => String(c.body.chat_id) === String(A1) && /قائمة مميزة/.test(c.body.text || '')), 'waitlist message sent');
+      await admin.req('PATCH', '/api/bank/doctors/' + d1.id, { status: 'dec' }).then(() => ok(false), e => ok(e.status === 400, 'declined needs reason'));
+      const rep = await admin.req('GET', '/api/bank/report?st=res'); ok(/أحمد سمير/.test(rep.text) && !/01012345678/.test(rep.text), 'claude report without phones');
+      // samples: owner not linked → link prompt; then linked → sent
+      const sm = await admin.req('POST', `/api/bank/doctors/${d1.id}/sample/${full.samples[0].id}`); ok(sm.need_link && sm.link_code, 'sample needs linking');
+      await bm(9900, sm.link_code); tgCalls.length = 0;
+      const sm2 = await admin.req('POST', `/api/bank/doctors/${d1.id}/sample/${full.samples[0].id}`); ok(sm2.ok && tgCalls.some(c => c.method === 'sendVideo' && String(c.body.chat_id) === '9900'), 'sample sent to linked owner');
+      // same phone again → joins the same file
+      await bm(7002, '/start'); await bm(7002, 'أحمد'); await bm(7002, '01012345678'); await bm(7002, '01012345678');
+      ok((await admin.req('GET', '/api/bank/doctors?q=01012345678')).list.length === 1, 'duplicate merged into one file');
+      // new sample from an old applicant
+      await bc(7002, 'bk:sample'); await bm(7002, null, { video: { file_id: 'VID2' } }); await bc(7002, 'bk:ss:0');
+      ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).new_sample, 'new sample flag');
+      // incomplete → one reminder → not interested
+      await bm(7003, '/start'); await bm(7003, 'منى');
+      DB.core.prepare('UPDATE bank_doctors SET updated_at=? WHERE tg_id=?').run(Date.now() - 30 * 36e5, '7003');
+      tgCalls.length = 0; await BKm.tick(); await BKm.tick(); ok(tgCalls.filter(c => /فاضل لك خطوة/.test(c.body.text || '')).length === 1, 'one reminder only');
+      await bc(7003, 'bk:go'); ok(tgCalls.some(c => /رقم الواتساب/.test(c.body.text || '')), 'continue at exact step');
+      await bc(7003, 'bk:no'); const out = await admin.req('GET', '/api/bank/doctors?st=out'); ok(out.list.some(d => d.status === 'dec' && /منى/.test(d.name)), 'not interested → declined');
+      // pause a sup → their pending moves
+      await bm(7004, '/start'); await bm(7004, 'سارة'); await bm(7004, '01099998888'); await bc(7004, 'bk:same'); await bc(7004, 'bk:t:0'); await bc(7004, 'bk:s:0'); await bc(7004, 'bk:sb:0'); await bc(7004, 'bk:sbd'); await bc(7004, 'bk:d:2'); await bm(7004, 'https://x.y/z'); await bc(7004, 'bk:ss:0'); await bc(7004, 'bk:smd'); await bc(7004, 'bk:a:yes');
+      const d4 = (await admin.req('GET', '/api/bank/doctors?q=' + encodeURIComponent('سارة'))).list[0]; ok(d4.status === 'q1' && !d4.trt, 'second applicant');
+      const holder = (await walaa.req('GET', '/api/bank/queue')).list.some(x => x.id === d4.id) ? 'w' : 's';
+      const tm = (await admin.req('GET', '/api/bank/team')).team, hm = tm.find(m => holder === 'w' ? /ولاء/.test(m.name) : m.login === 'sup2@bank.test');
+      await admin.req('PATCH', '/api/bank/team/' + hm.id, { paused: true });
+      ok((await sups[holder === 'w' ? 's' : 'w'].req('GET', '/api/bank/queue')).list.some(x => x.id === d4.id), 'paused sup → moved to colleague');
+      // low first rating → rejected + message
+      tgCalls.length = 0; const other = sups[holder === 'w' ? 's' : 'w'];
+      const rr = await other.req('POST', `/api/bank/doctors/${d4.id}/review`, { scores: { exp: 3, del: 3, pre: 3, snd: 3 } }); await sleep(150); ok(rr.status === 'rej', '< 60% rejected');
+      ok(tgCalls.some(c => String(c.body.chat_id) === '7004' && /مش مناسبة/.test(c.body.text || '')), 'rejection message');
+      await admin.req('PATCH', '/api/bank/team/' + hm.id, { paused: false });
+      // supervision + deduction + risk + urgent
+      const sp = await admin.req('GET', '/api/bank/supervision'); ok(sp.sups.length === 2 && sp.today.r1 >= 2, 'supervision summary');
+      await sup2.req('GET', '/api/bank/supervision').then(() => ok(false), e => ok(e.status === 403, 'sup no supervision'));
+      const rk = await admin.req('GET', '/api/bank/risk'); ok(Array.isArray(rk) && rk.some(x => x.reasons.some(t => /ممتاز/.test(t))), 'subjects at risk with reasons');
+      ok(Array.isArray(await admin.req('GET', '/api/bank/risk')), 'risk ok');
+      await admin.req('PUT', '/api/bank/settings', { w: { exp: 50, del: 25, pre: 25, snd: 10, rate: 10 } }).then(() => ok(false), e => ok(e.status === 400, 'weights must be 100'));
+      await admin.req('PUT', '/api/bank/settings', { t1: 55 }); ok(BKm.cfg().t1 === 55, 'settings saved');
+      const csC = new Client(); await csC.login('cs@bank.test', 'bank-pass-1'); const csd = await csC.req('GET', '/api/bank/doctors/' + d1.id); ok(csd.phone === '01012345678', 'cs sees phones');
+      await csC.req('POST', `/api/bank/doctors/${d1.id}/calls`, { text: 'كلمناه' }); await csC.req('PATCH', '/api/bank/doctors/' + d1.id, { status: 'work' }).then(() => ok(false), e => ok(e.status === 403, 'cs cannot change status'));
+      // send to academy → account
+      const sent = await admin.req('POST', `/api/bank/doctors/${d1.id}/send`, { aid: 1, email: 'ahmed.bank@x.com' }); ok(sent.password && sent.academy, 'account created in academy');
+      const dl = new Client(); await dl.login('ahmed.bank@x.com', sent.password); ok((await dl.req('GET', '/api/me')).role === 'doctor', 'new doctor can log in');
+      ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).status === 'work', 'now working');
+    }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');
     console.log(`\n✓ ${pass} اختبار نجحوا`);

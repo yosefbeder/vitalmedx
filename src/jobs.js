@@ -97,7 +97,7 @@ async function autoPenalties() {
   const AP = require('./autopen');
   for (const x of AP.apply()) { const p = one('SELECT * FROM penalties WHERE id=?', x.id); if (p) await bot.notifyPenalty(p, x.fresh ? 'new' : 'raise'); }
 }
-async function tick() { for (const a of D.academies()) await D.withAcademy(a.id, tickOne); }
+async function tick() { for (const a of D.academies()) await D.withAcademy(a.id, tickOne); try { const BK = require('./bank'); BK.importAll(); await BK.tick(); } catch (e) { console.error('bank', e); } }
 async function tickOne() {
   try {
     if (!last('alerts_primed_v17')) { await reminders(true); mark('alerts_primed_v17', String(Date.now())); } // after upgrade: no burst for things already pending

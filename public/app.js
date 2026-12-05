@@ -106,13 +106,13 @@ $('#modebtn').onclick = () => { const d = !isDark(); document.body.classList.tog
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => { let m = null; try { m = localStorage.getItem('vm-mode'); } catch {} if (!m) { document.body.classList.toggle('dark', e.matches); paintMode(); } });
 paintMode();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
-const NAV_EM = { meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
-const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'lectures', 'tickets', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['overseer', 'academies']]];
+const NAV_EM = { bank: '🏦', meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
+const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'lectures', 'tickets', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'bank', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['overseer', 'academies']]];
 const navHtml = () => { const items = nav(); return NAV_GR.map(([g, keys]) => { const it = items.filter(([k]) => keys.includes(k)); return it.length ? `<small>${g}</small>` + it.map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">${NAV_EM[k] || '•'}</span><span>${l}</span></a>`).join('') : ''; }).join('') + items.filter(([k]) => !NAV_GR.some(([, ks]) => ks.includes(k))).map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">•</span><span>${l}</span></a>`).join(''); };
 const openNav = () => document.body.classList.add('nav-open'), closeNav = () => document.body.classList.remove('nav-open');
 $('#menubtn').onclick = openNav; $('#backdrop').onclick = closeNav; addEventListener('keydown', e => { if (e.key === 'Escape') closeNav(); });
 $('#nav').addEventListener('click', e => { if (e.target.closest('a')) closeNav(); });
-const nav = () => [...NAV[ME.role], ...(ME.owner ? [['overseer', 'المشرف العام'], ['academies', 'الأكاديميات']] : [])];
+const nav = () => ME.role === 'bankonly' ? [['bank', 'بنك الدكاترة']] : [...NAV[ME.role], ...(ME.owner ? [['overseer', 'المشرف العام'], ['academies', 'الأكاديميات']] : []), ...(ME.bank ? [['bank', 'بنك الدكاترة']] : [])];
 const initials = n => { const w = String(n || '').trim().split(/\s+/), caps = (w[0] || '').replace(/[^A-Z]/g, ''); return w[0] && w[0].length <= 4 ? w[0] : w.length === 1 && caps.length >= 2 ? caps.slice(0, 3) : w.map(x => x[0]).join('').slice(0, 3).toUpperCase(); };
 const TY = () => ME.types;
 const PRI = { 0: ['غير مهم', 'pd'], 1: ['عادي', 'rv'], 2: ['مهم', 'warn'], 3: ['مهم جداً', 'bad'] };
@@ -148,9 +148,11 @@ $('#ff').addEventListener('submit', async e => {
 $('#logout').onclick = async () => { await api('POST', '/api/logout'); showLogin(); };
 $('#bell').onclick = () => openAlerts();
 async function boot() {
-  try { ME = await api('GET', '/api/me'); } catch { return showLogin(); }
+  const raw = async u => { const r = await fetch(u, { headers: { 'x-requested-with': 'vm' } }); return r.ok ? r.json() : null; };
+  ME = await raw('/api/me').catch(() => null);
+  if (!ME) { const b = await raw('/api/bank/me').catch(() => null); if (!b) return showLogin(); ME = { ...b, role: 'bankonly', brand: 'بنك الدكاترة', theme: 'navy' }; }
   document.querySelectorAll('#app .brandname').forEach(b => (b.textContent = ME.brand)); document.querySelectorAll('#app .mark').forEach(m => (m.textContent = initials(ME.brand))); document.title = ME.brand;
-  document.body.dataset.theme = ME.theme || 'navy'; paintMode(); dhikrLoop();
+  document.body.dataset.theme = ME.theme || 'navy'; paintMode(); if (ME.role !== 'bankonly') dhikrLoop();
   let sw = document.getElementById('acsw'); if (sw) sw.remove();
   if (ME.owner && (ME.academies || []).length > 1) { sw = document.createElement('select'); sw.id = 'acsw'; sw.title = 'الأكاديمية'; sw.innerHTML = ME.academies.map(a => `<option value="${a.id}" ${a.id === ME.academy.id ? 'selected' : ''}>🏫 ${esc(a.name)}</option>`).join('');
     sw.onchange = async () => { await api('POST', `/api/academies/${sw.value}/switch`); location.hash = ''; boot(); }; $('#mebox').before(sw); }
@@ -158,7 +160,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ROLE[ME.role]} · إصدار 2.12.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.13.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -171,6 +173,7 @@ async function render() {
 }
 // open questions / problems / chats (same list the bot shows under the chat)
 async function refreshThreads() {
+  if (ME && ME.role === 'bankonly') { $('#threads').hidden = true; return; }
   let its = []; try { its = await api('GET', '/api/threads'); } catch { return; }
   const box = $('#threads'); box.hidden = !its.length;
   box.innerHTML = its.length ? `<small>📥 مفتوح عندك (${its.length})</small>` + its.slice(0, 8).map(x => `<button class="${x.unread ? 'u' : ''}" data-th="${x.key}" title="${esc(x.label)}">${esc(x.label)}</button>`).join('') + (its.length > 8 ? `<button data-thall="1">… و${its.length - 8} كمان</button>` : '') : '';
@@ -183,7 +186,7 @@ async function refreshThreads() {
   const all_ = box.querySelector('[data-thall]'); if (all_) all_.onclick = () => modal('<b>📥 كل المفتوح عندك</b>', its.map(x => `<button class="card" style="margin-bottom:6px" data-th2="${x.key}">${esc(x.label)}</button>`).join(''));
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-th2]'); if (!b) return; const k = b.dataset.th2; dlg.close(); api('POST', `/api/threads/${k}/seen`).catch(() => null); if (k[0] === 't') openTicket(Number(k.slice(1))); else api('GET', '/api/chats').then(r => { const p = r.contacts.find(c => c.id === Number(k.slice(1))); if (p) openChat(ME.id, p.id, p); }); });
-async function refreshBell() { if (ME.role === 'cs') { $('#bell').hidden = true; return; } try { const h = await api('GET', '/api/home'); cache.alerts = h.alerts; $('#bell').innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>' + (h.alerts.length ? `<span>${h.alerts.length}</span>` : ''); } catch {} }
+async function refreshBell() { if (ME.role === 'cs' || ME.role === 'bankonly') { $('#bell').hidden = true; return; } try { const h = await api('GET', '/api/home'); cache.alerts = h.alerts; $('#bell').innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>' + (h.alerts.length ? `<span>${h.alerts.length}</span>` : ''); } catch {} }
 function alertRows(list) {
   return list.length ? `<table class="stack"><tbody>${list.map(a => `<tr><td>${esc(a.text)}</td><td class="n">${a.lecture_id ? `<button class="btn g sm" data-lec="${a.lecture_id}">فتح</button>` : a.ticket_id ? `<button class="btn g sm" data-tk="${a.ticket_id}">فتح</button>` : a.type === 'exam' && a.batch_id ? '<a class="btn g sm" href="#lectures" data-close style="text-decoration:none">ابعت مراجعة</a>' : a.penalty_id ? '<a class="btn g sm" href="#penalties" data-close style="display:inline-flex;align-items:center;text-decoration:none">عرض</a>' : a.user_id ? `<button class="btn g sm" data-finu="${a.user_id}">عرض</button>` : ''}</td></tr>`).join('')}</tbody></table>` : empty('مفيش تنبيهات');
 }
@@ -1016,6 +1019,203 @@ V.meetings = async () => {
     const f = $('#mf'), sync = () => f.querySelectorAll('[data-k]').forEach(x => (x.hidden = x.dataset.k !== f.kind.value)); f.kind.onchange = sync;
     f.onsubmit = async e => { e.preventDefault(); const fd = new FormData(f), b = Object.fromEntries(fd); b.roles = fd.getAll('roles'); b.users = fd.getAll('users'); const x = await api('POST', '/api/meetings', b); dlg.close(); toast(`الميتنج اتعمل ✓ لـ ${x.invited} شخص`); V.meetings(); };
   };
+};
+
+/* ================= v2.13 بنك الدكاترة ================= */
+const BK = { tab: null, f: { sort: 'score' }, me: null, rv: null, sc: null, rng: null };
+const BKT = { sup: '🧭 الإشراف العام', risk: '⚠️ مواد فيها خطر', bank: '🏦 البنك', review: '⭐ طابور التقييم', team: '👥 الفريق والصلاحيات', link: '🔗 ربط التليجرام', set: '⚙️ الإعدادات' };
+const BST_C = { q1: 'warn', q2: 'warn', adm: 'rv', res: 'pd', work: 'ok', rej: 'bad', dec: 'pd', inc: 'pd', stop: 'bad' };
+const bkTags = d => pill(d.status_label, BST_C[d.status] || 'pd') + (d.trt ? pill('الخونة 🐍', 'bad') : '') + (d.urg ? pill('مستعجل', 'warn') : '') + (d.ban ? pill('محظور', 'bad') : '') + (d.prev ? pill('قدّم قبل كده', 'pd') : '') + (d.gap ? pill('اختلاف بين المشرفين', 'bad') : '') + (d.new_sample ? pill('🔔 عينة جديدة', 'warn') : '');
+const bkQs = o => Object.entries(o).filter(([, v]) => v !== '' && v != null && v !== 0).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+V.bank = async () => {
+  BK.me = await api('GET', '/api/bank/me');
+  if (!BK.me.tabs.includes(BK.tab)) BK.tab = BK.me.tabs[0];
+  $('#main').innerHTML = `<div class="tabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${BK.me.tabs.map(t => `<button class="btn ${t === BK.tab ? '' : 'g'} sm" data-bkt="${t}">${BKT[t]}</button>`).join('')}</div><div id="bkv">${skeleton()}</div>`;
+  $('#main').querySelectorAll('[data-bkt]').forEach(b => (b.onclick = () => { BK.tab = b.dataset.bkt; V.bank(); }));
+  await BKV[BK.tab]();
+};
+const BKV = {};
+BKV.bank = async () => {
+  const f = BK.f, me = BK.me, r = await api('GET', '/api/bank/doctors?' + bkQs(f)), el = $('#bkv');
+  const cards = [['', 'كل البنك'], ['none', 'لسه ما اتقيّمش'], ['adm', 'مستني الأدمنز'], ['res', 'مقبول احتياطي'], ['work', 'شغال معانا'], ['rej', 'اترفض منّا'], ['out', 'رفض أو ما كملش'], ['trt', 'الخونة 🐍']];
+  el.innerHTML = `<div class="kpis">${cards.map(([k, l]) => `<div class="kpi click${(f.st || '') === k ? ' on' : ''}" data-bst="${k}" role="button" tabindex="0" ${(f.st || '') === k ? 'style="outline:2px solid var(--p)"' : ''}><b>${r.counts[k]}</b><span>${l}</span></div>`).join('')}</div>
+  <div class="panel row" style="flex-wrap:wrap;gap:8px">
+    <input id="bq" placeholder="ابحث بالاسم أو الرقم" value="${esc(f.q || '')}" style="flex:1 1 160px">
+    <select id="bsub" style="flex:1 1 140px">${opts(me.subjects.map(s => [s, s]), f.sub, 'كل المواد')}</select>
+    <select id="bst" style="flex:1 1 140px">${opts([['none', 'لسه ما اتقيّمش'], ...Object.entries(me.ST), ['trt', 'الخونة 🐍'], ['ban', 'المحظورين'], ['out', 'رفض أو ما كملش']], f.st, 'كل الحالات')}</select>
+    <select id="bmin" style="flex:1 1 110px">${opts([[60, '60% أو أكتر'], [75, '75% أو أكتر'], [85, '85% أو أكتر']], f.min, 'أي درجة')}</select>
+    <select id="bag" style="flex:1 1 160px">${opts([...Object.entries(me.AG), ...me.OC.map(o => ['oc:' + o, 'عنده اعتراض على ' + o])], f.ag, 'الموافقة على الشروط: الكل')}</select>
+    <select id="bsort" style="flex:1 1 120px">${opts([['score', 'الأعلى تقييمًا'], ['new', 'الأحدث تقديمًا']], f.sort)}</select>
+  </div>
+  <div class="row sp" style="margin:8px 0"><span class="mut">${r.list.length} دكتور بالفلاتر دي</span><button class="btn sm" id="brep">🤖 تقرير لـ Claude</button></div>
+  ${r.unrated ? `<div class="panel row sp" style="border:1px solid var(--warn)"><span><b>${r.unrated}</b> دكتور بيشرحوا ${esc(f.sub)} لسه ما خلصوش تقييم</span><button class="btn sm" id="burg">⚡ استعجل تقييمهم</button></div>` : ''}
+  ${r.list.length ? `<table class="stack"><thead><tr><th>الدكتور</th><th>المواد</th><th class="n">الدرجة</th><th>الحالة</th><th class="n">ريت يومي</th></tr></thead><tbody>${r.list.map(d => `<tr data-bdoc="${d.id}" style="cursor:pointer"><td><b>${esc(d.name || 'بدون اسم')}</b><div class="mut">${esc(d.study || '')}${d.academy ? ' · ' + esc(d.academy) : ''}${d.imported ? ' · مستورد' : ''}${d.step ? ' · وقف عند ' + esc(d.step) : ''}</div></td>
+    <td>${d.subjects.map(s => `<span class="p pd">${esc(s)}</span>`).join(' ')}${f.sub && d.samples.some(x => x.subject === f.sub) ? `<div class="mut" style="color:var(--ok)">✓ عنده عينة في ${esc(f.sub)}</div>` : ''}</td>
+    <td class="n"><b>${d.score == null ? '—' : d.score + '%'}</b></td><td>${bkTags(d)}${d.agree && d.agree !== 'yes' ? pill((d.agree === 'no' ? 'مش موافق' : 'ملاحظة') + (d.oc ? ': ' + d.oc : ''), d.agree === 'no' ? 'bad' : 'warn') : ''}</td><td class="n">${d.daily ? d.daily + ' محاضرات' : '—'}</td></tr>`).join('')}</tbody></table>` : empty('مفيش دكاترة بالفلاتر دي')}`;
+  const re = () => BKV.bank();
+  el.querySelectorAll('[data-bst]').forEach(c => (c.onclick = () => { f.st = c.dataset.bst; re(); }));
+  let tq; $('#bq').oninput = e => { clearTimeout(tq); tq = setTimeout(() => { f.q = e.target.value; re().then(() => { const i = $('#bq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }); }, 350); };
+  for (const [id, k] of [['bsub', 'sub'], ['bst', 'st'], ['bmin', 'min'], ['bag', 'ag'], ['bsort', 'sort']]) $('#' + id).onchange = e => { f[k] = e.target.value; re(); };
+  $('#brep').onclick = async () => { const t = await api('GET', '/api/bank/report?' + bkQs(f)); modal('<b>🤖 تقرير جاهز تبعته لـ Claude</b>', `<p class="mut">انسخه والصقه في الشات واسأل اللي إنت عايزه. أرقام التواصل مش فيه.</p><textarea id="rtxt" readonly rows="14" style="width:100%;font-size:13px">${esc(t.text)}</textarea><button class="btn" id="rcopy" style="margin-top:8px">نسخ التقرير</button>`);
+    $('#rcopy').onclick = () => navigator.clipboard.writeText($('#rtxt').value).then(() => toast('اتنسخ ✓ الصقه في Claude'), () => { $('#rtxt').select(); toast('اتعلّم النص، انسخه يدوي'); }); };
+  if ($('#burg')) $('#burg').onclick = async () => { const x = await api('POST', '/api/bank/urgent', { sub: f.sub }); toast(`${x.n} دكتور طلعوا أول الطابور عند المشرفين`); re(); };
+  el.querySelectorAll('[data-bdoc]').forEach(t => (t.onclick = () => bkDoctor(Number(t.dataset.bdoc))));
+};
+const bkCrit = (r, ttl) => `<div class="card"><div class="mut">${ttl} · ${esc(r.by || '')}</div><b style="font-size:26px">${r.final}%</b>${r.final !== r.suggested ? `<div class="mut" style="color:var(--warn)">المقترح كان ${r.suggested}% · المشرف عدّلها</div>${r.note ? `<div class="card" style="margin:6px 0">${esc(r.note)}</div>` : ''}` : ''}${BK.me.CRIT.map(([k, l]) => `<div class="row sp"><span>${l}</span><b>${r.scores[k]}/10</b></div><div class="bar"><i style="width:${r.scores[k] * 10}%"></i></div>`).join('')}</div>`;
+async function bkDoctor(id) {
+  const d = await api('GET', '/api/bank/doctors/' + id), me = BK.me, adm = me.owner || me.roles.includes('admin'), cs = me.roles.includes('cs');
+  const acs = adm ? await bkAcademies() : [];
+  modal(`<b>${esc(d.name || 'بدون اسم')}</b>`, `<div>${bkTags(d)}</div>
+  <div class="grid2" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin:10px 0">
+    <div class="card"><div class="mut">الدرجة النهائية</div><b style="font-size:30px">${d.score == null ? '—' : d.score + '%'}</b>${d.gap ? '<div class="mut red">الفرق كبير، فاتحسبت الدرجة الأعلى</div>' : d.reviews && d.reviews.length === 2 ? '<div class="mut">متوسط التقييمين</div>' : ''}</div>
+    <div class="card"><div class="mut">التواصل</div>${me.perms.phones ? `واتساب: <b dir="ltr">${esc(d.wa || '—')}</b><br>تليفون: <b dir="ltr">${esc(d.phone || '—')}</b><br>تليجرام: <span dir="ltr">${esc(d.tg_user || '—')}</span>` : '<span class="mut">مش متاح لصلاحيتك</span>'}</div>
+    <div class="card"><div class="mut">بيانات التقديم</div>${esc(d.study || '—')} · ${d.taught == null ? '' : d.taught ? 'شرح أونلاين قبل كده' : 'أول مرة يشرح أونلاين'}<br>ريت يومي: <b>${d.daily || '—'} محاضرات</b><br>اتقدم: ${fmt(d.created_at)}${d.step ? `<br><b style="color:var(--warn)">وقف عند ${esc(d.step)}</b>` : ''}</div>
+    ${d.perf ? `<div class="card"><div class="mut">أداءه الفعلي معانا</div>${d.perf.n ?? '—'} محاضرة · تقييم ${d.perf.score ?? '—'}% · تأخير ${d.perf.late}%</div>` : ''}
+    <div class="card"><div class="mut">المواد</div>${d.subjects.map(s => `<span class="p pd">${esc(s)}</span>`).join(' ') || '—'}</div>
+  </div>
+  ${d.agree ? `<div class="card" style="border-color:${d.agree === 'yes' ? 'var(--ok)' : d.agree === 'no' ? 'var(--bad)' : 'var(--warn)'}"><div class="mut">الموافقة على الشروط</div><b>${esc(me.AG[d.agree])}</b>${d.oc ? ` · الاعتراض على: <b>${esc(d.oc)}</b>` : ''}${d.objection ? `<br>${esc(d.objection)}` : ''}</div>` : ''}
+  ${d.dec_cat ? `<div class="card" style="border-color:var(--bad);margin-top:8px"><div class="mut">سبب رفض الدكتور</div><b>${esc(d.dec_cat)}</b> · ${esc(d.dec_text || '')}</div>` : ''}
+  ${d.new_sample && adm ? `<div class="panel row sp" style="border:1px solid var(--warn)"><span>🔔 بعت عينة جديدة</span><button class="btn g sm" id="bdis">تجاهل</button></div>` : ''}
+  <h4>العينات</h4><div class="row" style="flex-wrap:wrap;gap:6px">${d.samples.map((s, i) => `<button class="btn sm" data-bsmp="${s.id}">▶️ عينة ${i + 1} · ${s.kind === 'link' ? 'لينك' : s.kind === 'video' ? 'فيديو' : 'ملف'}${s.subject ? ' · ' + esc(s.subject) : ''}</button>`).join('') || '<span class="mut">مبعتش عينات</span>'}</div>
+  <h4>التقييمات</h4><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px">${(d.reviews || []).map(r => bkCrit(r, r.round === 1 ? 'التقييم الأول' : 'التقييم التاني')).join('') || '<span class="mut">لسه</span>'}</div>
+  ${adm ? `<h4>قرار الأدمن</h4><div class="row" style="flex-wrap:wrap;gap:6px"><select id="bnst">${opts(Object.entries(me.ST), d.status)}</select><button class="btn sm" id="bsave">حفظ الحالة</button></div>
+   <div id="bdecb" class="card" style="margin-top:6px;${d.status === 'dec' ? '' : 'display:none'}"><div class="mut">الدكتور رفض ليه؟ (مطلوب)</div><div class="row"><select id="bdecc">${opts(me.OC.map(o => [o, o]), d.dec_cat)}</select><input id="bdect" placeholder="اكتب السبب بالتفصيل" value="${esc(d.dec_text || '')}" style="flex:1"></div></div>
+   <p class="mut">لما تحوّله لـ«مقبول احتياطي» أو «شغال معانا» أو «اترفض منّا»، البوت بيبعتله رسالة النتيجة أوتوماتيك.</p>
+   <div class="row" style="gap:6px"><button class="btn g sm" id="btrt">${d.trt ? 'شيله من الخونة' : 'حطه في الخونة 🐍'}</button><button class="btn g sm" id="bban">${d.ban ? 'فك الحظر' : '⛔ حظر من البوت'}</button></div>
+   <h4>إرسال إلى أكاديمية</h4>${d.academy ? `<p class="mut">شغال في ${esc(d.academy)}</p>` : ''}<div class="row" style="flex-wrap:wrap;gap:6px"><select id="bac">${opts(acs.map(a => [a.id, a.name]))}</select><input id="bem" placeholder="إيميل الدكتور للدخول" dir="ltr" style="flex:1"><button class="btn sm" id="bsend">ابعت بياناته واعمل له حساب</button></div>` : ''}
+  ${adm || cs ? `<h4>سجل المكالمات</h4>${(d.calls || []).map(c => `<div class="card" style="margin-bottom:4px"><span class="mut">${fmt(c.created_at)} · ${esc(c.member || '')}</span><br>${esc(c.text)}</div>`).join('') || '<p class="mut">لسه محدش كلمه</p>'}<div class="row"><input id="bcall" placeholder="اكتب نتيجة المكالمة" style="flex:1"><button class="btn sm" id="baddc">إضافة</button></div>` : ''}
+  ${d.history && d.history.length ? `<details style="margin-top:10px"><summary class="mut">السجل</summary>${d.history.map(h => `<div class="mut">${fmt(h.at)} · ${esc(h.t)}</div>`).join('')}</details>` : ''}`);
+  const again = () => bkDoctor(id);
+  document.querySelectorAll('[data-bsmp]').forEach(b => (b.onclick = () => bkSample(id, Number(b.dataset.bsmp))));
+  if (!adm && !cs) return;
+  if ($('#bnst')) {
+    $('#bnst').onchange = e => ($('#bdecb').style.display = e.target.value === 'dec' ? '' : 'none');
+    $('#bsave').onclick = async () => { const st = $('#bnst').value; await api('PATCH', '/api/bank/doctors/' + id, { status: st, dec_cat: $('#bdecc').value, dec_text: $('#bdect').value }); toast({ res: 'اتحفظت · واتبعتله رسالة القائمة المميزة 💙', work: 'اتحفظت · واتبعتله رسالة «حابين نكمل» 🌟', rej: 'اتحفظت · واتبعتله رسالة الاعتذار 🌷' }[st] || 'اتحفظت الحالة ✓'); again(); };
+    $('#btrt').onclick = async () => { await api('PATCH', '/api/bank/doctors/' + id, { trt: !d.trt }); again(); };
+    $('#bban').onclick = async () => { await api('PATCH', '/api/bank/doctors/' + id, { ban: !d.ban }); toast(d.ban ? 'اتفك الحظر' : 'اتحظر ومش هيقدر يستخدم البوت'); again(); };
+    if ($('#bdis')) $('#bdis').onclick = async () => { await api('PATCH', '/api/bank/doctors/' + id, { dismiss_sample: 1 }); again(); };
+    $('#bsend').onclick = async () => { const x = await api('POST', `/api/bank/doctors/${id}/send`, { aid: $('#bac').value, email: $('#bem').value });
+      modal('<b>✅ اتعمل له حساب في ' + esc(x.academy) + '</b>', `<p>ابعت البيانات دي للدكتور <b>في رسالة خاصة</b>:</p><div class="card" dir="ltr">${esc(x.email)}<br>${esc(x.password)}</div><p class="mut">بعد ما يدخل يقدر يغيّر كلمة السر من «حسابي».</p>`); };
+  }
+  if ($('#baddc')) $('#baddc').onclick = async () => { const t = $('#bcall').value.trim(); if (!t) return; await api('POST', `/api/bank/doctors/${id}/calls`, { text: t }); again(); };
+}
+let bkAcs = null;
+async function bkAcademies() { if (bkAcs) return bkAcs; try { const m = await api('GET', '/api/me'); bkAcs = m.academies || [m.academy]; } catch { bkAcs = []; } return bkAcs; }
+async function bkSample(did, sid) {
+  const r = await api('POST', `/api/bank/doctors/${did}/sample/${sid}`);
+  if (r.url) { window.open(r.url, '_blank', 'noopener'); return; }
+  if (r.need_link) { const dl = r.bot ? `https://t.me/${r.bot}?start=${r.link_code}` : null;
+    modal('<b>⚠️ إنت مش رابط التليجرام ببوت متابعة الدكاترة</b>', `<p>لازم تربط الأول عشان العينة توصلك على التليجرام.</p>${dl ? `<a class="btn" href="${dl}" target="_blank" rel="noopener">اربط دلوقتي</a>` : '<p class="mut">بوت متابعة الدكاترة لسه ما اتظبطش من الإعدادات.</p>'}`); return; }
+  toast('العينة اتبعتت لك على التليجرام ✓');
+}
+BKV.review = async () => {
+  const r = await api('GET', '/api/bank/queue'), el = $('#bkv'), me = BK.me;
+  if (r.mode === 'adm') { el.innerHTML = `<h3>طابور الأدمنز ${pill(r.list.length, 'rv')}</h3><p class="mut">دول عدّوا ${me.t2}% بعد التقييمين، وإنت اللي تحسم.</p>${r.list.map(d => `<button class="card" style="width:100%;text-align:start;margin-bottom:6px" data-bdoc="${d.id}"><div class="row sp"><b>${esc(d.name)}</b><b>${d.score}%</b></div><div class="mut">${d.subjects.join(' · ')}</div>${d.urg ? pill('مستعجل', 'warn') : ''}</button>`).join('') || empty('الطابور فاضي 👌')}`;
+    el.querySelectorAll('[data-bdoc]').forEach(t => (t.onclick = () => bkDoctor(Number(t.dataset.bdoc)))); return; }
+  if (!r.list.find(d => d.id === BK.rv)) { BK.rv = r.list[0] && r.list[0].id; BK.sc = null; }
+  const d = r.list.find(x => x.id === BK.rv);
+  el.innerHTML = `<h3>طابورك ${pill(r.list.length, 'rv')}</h3>${r.paused ? '<div class="panel" style="border:1px solid var(--warn)">إنت في إجازة من التقييم دلوقتي، والطلبات الجديدة بتروح لزمايلك.</div>' : ''}
+  <p class="mut">التقييم الأول: أقل من ${me.t1}% يترفض ويفضل في البنك، و${me.t1}% أو أكتر يروح لمشرف تاني · التقييم التاني: مش هتشوف درجة زميلك، ولو المتوسط ${me.t2}% أو أكتر يطلع للأدمنز.</p>
+  ${r.yesterday.low ? `<div class="panel" style="border:1px solid var(--warn)"><b>إمبارح قيّمت ${r.yesterday.n} بس، والحد الأدنى ${r.yesterday.quota} في اليوم.</b><div class="mut">اكتب السبب، وهيوصل للإشراف العام.</div><form id="blate" class="row" style="margin-top:6px"><input name="reason" required placeholder="سبب التأخير" style="flex:1"><button class="btn sm">إرسال</button></form></div>` : ''}
+  <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:12px" class="bkrv"><div>${r.list.map(x => `<button class="card" style="width:100%;text-align:start;margin-bottom:6px;${x.id === BK.rv ? 'outline:2px solid var(--p)' : ''}" data-brv="${x.id}"><b>${esc(x.name || 'بدون اسم')}</b><div class="mut">${x.subjects.join(' · ')}</div>${pill(x.round === 1 ? 'تقييم أول' : 'تقييم تاني', 'pd')}${x.urg ? pill('مستعجل', 'warn') : ''}</button>`).join('') || empty('الطابور فاضي 👌')}</div>
+  <div>${d ? bkRateForm(d) : ''}</div></div>`;
+  el.querySelectorAll('[data-brv]').forEach(b => (b.onclick = () => { BK.rv = Number(b.dataset.brv); BK.sc = null; BKV.review(); }));
+  if ($('#blate')) $('#blate').onsubmit = async e => { e.preventDefault(); await api('POST', '/api/bank/late', { reason: e.target.reason.value, day: r.yesterday.day }); toast('السبب وصل للإشراف العام ✓'); BKV.review(); };
+  if (!d) return;
+  const w = me.w, rs = n => (n >= 4 ? 10 : n === 3 ? 8 : n === 2 ? 6 : 4), calc = () => Math.round(me.CRIT.reduce((s, [k]) => s + w[k] * BK.sc[k] / 10, 0) + w.rate * rs(d.daily || 1) / 10);
+  const upd = () => { const p = calc(); $('#blive').textContent = p + '%'; $('#bovr').placeholder = p; const o = $('#bovr').value.trim(); $('#bwhy').style.display = o !== '' && Number(o) !== p ? '' : 'none'; };
+  el.querySelectorAll('[data-bc]').forEach(i => (i.oninput = () => { BK.sc[i.dataset.bc] = Number(i.value); $('#bv_' + i.dataset.bc).textContent = i.value + '/10'; upd(); }));
+  $('#bovr').oninput = upd; upd();
+  el.querySelectorAll('[data-bsmp]').forEach(b => (b.onclick = () => bkSample(d.id, Number(b.dataset.bsmp))));
+  $('#bsubm').onclick = async () => { const o = $('#bovr').value.trim(), p = calc(); if (o !== '' && Number(o) !== p && !$('#bnote').value.trim()) { toast('اكتب سبب تعديل الدرجة الأول'); $('#bnote').focus(); return; }
+    const x = await api('POST', `/api/bank/doctors/${d.id}/review`, { scores: BK.sc, final: o, note: $('#bnote').value });
+    toast(x.status === 'q2' ? `${x.final}% · اتحوّل لمشرف تاني يقيّمه` : x.status === 'adm' ? `النهائي ${x.final}% · طلع للأدمنز` : `${x.final}% · اترفض واتحفظ في البنك، وهتتبعتله رسالة الاعتذار`); BK.sc = null; BKV.review(); };
+};
+function bkRateForm(d) {
+  const me = BK.me; BK.sc ||= Object.fromEntries(me.CRIT.map(([k]) => [k, 7]));
+  return `<div class="panel"><div class="row sp" style="flex-wrap:wrap"><b style="font-size:18px">${esc(d.name || '')}</b><div class="row" style="gap:4px;flex-wrap:wrap">${d.samples.map((s, i) => `<button class="btn g sm" data-bsmp="${s.id}">▶️ عينة ${i + 1}${s.subject ? ' · ' + esc(s.subject) : ''}</button>`).join('')}</div></div>
+  ${me.CRIT.map(([k, l]) => `<label style="display:block;margin:10px 0"><div class="row sp"><span>${l} <span class="mut">(${me.w[k]}%)</span></span><b id="bv_${k}">${BK.sc[k]}/10</b></div><input type="range" min="1" max="10" value="${BK.sc[k]}" data-bc="${k}" style="width:100%"></label>`).join('')}
+  <div class="row sp"><span>الريت اليومي <span class="mut">(${me.w.rate}%) · بيتحسب لوحده</span></span><b>${d.daily || 1} محاضرات</b></div>
+  <div class="row" style="gap:12px;margin-top:10px;flex-wrap:wrap"><div><div class="mut">الدرجة المقترحة</div><b id="blive" style="font-size:36px"></b></div><label style="flex:1"><div class="mut">درجتك النهائية (عدّلها لو حابب)</div><input id="bovr" type="number" min="0" max="100" style="font-size:20px;font-weight:700;width:100%"></label></div>
+  <div id="bwhy" style="display:none"><div class="mut">ليه عدّلت الدرجة؟ (مطلوب)</div><textarea id="bnote" rows="2" style="width:100%" placeholder="مثلًا: شرحه ممتاز والصوت بس محتاج يتظبط"></textarea></div>
+  <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" id="bsubm">اعتمد التقييم</button></div></div>`;
+}
+BKV.sup = async () => {
+  const td = new Date().toLocaleDateString('en-CA'), R = BK.rng || { from: td, to: td }, r = await api('GET', `/api/bank/supervision?from=${R.from}&to=${R.to}`), el = $('#bkv');
+  const back = n => new Date(Date.now() - n * 864e5).toLocaleDateString('en-CA');
+  el.innerHTML = `<h3>ملخص النهارده</h3><div class="kpis">${kpi(r.today.applied, `قدّم النهارده (${r.today.incomplete} ما كملوش)`)}${kpi(r.today.r1, 'اتقيّموا تقييم أول')}${kpi(r.today.r2, 'اتقيّموا تقييم تاني')}${kpi(r.today.adm, 'طلعوا للأدمنز')}${kpi(r.today.pending, 'لسه مستني تقييم', r.today.pending > 0)}${kpi(r.today.new_samples, 'عينات جديدة من دكاترة قدامى')}</div>
+  ${r.stale.length || r.unassigned ? `<div class="panel" style="border:1px solid var(--bad)">⚠️ ${r.stale.length ? `فيه ${r.stale.length} طلب عدّى عليهم أكتر من 48 ساعة من غير تقييم: ${r.stale.slice(0, 6).map(s => `<a href="#" data-bdoc="${s.id}">${esc(s.name || '#' + s.id)}</a> (عند ${esc(s.sup || '—')})`).join('، ')}` : ''}${r.unassigned ? `<div>فيه ${r.unassigned} طلب مش متوزع على مشرف. ضيف مشرفين أو رجّعهم من الإجازة.</div>` : ''}</div>` : ''}
+  <h3>الفترة</h3><div class="panel row" style="flex-wrap:wrap;gap:6px">${[['النهارده', 0], ['آخر 7 أيام', 6], ['آخر 30 يوم', 29]].map(([l, n]) => `<button class="btn ${R.from === back(n) && R.to === td ? '' : 'g'} sm" data-brg="${n}">${l}</button>`).join('')}<label>من <input type="date" id="brf" value="${R.from}"></label><label>لحد <input type="date" id="brt" value="${R.to}"></label></div>
+  <p class="mut">الحد الأدنى ${r.quota} تقييمات في اليوم لكل مشرف · اقتراح الخصم ${money(r.ded)} ج عن كل يوم تحت الحد (مجرد اقتراح، مش بيتطبق غير لما تعتمده)</p>
+  <table class="stack"><thead><tr><th>المشرف</th><th class="n">قيّم في الفترة</th><th class="n">إجمالي</th><th class="n">مستني عنده</th><th class="n">متوسط درجاته</th><th class="n">عدّل المقترح</th><th>أيام تحت الحد</th><th>اقتراح خصم</th></tr></thead><tbody>
+  ${r.sups.map(s => `<tr><td><b>${esc(s.name)}</b>${s.paused ? pill('إجازة', 'pd') : ''}</td><td class="n">${s.in_range}</td><td class="n">${s.total}</td><td class="n">${s.pending}</td><td class="n" ${s.high ? 'style="color:var(--bad)"' : ''}>${s.avg == null ? '—' : s.avg + '%'}${s.high ? ' · أعلى من زمايله' : ''}</td><td class="n">${s.overrides}</td>
+   <td>${s.low.length ? s.low.map(x => pill(`${x.day.slice(5)}: ${x.n}`, 'bad')).join(' ') : pill('ملتزم', 'ok')}</td>
+   <td>${s.deduction ? (s.ded_status ? pill(s.ded_status === 'ok' ? `اتعتمد خصم ${money(s.deduction)} ج` : 'اتلغى', s.ded_status === 'ok' ? 'bad' : 'pd') : `<b class="red">${money(s.deduction)} ج</b><div class="row" style="gap:4px"><button class="btn sm" data-bded="${s.id}" data-v="ok">اعتمد</button><button class="btn g sm" data-bded="${s.id}" data-v="no">إلغاء</button></div>`) : '—'}</td></tr>`).join('') || `<tr><td colspan="8">${empty('مفيش مشرفين لسه. ضيفهم من «الفريق والصلاحيات».')}</td></tr>`}</tbody></table>
+  <h3>المشاكل وأسباب التأخير</h3>${r.sups.filter(s => s.low.length || s.high || s.reasons.length).map(s => `<div class="card" style="margin-bottom:6px"><b>${esc(s.name)}</b> · ${s.low.length} يوم تحت الحد في الفترة دي${s.reasons.length ? s.reasons.map(x => `<div>السبب اللي كتبه (${x.day}): <i>${esc(x.reason)}</i></div>`).join('') : s.low.length ? '<div class="red">مكتبش سبب</div>' : ''}${s.high ? '<div>درجاته أعلى من زمايله بكتير، يستاهل تراجع عينة من تقييماته</div>' : ''}${s.overrides >= 10 ? `<div>عدّل الدرجة المقترحة ${s.overrides} مرة</div>` : ''}</div>`).join('') || '<p class="mut">مفيش مشاكل في الفترة دي 👌</p>'}`;
+  el.querySelectorAll('[data-brg]').forEach(b => (b.onclick = () => { BK.rng = { from: back(Number(b.dataset.brg)), to: td }; BKV.sup(); }));
+  const dt = () => { let a = $('#brf').value, b = $('#brt').value; if (a > b) [a, b] = [b, a]; BK.rng = { from: a, to: b }; BKV.sup(); }; $('#brf').onchange = dt; $('#brt').onchange = dt;
+  el.querySelectorAll('[data-bded]').forEach(b => (b.onclick = async () => { await api('POST', '/api/bank/ded', { member_id: Number(b.dataset.bded), status: b.dataset.v, from: R.from, to: R.to }); toast(b.dataset.v === 'ok' ? 'اتعتمد الخصم' : 'اتلغى الخصم'); BKV.sup(); }));
+  el.querySelectorAll('[data-bdoc]').forEach(a => (a.onclick = e => { e.preventDefault(); bkDoctor(Number(a.dataset.bdoc)); }));
+};
+BKV.risk = async () => {
+  const list = await api('GET', '/api/bank/risk'), el = $('#bkv'), L = { high: ['خطر عالي', 'bad'], mid: ['خطر متوسط', 'warn'], low: ['خطر بسيط', 'pd'] };
+  el.innerHTML = `<h3>⚠️ مواد فيها خطر ${pill(list.length, list.length ? 'bad' : 'ok')}</h3><p class="mut">كل مادة لازم يبقى فيها ${BK.me.min_exc || 2} دكاترة «ممتاز» على الأقل. وبتتحسب كمان من كل الأكاديميات: عدد الدكاترة المعتمدين في المادة، ضغطهم الأسبوع ده مقارنة بطاقتهم، تأخير محاضرات المادة آخر 30 يوم، واللي في الاحتياطي.</p>
+  ${list.map(x => `<div class="card" style="margin-bottom:8px;border-inline-start:4px solid var(--${L[x.level][1] === 'pd' ? 'mut' : L[x.level][1]})"><div class="row sp" style="flex-wrap:wrap"><b style="font-size:17px">${esc(x.subject)}</b>${pill(...L[x.level])}</div>
+   <ul style="margin:6px 0;padding-inline-start:18px">${x.reasons.map(t => `<li>${esc(t)}</li>`).join('')}</ul>
+   <div class="mut">${x.exc} ممتاز من ${x.min_exc} مطلوبين · ${x.doctors} دكتور شغال · ضغط ${x.load}% · ${x.lectures} محاضرة آخر 30 يوم · ${x.reserve} في الاحتياطي · ${x.pending} مستنيين تقييم</div>
+   <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">${BK.me.perms.search ? `<button class="btn g sm" data-rsk="${esc(x.subject)}" data-st="res">شوف الاحتياطي</button>` : ''}${x.pending && (BK.me.owner || BK.me.roles.includes('admin')) ? `<button class="btn sm" data-rurg="${esc(x.subject)}">⚡ استعجل تقييم اللي مقدّمين</button>` : ''}</div></div>`).join('') || empty('مفيش مواد فيها خطر دلوقتي 👌')}`;
+  el.querySelectorAll('[data-rsk]').forEach(b => (b.onclick = () => { BK.f = { sort: 'score', sub: b.dataset.rsk, st: b.dataset.st }; BK.tab = 'bank'; V.bank(); }));
+  el.querySelectorAll('[data-rurg]').forEach(b => (b.onclick = async () => { const x = await api('POST', '/api/bank/urgent', { sub: b.dataset.rurg }); toast(`${x.n} دكتور طلعوا أول الطابور`); BKV.risk(); }));
+};
+const BRN = { admin: 'أدمن متابعة الدكاترة', sup: 'مشرف تقييم', cs: 'خدمة عملاء متابعة الدكاترة' };
+const BPN = { own: 'يشوف تقييمه هو بس', other: 'يشوف تقييم زميله لنفس الدكتور', admin: 'يشوف تقييم الأدمنز', status: 'يشوف الحالة النهائية', search: 'يبحث في البنك كله', phones: 'يشوف أرقام التواصل' };
+BKV.team = async () => {
+  const r = await api('GET', '/api/bank/team'), el = $('#bkv');
+  el.innerHTML = `<h3>دايرة متابعة الدكاترة</h3><p class="mut">ملهاش علاقة بأدمنز الأكاديميات. الشخص الواحد ممكن يبقى له أكتر من دور، بس عمره ما يقيّم نفس الدكتور مرتين.</p><button class="btn" id="baddm">+ إضافة عضو</button>
+  <table class="stack" style="margin-top:10px"><thead><tr><th>الاسم</th><th>الأدوار</th><th>المصدر</th><th>التليجرام</th><th></th></tr></thead><tbody>${r.team.map(m => `<tr style="${m.active ? '' : 'opacity:.5'}"><td><b>${esc(m.name)}</b>${m.paused ? pill('إجازة', 'warn') : ''}${m.active ? '' : pill('موقوف', 'bad')}${m.login ? `<div class="mut" dir="ltr">${esc(m.login)}</div>` : ''}</td>
+   <td>${['admin', 'sup', 'cs'].map(x => `<label style="display:block;white-space:nowrap"><input type="checkbox" data-mr="${m.id}" value="${x}" ${m.roles.includes(x) ? 'checked' : ''}> ${BRN[x]}</label>`).join('')}</td><td class="mut">${esc(m.src)}</td><td>${m.linked ? pill('مربوط', 'ok') + ` <button class="btn g sm" data-munl="${m.id}">إلغاء ربطه</button>` : pill('مش مربوط', 'bad')}</td>
+   <td><div class="row" style="gap:4px;flex-wrap:wrap">${m.roles.includes('sup') ? `<button class="btn g sm" data-mpause="${m.id}" data-v="${m.paused ? 0 : 1}">${m.paused ? 'رجّعه من الإجازة' : '🌴 إجازة'}</button>` : ''}<button class="btn g sm" data-mact="${m.id}" data-v="${m.active ? 0 : 1}">${m.active ? 'إيقاف' : 'تفعيل'}</button></div></td></tr>`).join('') || `<tr><td colspan="5">${empty('لسه مفيش أعضاء')}</td></tr>`}</tbody></table>
+  <h3>صلاحيات كل دور</h3><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px">${['sup', 'cs', 'admin'].map(x => `<div class="card"><b>${BRN[x]}</b>${Object.entries(BPN).map(([k, l]) => `<label class="row sp" style="padding:6px 0;border-bottom:1px solid var(--line)"><span>${l}</span><input type="checkbox" data-pr="${x}" data-pk="${k}" ${r.perm[x][k] ? 'checked' : ''}></label>`).join('')}</div>`).join('')}</div>`;
+  const P = (id, b) => api('PATCH', '/api/bank/team/' + id, b).then(() => BKV.team());
+  el.querySelectorAll('[data-mr]').forEach(c => (c.onchange = () => { const id = c.dataset.mr, rl = [...el.querySelectorAll(`[data-mr="${id}"]:checked`)].map(x => x.value); if (!rl.length) { c.checked = true; toast('لازم دور واحد على الأقل'); return; } P(id, { roles: rl }).then(() => toast('اتحفظ ✓')); }));
+  el.querySelectorAll('[data-mpause]').forEach(b => (b.onclick = () => P(b.dataset.mpause, { paused: b.dataset.v === '1' }).then(() => toast(b.dataset.v === '1' ? 'اتعمل إجازة، وطلباته اتوزعت على زمايله' : 'رجع من الإجازة'))));
+  el.querySelectorAll('[data-mact]').forEach(b => (b.onclick = () => P(b.dataset.mact, { active: b.dataset.v === '1' })));
+  el.querySelectorAll('[data-munl]').forEach(b => (b.onclick = () => { if (confirm('متأكد إنك عايز تلغي ربطه؟')) P(b.dataset.munl, { unlink: 1 }); }));
+  el.querySelectorAll('[data-pr]').forEach(c => (c.onchange = async () => { const perm = {}; el.querySelectorAll('[data-pr]').forEach(x => { (perm[x.dataset.pr] ||= {})[x.dataset.pk] = x.checked; }); await api('PUT', '/api/bank/settings', { perm }); toast('اتحفظت الصلاحيات ✓'); }));
+  $('#baddm').onclick = () => bkAddMember();
+};
+function bkAddMember() {
+  const roleBox = `<div class="mut">الأدوار</div>${['sup', 'admin', 'cs'].map(x => `<label style="display:block"><input type="checkbox" name="roles" value="${x}" ${x === 'sup' ? 'checked' : ''}> ${BRN[x]}</label>`).join('')}`;
+  modal('<b>إضافة عضو لمتابعة الدكاترة</b>', `<input id="bmq" placeholder="ابحث في موظفين الأكاديميات بالاسم" style="width:100%"><div id="bmr" style="margin:8px 0"><p class="mut">ابحث في كل الموظفين في الأكاديميات</p></div><button class="btn g" id="bmnew" style="width:100%">مش لاقيه؟ سجّله حساب جديد</button>`);
+  let t; $('#bmq').oninput = e => { clearTimeout(t); t = setTimeout(async () => { const L = await api('GET', '/api/bank/staff?q=' + encodeURIComponent(e.target.value)); $('#bmr').innerHTML = L.map(x => `<button class="card" style="width:100%;text-align:start;margin-bottom:4px" data-bpick="${x.aid}:${x.uid}"><b>${esc(x.name)}</b><div class="mut">${esc(x.where)}</div></button>`).join('') || '<p class="mut">مفيش موظف بالاسم ده</p>';
+    $('#bmr').querySelectorAll('[data-bpick]').forEach(b => (b.onclick = () => { const [aid, uid] = b.dataset.bpick.split(':'); modal('<b>إضافة ' + b.querySelector('b').textContent + '</b>', `<form id="bmf">${roleBox}<button class="btn" style="margin-top:8px">إضافة</button></form>`);
+      $('#bmf').onsubmit = async e2 => { e2.preventDefault(); await api('POST', '/api/bank/team', { aid, uid, roles: [...e2.target.querySelectorAll('[name=roles]:checked')].map(x => x.value) }); dlg.close(); toast('اتضاف ✓ هيدخل بنفس حسابه وهيلاقي «بنك الدكاترة» في القايمة'); BKV.team(); }; })); }, 300); };
+  $('#bmnew').onclick = () => { modal('<b>تسجيل حساب جديد</b>', `<form id="bmf2"><input name="name" required placeholder="الاسم" style="width:100%;margin-bottom:6px"><input name="phone" placeholder="رقم التليفون" dir="ltr" style="width:100%;margin-bottom:6px"><input name="login" required placeholder="اسم المستخدم أو الإيميل" dir="ltr" style="width:100%;margin-bottom:6px"><input name="password" type="password" required minlength="8" placeholder="كلمة السر (8 حروف على الأقل)" style="width:100%;margin-bottom:6px">${roleBox}<button class="btn" style="margin-top:8px">إضافة</button></form>`);
+    $('#bmf2').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target); await api('POST', '/api/bank/team', { name: f.get('name'), phone: f.get('phone'), login: f.get('login'), password: f.get('password'), roles: f.getAll('roles') }); dlg.close(); toast('اتضاف ✓ ابعتله اسم المستخدم وكلمة السر في رسالة خاصة'); BKV.team(); }; };
+}
+BKV.link = async () => {
+  const me = BK.me, el = $('#bkv'), dl = me.bot ? `https://t.me/${me.bot}?start=${me.link_code}` : null;
+  el.innerHTML = `<h3>ربط التليجرام</h3><p class="mut">بيظهر لك بس البوتات بتاعة الأماكن اللي إنت شغال فيها.</p>
+  <div class="card row sp" style="flex-wrap:wrap;gap:8px"><div><b>🏦 بوت متابعة الدكاترة</b><div class="mut">عشان توصلك العينات والتنبيهات</div></div><div class="row" style="gap:6px;flex-wrap:wrap">${me.linked ? `${pill('✅ مربوط', 'ok')}${dl ? `<a class="btn g sm" href="${dl}" target="_blank" rel="noopener">ربط من جديد</a>` : ''}<button class="btn g sm" id="bunl">إلغاء الربط</button>` : `${pill('❌ مش مربوط', 'bad')}${dl ? `<a class="btn sm" href="${dl}" target="_blank" rel="noopener">اربط دلوقتي</a>` : '<span class="mut">البوت لسه ما اتظبطش</span>'}`}</div></div>
+  ${!me.linked && me.link_code ? `<p class="mut">أو ابعت الكود ده للبوت: <b dir="ltr">${esc(me.link_code)}</b></p>` : ''}
+  ${me.external ? '' : '<p class="mut">بوت الأكاديمية بتاعك بتربطه من «حسابي» زي ما هو.</p>'}`;
+  if ($('#bunl')) $('#bunl').onclick = async () => { if (!confirm('متأكد إنك عايز تلغي الربط؟ مش هيوصلك أي حاجة من البوت ده لحد ما تربط تاني.')) return; await api('POST', '/api/bank/link', { unlink: 1 }); toast('اتلغى الربط'); V.bank(); };
+};
+BKV.set = async () => {
+  const c = await api('GET', '/api/bank/settings'), el = $('#bkv'), I = (k, v, w = 80) => `<input name="${k}" type="number" value="${v}" style="width:${w}px">`;
+  el.innerHTML = `<form id="bsf">
+  <h3>🤖 بوت التقديم</h3><div class="card"><p class="mut">بوت منفصل، من غير أي اسم أكاديمية. اعمله من @BotFather والصق التوكن هنا.</p>${c.has_bot ? `<p>${pill('✅ شغال', 'ok')} <b dir="ltr">@${esc(c.bot_username || '')}</b></p>` : ''}<div class="row" style="gap:6px"><input id="btok" placeholder="${c.has_bot ? 'توكن جديد (لو عايز تغيّره)' : 'توكن البوت'}" dir="ltr" style="flex:1" autocomplete="off"><button type="button" class="btn sm" id="bbot">ربط</button>${c.has_bot ? '<button type="button" class="btn g sm" id="bbotx">فصل</button>' : ''}</div>
+   <label style="display:block;margin-top:8px">آي دي القناة الخاصة اللي بتتحفظ فيها العينات <input name="channel_id" value="${esc(c.channel_id || '')}" dir="ltr" placeholder="-100…" style="width:100%"></label><p class="mut">ضيف البوت أدمن في القناة. ولو سبتها فاضية، العينات بتتحفظ عند تليجرام وتتبعت عادي.</p></div>
+  <h3>أوزان معايير التقييم</h3><div class="card">${[['exp', 'الشرح وتوصيل المعلومة'], ['del', 'الإلقاء'], ['pre', 'العرض والكتابة على الشاشة'], ['snd', 'الصوت'], ['rate', 'الريت اليومي (بيتحسب لوحده)']].map(([k, l]) => `<div class="row sp" style="padding:4px 0"><span>${l}</span><span><input name="w_${k}" type="number" value="${c.w[k]}" style="width:80px"> %</span></div>`).join('')}<p class="mut">المجموع لازم يبقى 100% · الريت: 4 محاضرات أو أكتر = 10 · 3 = 8 · 2 = 6 · 1 = 4</p></div>
+  <h3>الحدود</h3><div class="card"><div class="row sp"><span>أقل من كده في التقييم الأول = رفض</span><span>${I('t1', c.t1)} %</span></div><div class="row sp"><span>من كده أو أكتر يطلع للأدمنز</span><span>${I('t2', c.t2)} %</span></div><div class="row sp"><span>فرق بين المشرفين يعتبر كبير (تتحسب الأعلى)</span><span>${I('gap', c.gap)} درجة</span></div><div class="row sp"><span>أقل عدد دكاترة «ممتاز» في كل مادة</span><span>${I('min_exc', c.min_exc)} دكتور</span></div><div class="row sp"><span>درجة البنك اللي تعتبر «ممتاز» للاحتياطي</span><span>${I('exc', c.exc)} %</span></div><div class="row sp"><span>تنبيه لو الطلب عدّى عليه من غير تقييم</span><span>${I('stale', c.stale)} ساعة</span></div></div>
+  <h3>التزام المشرفين</h3><div class="card"><div class="row sp"><span>أقل عدد تقييمات في اليوم</span><span>${I('quota', c.quota)} دكتور</span></div><div class="row sp"><span>اقتراح الخصم عن كل يوم تحت الحد</span><span>${I('ded', c.ded, 100)} جنيه</span></div></div>
+  <h3>رسايل البوت</h3><p class="mut">اكتب {الاسم} و{المدة} وهيتغيروا لوحدهم</p>${[['ok', 'لما نحب نكمل معاه (شغال معانا)'], ['wait', 'المقبول الاحتياطي'], ['rej', 'اللي اترفض منّا'], ['system', 'نظام الشغل اللي بيتعرض في التقديم']].map(([k, l]) => `<div class="card" style="margin-bottom:6px"><div class="mut">${l}</div><textarea name="m_${k}" rows="5" style="width:100%">${esc(c.msgs[k])}</textarea></div>`).join('')}
+  <h3>التقديم من جديد والتفكير</h3><div class="card"><div class="row sp"><span>اللي اترفض منّا يقدّم تاني بعد</span><span>${I('reap', c.reap)} يوم</span></div><div class="row sp"><span>رسالة تفكير مرة واحدة لللي وقف في النص بعد</span><span>${I('rem', c.rem)} ساعة</span></div></div>
+  <button class="btn" style="margin-top:12px">حفظ الإعدادات</button></form>`;
+  $('#bsf').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target), g = k => f.get(k);
+    await api('PUT', '/api/bank/settings', { w: Object.fromEntries(['exp', 'del', 'pre', 'snd', 'rate'].map(k => [k, Number(g('w_' + k))])), ...Object.fromEntries(['t1', 't2', 'gap', 'stale', 'quota', 'ded', 'reap', 'rem', 'min_exc', 'exc'].map(k => [k, g(k)])), msgs: Object.fromEntries(['ok', 'wait', 'rej', 'system'].map(k => [k, g('m_' + k)])), channel_id: g('channel_id') }); toast('اتحفظ ✓'); };
+  $('#bbot').onclick = async () => { const x = await api('POST', '/api/bank/bot', { token: $('#btok').value.trim() }); toast('البوت اتربط ✓ @' + x.username); BKV.set(); };
+  if ($('#bbotx')) $('#bbotx').onclick = async () => { if (!confirm('تفصل بوت التقديم؟')) return; await api('POST', '/api/bank/bot', { token: '' }); toast('اتفصل'); BKV.set(); };
 };
 
 boot();
