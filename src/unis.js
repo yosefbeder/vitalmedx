@@ -1,0 +1,168 @@
+'use strict';
+// v2.15 بنك الجامعات — Nerdio course reports (one academy per upload) → universities, batches, modules, money, retention, risk.
+// Every student and every installment is kept with its date, so overlapping uploads never count twice and any period can be measured.
+const D = require('./db');
+const L = require('./logic');
+const X = require('./xlsx');
+const C = D.core;
+C.exec(`CREATE TABLE IF NOT EXISTS uni_accounts(account TEXT PRIMARY KEY, aid INTEGER);
+CREATE TABLE IF NOT EXISTS uni_imports(id INTEGER PRIMARY KEY, aid INTEGER NOT NULL, file TEXT, account TEXT, courses INTEGER, students INTEGER, payments INTEGER, new_payments INTEGER, by TEXT, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS uni_courses(key TEXT PRIMARY KEY, aid INTEGER NOT NULL, account TEXT, name TEXT NOT NULL, currency TEXT, subs INTEGER, egp_total REAL, egp_paid REAL, egp_remain REAL, sar_total REAL, sar_paid REAL, sar_remain REAL, comm REAL, paymob REAL, vat REAL, net REAL, updated_at INTEGER, import_id INTEGER);
+CREATE TABLE IF NOT EXISTS uni_students(course_key TEXT NOT NULL, phone TEXT NOT NULL, name TEXT, cur TEXT, total REAL, paid REAL, remain REAL, first_at TEXT, PRIMARY KEY(course_key, phone));
+CREATE TABLE IF NOT EXISTS uni_payments(course_key TEXT NOT NULL, phone TEXT NOT NULL, n INTEGER NOT NULL, cur TEXT, amount REAL, amount_egp REAL, kind TEXT, comm REAL, paymob REAL, vat REAL, at TEXT, PRIMARY KEY(course_key, phone, n));
+CREATE TABLE IF NOT EXISTS uni_map(key TEXT PRIMARY KEY, university_id INTEGER, batch_id INTEGER, module TEXT, ignore INTEGER NOT NULL DEFAULT 0, lectures INTEGER, lectures_by TEXT, auto INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS uni_meta(aid INTEGER NOT NULL, university_id INTEGER NOT NULL, cost REAL, risk_manual INTEGER NOT NULL DEFAULT 0, risk_reason TEXT, note TEXT, PRIMARY KEY(aid, university_id));`);
+const one = (s, ...a) => C.prepare(s).get(...a), all = (s, ...a) => C.prepare(s).all(...a), run = (s, ...a) => C.prepare(s).run(...a);
+const num = v => (typeof v === 'number' ? v : Number(String(v ?? '').replace(/,/g, '')) || 0);
+const phoneKey = p => String(p || '').replace(/[^\d]/g, '');
+const modOf = name => { const m = /(\d)\s*[.\-]\s*(\d)\s*[.\-]\s*(\d)/.exec(String(name)); return m ? `${m[1]}.${m[2]}.${m[3]}` : null; };
+const norm = s => L.toEn(String(s || '')).toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
+const unisOf = aid => D.open(aid).prepare('SELECT id, code, name FROM universities ORDER BY name').all();
+const batchesOf = aid => D.open(aid).prepare('SELECT b.id, b.code, b.year, b.university_id, b.expected_subs, b.exam_date, b.coordinator_id, b.supervisor_id, b.active FROM batches b').all();
+
+/* ---------------- import ---------------- */
+function parse(buf) {
+  const sheets = X.read(buf), sum = sheets.find(s => /ملخص/.test(s.name)) || sheets[0];
+  const H = sum.rows[0] || [], ix = re => H.findIndex(h => re.test(String(h || '')));
+  const c = { name: ix(/اسم الكورس/), acc: ix(/المعلم/), subs: ix(/عدد الاشتراكات/), et: ix(/الكلّي \(EGP\)|الكلي \(EGP\)/), ep: ix(/المدفوع \(EGP\)/), er: ix(/المتبقي \(EGP\)/), st: ix(/الكلّي \(SAR\)|الكلي \(SAR\)/), sp: ix(/المدفوع \(SAR\)/), sr: ix(/المتبقي \(SAR\)/), comm: ix(/^العمولة/), pm: ix(/Paymob/), vat: ix(/^VAT/), net: ix(/صافي/) };
+  if (c.name < 0 || c.acc < 0) throw Object.assign(new Error('الملف ده مش تقرير الكورسات الشامل من نيرديو'), { status: 400 });
+  const courses = sum.rows.slice(1).filter(r => r && r[c.name] && String(r[c.name]).trim() !== 'الإجمالي').map(r => ({ name: String(r[c.name]).trim(), account: String(r[c.acc] || '').trim(), subs: num(r[c.subs]), egp_total: num(r[c.et]), egp_paid: num(r[c.ep]), egp_remain: num(r[c.er]), sar_total: num(r[c.st]), sar_paid: num(r[c.sp]), sar_remain: num(r[c.sr]), comm: num(r[c.comm]), paymob: num(r[c.pm]), vat: num(r[c.vat]), net: num(r[c.net]), students: null }));
+  // each course sheet (Excel cuts names to 31 chars and adds (1) for repeats) → match in order
+  const clean = n => String(n).replace(/[:\\/?*[\]]/g, '').slice(0, 31).trim().toLowerCase(), used = new Set(); let i = 0;
+  for (const sh of sheets) {
+    if (sh === sum || !sh.rows.length) continue;
+    const b = sh.name.replace(/\(\d+\)$/, '').trim().toLowerCase(), find = (from, pre) => { for (let k = from; k < courses.length; k++) if (!used.has(k) && clean(courses[k].name).startsWith(pre)) return k; return -1; };
+    let f = find(i, b); if (f < 0) f = find(0, b); if (f < 0 && b.length >= 12) f = find(0, b.slice(0, 12));
+    if (f < 0) continue; used.add(f); i = f + 1; courses[f].students = students(sh.rows);
+  }
+  return courses;
+}
+function students(rows) {
+  const H = (rows[0] || []).map(h => String(h || '')), ix = re => H.findIndex(h => re.test(h)), out = [];
+  const cur = H.some(h => /\(SAR\)/.test(h)) ? 'SAR' : 'EGP';
+  const c = { name: ix(/اسم الطالب/), phone: ix(/رقم الهاتف/), paid: ix(/^المبلغ المدفوع/), total: ix(/^المبلغ الكلّي|^المبلغ الكلي/), remain: ix(/^المتبقي/) };
+  const inst = []; for (let n = 1; n < 40; n++) { const a = H.findIndex(h => h === `القسط ${n} (${cur})`); if (a < 0) break;
+    inst.push({ n, a, egp: H.findIndex(h => h === `القسط ${n} (EGP)`), kind: H.findIndex(h => h === `نوع القسط ${n}`), comm: H.findIndex(h => h.startsWith(`عمولة القسط ${n}`)), pm: H.findIndex(h => h.startsWith(`رسوم Paymob للقسط ${n}`)), vat: H.findIndex(h => h.startsWith(`VAT للقسط ${n}`)), at: H.findIndex(h => h === `تاريخ القسط ${n}`) }); }
+  for (const r of rows.slice(1)) {
+    if (!r || r[c.phone] == null || r[c.name] == null) { if (r && r.every(x => x == null)) break; continue; }
+    const pays = inst.map(s => ({ n: s.n, amount: num(r[s.a]), amount_egp: s.egp >= 0 ? num(r[s.egp]) : num(r[s.a]), kind: r[s.kind] ?? null, comm: num(r[s.comm]), paymob: num(r[s.pm]), vat: num(r[s.vat]), at: r[s.at] ? String(r[s.at]) : null })).filter(p => p.at && p.amount);
+    out.push({ name: String(r[c.name]), phone: phoneKey(r[c.phone]), cur, paid: num(r[c.paid]), total: num(r[c.total]), remain: num(r[c.remain]), pays });
+  }
+  return out;
+}
+function importFile(aid, buf, file, by, account) {
+  const courses = parse(buf), accs = {};
+  for (const c of courses) (accs[c.account] ||= { account: c.account, courses: 0, subs: 0, aid: (one('SELECT aid FROM uni_accounts WHERE account=?', c.account) || {}).aid ?? null }), accs[c.account].courses++, accs[c.account].subs += c.subs;
+  const list = Object.values(accs).sort((a, b) => b.subs - a.subs);
+  let pick = account ? [account] : list.filter(a => a.aid === aid).map(a => a.account);
+  if (!pick.length && list.length === 1) pick = [list[0].account];
+  if (!pick.length) return { need_account: list.map(a => ({ ...a, academy: a.aid ? (D.academy(a.aid) || {}).name : null })) };
+  for (const a of pick) { const o = one('SELECT aid FROM uni_accounts WHERE account=?', a); if (o && o.aid && o.aid !== aid) throw Object.assign(new Error(`الحساب «${a}» متربط بأكاديمية تانية`), { status: 400 }); run('INSERT INTO uni_accounts(account,aid) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET aid=excluded.aid', a, aid); }
+  const mine = courses.filter(c => pick.includes(c.account)), seen = {}, T = Date.now();
+  let sN = 0, pN = 0, newP = 0;
+  const imp = Number(run('INSERT INTO uni_imports(aid,file,account,courses,students,payments,new_payments,by,at) VALUES(?,?,?,?,?,?,?,?,?)', aid, file, pick.join('، '), mine.length, 0, 0, 0, by, T).lastInsertRowid);
+  C.exec('BEGIN');
+  try {
+    for (const c of mine) {
+      const base = `${aid}|${c.account}|${c.name}`, k = seen[base] = (seen[base] || 0) + 1, key = k > 1 ? `${base}|${k}` : base;
+      const cur = c.sar_total > 0 || (c.students && c.students[0] && c.students[0].cur === 'SAR') ? 'SAR' : 'EGP';
+      run(`INSERT INTO uni_courses(key,aid,account,name,currency,subs,egp_total,egp_paid,egp_remain,sar_total,sar_paid,sar_remain,comm,paymob,vat,net,updated_at,import_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(key) DO UPDATE SET currency=excluded.currency, subs=MAX(uni_courses.subs, excluded.subs), egp_total=excluded.egp_total, egp_paid=excluded.egp_paid, egp_remain=excluded.egp_remain, sar_total=excluded.sar_total, sar_paid=excluded.sar_paid, sar_remain=excluded.sar_remain, comm=excluded.comm, paymob=excluded.paymob, vat=excluded.vat, net=excluded.net, updated_at=excluded.updated_at, import_id=excluded.import_id`,
+        key, aid, c.account, c.name, cur, c.subs, c.egp_total, c.egp_paid, c.egp_remain, c.sar_total, c.sar_paid, c.sar_remain, c.comm, c.paymob, c.vat, c.net, T, imp);
+      if (!one('SELECT 1 FROM uni_map WHERE key=?', key)) autoMap(aid, key, c.name);
+      for (const s of c.students || []) {
+        if (!s.phone) continue; sN++;
+        const first = s.pays.map(p => p.at).sort()[0] || null;
+        run(`INSERT INTO uni_students(course_key,phone,name,cur,total,paid,remain,first_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(course_key,phone) DO UPDATE SET name=excluded.name, cur=excluded.cur, total=excluded.total, paid=excluded.paid, remain=excluded.remain, first_at=COALESCE(MIN(uni_students.first_at, excluded.first_at), uni_students.first_at, excluded.first_at)`, key, s.phone, s.name, s.cur, s.total, s.paid, s.remain, first);
+        for (const p of s.pays) { pN++; const had = one('SELECT 1 FROM uni_payments WHERE course_key=? AND phone=? AND n=?', key, s.phone, p.n); if (!had) newP++;
+          run('INSERT INTO uni_payments(course_key,phone,n,cur,amount,amount_egp,kind,comm,paymob,vat,at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(course_key,phone,n) DO UPDATE SET amount=excluded.amount, amount_egp=excluded.amount_egp, kind=excluded.kind, comm=excluded.comm, paymob=excluded.paymob, vat=excluded.vat, at=excluded.at', key, s.phone, p.n, s.cur, p.amount, p.amount_egp, p.kind, p.comm, p.paymob, p.vat, p.at); }
+      }
+    }
+    C.exec('COMMIT');
+  } catch (e) { C.exec('ROLLBACK'); throw e; }
+  run('UPDATE uni_imports SET students=?, payments=?, new_payments=? WHERE id=?', sN, pN, newP, imp);
+  return { ok: true, accounts: pick, courses: mine.length, students: sN, payments: pN, new_payments: newP, skipped: courses.length - mine.length, unmapped: unmapped(aid).length };
+}
+// guess the university from the course name (its name or code inside the title)
+function autoMap(aid, key, name) {
+  const n = norm(name), us = unisOf(aid); let u = null;
+  for (const x of us) { const nm = norm(x.name), first = nm.split(' ').filter(w => w.length > 2 && !['جامعه', 'جامعة', 'كليه', 'university'].includes(w)); if (nm && (n.includes(nm) || first.some(w => n.includes(w)))) { u = x; break; } }
+  run('INSERT OR IGNORE INTO uni_map(key,university_id,module,auto) VALUES(?,?,?,1)', key, u ? u.id : null, modOf(name));
+}
+const unmapped = aid => all('SELECT c.key, c.name, c.subs FROM uni_courses c LEFT JOIN uni_map m ON m.key=c.key WHERE c.aid=? AND (m.key IS NULL OR (m.ignore=0 AND (m.university_id IS NULL OR m.auto=1)))', aid);
+
+/* ---------------- numbers ---------------- */
+// window: local days [from, to] as 'YYYY-MM-DD' (null = all time)
+function courseRows(aid, from, to) {
+  const f = from ? `${from} 00:00:00` : '0000', t = to ? `${to} 23:59:59` : '9999';
+  return all(`SELECT c.*, m.university_id, m.batch_id, m.module, m.ignore, m.lectures,
+      (SELECT COUNT(*) FROM uni_students s WHERE s.course_key=c.key) st_all,
+      (SELECT COUNT(*) FROM uni_students s WHERE s.course_key=c.key AND s.first_at>=? AND s.first_at<=?) st_new,
+      (SELECT COALESCE(SUM(amount),0) FROM uni_payments p WHERE p.course_key=c.key AND p.at>=? AND p.at<=?) pay_cur,
+      (SELECT COALESCE(SUM(amount_egp),0) FROM uni_payments p WHERE p.course_key=c.key AND p.at>=? AND p.at<=?) pay_egp,
+      (SELECT COALESCE(SUM(comm+paymob+vat),0) FROM uni_payments p WHERE p.course_key=c.key AND p.at>=? AND p.at<=?) fees,
+      (SELECT COALESCE(SUM(remain),0) FROM uni_students s WHERE s.course_key=c.key) remain_cur,
+      (SELECT COUNT(*) FROM uni_students s WHERE s.course_key=c.key AND s.remain>0) owing
+    FROM uni_courses c LEFT JOIN uni_map m ON m.key=c.key WHERE c.aid=?`, f, t, f, t, f, t, f, t, aid)
+    .map(c => ({ ...c, students: c.st_all || c.subs, net_egp: c.pay_egp - c.fees }));
+}
+const phonesOf = key => new Set(all('SELECT phone FROM uni_students WHERE course_key=?', key).map(r => r.phone));
+const months = (from, to) => { if (!from || !to) return null; return Math.max(1, (Date.parse(to) - Date.parse(from)) / 864e5 + 1) / 30.4; };
+function universities(aid, from, to) {
+  const us = unisOf(aid), bs = batchesOf(aid), rows = courseRows(aid, from, to).filter(c => !c.ignore), out = [];
+  const db = D.open(aid), probs = Object.fromEntries(db.prepare("SELECT batch_id, COUNT(*) n FROM tickets WHERE kind='problem' AND closed_at IS NULL GROUP BY batch_id").all().map(r => [r.batch_id, r.n]));
+  const subsLast = Object.fromEntries(db.prepare('SELECT batch_id, count FROM subs s WHERE id=(SELECT MAX(id) FROM subs WHERE batch_id=s.batch_id)').all().map(r => [r.batch_id, r.count]));
+  for (const u of us) {
+    const cs = rows.filter(c => c.university_id === u.id); const meta = one('SELECT * FROM uni_meta WHERE aid=? AND university_id=?', aid, u.id) || {};
+    const ub = bs.filter(b => b.university_id === u.id);
+    if (!cs.length && !ub.length && !meta.risk_manual) continue;
+    const cur = cs.some(c => c.currency === 'SAR') ? 'SAR' : 'EGP';
+    const sum = k => cs.reduce((s, c) => s + (c[k] || 0), 0);
+    const rate = sum('pay_cur') && cur === 'SAR' ? sum('pay_egp') / sum('pay_cur') : (cs.reduce((s, c) => s + c.sar_total, 0) ? cs.reduce((s, c) => s + c.egp_total, 0) / cs.reduce((s, c) => s + c.sar_total, 0) : null);
+    const phones = new Set(); for (const c of cs) for (const p of phonesOf(c.key)) phones.add(p);
+    // modules in order, per batch (or the whole university when no batch is set), with who stayed from the module before
+    const groups = {}; for (const c of cs) (groups[c.batch_id || 0] ||= []).push(c);
+    const mods = [], reasons = []; let lvl = 0;
+    for (const [bid, list] of Object.entries(groups)) {
+      list.sort((a, b) => String(a.module || a.name).localeCompare(String(b.module || b.name), 'en', { numeric: true }));
+      let prev = null;
+      for (const c of list) {
+        const ph = phonesOf(c.key), kept = prev && Number(bid) ? [...prev.ph].filter(p => ph.has(p)).length : null;
+        const m = { key: c.key, name: c.name, module: c.module, batch_id: Number(bid) || null, batch: (bs.find(b => b.id === Number(bid)) || {}).code || null, students: c.students, new_in_period: c.st_new, paid_cur: c.pay_cur, net_egp: Math.round(c.net_egp), remain: c.remain_cur, owing: c.owing, lectures: c.lectures, kept_from_prev: kept, prev_students: prev ? prev.n : null, per_lecture: c.lectures ? Math.round(c.net_egp / c.lectures) : null };
+        if (Number(bid) && prev && prev.n >= 5 && c.students < prev.n * 0.75) { reasons.push(`${m.batch ? m.batch + ': ' : ''}الموديول اللي فات (${prev.name}) كان ${prev.n} مشترك، و${c.name} بقى ${c.students} (−${Math.round((1 - c.students / prev.n) * 100)}%)`); lvl += 2; }
+        mods.push(m); prev = { ph, n: c.students, name: c.name };
+      }
+    }
+    const paid = sum('pay_cur'), net = Math.round(sum('net_egp')), remain = sum('remain_cur'), total_ever = cs.reduce((s, c) => s + (cur === 'SAR' ? c.sar_total : c.egp_total), 0);
+    const mo = months(from, to), costCur = meta.cost != null && mo ? meta.cost * mo : meta.cost != null && !from ? null : null;
+    const costEgp = costCur != null ? (cur === 'SAR' ? costCur * (rate || 0) : costCur) : null, profit = costEgp != null ? Math.round(net - costEgp) : null;
+    const openP = ub.reduce((s, b) => s + (probs[b.id] || 0), 0);
+    if (total_ever && remain / total_ever >= 0.25) { reasons.push(`متبقي على الطلبة ${Math.round(remain).toLocaleString('en')} ${cur === 'SAR' ? 'ريال' : 'جنيه'} (${Math.round(remain / total_ever * 100)}% من الإجمالي)`); lvl += 1; }
+    if (openP >= 3) { reasons.push(`${openP} مشاكل مفتوحة في دفعاتها`); lvl += 1; }
+    if (profit != null && profit < 0) { reasons.push(`خسرانة في الفترة دي: الصافي ${net.toLocaleString('en')} ج والتكلفة حوالي ${Math.round(costEgp).toLocaleString('en')} ج`); lvl += 2; }
+    if (from && cs.length && !cs.some(c => c.pay_cur > 0)) { reasons.push('مفيش ولا اشتراك في الفترة دي'); lvl += 1; }
+    if (meta.risk_manual) { reasons.unshift(`إنت معلّمها «خطر عالي»${meta.risk_reason ? `: ${meta.risk_reason}` : ''}`); lvl += 3; }
+    const level = lvl >= 3 ? 'high' : lvl >= 1 ? 'mid' : 'low';
+    const rec = meta.risk_manual || (profit != null && profit < 0 && reasons.length > 1) ? 'راجع الاستمرار فيها' : profit != null && profit < 0 ? 'قلّل التكلفة أو ارفع السعر' : reasons.some(r => /الموديول اللي فات/.test(r)) ? 'شوف سبب نزول الاشتراكات (الدكاترة/السعر/المواعيد)' : remain && total_ever && remain / total_ever >= 0.25 ? 'لمّ الأقساط المتأخرة' : 'كمّل';
+    out.push({ id: u.id, name: u.name, code: u.code, currency: cur, rate: rate ? Math.round(rate * 100) / 100 : null, batches: ub.map(b => ({ id: b.id, code: b.code, year: b.year, expected: b.expected_subs, subs_cs: subsLast[b.id] ?? null, exam: b.exam_date, problems: probs[b.id] || 0 })),
+      courses: cs.length, students: phones.size, paid, net_egp: net, remain, owing: cs.reduce((s, c) => s + c.owing, 0), cost: meta.cost ?? null, cost_period_egp: costEgp != null ? Math.round(costEgp) : null, profit, risk: { level, score: lvl, reasons, manual: !!meta.risk_manual, reason: meta.risk_reason || '' }, recommendation: rec, note: meta.note || '', modules: mods, open_problems: openP });
+  }
+  return out.sort((a, b) => b.risk.score - a.risk.score || b.net_egp - a.net_egp);
+}
+function overview(from, to) {
+  return D.academies().map(a => { const us = universities(a.id, from, to); return { aid: a.id, academy: a.name, universities: us, unmapped: unmapped(a.id).length, last_import: one('SELECT * FROM uni_imports WHERE aid=? ORDER BY id DESC', a.id) || null,
+    totals: { students: us.reduce((s, u) => s + u.students, 0), net_egp: us.reduce((s, u) => s + u.net_egp, 0), high: us.filter(u => u.risk.level === 'high').length } }; });
+}
+function reportText(from, to) {
+  const L_ = [`[بنك الجامعات] ${from || 'من الأول'} → ${to || 'لحد النهارده'} · المبالغ من تقارير نيرديو المرفوعة، بالأقساط وتواريخها`];
+  for (const a of overview(from, to)) {
+    L_.push('', `== ${a.academy} == ${a.universities.length} جامعة · ${a.totals.students} طالب · صافي ${a.totals.net_egp.toLocaleString('en')} ج${a.unmapped ? ` · ${a.unmapped} كورس لسه مش متربط بجامعة` : ''}${a.last_import ? ` · آخر رفع ${new Date(a.last_import.at).toISOString().slice(0, 10)}` : ' · لسه ما اترفعش تقرير'}`);
+    for (const u of a.universities) {
+      L_.push(`- ${u.name} (${u.currency}) | طلبة ${u.students} | المدفوع في الفترة ${Math.round(u.paid).toLocaleString('en')} ${u.currency} | الصافي ${u.net_egp.toLocaleString('en')} ج | متبقي على الطلبة ${Math.round(u.remain).toLocaleString('en')} ${u.currency} (${u.owing} طالب)${u.cost != null ? ` | التكلفة التقريبية ${u.cost}/شهر` : ''}${u.profit != null ? ` | الربح ${u.profit.toLocaleString('en')} ج` : ''} | مشاكل مفتوحة ${u.open_problems} | الخطر: ${({ high: 'عالي', mid: 'متوسط', low: 'قليل' })[u.risk.level]}${u.risk.reasons.length ? ' — ' + u.risk.reasons.join(' · ') : ''} | التوصية: ${u.recommendation}`);
+      for (const b of u.batches) L_.push(`   دفعة ${b.code} ${b.year}: المتوقع ${b.expected || '—'} · آخر عدد من خدمة العملاء ${b.subs_cs ?? '—'}${b.exam ? ` · امتحان ${b.exam}` : ''} · مشاكل ${b.problems}`);
+      for (const m of u.modules) L_.push(`   موديول ${m.name}${m.batch ? ` [${m.batch}]` : ''}: ${m.students} طالب${m.kept_from_prev != null ? ` (كمّل منهم ${m.kept_from_prev} من ${m.prev_students} في اللي قبله)` : ''} · جديد في الفترة ${m.new_in_period} · صافي ${m.net_egp.toLocaleString('en')} ج${m.lectures ? ` · ${m.lectures} محاضرة (${m.per_lecture} ج للمحاضرة)` : ''}`);
+    }
+  }
+  return L_.join('\n');
+}
+module.exports = { parse, importFile, unmapped, universities, overview, reportText, unisOf, batchesOf, modOf, one, all, run };

@@ -106,13 +106,13 @@ $('#modebtn').onclick = () => { const d = !isDark(); document.body.classList.tog
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => { let m = null; try { m = localStorage.getItem('vm-mode'); } catch {} if (!m) { document.body.classList.toggle('dark', e.matches); paintMode(); } });
 paintMode();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
-const NAV_EM = { bank: '🏦', meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
-const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'lectures', 'tickets', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'bank', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['overseer', 'academies']]];
+const NAV_EM = { bank: '🏦', claude: '🤖', unibank: '🎓', meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
+const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'lectures', 'tickets', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'bank', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['claude', 'unibank', 'overseer', 'academies']]];
 const navHtml = () => { const items = nav(); return NAV_GR.map(([g, keys]) => { const it = items.filter(([k]) => keys.includes(k)); return it.length ? `<small>${g}</small>` + it.map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">${NAV_EM[k] || '•'}</span><span>${l}</span></a>`).join('') : ''; }).join('') + items.filter(([k]) => !NAV_GR.some(([, ks]) => ks.includes(k))).map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">•</span><span>${l}</span></a>`).join(''); };
 const openNav = () => document.body.classList.add('nav-open'), closeNav = () => document.body.classList.remove('nav-open');
 $('#menubtn').onclick = openNav; $('#backdrop').onclick = closeNav; addEventListener('keydown', e => { if (e.key === 'Escape') closeNav(); });
 $('#nav').addEventListener('click', e => { if (e.target.closest('a')) closeNav(); });
-const nav = () => ME.role === 'bankonly' ? [['bank', 'بنك الدكاترة']] : [...NAV[ME.role], ...(ME.owner ? [['overseer', 'المشرف العام'], ['academies', 'الأكاديميات']] : []), ...(ME.bank ? [['bank', 'بنك الدكاترة']] : [])];
+const nav = () => ME.role === 'bankonly' ? [['bank', 'بنك الدكاترة']] : [...NAV[ME.role], ...(ME.owner ? [['overseer', 'المشرف العام'], ['claude', 'Claude'], ['unibank', 'بنك الجامعات'], ['academies', 'الأكاديميات']] : []), ...(ME.bank ? [['bank', 'بنك الدكاترة']] : [])];
 const initials = n => { const w = String(n || '').trim().split(/\s+/), caps = (w[0] || '').replace(/[^A-Z]/g, ''); return w[0] && w[0].length <= 4 ? w[0] : w.length === 1 && caps.length >= 2 ? caps.slice(0, 3) : w.map(x => x[0]).join('').slice(0, 3).toUpperCase(); };
 const TY = () => ME.types;
 const PRI = { 0: ['غير مهم', 'pd'], 1: ['عادي', 'rv'], 2: ['مهم', 'warn'], 3: ['مهم جداً', 'bad'] };
@@ -160,7 +160,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.14.1</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.15.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -272,6 +272,7 @@ V.unis = async () => {
     document.querySelectorAll('[data-uni]').forEach(c => (c.onclick = () => { cache.uni = c.dataset.uni; V.unis(); }));
   }
   bindExam();
+  if (!sel) modulesPanel();
 };
 function bindExam() {
   document.querySelectorAll('[data-exam]').forEach(b => (b.onclick = () => {
@@ -1221,6 +1222,104 @@ BKV.set = async () => {
     await api('PUT', '/api/bank/settings', { w: Object.fromEntries(['exp', 'del', 'pre', 'snd', 'rate'].map(k => [k, Number(g('w_' + k))])), ...Object.fromEntries(['t1', 't2', 'gap', 'stale', 'quota', 'ded', 'reap', 'rem', 'min_exc', 'exc'].map(k => [k, g(k)])), msgs: Object.fromEntries(['ok', 'wait', 'rej', 'system'].map(k => [k, g('m_' + k)])), channel_id: g('channel_id') }); toast('اتحفظ ✓'); };
   $('#bbot').onclick = async () => { const x = await api('POST', '/api/bank/bot', { token: $('#btok').value.trim() }); toast('البوت اتربط ✓ @' + x.username); BKV.set(); };
   if ($('#bbotx')) $('#bbotx').onclick = async () => { if (!confirm('تفصل بوت التقديم؟')) return; await api('POST', '/api/bank/bot', { token: '' }); toast('اتفصل'); BKV.set(); };
+};
+
+/* ================= v2.15 بنك الجامعات ================= */
+const UB = { from: null, to: null };
+const ubRange = () => `from=${UB.from || ''}&to=${UB.to || ''}`;
+const ubPeriod = (onCh, extra = '') => { const td = new Date().toLocaleDateString('en-CA'), back = n => new Date(Date.now() - n * 864e5).toLocaleDateString('en-CA'), m0 = td.slice(0, 8) + '01';
+  const q = [['من الأول', null, null], ['الشهر ده', m0, td], ['آخر 30 يوم', back(29), td], ['آخر 90 يوم', back(89), td]];
+  const html = `<div class="panel row" style="flex-wrap:wrap;gap:6px;align-items:center">${q.map(([l, a, b], i) => `<button class="btn ${UB.from === a && UB.to === b ? '' : 'g'} sm" data-ubq="${i}">${l}</button>`).join('')}<label>من <input type="date" id="ubf" value="${UB.from || ''}"></label><label>لحد <input type="date" id="ubt" value="${UB.to || ''}"></label>${extra}</div>`;
+  const bind = () => { document.querySelectorAll('[data-ubq]').forEach(b => (b.onclick = () => { const [, a, c] = q[Number(b.dataset.ubq)]; UB.from = a; UB.to = c; onCh(); }));
+    const ch = () => { UB.from = $('#ubf').value || null; UB.to = $('#ubt').value || null; if (UB.from && UB.to && UB.from > UB.to) [UB.from, UB.to] = [UB.to, UB.from]; onCh(); }; $('#ubf').onchange = ch; $('#ubt').onchange = ch; };
+  return { html, bind }; };
+const RISK = { high: ['خطر عالي', 'bad'], mid: ['خطر متوسط', 'warn'], low: ['مستقرة', 'ok'] };
+const cur = c => (c === 'SAR' ? 'ريال' : 'ج');
+const n0 = x => Math.round(x || 0).toLocaleString('en-US');
+V.unibank = async () => {
+  const r = await api('GET', '/api/unibank?' + ubRange()), per = ubPeriod(V.unibank);
+  $('#main').innerHTML = `<h2>🎓 بنك الجامعات</h2><p class="note">ارفع «تقرير الكورسات الشامل» من نيرديو لكل أكاديمية لوحدها، لأي فترة. كل طالب وكل قسط بيتحفظ بتاريخه، فمفيش حاجة بتتحسب مرتين لو التقارير داخلة في بعض. وإنت بتختار الفترة اللي تتحسب عليها الأرقام.</p>
+  ${per.html}
+  <form id="ubup" class="panel row" style="flex-wrap:wrap;gap:8px"><b>⬆️ رفع تقرير نيرديو</b><select name="aid">${opts(r.academies.map(a => [a.id, a.name]))}</select><input type="file" name="file" accept=".xlsx" required style="flex:1"><button class="btn sm">رفع</button></form>
+  ${r.data.map(a => `<section class="panel"><div class="row sp" style="flex-wrap:wrap"><h3 style="margin:0">${esc(a.academy)}</h3><div class="row" style="gap:6px">${a.unmapped ? `<button class="btn sm" data-ubmap="${a.aid}">🔗 اربط ${a.unmapped} كورس بالجامعات</button>` : `<button class="btn g sm" data-ubmap="${a.aid}">🔗 ربط الكورسات</button>`}</div></div>
+    <div class="kpis">${kpi(a.universities.length, 'جامعة')}${kpi(n0(a.totals.students), 'طالب')}${kpi(n0(a.totals.net_egp), 'الصافي (ج)')}${kpi(a.totals.high, 'جامعات خطر عالي', a.totals.high > 0)}</div>
+    <p class="mut">${a.last_import ? `آخر رفع: ${fmt(a.last_import.at)} · ${esc(a.last_import.file || '')} · ${a.last_import.new_payments} قسط جديد` : 'لسه ما اترفعش تقرير للأكاديمية دي'}</p>
+    ${a.universities.map(u => `<div class="card" style="margin-bottom:8px;border-inline-start:4px solid var(--${RISK[u.risk.level][1]})"><div class="row sp" style="flex-wrap:wrap"><b style="font-size:17px">${esc(u.name)} <span class="mut">(${u.currency === 'SAR' ? 'ريال' : 'جنيه'})</span></b><span>${pill(...RISK[u.risk.level])} ${pill('التوصية: ' + u.recommendation, 'pd')}</span></div>
+      <div class="mut" style="margin:4px 0">${u.students} طالب · المدفوع ${n0(u.paid)} ${cur(u.currency)} · الصافي ${n0(u.net_egp)} ج · متبقي على الطلبة ${n0(u.remain)} ${cur(u.currency)} (${u.owing} طالب)${u.profit != null ? ` · <b style="color:var(--${u.profit < 0 ? 'bad' : 'ok'})">الربح ${n0(u.profit)} ج</b>` : ''} · ${u.batches.length} دفعة · مشاكل مفتوحة ${u.open_problems}</div>
+      ${u.risk.reasons.length ? `<ul style="margin:4px 0;padding-inline-start:18px">${u.risk.reasons.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+      <div class="row" style="gap:6px"><button class="btn g sm" data-ubd="${a.aid}:${u.id}">📊 الموديولات</button><button class="btn g sm" data-ubs="${a.aid}:${u.id}">⚙️ التكلفة والخطر</button></div></div>`).join('') || empty('لسه مفيش جامعات متربطة. ارفع التقرير واربط الكورسات.')}</section>`).join('')}
+  ${r.imports.length ? `<details class="panel"><summary><b>سجل الرفع</b></summary><table class="stack"><tbody>${r.imports.map(i => `<tr><td>${fmt(i.at)}</td><td>${esc((r.academies.find(a => a.id === i.aid) || {}).name || '')}</td><td>${esc(i.file || '')}</td><td class="mut">${i.courses} كورس · ${i.students} طالب · ${i.new_payments} قسط جديد من ${i.payments}</td></tr>`).join('')}</tbody></table></details>` : ''}`;
+  per.bind();
+  $('#ubup').onsubmit = async e => { e.preventDefault(); const fd = new FormData(e.target); await ubUpload(fd); };
+  document.querySelectorAll('[data-ubmap]').forEach(b => (b.onclick = () => ubMap(Number(b.dataset.ubmap))));
+  const find = k => { const [aid, uid] = k.split(':').map(Number); return r.data.find(a => a.aid === aid).universities.find(u => u.id === uid); };
+  document.querySelectorAll('[data-ubd]').forEach(b => (b.onclick = () => { const u = find(b.dataset.ubd);
+    modal(`<b>${esc(u.name)} · الموديولات</b>`, `<table class="stack"><thead><tr><th>الموديول</th><th>الدفعة</th><th class="n">الطلبة</th><th class="n">كمّل من اللي قبله</th><th class="n">جديد في الفترة</th><th class="n">الصافي (ج)</th><th class="n">متبقي</th><th class="n">محاضرات</th><th class="n">ج للمحاضرة</th></tr></thead><tbody>${u.modules.map(m => `<tr><td><b>${esc(m.name)}</b></td><td>${esc(m.batch || '—')}</td><td class="n">${m.students}</td><td class="n">${m.kept_from_prev == null ? '—' : `${m.kept_from_prev} من ${m.prev_students}`}</td><td class="n">${m.new_in_period}</td><td class="n">${n0(m.net_egp)}</td><td class="n">${n0(m.remain)} (${m.owing})</td><td class="n">${m.lectures ?? '—'}</td><td class="n">${m.per_lecture ?? '—'}</td></tr>`).join('')}</tbody></table>
+      <p class="mut">عدد المحاضرات بيدخّله ماسك الدفعة أو خدمة العملاء من صفحة «الجامعات/دفعاتي». الدفعات: ${u.batches.map(b => `${esc(b.code)} (متوقع ${b.expected || '—'} · آخر عدد ${b.subs_cs ?? '—'}${b.exam ? ' · امتحان ' + esc(b.exam) : ''})`).join('، ') || '—'}</p>`); }));
+  document.querySelectorAll('[data-ubs]').forEach(b => (b.onclick = () => { const u = find(b.dataset.ubs), [aid] = b.dataset.ubs.split(':');
+    modal(`<b>${esc(u.name)} · التكلفة والخطر</b>`, `<form id="ubmf"><label>التكلفة التقريبية في الشهر (${u.currency === 'SAR' ? 'بالريال' : 'بالجنيه'})<input name="cost" type="number" min="0" value="${u.cost ?? ''}" placeholder="دكاترة + موظفين + أي حاجة"></label>
+      <label style="display:block;margin-top:8px"><input type="checkbox" name="risk_manual" ${u.risk.manual ? 'checked' : ''}> علّمها «خطر عالي» بإيدي</label><label>السبب<textarea name="risk_reason" rows="2" placeholder="مثلًا: الموديول اللي فات كان 80 والموديول ده 40 عشان المنافس نزّل السعر">${esc(u.risk.reason)}</textarea></label>
+      <label>ملاحظة<textarea name="note" rows="2">${esc(u.note)}</textarea></label><button class="btn" style="margin-top:8px">حفظ</button></form>`);
+    $('#ubmf').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target); await api('PUT', '/api/unibank/meta', { aid, university_id: u.id, cost: f.get('cost'), risk_manual: f.get('risk_manual') === 'on', risk_reason: f.get('risk_reason'), note: f.get('note') }); }; }));
+};
+async function ubUpload(fd) {
+  const r = await api('POST', '/api/unibank/import', fd);
+  if (r.need_account) {
+    modal('<b>أنهي حساب في نيرديو بتاع الأكاديمية دي؟</b>', `<p class="mut">الملف فيه أكتر من حساب. اختار حساب الأكاديمية، والسيستم هيفتكره المرة الجاية.</p>${r.need_account.filter(a => a.account).map(a => `<button class="card" style="width:100%;text-align:start;margin-bottom:4px" data-ubacc="${esc(a.account)}" ${a.aid && a.aid !== Number(fd.get('aid')) ? 'disabled' : ''}><b dir="ltr">${esc(a.account)}</b><div class="mut">${a.courses} كورس · ${a.subs} اشتراك${a.academy ? ' · متربط بـ ' + esc(a.academy) : ''}</div></button>`).join('')}`);
+    document.querySelectorAll('[data-ubacc]').forEach(b => (b.onclick = async () => { fd.set('account', b.dataset.ubacc); dlg.close(); await ubUpload(fd); }));
+    return;
+  }
+  toast(`اترفع ✓ ${r.courses} كورس · ${r.new_payments} قسط جديد`); await V.unibank();
+  if (r.unmapped) ubMap(Number(fd.get('aid')));
+}
+async function ubMap(aid) {
+  const r = await api('GET', `/api/unibank/${aid}/courses`);
+  const uo = v => opts(r.universities.map(u => [u.id, u.name]), v, '— اختار الجامعة —');
+  const bo = (uid, v) => opts(r.batches.filter(b => !uid || b.university_id === Number(uid)).map(b => [b.id, `${b.code} · ${b.year}`]), v, '— الدفعة (اختياري) —');
+  modal('<b>🔗 ربط كورسات نيرديو بالجامعات</b>', `<p class="mut">مرة واحدة بس لكل كورس، والسيستم بيفتكرها. لما تدوس «حفظ الربط» كل الصفوف بتتحفظ زي ما هي، بما فيها الجامعات المقترحة. اللي مش تبع جامعة (تجربة، كورس عام) علّم عليه «تجاهل».</p>
+  <form id="ubmapf" data-keep><table class="stack"><thead><tr><th>الكورس</th><th class="n">اشتراكات</th><th>الجامعة</th><th>الدفعة</th><th>الموديول</th><th>تجاهل</th></tr></thead><tbody>${r.courses.map((c, i) => `<tr data-i="${i}"><td><b dir="ltr">${esc(c.name)}</b><div class="mut">${c.currency || ''}${c.auto && c.university_id ? ' · <span style="color:var(--warn)">جامعة مقترحة، راجعها</span>' : ''}</div></td><td class="n">${c.subs}</td><td><select data-f="university_id">${uo(c.university_id)}</select></td><td><select data-f="batch_id">${bo(c.university_id, c.batch_id)}</select></td><td><input data-f="module" value="${esc(c.module || '')}" style="width:6em" dir="ltr"></td><td><input type="checkbox" data-f="ignore" ${c.ignore ? 'checked' : ''}></td></tr>`).join('')}</tbody></table><button class="btn" style="margin-top:8px">حفظ الربط</button></form>`);
+  document.querySelectorAll('#ubmapf [data-f="university_id"]').forEach(s => (s.onchange = () => { const tr = s.closest('tr'); tr.querySelector('[data-f="batch_id"]').innerHTML = bo(s.value, ''); }));
+  $('#ubmapf').onsubmit = async e => { e.preventDefault(); const rows = [...document.querySelectorAll('#ubmapf tbody tr')].map(tr => { const c = r.courses[Number(tr.dataset.i)], g = f => tr.querySelector(`[data-f="${f}"]`); return { key: c.key, university_id: g('university_id').value || null, batch_id: g('batch_id').value || null, module: g('module').value, ignore: g('ignore').checked }; });
+    await api('PUT', '/api/unibank/map', { rows }); dlg.close(); toast('اتحفظ الربط ✓'); V.unibank(); };
+}
+/* ----- عدد محاضرات الموديولات (للموظفين) ----- */
+async function modulesPanel() {
+  let L = []; try { L = await api('GET', '/api/modules'); } catch { return; }
+  if (!L.length) return;
+  const box = document.createElement('section'); box.className = 'panel';
+  box.innerHTML = `<h3>📚 عدد محاضرات كل موديول</h3><p class="mut">اكتب كام محاضرة في كل موديول في دفعاتك. الإدارة بتحسب منه تكلفة ومكسب كل موديول.</p><table class="stack"><tbody>${L.map(m => `<tr><td><b dir="ltr">${esc(m.name)}</b><div class="mut">${esc(m.batch)}</div></td><td><input type="number" min="0" data-ml="${esc(m.key)}" value="${m.lectures ?? ''}" placeholder="عدد المحاضرات" style="width:9em"></td><td class="mut">${m.lectures_by ? 'آخر تعديل: ' + esc(m.lectures_by) : ''}</td></tr>`).join('')}</tbody></table>`;
+  $('#main').append(box);
+  box.querySelectorAll('[data-ml]').forEach(i => (i.onchange = async () => { await api('PUT', '/api/modules', { key: i.dataset.ml, lectures: i.value }); toast('اتحفظ ✓'); }));
+}
+/* ================= v2.15 خانة Claude ================= */
+const CLS = { parts: null, thread: null };
+V.claude = async () => {
+  const m = await api('GET', '/api/claude/meta'), per = ubPeriod(V.claude);
+  CLS.parts ||= Object.keys(m.parts);
+  const qs = () => `${ubRange()}&parts=${CLS.parts.join(',')}`;
+  $('#main').innerHTML = `<h2>🤖 Claude</h2><p class="note">تقرير شامل عن كل حاجة في الأكاديميات لأي فترة: تنسخه، أو تنزّله PDF، أو تسأل Claude هنا على طول وهو قدامه التقرير.</p>
+  ${per.html}
+  <div class="panel"><b>التقرير يشمل:</b><div class="row" style="flex-wrap:wrap;gap:10px;margin-top:6px">${Object.entries(m.parts).map(([k, l]) => `<label><input type="checkbox" data-clp="${k}" ${CLS.parts.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div>
+   <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap"><button class="btn sm" id="clcopy">📋 انسخ التقرير</button><a class="btn g sm" id="clpdf" href="/api/claude/report.pdf?${qs()}" target="_blank" rel="noopener">📄 نزّل PDF</a></div></div>
+  <section class="panel"><div class="row sp"><h3 style="margin:0">💬 اسأل Claude</h3><button class="btn g sm" id="clnew">+ شات جديد</button></div>
+   ${m.ai ? '' : '<p class="mut" style="color:var(--warn)">مفتاح Claude مش متظبط على السيرفر، فالشات هنا مش هيرد. انسخ التقرير وابعته في شات Claude عادي، أو خلي المبرمج يحط ANTHROPIC_API_KEY في ملف .env.</p>'}
+   <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.4fr);gap:10px" class="clg"><div id="clth">${m.threads.map(t => `<button class="card" style="width:100%;text-align:start;margin-bottom:4px;${t.id === CLS.thread ? 'outline:2px solid var(--p)' : ''}" data-clt="${t.id}"><b>${esc(t.title)}</b><div class="mut">${esc(t.from_day || 'من الأول')} → ${esc(t.to_day || 'النهارده')}</div></button>`).join('') || '<p class="mut">لسه مفيش شاتات</p>'}</div>
+   <div><div id="clmsgs" style="max-height:60vh;overflow:auto"></div><form id="clf" data-keep class="row" style="gap:6px;margin-top:8px"><textarea name="message" rows="2" style="flex:1" placeholder="مثلًا: الدنيا رايحة بيا على فين؟ أوقف في أنهي جامعات؟"></textarea><button class="btn">إرسال</button></form>
+   <div class="row" style="gap:4px;flex-wrap:wrap;margin-top:6px">${['الدنيا رايحة بيا على فين؟', 'أنهي جامعات أكمّل فيها وأنهي أوقف؟', 'أنهي دكاترة أوقف معاهم؟', 'أنهي موظفين أوقف معاهم أو أكافئهم؟', 'خطة الأسبوعين الجايين'].map(t => `<button class="btn g sm" data-clq="${esc(t)}">${esc(t)}</button>`).join('')}</div></div></div></section>
+  <section class="panel"><div class="row sp"><h3 style="margin:0">📅 الأكاديمية يوم بيوم</h3><button class="btn g sm" id="clbrief">اعمل ملخص النهارده دلوقتي</button></div><p class="mut">كل يوم الساعة 11 بالليل Claude بيكتب ملخص اليوم، ويوصلك على التليجرام.</p>${m.briefs.map(b => `<details class="card" style="margin-bottom:4px"><summary><b>${esc(b.day)}</b>${b.ai ? '' : ' <span class="mut">(من غير Claude)</span>'}</summary><div style="white-space:pre-wrap;margin-top:6px">${esc(b.text)}</div></details>`).join('') || '<p class="mut">لسه مفيش ملخصات</p>'}</section>`;
+  per.bind();
+  document.querySelectorAll('[data-clp]').forEach(c => (c.onchange = () => { CLS.parts = [...document.querySelectorAll('[data-clp]:checked')].map(x => x.dataset.clp); if (!CLS.parts.length) { c.checked = true; CLS.parts = [c.dataset.clp]; } $('#clpdf').href = '/api/claude/report.pdf?' + qs(); }));
+  $('#clcopy').onclick = async () => { const t = await api('GET', '/api/claude/report?' + qs()); try { await navigator.clipboard.writeText(t.text); toast('اتنسخ ✓ الصقه في شات Claude'); } catch { modal('<b>التقرير</b>', `<textarea readonly rows="16" style="width:100%">${esc(t.text)}</textarea>`); } };
+  const showMsgs = msgs => { $('#clmsgs').innerHTML = msgs.map(x => `<div class="card" style="margin-bottom:6px;${x.role === 'user' ? 'background:var(--soft,#eef3ff)' : ''}"><div class="mut">${x.role === 'user' ? 'إنت' : '🤖 Claude'}</div><div style="white-space:pre-wrap">${esc(x.content)}</div></div>`).join('') || '<p class="mut">اسأل أي حاجة عن الأكاديميات في الفترة اللي اخترتها.</p>'; $('#clmsgs').scrollTop = 1e9; };
+  const openT = async id => { CLS.thread = id; const t = await api('GET', '/api/claude/threads/' + id); showMsgs(t.msgs); document.querySelectorAll('[data-clt]').forEach(b => (b.style.outline = Number(b.dataset.clt) === id ? '2px solid var(--p)' : '')); };
+  if (CLS.thread && m.threads.some(t => t.id === CLS.thread)) await openT(CLS.thread); else { CLS.thread = null; showMsgs([]); }
+  document.querySelectorAll('[data-clt]').forEach(b => (b.onclick = () => openT(Number(b.dataset.clt))));
+  $('#clnew').onclick = () => { CLS.thread = null; showMsgs([]); document.querySelectorAll('[data-clt]').forEach(b => (b.style.outline = '')); };
+  const send = async text => { if (!text.trim()) return; const prev = $('#clmsgs').innerHTML; $('#clmsgs').insertAdjacentHTML('beforeend', `<div class="card" style="margin-bottom:6px"><div class="mut">إنت</div><div style="white-space:pre-wrap">${esc(text)}</div></div><div class="card mut" id="clwait">🤖 Claude بيقرا التقرير ويفكر… (ممكن ياخد دقيقة)</div>`);
+    try { const r = await api('POST', '/api/claude/chat', { thread_id: CLS.thread, message: text, from: UB.from, to: UB.to, parts: CLS.parts }); const was = CLS.thread; CLS.thread = r.thread_id; if (!was) return V.claude(); await openT(r.thread_id); } catch { $('#clmsgs').innerHTML = prev; } };
+  $('#clf').onsubmit = e => { e.preventDefault(); const t = e.target.message.value; e.target.message.value = ''; send(t); };
+  document.querySelectorAll('[data-clq]').forEach(b => (b.onclick = () => send(b.dataset.clq)));
+  $('#clbrief').onclick = async () => { toast('بيتعمل…'); await api('POST', '/api/claude/brief'); V.claude(); };
 };
 
 boot();

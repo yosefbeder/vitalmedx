@@ -987,6 +987,35 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await admin.req('GET', '/api/batches')).length === 19, 'structure kept');
     ok((await mgr.req('GET', '/api/users')).some(x => x.email === 'coord@drs.app'), 'other academy untouched');
     await walaa.req('GET', '/api/me').then(x => ok(x.email === 'walaa@vitalmedx.app', 'staff still logged in'));
+    /* ---------- v2.15 بنك الجامعات + Claude ---------- */
+    {
+      const xb = fs.readFileSync(path.join(__dirname, 'fixtures', 'nerdio-sample.xlsx'));
+      const up = async (c, extra = {}) => { const fd = new FormData(); fd.append('aid', '1'); for (const [k, v] of Object.entries(extra)) fd.append(k, v); fd.append('file', new Blob([xb]), 'nerdio.xlsx'); return c.req('POST', '/api/unibank/import', fd); };
+      await up(mgr).then(() => ok(false), e => ok(e.status === 403, 'only main owner uploads'));
+      const r0 = await up(admin); ok(r0.need_account && r0.need_account.some(a => a.account === 'ACAD ONE'), 'asks which Nerdio account');
+      const r1 = await up(admin, { account: 'ACAD ONE' }); ok(r1.ok && r1.courses === 2 && r1.new_payments === 6 && r1.skipped === 1, 'imports only the academy account');
+      const r2 = await up(admin); ok(r2.ok && r2.new_payments === 0, 'remembers account; overlapping upload counts nothing twice');
+      const cs = await admin.req('GET', '/api/unibank/1/courses'), uni = cs.universities.find(u => u.code === '1'), bt = cs.batches.find(b => b.code === '1-1');
+      ok(cs.courses.length === 2 && cs.courses.every(c => c.module), 'module code read from course name');
+      await admin.req('PUT', '/api/unibank/map', { rows: cs.courses.map(c => ({ key: c.key, university_id: uni.id, batch_id: bt.id, module: c.module })) });
+      const ov = await admin.req('GET', '/api/unibank'), U1 = ov.data.find(a => a.aid === 1).universities.find(u => u.id === uni.id);
+      ok(U1 && U1.currency === 'SAR' && U1.students === 5 && U1.modules.length === 2 && U1.modules[1].kept_from_prev === 1 && U1.remain === 75, 'university numbers + retention');
+      const dec = await admin.req('GET', '/api/unibank?from=2026-12-01&to=2026-12-31'), Ud = dec.data.find(a => a.aid === 1).universities.find(u => u.id === uni.id); ok(Ud.paid === 450, 'period from installment dates');
+      await admin.req('PUT', '/api/unibank/meta', { aid: 1, university_id: uni.id, risk_manual: true }).then(() => ok(false), e => ok(e.status === 400, 'manual risk needs reason'));
+      await admin.req('PUT', '/api/unibank/meta', { aid: 1, university_id: uni.id, risk_manual: true, risk_reason: 'الموديول اللي فات 80 ودلوقتي 40', cost: 100 });
+      const Uh = (await admin.req('GET', '/api/unibank?from=2026-12-01&to=2026-12-31')).data[0].universities.find(u => u.id === uni.id); ok(Uh.risk.level === 'high' && /80/.test(Uh.risk.reasons[0]) && Uh.profit != null, 'manual high risk + profit');
+      const mods = await walaa.req('GET', '/api/modules'); ok(mods.length === 2, 'coordinator sees modules of her batch');
+      await walaa.req('PUT', '/api/modules', { key: mods[0].key, lectures: '١٢' }); ok((await walaa.req('GET', '/api/modules')).find(m => m.key === mods[0].key).lectures === 12, 'lectures per module (Arabic digits ok)');
+      await doc.req('GET', '/api/modules').then(() => ok(false), e => ok(e.status === 403, 'doctors never see universities'));
+      // Claude
+      await mgr.req('GET', '/api/claude/report').then(() => ok(false), e => ok(e.status === 403, 'Claude tab is owner only'));
+      const rep = await admin.req('GET', '/api/claude/report'); ok(/بنك الجامعات/.test(rep.text) && /جامعة الملك فيصل/.test(rep.text) && /DRs Academy/.test(rep.text) && /\[الدكاترة\]/.test(rep.text) && /بنك الدكاترة/.test(rep.text) && !/\+?9665\d{8}/.test(rep.text), 'full report across academies, no phones');
+      const part = await admin.req('GET', '/api/claude/report?parts=unis'); ok(!/\[الدكاترة\]/.test(part.text), 'report parts');
+      const pdf = await fetch(`http://127.0.0.1:${PORT}/api/claude/report.pdf?from=2026-12-01&to=2026-12-31`, { headers: { cookie: admin.cookie } }); ok(pdf.headers.get('content-type') === 'application/pdf' && (await pdf.arrayBuffer()).byteLength > 2000, 'report PDF');
+      const ch = await admin.req('POST', '/api/claude/chat', { message: 'الدنيا رايحة على فين؟' }); ok(ch.thread_id && ch.answer, 'chat thread saved');
+      const th = await admin.req('GET', '/api/claude/threads/' + ch.thread_id); ok(th.msgs.length === 2, 'chat history');
+      await admin.req('POST', '/api/claude/brief'); ok((await admin.req('GET', '/api/claude/meta')).briefs.length === 1, 'daily brief stored');
+    }
     /* ---------- v2.14 الترتيب المشترك ---------- */
     {
       await mgr.req('PUT', '/api/rankings/joint', { on: { coordinator: true } }).then(() => ok(false), e => ok(e.status === 403, 'only main owner sets joint ranking'));

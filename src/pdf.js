@@ -204,4 +204,21 @@ function statementPdf(d) {
   return doc.build();
 }
 
-module.exports = { statementPdf, visual, shape, Doc };
+
+// long report as a PDF (headings: lines starting with [ or ## or ==)
+function textPdf(title, body, brand = 'VitalMedX') {
+  const doc = new Doc(), M = 36, R = doc.W - M, W = R - M; let y = doc.Hh - M, page = 1;
+  const header = () => { doc.rect(0, doc.Hh - 6, doc.W, 6, ACC); doc.text(brand, M, doc.Hh - M - 4, { size: 11, bold: true, color: ACC, align: 'l', rtl: false }); doc.text(title, R, doc.Hh - M - 4, { size: 13, bold: true }); y = doc.Hh - M - 26; doc.line(M, y + 8, R, y + 8); };
+  const foot = () => doc.text(String(page), doc.W / 2, 20, { size: 8, align: 'c', color: MUT, rtl: false });
+  header();
+  const wrap = (t, size) => { const words = t.split(' '), out = []; let cur = ''; for (const w of words) { const nx = cur ? cur + ' ' + w : w; if (doc.width(nx, size) > W && cur) { out.push(cur); cur = w; } else cur = nx; } if (cur) out.push(cur); return out.flatMap(l => (doc.width(l, size) > W ? [doc.fit(l, size, W)] : [l])); };
+  for (const raw of String(body).split('\n')) {
+    const h = /^(\[|##|==)/.test(raw.trim()), size = h ? 11.5 : 9, lh = size + 4.5;
+    if (!raw.trim()) { y -= 6; continue; }
+    const lines = wrap(raw.trim().replace(/^#+\s*/, ''), size);
+    if (h) y -= 4;
+    for (const ln of lines) { if (y < M + 24) { foot(); doc.newPage(); page++; header(); } if (h) doc.rect(M, y - 4, W, lh + 2, [0.94, 0.97, 0.96]); doc.text(ln, R - (h ? 4 : 0), y, { size, bold: h, color: h ? ACC : INK }); y -= lh; }
+  }
+  foot(); return doc.build();
+}
+module.exports = { statementPdf, textPdf, visual, shape, Doc };

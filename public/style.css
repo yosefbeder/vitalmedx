@@ -214,3 +214,4 @@ body.dark img{filter:brightness(.92)}
   .dhikr{left:12px;right:12px;bottom:16px;max-width:none}
 }
 @media(max-width:380px){.bar-r .btn.g.sm{padding:6px 8px}}
+label>input[type=checkbox],td>input[type=checkbox]{width:18px;height:18px;min-height:0;padding:0;margin:0 0 0 6px;vertical-align:middle;flex:none}
