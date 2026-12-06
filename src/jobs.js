@@ -60,13 +60,21 @@ async function remindersInner() {
       if (m != null) { const late = el > cLim; await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰' : '⏳'} الدكتور رد على ${head} من ${L.fmtDur(el)} والرد لسه مارجعش لخدمة العملاء.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يرجّعه بنفسه.` : ''}`); }
     } else if (t.returned_at && !t.delivered_at) {
       const el = now - t.returned_at, m = stepHit(`dlv:${t.id}`, el, delList, M);
-      if (m != null) { const late = el > csLim; await sendMany([...csChats(), ...(late ? adminChats() : [])], `${late ? '⏰' : '⏳'} الرد على ${head} رجع لخدمة العملاء من ${L.fmtDur(el)} ولسه ماوصلش للطالب.`); }
+      if (m != null) { const late = el > csLim; if (!SILENT) for (const c of new Set(csChats().map(String))) await bot.send(c, `${late ? '⏰' : '⏳'} الرد على ${head} رجع لخدمة العملاء من ${L.fmtDur(el)} ولسه ماوصلش للطالب.`, { reply_markup: { inline_keyboard: [[{ text: '📨 افتح الرد', callback_data: `tho:t${t.id}` }, { text: '✅ اتبعت للطالب', callback_data: `tc:${t.id}` }]] } }); if (late) await sendMany(adminChats(), `⏰ الرد على ${head} رجع لخدمة العملاء من ${L.fmtDur(el)} ولسه ماوصلش للطالب.`); }
+    }
+    // v2.15.1: the answer never reached customer service on Telegram → try again every 10 minutes, tell the admins once
+    if (t.returned_at && !t.delivered_at && !t.cs_notified_at && now - t.returned_at > 60e3 && once(`csn:${t.id}:${Math.floor(now / 6e5)}`)) {
+      const ok = SILENT ? true : await bot.notifyCsReturn(one('SELECT * FROM tickets WHERE id=?', t.id));
+      if (!ok && once(`csnfail:${t.id}`)) await sendMany(adminChats(), `⚠️ الرد على ${head} مش راضي يوصل لخدمة العملاء على التليجرام.\nالسبب: ${(one('SELECT cs_notify_err FROM tickets WHERE id=?', t.id) || {}).cs_notify_err || '—'}\nالرد موجود في اللوحة في «الأسئلة والمشاكل».`);
     }
     // the deadline CS chose for this ticket
     if (t.due_at) {
       const h = L.ticketHolder(t), holder = h === 'doctor' ? [tgOf(t.doctor_id)] : h === 'cs' ? csChats() : h === 'supervisor' ? [tgOf(b.supervisor_id)] : [tgOf(b.coordinator_id)];
       if (now < t.due_at) { const left = t.due_at - now, hit = dueList.filter(x => left <= x * M); let fresh = false; for (const x of hit) if (once(`due:${t.id}:${x}`)) fresh = true;
-        if (fresh) await sendMany(holder, `⏳ ${h === 'doctor' ? `${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id}${t.priority >= 2 ? ' 🔴' : ''}` : head}: باقي ${L.fmtDur(left)} على المهلة المطلوبة للرد.`); }
+        if (fresh) {
+          if (h === 'cs' && t.returned_at) { if (!SILENT) for (const c of new Set(holder.filter(Boolean).map(String))) await bot.send(c, `📨 الرد على ${head} جاهز عندك ولسه ماوصلش للطالب.\nباقي ${L.fmtDur(left)} على المهلة. ابعته للطالب ودوس «اتبعت للطالب».`, { reply_markup: { inline_keyboard: [[{ text: '📨 افتح الرد', callback_data: `tho:t${t.id}` }, { text: '✅ اتبعت للطالب', callback_data: `tc:${t.id}` }]] } }); }
+          else await sendMany(holder, `⏳ ${h === 'doctor' ? `${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id}${t.priority >= 2 ? ' 🔴' : ''}` : head}: باقي ${L.fmtDur(left)} على المهلة المطلوبة للرد.${h === 'doctor' ? '' : `\nواقف عند: ${h === 'supervisor' ? 'المشرف' : h === 'cs' ? 'خدمة العملاء' : 'المسؤول'}`}`);
+        } }
       else if (once(`due:${t.id}:over`)) {
         const who = h === 'supervisor' ? 'المشرف' : h === 'doctor' ? `الدكتور ${(one('SELECT name FROM users WHERE id=?', t.doctor_id) || {}).name || ''}` : h === 'cs' ? 'خدمة العملاء' : `المسؤول ${b.cn || ''}`;
         if (h === 'doctor') await sendMany(holder, `⚠️ ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} عدّى المهلة المطلوبة للرد. رد عليه دلوقتي.`);

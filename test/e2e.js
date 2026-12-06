@@ -360,6 +360,19 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     const gt = (await admin.req('GET', '/api/tickets')).find(x => x.id === cq.id);
     ok(gt.by.returned.role === 'supervisor' && gt.stage === 'deliver' && gt.priority === 1 && tgCalls.some(c => String(c.body.chat_id) === '6001' && /جاهز للطالب/.test(c.body.text || '')), 'supervisor answered himself → CS');
     ok((await admin.req('GET', '/api/daily-report')).lateQ.every(x => x.id !== cq.id), 'answered not late anymore');
+    // v2.15.1: a very long answer still reaches customer service (split), and /now has a button to open it
+    {
+      const lq = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال طويل '.repeat(150), to: 'coord' });
+      tgCalls.length = 0; await sup.req('PATCH', '/api/tickets/' + lq.id, { action: 'self_reply', reply: 'شرح مفصل جدا '.repeat(400) }); await sleep(200);
+      const toCs = tgCalls.filter(c => String(c.body.chat_id) === '6001' && c.method === 'sendMessage');
+      ok(toCs.length >= 2 && toCs.every(c => (c.body.text || '').length <= 4096) && JSON.stringify(toCs.at(-1).body.reply_markup || {}).includes(`tc:${lq.id}`), 'long reply split for CS, buttons on last part');
+      tgCalls.length = 0; await hook(msg(6001, { text: '/now' })); await sleep(80);
+      const nw = tgCalls.find(c => String(c.body.chat_id) === '6001' && /ردود جاهزة/.test(c.body.text || ''));
+      ok(nw && JSON.stringify(nw.body.reply_markup || {}).includes(`tho:t${lq.id}`), '/now has open-reply buttons');
+      tgCalls.length = 0; await hook(cbq(6001, `tho:t${lq.id}`)); await sleep(100);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && /شرح مفصل/.test(c.body.text || '')), 'button opens the reply');
+      await cs.req('PATCH', '/api/tickets/' + lq.id, { action: 'deliver' }); DB.run('DELETE FROM bot_flows WHERE tg_id=?', '6001');
+    }
     const LS = await walaa.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Sup takeover' });
     DB.run('UPDATE lectures SET video_at=?, q_at=? WHERE id=?', Date.now(), Date.now(), LS.id);
     await sup.req('PATCH', '/api/lectures/' + LS.id, { action: 'approve', video: true, q: true });

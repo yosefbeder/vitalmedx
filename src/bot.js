@@ -12,16 +12,32 @@ const shared = () => D.academies().filter(a => !a.bot_token);
 const fmt = t => new Intl.DateTimeFormat('en-GB', { timeZone: L.TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(t);
 const money = n => (Math.round(n * 100) / 100).toLocaleString('en-US');
 
+// Telegram refuses texts over 4096 and captions over 1024 characters → split / move the long caption to its own message (v2.15.1)
+const splitText = (t, max = 3900) => { const out = []; let rest = t; while (rest.length > max) { let cut = rest.lastIndexOf('\n', max); if (cut < max * 0.5) cut = rest.lastIndexOf(' ', max); if (cut < max * 0.5) cut = max; out.push(rest.slice(0, cut)); rest = rest.slice(cut).replace(/^\s+/, ''); } out.push(rest); return out; };
 async function call(method, params) {
   if (!enabled()) return null;
   if (params && typeof params.text === 'string') params = { ...params, text: L.toEn(params.text) }; if (params && typeof params.caption === 'string') params = { ...params, caption: L.toEn(params.caption) };
+  if (method === 'sendMessage' && params.text && params.text.length > 4000) {
+    const parts = splitText(params.text), { reply_markup, ...base } = params; let r = null;
+    for (let i = 0; i < parts.length; i++) r = await call1(method, { ...base, text: parts[i], ...(i === parts.length - 1 && reply_markup ? { reply_markup } : {}) });
+    return r;
+  }
+  if (method === 'editMessageText' && params.text && params.text.length > 4000) params = { ...params, text: params.text.slice(0, 3990) + '…' };
+  if (params && typeof params.caption === 'string' && params.caption.length > 1000 && /^send/.test(method)) {
+    await call('sendMessage', { chat_id: params.chat_id, text: params.caption });
+    params = { ...params, caption: params.caption.slice(0, 900) + '…' };
+  }
+  return call1(method, params);
+}
+async function call1(method, params) {
   try {
     const r = await fetch(`${TG}/bot${curToken()}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params) });
     const j = await r.json();
-    if (!j.ok) console.error('tg', method, j.description);
+    if (!j.ok) { console.error('tg', method, j.description); lastTgError = `${method}: ${j.description}`; }
     return j.ok ? j.result : null;
-  } catch (e) { console.error('tg', method, e.message); return null; }
+  } catch (e) { console.error('tg', method, e.message); lastTgError = `${method}: ${e.message}`; return null; }
 }
+let lastTgError = null;
 async function sendFile(method, field, chat_id, buf, filename, caption, mime, replyTo, markup) {
   if (!enabled()) return null;
   try {
@@ -185,13 +201,23 @@ async function afterDoctorReply(t) {
   if (c && c.tg_id) await send(c.tg_id, `✓ ${d.name || 'الدكتور'} رد على ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id}، والرد راح لخدمة العملاء.\n${tkHead(t)}\n\nالرد: ${t.reply || ''}`);
 }
 async function notifyCsReturn(t) {
-  const kb = { reply_markup: { inline_keyboard: [[{ text: '✅ اتبعت للطالب', callback_data: `tc:${t.id}` }], [{ text: t.kind === 'problem' ? '↩️ لسه موجودة' : '↩️ الطالب لسه مش فاهم', callback_data: `tn:${t.id}` }], ...(t.reply ? [[{ text: '📋 انسخ الرد', copy_text: { text: String(t.reply).slice(0, 256) } }]] : [])] } };
+  const full = { reply_markup: { inline_keyboard: [[{ text: '✅ اتبعت للطالب', callback_data: `tc:${t.id}` }], [{ text: t.kind === 'problem' ? '↩️ لسه موجودة' : '↩️ الطالب لسه مش فاهم', callback_data: `tn:${t.id}` }], ...(t.reply ? [[{ text: '📋 انسخ الرد', copy_text: { text: String(t.reply).slice(0, 250) } }]] : [])] } };
+  const basic = { reply_markup: { inline_keyboard: full.reply_markup.inline_keyboard.slice(0, 2) } };
+  let okAny = false, err = null;
   for (const c of all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL")) {
-    t = await ensureReplyFile(t, c.tg_id);
-    await send(c.tg_id, `✅ الرد على السؤال #${t.id} — جاهز للطالب\n${tkHead(t)}\n\nالسؤال: ${t.body}\n\nالرد: ${t.reply}${t.reply_file_id ? '\n(الرد الصوتي/الملف تحت الرسالة دي، اعمله Forward للطالب)' : ''}\n\nمعاك ${setting('cs_reply_minutes')} دقيقة.`, t.reply_file_id ? {} : kb);
-    if (t.reply_file_id && t._sentTo !== String(c.tg_id)) await sendByKind(c.tg_id, t.reply_kind, t.reply_file_id, `رد على السؤال #${t.id}`, kb);
+    try { t = await ensureReplyFile(t, c.tg_id); } catch (e) { console.error('reply file', e.message); }
+    const txt = `✅ الرد على ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} — جاهز للطالب\n${tkHead(t)}\n\n${t.kind === 'problem' ? 'المشكلة' : 'السؤال'}: ${t.body || ''}\n\nالرد: ${t.reply || ''}${t.reply_file_id ? '\n(الرد الصوتي/الملف تحت الرسالة دي، اعمله Forward للطالب)' : ''}`;
+    // if Telegram refuses the message for any reason, try again simpler so the answer is never lost (v2.15.1)
+    lastTgError = null; let m = await send(c.tg_id, txt, full);
+    if (!m) { err = lastTgError; m = await send(c.tg_id, txt, basic); }
+    if (!m) m = await send(c.tg_id, `✅ الرد على #${t.id} جاهز للطالب.\nالرد: ${String(t.reply || '').slice(0, 3000)}`, basic);
+    if (m) okAny = true; else err = lastTgError || err;
+    if (t.reply_file_id && t._sentTo !== String(c.tg_id)) await sendByKind(c.tg_id, t.reply_kind, t.reply_file_id, `رد على السؤال #${t.id}`, basic);
   }
+  run('UPDATE tickets SET cs_notified_at=?, cs_notify_err=? WHERE id=?', okAny ? Date.now() : null, okAny ? null : (err || 'مفيش خدمة عملاء رابطة التليجرام'), t.id);
+  if (!okAny) console.error('cs notify failed', t.id, err);
   await require('./threads').touchTicket(t.id).catch(e => console.error('kb', e));
+  return okAny;
 }
 async function notifyPenalty(p, how) {
   const u = one('SELECT tg_id FROM users WHERE id=?', p.user_id);
@@ -315,7 +341,10 @@ async function handleUpdate(u) {
     if (!process.env.ANTHROPIC_API_KEY) return send(chat, 'الأسئلة الذكية محتاجة مفتاح Claude API على السيرفر (ANTHROPIC_API_KEY).');
     await send(chat, '🤔 ثانية بشوف البيانات…'); const a = await require('./overseer').ask(qn); return send(chat, a || 'معرفتش أجاوب دلوقتي، جرّب تاني كمان شوية.');
   }
-  if (text === '/now' || text === 'شغلي') return send(chat, require('./digest').textFor(user) || '✨ مفيش حاجة مستنياك دلوقتي. كله تمام!');
+  if (text === '/now' || text === 'شغلي') {
+    const rd = ['cs', 'admin'].includes(user.role) ? all('SELECT id FROM tickets WHERE returned_at IS NOT NULL AND delivered_at IS NULL AND closed_at IS NULL ORDER BY returned_at LIMIT 8') : [];
+    return send(chat, require('./digest').textFor(user) || '✨ مفيش حاجة مستنياك دلوقتي. كله تمام!', rd.length ? kb(pairs(rd.map(t => ({ text: `📨 افتح رد #${t.id}`, callback_data: `tho:t${t.id}` })))) : {});
+  }
   if (user.owner_id && text === '/report') { await send(chat, '🧭 بجهّز التقرير…'); const r = await require('./overseer').report('now', { deliver: false }); const o = require('./overseer'); return o.deliverNow(r); }
   if (text === '/msg') return chatPicker(chat, user);
   if (text === '/new' && ['admin', 'coordinator', 'supervisor'].includes(user.role)) return newFlowStart(chat, user, from);
