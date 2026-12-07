@@ -206,7 +206,7 @@ async function notifyCsReturn(t) {
   let okAny = false, err = null;
   for (const c of all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL")) {
     try { t = await ensureReplyFile(t, c.tg_id); } catch (e) { console.error('reply file', e.message); }
-    const txt = `✅ الرد على ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} — جاهز للطالب\n${tkHead(t)}\n\n${t.kind === 'problem' ? 'المشكلة' : 'السؤال'}: ${t.body || ''}\n\nالرد: ${t.reply || ''}${t.reply_file_id ? '\n(الرد الصوتي/الملف تحت الرسالة دي، اعمله Forward للطالب)' : ''}`;
+    const txt = `✅ الرد على ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} — جاهز للطالب\n${(() => { try { return tkHead(t); } catch (e) { console.error('tkHead', e.message); return ''; } })()}\n\n${t.kind === 'problem' ? 'المشكلة' : 'السؤال'}: ${t.body || ''}\n\nالرد: ${t.reply || ''}${t.reply_file_id ? '\n(الرد الصوتي/الملف تحت الرسالة دي، اعمله Forward للطالب)' : ''}`;
     // if Telegram refuses the message for any reason, try again simpler so the answer is never lost (v2.15.1)
     lastTgError = null; let m = await send(c.tg_id, txt, full);
     if (!m) { err = lastTgError; m = await send(c.tg_id, txt, basic); }
