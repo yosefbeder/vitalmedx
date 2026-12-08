@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.15.3';
+const VERSION = '2.16.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -110,8 +110,9 @@ route('GET', '/api/me', async ({ u, req }) => {
   const imp = x.role !== 'admin' ? A.impFromReq(req) : null;
   const ac = D.academy(D.aid());
   const bu = ac.bot_username || process.env.BOT_USERNAME || null;
-  return { ...x, bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
+  return { ...x, fb: ['admin', 'supervisor', 'cs'].includes(x.role) || require('./feedback').handlers().includes(x.id), bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
     impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), pb: { on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
+    timing: { coordinator: L.timing('coordinator'), supervisor: L.timing('supervisor'), cs: L.timing('cs') }, timing_users: (() => { try { return JSON.parse(setting('timing_users') || '{}'); } catch { return {}; } })(),
     settings: { deadline_hours: setting('deadline_hours'), upload_minutes: setting('upload_minutes'), coord_reply_minutes: setting('coord_reply_minutes'), cs_reply_minutes: setting('cs_reply_minutes'), sup_grace_minutes: setting('sup_grace_minutes') }, kinds: L.KINDS, today: L.dayStr(), week: L.weekStr() };
 });
 route('POST', '/api/me/password', async ({ u, body }) => {
@@ -311,6 +312,54 @@ route('GET', '/api/lectures/:id', async ({ u, p }) => {
   return d;
 });
 route('POST', '/api/lectures', async ({ u, body, files }) => ACT_.createLecture(u, body, files));
+/* v2.16 الملفات المرسلة: every lecture file sent to a doctor, for the supervisor to confirm */
+const frLate = l => !!(l.fr_sent_at && L.bizMs('supervisor', l.fr_sent_at, l.fr_at || Date.now(), (one('SELECT supervisor_id FROM batches WHERE id=?', l.batch_id) || {}).supervisor_id) > L.timing('supervisor', (one('SELECT supervisor_id FROM batches WHERE id=?', l.batch_id) || {}).supervisor_id).review * 6e4);
+/* v2.16 الفيدباك */
+const FB = require('./feedback');
+const fbCan = u => ['admin', 'supervisor', 'cs'].includes(u.role) || FB.handlers().includes(u.id);
+route('GET', '/api/fb', async ({ u, q }) => {
+  if (!fbCan(u)) fail(403, 'مش مسموح'); FB.ensure();
+  const cat = FB.CAT[q.cat] ? q.cat : null, rows = all(`SELECT f.*, a.name by_name, c.name closed_name FROM feedback f LEFT JOIN users a ON a.id=f.by LEFT JOIN users c ON c.id=f.closed_by ${cat ? 'WHERE f.category=?' : ''} ORDER BY (f.status='open') DESC, f.id DESC LIMIT 300`, ...(cat ? [cat] : []));
+  const counts = Object.fromEntries(Object.keys(FB.CAT).map(k => [k, (one('SELECT COUNT(*) n FROM feedback WHERE category=?', k) || {}).n || 0]));
+  return { cats: FB.CAT, counts, open: (one("SELECT COUNT(*) n FROM feedback WHERE status='open'") || {}).n || 0, list: rows.map(f => ({ ...f, items: JSON.parse(f.items || '[]').map((i, n) => ({ kind: i.kind, text: i.text || '', name: i.name || null, n })) })),
+    bot: FB.botOf(D.aid()).username || null, can_close: u.role === 'admin' || FB.handlers().includes(u.id) };
+});
+route('PATCH', '/api/fb/:id', async ({ u, p, body }) => {
+  if (!fbCan(u)) fail(403, 'مش مسموح'); FB.ensure(); const f = one('SELECT * FROM feedback WHERE id=?', Number(p.id)) || fail(404, 'مش موجود');
+  const boss = u.role === 'admin' || FB.handlers().includes(u.id);
+  if (body.category) { if (!FB.CAT[body.category]) fail(400, 'التصنيف غلط'); if (!boss && f.by !== u.id) fail(403, 'مش مسموح');
+    const open = FB.OPEN.includes(body.category); run('UPDATE feedback SET category=?, status=CASE WHEN ? THEN COALESCE(status, \'open\') ELSE NULL END WHERE id=?', body.category, open ? 1 : 0, f.id);
+    if (open && !FB.OPEN.includes(f.category)) await FB.alertOpen(one('SELECT * FROM feedback WHERE id=?', f.id)); }
+  if (body.close) { if (!boss) fail(403, 'الأدمن أو مسؤولين الفيدباك بس'); const r = str(body.resolution, 2000) || fail(400, 'اكتب اتعمل إيه'); run("UPDATE feedback SET status='closed', closed_at=?, closed_by=?, resolution=? WHERE id=?", Date.now(), u.id, r, f.id); }
+  if (body.reopen) { if (!boss) fail(403, 'مش مسموح'); run("UPDATE feedback SET status='open', closed_at=NULL, closed_by=NULL WHERE id=?", f.id); }
+  return { ok: true };
+});
+route('GET', '/api/fb/:id/file/:n', async ({ u, p, res }) => {
+  if (!fbCan(u)) fail(403, 'مش مسموح'); const f = one('SELECT * FROM feedback WHERE id=?', Number(p.id)) || fail(404, 'مش موجود'), it = JSON.parse(f.items)[Number(p.n)];
+  if (!it || !it.file_id) fail(404, 'مفيش ملف'); const x = await FB.fileStream(D.aid(), it.file_id); if (!x) fail(404, 'الملف مش متاح');
+  const ext = (/\.(\w+)$/.exec(x.path) || [, 'bin'])[1].toLowerCase(), mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', oga: 'audio/ogg', ogg: 'audio/ogg', mp3: 'audio/mpeg', mp4: 'video/mp4', pdf: 'application/pdf' }[ext] || 'application/octet-stream';
+  res.writeHead(200, { 'content-type': mime, 'cache-control': 'private, max-age=86400' }); res.end(x.buf);
+});
+route('GET', '/api/fb-settings', async ({ u }) => { need(u, 'admin'); return { bot: FB.botOf(D.aid()).username || null, handlers: FB.handlers(), remind_hours: Number(setting('fb_remind_hours') || 3) }; });
+route('PUT', '/api/fb-settings', async ({ u, body }) => {
+  need(u, 'admin');
+  if (body.handlers) { const ids = (Array.isArray(body.handlers) ? body.handlers : []).map(Number).filter(id => one('SELECT 1 FROM users WHERE id=? AND active=1', id)); run("INSERT INTO settings(key,value) VALUES('fb_handlers',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(ids)); }
+  if (body.remind_hours != null) { const n = Number(body.remind_hours); if (!(n >= 0.5 && n <= 72)) fail(400, 'من نص ساعة لـ 72 ساعة'); run("INSERT INTO settings(key,value) VALUES('fb_remind_hours',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
+  if (body.token !== undefined) { try { return await FB.setBot(D.aid(), str(body.token, 200)); } catch (e) { fail(e.status || 400, e.message); } }
+  return { ok: true };
+});
+route('GET', '/api/files', async ({ u, q }) => {
+  need(u, 'admin', 'supervisor');
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(q.day || '') ? q.day : L.dayStr(), t0 = L.dayStart(Date.parse(day + 'T12:00:00Z')), t1 = t0 + L.DAY;
+  const ids = u.role === 'supervisor' ? all('SELECT id FROM batches WHERE supervisor_id=?', u.id).map(r => r.id) : null;
+  const ls = all(`SELECT l.*, b.code batch, un.name uni, c.name coord, d.name doctor, r.name reviewer FROM lectures l JOIN batches b ON b.id=l.batch_id JOIN universities un ON un.id=b.university_id LEFT JOIN users c ON c.id=COALESCE(l.created_by, l.coordinator_id) LEFT JOIN users d ON d.id=l.doctor_id LEFT JOIN users r ON r.id=l.fr_by
+    WHERE l.sent_at>=? AND l.sent_at<? AND (l.lec_path IS NOT NULL OR l.lec_file IS NOT NULL) ${ids ? `AND l.batch_id IN (${ids.map(Number).join(',') || 0})` : ''} ORDER BY l.sent_at DESC`, t0, t1);
+  return { day, review_minutes: L.timing('supervisor', u.role === 'supervisor' ? u.id : null).review, list: ls.map(l => ({ id: l.id, name: l.name, batch: l.batch, uni: l.uni, coord: l.coord, doctor: l.doctor, sent_at: l.sent_at, file_name: l.lec_name, checked_at: l.fr_at, ok: l.fr_ok, note: l.fr_note, reviewer: l.reviewer, late: frLate(l) })) };
+});
+route('POST', '/api/files/:id/review', async ({ u, p, body }) => {
+  need(u, 'admin', 'supervisor'); const l = await bot.fileReviewed(u, Number(p.id), !!body.ok, str(body.note, 1000)); if (!l) fail(403, 'الملف ده مش في دفعاتك');
+  if (!body.ok && !str(body.note, 1000)) fail(400, 'اكتب الغلط'); return { ok: true };
+});
 route('GET', '/api/lectures/:id/file', async ({ u, p, res }) => {
   const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
   if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
@@ -389,8 +438,8 @@ route('GET', '/api/tickets', async ({ u, q }) => {
   const g = L.supGrace(), nm = Object.fromEntries(all('SELECT id, name, role FROM users').map(x => [x.id, x]));
   ts.sort((a, b) => (!!a.closed_at - !!b.closed_at) || (a.closed_at ? b.created_at - a.created_at : (b.priority - a.priority) || ((a.due_at || 9e15) - (b.due_at || 9e15)) || b.created_at - a.created_at));
   return ts.map(({ att_path, reply_path, ...t }) => ({ ...t, has_att: !!(att_path || t.att_file_id), has_reply_file: !!(reply_path || t.reply_file_id), parts_count: (one('SELECT COUNT(*) n FROM ticket_parts WHERE ticket_id=?', t.id) || {}).n || 0, holder: L.ticketHolder(t), due_late: !!(t.due_at && !t.closed_at && n > t.due_at),
-    by: { sent: nm[t.sent_by], returned: nm[t.returned_by], closed: nm[t.closed_by] }, both_late: L.returnLate(t, g), stage: t.closed_at ? 'closed' : t.kind === 'problem' ? 'problem' : t.returned_at ? 'deliver' : !t.sent_doctor_at ? 'new' : !t.reply_at ? 'doctor' : !t.returned_at ? 'return' : 'deliver',
-    coord_late: !!(t.reply_at && (t.returned_at || n) - t.reply_at > lim), cs_late: !!(t.returned_at && (t.delivered_at || n) - t.returned_at > cl) }));
+    by: { sent: nm[t.sent_by], returned: nm[t.returned_by], closed: nm[t.closed_by] }, both_late: L.returnLate(t, true), stage: t.closed_at ? 'closed' : t.kind === 'problem' ? 'problem' : t.returned_at ? 'deliver' : !t.sent_doctor_at ? 'new' : !t.reply_at ? 'doctor' : !t.returned_at ? 'return' : 'deliver',
+    coord_late: !t.closed_at || t.reply_at ? L.qLate(t) : false, cs_late: !!(t.returned_at && (t.delivered_at || n) - t.returned_at > cl) }));
 });
 route('POST', '/api/tickets', async ({ u, body, files }) => {
   need(u, 'admin', 'cs', 'coordinator', 'supervisor');
@@ -902,6 +951,14 @@ route('PUT', '/api/settings', async ({ u, body }) => {
       const sum = Object.values(o).reduce((a, b) => a + b, 0); if (Math.round(sum) !== 100) fail(400, `مجموع أوزان ${ROLE_AR[role]} لازم يبقى 100 (دلوقتي ${sum})`); out[role] = o; }
     run("INSERT INTO settings(key,value) VALUES('score_weights',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(out));
   }
+  if (body.timing !== undefined || body.timing_users !== undefined) {
+    const okHM = v => /^([01]?\d|2[0-4]):[0-5]\d$/.test(String(v || '')), clean = (o, roles) => { const out = {}; for (const [k, v] of Object.entries(o || {})) { if (roles && !roles.includes(k)) continue; const x = {};
+      for (const f of ['start', 'end']) if (v[f] != null && v[f] !== '') { if (!okHM(v[f])) fail(400, 'المواعيد تتكتب كده: 10:00'); x[f] = String(v[f]).padStart(5, '0'); }
+      for (const f of ['q', 'file', 'review']) if (v[f] != null && v[f] !== '') { const n = Number(L.toEn(v[f])); if (!(n > 0 && n <= 10080)) fail(400, 'المهلة بالدقايق (رقم أكبر من صفر)'); x[f] = n; }
+      if (Object.keys(x).length) out[k] = x; } return out; };
+    if (body.timing !== undefined) run("INSERT INTO settings(key,value) VALUES('timing',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(clean(body.timing, ['coordinator', 'supervisor', 'cs'])));
+    if (body.timing_users !== undefined) run("INSERT INTO settings(key,value) VALUES('timing_users',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(clean(body.timing_users)));
+  }
   for (const k of ALERT_KEYS) if (k in body) { const v = String(body[k]).trim(); if (v && !/^[\d.]+([,،\s]+[\d.]+)*$/.test(v)) fail(400, 'التنبيهات: اكتب أرقام بينها فاصلة، زي 6, 3, 1'); if (k === 'sup_grace_minutes' && !(Number(v) > 0)) fail(400, 'مهلة المشرف لازم رقم'); }
   for (const k of ALERT_KEYS) if (k in body && String(body[k]).trim() === '' && k !== 'sup_grace_minutes') run("INSERT INTO settings(key,value) VALUES(?,'0') ON CONFLICT(key) DO UPDATE SET value='0'", k);
   if (str(body.brand, 60)) D.core.prepare('UPDATE academies SET name=? WHERE id=?').run(str(body.brand, 60), D.aid());
@@ -1171,6 +1228,13 @@ const server = http.createServer(async (req, res) => {
       const c = BANK.cfg(); if (!c.bot_token || bk[1] !== c.bot_secret || req.headers['x-telegram-bot-api-secret-token'] !== c.bot_secret) return send(res, 404, 'not found');
       const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}'); send(res, 200, { ok: true });
       return BANK.onUpdate(upd).catch(e => console.error('bank update', e));
+    }
+    const fbm = /^\/tg\/fb\/(\d+)\/([A-Za-z0-9_-]{16,})$/.exec(pathname);
+    if (fbm) {
+      const FB = require('./feedback'), b = FB.botOf(Number(fbm[1]));
+      if (!b.token || fbm[2] !== b.secret || req.headers['x-telegram-bot-api-secret-token'] !== b.secret) return send(res, 404, 'not found');
+      const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}'); send(res, 200, { ok: true });
+      return FB.onUpdate(Number(fbm[1]), upd).catch(e => console.error('fb update', e));
     }
     const ab = /^\/tg\/a(\d+)\/([A-Za-z0-9_-]{16,})$/.exec(pathname);
     if (ab) {

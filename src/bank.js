@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS bank_assign(doctor_id INTEGER NOT NULL, round INTEGER
 CREATE TABLE IF NOT EXISTS bank_calls(id INTEGER PRIMARY KEY, doctor_id INTEGER NOT NULL, member TEXT, text TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bank_late(id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL, day TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bank_ded(id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL, from_day TEXT NOT NULL, to_day TEXT NOT NULL, days INTEGER NOT NULL, amount REAL NOT NULL, status TEXT NOT NULL, decided_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bank_msgs(id INTEGER PRIMARY KEY, doctor_id INTEGER NOT NULL, dir TEXT NOT NULL, text TEXT, file_id TEXT, kind TEXT, is_reply INTEGER NOT NULL DEFAULT 0, by TEXT, read_at INTEGER, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bank_bot(tg_id TEXT PRIMARY KEY, doctor_id INTEGER, step TEXT, data TEXT, at INTEGER);`);
 const one = (s, ...a) => C.prepare(s).get(...a), all = (s, ...a) => C.prepare(s).all(...a), run = (s, ...a) => C.prepare(s).run(...a);
 
@@ -120,7 +121,7 @@ function setStatus(d, st, by, extra = {}) {
   if (st === 'q1') assign(d.id, 1); if (st === 'q2') assign(d.id, 2);
   audit(d.id, `${by}: الحالة بقت «${ST[st]}»${extra.note ? ` — ${extra.note}` : ''}`);
   const key = { work: 'ok', res: 'wait', rej: 'rej' }[st];
-  if (key && d.tg_id && !extra.silent) { const c = cfg(); tgSend(d.tg_id, c.msgs[key].replace(/\{الاسم\}/g, (d.name || '').replace(/^د\.?\s*/, '')).replace(/\{المدة\}/g, c.reap), key !== 'ok' ? { reply_markup: { inline_keyboard: [[{ text: '📤 إرسال عينة شرح', callback_data: 'bk:sample' }]] } } : {}).catch(() => null); }
+  if (key && d.tg_id && !extra.silent) { const c = cfg(); tgSend(d.tg_id, c.msgs[key].replace(/\{الاسم\}/g, (d.name || '').replace(/^د\.?\s*/, '')).replace(/\{المدة\}/g, c.reap), sampleKb(true)).then(() => st === 'work' ? sendOnboarding(d.tg_id) : null).catch(() => null); }
 }
 function row(d, w, c, opt = {}) {
   const rs = reviews(d.id), f = final(rs), smp = all('SELECT id, kind, subject, created_at FROM bank_samples WHERE doctor_id=? ORDER BY id', d.id), phones = can(w, 'phones', c);
@@ -232,8 +233,9 @@ const botToken = () => { const c = cfg(); return c.bot_token || process.env.RECR
 async function tg(method, body) {
   const t = botToken(); if (!t) return null;
   if (body && typeof body.text === 'string') body = { ...body, text: L.toEn(body.text) };
-  try { const r = await fetch(`${TGAPI()}/bot${t}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }); const j = await r.json(); return j.ok ? j.result : null; } catch { return null; }
+  try { const r = await fetch(`${TGAPI()}/bot${t}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }); const j = await r.json(); if (!j.ok) { lastErr = j.description; console.error('bank tg', method, j.description); } return j.ok ? j.result : null; } catch (e) { lastErr = e.message; return null; }
 }
+let lastErr = null;
 const tgSend = (chat, text, extra = {}) => tg('sendMessage', { chat_id: chat, text, ...extra });
 const ik = rows => ({ reply_markup: { inline_keyboard: rows } });
 const pairs = a => { const r = []; for (let i = 0; i < a.length; i += 2) r.push(a.slice(i, i + 2)); return r; };
@@ -252,21 +254,21 @@ async function ask(chat, step, d, st = {}) {
     case 'study': return tgSend(chat, 'إيه حالتك الدراسية دلوقتي؟', ik([STUDY.map((s, i) => ({ text: s, callback_data: `bk:s:${i}` }))]));
     case 'subjects': { const sel = new Set(J(d.subjects)); return tgSend(chat, 'اختار المواد اللي بتشرحها (تقدر تختار أكتر من مادة) وبعدين دوس «خلصت»', ik([...pairs(subs.map((s, i) => ({ text: `${sel.has(s) ? '✓ ' : ''}${s}`.slice(0, 30), callback_data: `bk:sb:${i}` }))), [{ text: 'خلصت ✅', callback_data: 'bk:sbd' }]])); }
     case 'daily': return tgSend(chat, 'كام محاضرة تقدر تشرحها في اليوم وتلتزم بيها؟', ik([[1, 2, 3, 4, 5].map(n => ({ text: n === 5 ? '5+' : String(n), callback_data: `bk:d:${n}` }))]));
-    case 'samples': return tgSend(chat, 'ابعت عينات الشرح: فيديو أو لينك. ابعت براحتك، ولما تخلص دوس «خلصت»', ik([[{ text: 'خلصت ✅', callback_data: 'bk:smd' }]]));
+    case 'samples': return tgSend(chat, '🎬 ابعت عينات الشرح:\n• فيديو بتشرح فيه (ابعته هنا على طول)\n• أو لينك فيديو معيّن على يوتيوب\n• أو لينك قناتك على يوتيوب\n\nبعد كل عينة هنسألك هي تبع أنهي مادة من المواد اللي اخترتها.\nابعت براحتك، ولما تخلص دوس «خلصت»', ik([[{ text: 'خلصت ✅', callback_data: 'bk:smd' }]]));
     case 'system': return tgSend(chat, cfg().msgs.system).then(() => ask(chat, 'agree', d));
     case 'agree': return tgSend(chat, 'موافق على نظام الشغل والشروط دي؟', ik([[{ text: 'موافق على كل حاجة', callback_data: 'bk:a:yes' }], [{ text: 'موافق بس عندي ملاحظة', callback_data: 'bk:a:note' }], [{ text: 'مش موافق', callback_data: 'bk:a:no' }]]));
     case 'oc': return tgSend(chat, d.agree === 'no' ? 'مش موافق على إيه؟' : 'الملاحظة على إيه؟', ik(pairs(OC.map((o, i) => ({ text: o, callback_data: `bk:o:${i}` })))));
     case 'obj': return tgSend(chat, 'اكتب ملاحظتك بالتفصيل');
   }
 }
-const sampleKb = () => ik([[{ text: '📤 إرسال عينة شرح', callback_data: 'bk:sample' }]]);
+const sampleKb = (reply) => ik([...(reply ? [[{ text: '↩️ ابعت رد', callback_data: 'bk:msg' }]] : []), [{ text: '📤 ابعت عينة تانية', callback_data: 'bk:sample' }, { text: '✉️ ابعت رسالة', callback_data: 'bk:msg' }]]);
 async function finish(chat, d) {
   const n = Date.now(), cur = one('SELECT * FROM bank_doctors WHERE id=?', d.id);
   const m = workingMatch(cur); if (m && !cur.imported) run('UPDATE bank_doctors SET trt=1 WHERE id=?', d.id);
   run("UPDATE bank_doctors SET status=?, step=NULL, submitted_at=?, updated_at=? WHERE id=?", cur.status === 'inc' ? 'q1' : cur.status, n, n, d.id);
   if (cur.status === 'inc') { assign(d.id, 1); audit(d.id, 'خلّص التقديم من البوت'); }
   setState(chat, 'done', {}, d.id);
-  return tgSend(chat, 'شكرًا 🙏 طلبك وصل، وهنتواصل معاك قريب.\nلو عايز تبعت عينة تانية بعدين، استخدم الزرار ده:', sampleKb());
+  return tgSend(chat, 'شكرًا 🙏 طلبك وصل، وهنتواصل معاك قريب.\nلو عايز تبعت عينة تانية أو رسالة لينا في أي وقت، استخدم الزراير دي:', sampleKb());
 }
 async function saveSample(chat, d, kind, fileId, url) {
   const c = cfg(); let chanMsg = null;
@@ -293,7 +295,7 @@ async function onUpdate(u) {
   }
   st = state(chat); const data = J(st.data, {});
   const step = st.step;
-  if (step === 'name' && text) { run('UPDATE bank_doctors SET name=? WHERE id=?', text.startsWith('د') ? text : `د. ${text}`, d.id); return ask(chat, 'wa', d); }
+  if (step === 'name' && text) { run('UPDATE bank_doctors SET name=? WHERE id=?', text.startsWith('د') ? text : `د. ${text}`, d.id); return ask(chat, 'taught', d); }
   if (step === 'wa' && text) { if (digits(text).length < 10) return tgSend(chat, 'الرقم ده شكله ناقص، ابعته تاني'); run('UPDATE bank_doctors SET wa=? WHERE id=?', text, d.id); return ask(chat, 'phone', d); }
   if (step === 'phone' && text) { if (digits(text).length < 10) return tgSend(chat, 'الرقم ده شكله ناقص، ابعته تاني'); run('UPDATE bank_doctors SET phone=? WHERE id=?', text, d.id); return afterContacts(chat, d.id); }
   if ((step === 'samples' || step === 'extra') && (m.video || m.document || /^https?:\/\//i.test(text))) {
@@ -305,7 +307,8 @@ async function onUpdate(u) {
   }
   if (step === 'obj' && text) { run('UPDATE bank_doctors SET objection=? WHERE id=?', text, d.id); return finish(chat, d); }
   if (step === 'samples' || step === 'extra') return tgSend(chat, 'ابعت فيديو أو لينك العينة، أو دوس «خلصت»', ik([[{ text: 'خلصت ✅', callback_data: step === 'extra' ? 'bk:exd' : 'bk:smd' }]]));
-  if (step === 'done') return tgSend(chat, 'طلبك وصل ✓ لو عايز تبعت عينة جديدة دوس الزرار:', sampleKb());
+  if (step === 'msg' || (step === 'done' && (text && !/^\//.test(text) || m.voice || m.document || m.photo || m.video))) return saveMsg(chat, d, m, text);
+  if (step === 'done') return tgSend(chat, 'طلبك عندنا ✓ تقدر تبعت عينة تانية أو رسالة لينا من هنا:', sampleKb());
   return tgSend(chat, 'اختار من الزراير اللي فوق 👆');
 }
 // one file per doctor: same phone/WhatsApp as an earlier application → join it
@@ -314,14 +317,17 @@ function afterContacts(chat, id) {
   const old = all('SELECT * FROM bank_doctors WHERE id<>? AND status<>? AND imported=0', id, 'inc').find(o => [o.phone, o.wa].some(p => p && ph.includes(digits(p))));
   if (old) {
     const c = cfg(), wait = old.status === 'rej' && old.decided_at && Date.now() - old.decided_at < c.reap * L.DAY;
+    const moved = run('UPDATE bank_samples SET doctor_id=? WHERE doctor_id=?', old.id, id).changes;
+    run('UPDATE bank_doctors SET taught=COALESCE(?,taught), study=COALESCE(?,study), daily=COALESCE(?,daily), subjects=?, new_sample_at=CASE WHEN ? > 0 THEN ? ELSE new_sample_at END WHERE id=?', d.taught, d.study, d.daily, JSON.stringify([...new Set([...J(old.subjects), ...J(d.subjects)])]), moved, Date.now(), old.id);
     run('DELETE FROM bank_doctors WHERE id=?', id); run('UPDATE bank_doctors SET tg_id=? WHERE id=?', chat, old.id); setState(chat, 'done', {}, old.id);
+    if (moved) notifySample(old, null);
     run('UPDATE bank_bot SET doctor_id=? WHERE tg_id=?', old.id, chat);
     audit(old.id, 'قدّم تاني من البوت');
-    if (wait) return tgSend(chat, `أهلًا بيك تاني يا دكتور 👋 طلبك القديم عندنا. تقدر تقدّم من جديد بعد ${Math.ceil((old.decided_at + c.reap * L.DAY - Date.now()) / L.DAY)} يوم، ووقتها ابعت عينة جديدة من الزرار:`, sampleKb());
+    if (wait) return tgSend(chat, `أهلًا بيك تاني يا دكتور 👋 طلبك القديم عندنا، وعيناتك الجديدة اتضافت عليه. تقدر تقدّم من جديد بعد ${Math.ceil((old.decided_at + c.reap * L.DAY - Date.now()) / L.DAY)} يوم.`, sampleKb());
     if (old.status === 'rej') { setStatus(old, 'q1', 'البوت', { silent: true, note: 'قدّم تاني بعد مدة الانتظار' }); }
-    return tgSend(chat, 'أهلًا بيك تاني يا دكتور 👋 لقينا طلبك القديم وهنكمل عليه. ابعت عينة جديدة لو حابب:', sampleKb());
+    return tgSend(chat, 'أهلًا بيك تاني يا دكتور 👋 لقينا طلبك القديم، وعيناتك الجديدة اتضافت عليه.', sampleKb());
   }
-  return ask(chat, 'taught', d);
+  return ask(chat, 'system', d);
 }
 async function onCb(q) {
   const chat = String(q.message ? q.message.chat.id : q.from.id), ans = t => tg('answerCallbackQuery', { callback_query_id: q.id, ...(t ? { text: t } : {}) });
@@ -342,12 +348,37 @@ async function onCb(q) {
   if (k === 'ss') { const s = (J(d.subjects).length ? J(d.subjects) : subs)[Number(v)], data = J(st && st.data, {}); if (data.sid) run('UPDATE bank_samples SET subject=? WHERE id=?', s || null, data.sid);
     if (data.back === 'extra') { run('UPDATE bank_doctors SET new_sample_at=? WHERE id=?', Date.now(), d.id); audit(d.id, `بعت عينة جديدة في ${s}`); notifySample(d, s); setState(chat, 'done', {}, d.id); return tgSend(chat, 'وصلت العينة ✅ شكرًا يا دكتور.', sampleKb()); }
     setState(chat, 'samples', {}, d.id); return tgSend(chat, 'وصلت العينة ✅ تقدر تبعت كمان أو تدوس خلصت', ik([[{ text: 'خلصت ✅', callback_data: 'bk:smd' }]])); }
-  if (k === 'smd') { if (!one('SELECT 1 FROM bank_samples WHERE doctor_id=?', d.id)) return tgSend(chat, 'ابعت عينة واحدة على الأقل (فيديو أو لينك)'); return ask(chat, 'system', d); }
+  if (k === 'smd') { if (!one('SELECT 1 FROM bank_samples WHERE doctor_id=?', d.id)) return tgSend(chat, 'ابعت عينة واحدة على الأقل (فيديو أو لينك)'); return ask(chat, 'wa', d); }
   if (k === 'a') { run('UPDATE bank_doctors SET agree=? WHERE id=?', ['yes', 'note', 'no'].includes(v) ? v : 'yes', d.id); d = one('SELECT * FROM bank_doctors WHERE id=?', d.id); return v === 'yes' ? finish(chat, d) : ask(chat, 'oc', d); }
   if (k === 'o') { run('UPDATE bank_doctors SET oc=? WHERE id=?', OC[Number(v)] || null, d.id); return ask(chat, 'obj', d); }
   if (k === 'sample') { if (d.status === 'inc') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); } setState(chat, 'extra', {}, d.id); return tgSend(chat, 'ابعت العينة الجديدة (فيديو أو لينك):'); }
+  if (k === 'msg') { if (d.status === 'inc') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); } setState(chat, 'msg', {}, d.id); return tgSend(chat, '✍️ اكتب رسالتك (أو ابعت فويس/ملف)، وهتوصلنا على طول:'); }
   if (k === 'go') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); }
   if (k === 'no') { run("UPDATE bank_doctors SET status='dec', dec_cat='مش مهتم دلوقتي', dec_text='داس «مش مهتم دلوقتي» من رسالة التفكير', decided_at=?, updated_at=? WHERE id=?", Date.now(), Date.now(), d.id); audit(d.id, 'داس «مش مهتم دلوقتي»'); return tgSend(chat, 'تمام يا دكتور، شكرًا لوقتك 🌷 لو غيّرت رأيك في أي وقت ابعت /start'); }
+}
+async function saveMsg(chat, d, m, text) {
+  const kind = m.voice ? 'voice' : m.document ? 'document' : m.photo ? 'photo' : m.video ? 'video' : null, fid = m.voice ? m.voice.file_id : m.document ? m.document.file_id : m.photo ? m.photo[m.photo.length - 1].file_id : m.video ? m.video.file_id : null;
+  const body = text || m.caption || (kind ? `[${({ voice: 'فويس', document: 'ملف', photo: 'صورة', video: 'فيديو' })[kind]}]` : ''); if (!body) return null;
+  const st = state(chat), isReply = st && st.step === 'msg' ? 1 : 0;
+  run('INSERT INTO bank_msgs(doctor_id,dir,text,file_id,kind,is_reply,created_at) VALUES(?,?,?,?,?,?,?)', d.id, 'in', body, fid, kind, isReply, Date.now());
+  setState(chat, 'done', {}, d.id); audit(d.id, 'بعت رسالة من البوت');
+  for (const mm of all("SELECT * FROM bank_members WHERE active=1 AND tg_id IS NOT NULL")) if (J(mm.roles).includes('admin') || J(mm.roles).includes('cs') || /^owner:/.test(mm.src_label || '')) tgSend(mm.tg_id, `✉️ رسالة من ${d.name || 'دكتور'}:\n${body.slice(0, 1500)}`).catch(() => null);
+  return tgSend(chat, 'وصلت رسالتك ✅ هنرد عليك هنا في أقرب وقت.', sampleKb());
+}
+// work-system video/PDF for everyone we start working with
+async function sendOnboarding(chat) {
+  const c = cfg(), list = Array.isArray(c.onboard) ? c.onboard : []; if (!list.length) return;
+  await tgSend(chat, '📚 ده نظام الشغل بالتفصيل، اتفرج عليه/اقراه كويس قبل ما نبدأ:');
+  let changed = false;
+  for (const f of list) {
+    const isVid = /^video\//.test(f.mime || ''), method = isVid ? 'sendVideo' : 'sendDocument', field = isVid ? 'video' : 'document';
+    if (f.file_id) { const r = await tg(method, { chat_id: chat, [field]: f.file_id, caption: f.title || '' }); if (r) continue; }
+    try { const buf = require('node:fs').readFileSync(f.path); const fd = new FormData(); fd.append('chat_id', String(chat)); if (f.title) fd.append('caption', f.title); fd.append(field, new Blob([buf], { type: f.mime || 'application/octet-stream' }), f.name || 'file');
+      const r = await fetch(`${TGAPI()}/bot${botToken()}/${method}`, { method: 'POST', body: fd }).then(x => x.json()).catch(() => ({}));
+      if (r.ok) { const res = r.result, id = (res.video || res.document || {}).file_id; if (id) { f.file_id = id; changed = true; } } else lastErr = r.description || 'upload failed';
+    } catch (e) { console.error('onboard', e.message); }
+  }
+  if (changed) setCfg('onboard', list);
 }
 function notifySample(d, subj) { for (const m of all("SELECT * FROM bank_members WHERE active=1 AND tg_id IS NOT NULL")) if (J(m.roles).includes('admin')) tgSend(m.tg_id, `🔔 ${d.name || 'دكتور'} بعت عينة جديدة${subj ? ` في ${subj}` : ''}`, ik([[{ text: '▶️ شوف العينة', callback_data: `bk:sv:${(one('SELECT MAX(id) id FROM bank_samples WHERE doctor_id=?', d.id) || {}).id}` }]])).catch(() => null); }
 async function viewSampleTo(chat, sid) {
@@ -378,6 +409,30 @@ async function setBot(token) {
   if (!wh.ok) throw Object.assign(new Error('تليجرام رفض ربط البوت'), { status: 400 });
   setCfg('bot_token', token); setCfg('bot_username', me.result.username); setCfg('bot_secret', secret); return { ok: true, username: me.result.username };
 }
+function normChannel(v) {
+  let x = String(v || '').trim(); if (!x) return null;
+  let m = /t\.me\/c\/(\d+)/.exec(x); if (m) return '-100' + m[1];
+  m = /(?:t\.me\/|^@)([A-Za-z][\w]{3,})$/.exec(x.replace(/\/$/, '')); if (m && !/^\+/.test(m[1])) return '@' + m[1];
+  if (/t\.me\/\+|joinchat/.test(x)) throw Object.assign(new Error('ده لينك دعوة. محتاجين رقم القناة: ابعت أي رسالة في القناة واعملها Forward لـ @userinfobot، هيديك رقم بيبدأ بـ -100'), { status: 400 });
+  x = x.replace(/[^\d-]/g, ''); if (/^-100\d+$/.test(x)) return x; if (/^100\d{8,}$/.test(x)) return '-' + x; if (/^-?\d{9,}$/.test(x)) return '-100' + x.replace('-', '');
+  throw Object.assign(new Error('رقم القناة شكله غلط. لازم يبدأ بـ -100'), { status: 400 });
+}
+async function testChannel() {
+  const c = cfg(); if (!botToken()) return { ok: false, error: 'بوت التقديم لسه مش متربط' }; if (!c.channel_id) return { ok: false, error: 'اكتب رقم القناة الأول' };
+  lastErr = null; const r = await tgSend(c.channel_id, '🧪 رسالة تجربة من بنك الدكاترة: القناة شغالة ✓');
+  if (r) return { ok: true };
+  const e = String(lastErr || ''), hint = /chat not found/i.test(e) ? 'تليجرام مش لاقي القناة: الرقم غلط، أو البوت مش متضاف في القناة.' : /not enough rights|need administrator|have no rights/i.test(e) ? 'البوت متضاف بس ملوش صلاحية «نشر الرسائل». خليه أدمن وفعّل Post Messages.' : /bot is not a member|kicked/i.test(e) ? 'البوت مش عضو في القناة. ضيفه أدمن.' : '';
+  return { ok: false, error: `${hint} (رد تليجرام: ${e || 'مفيش رد'})` };
+}
+async function backfillChannel() {
+  const c = cfg(); if (!c.channel_id) return { sent: 0 }; let sent = 0, failed = 0;
+  for (const s of all('SELECT s.*, d.name FROM bank_samples s JOIN bank_doctors d ON d.id=s.doctor_id WHERE s.chan_msg IS NULL ORDER BY s.id')) {
+    const cap = `#${s.doctor_id} ${s.name || ''}${s.subject ? ' · ' + s.subject : ''}`;
+    const r = s.url ? await tgSend(c.channel_id, `${cap}\n${s.url}`) : s.file_id ? await tg(s.kind === 'video' ? 'sendVideo' : 'sendDocument', { chat_id: c.channel_id, [s.kind === 'video' ? 'video' : 'document']: s.file_id, caption: cap }) : null;
+    if (r) { run('UPDATE bank_samples SET chan_msg=? WHERE id=?', r.message_id, s.id); sent++; } else failed++;
+  }
+  return { sent, failed, error: failed ? lastErr : null };
+}
 const linkCode = () => 'BK-' + Array.from(crypto.randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
 
-module.exports = { risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };
+module.exports = { tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };

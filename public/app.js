@@ -92,8 +92,8 @@ new MutationObserver(() => { for (const c of document.querySelectorAll('.stack t
 let ME = null, view = 'home', cache = {};
 const ROLE = { admin: 'مدير الأكاديمية', supervisor: 'مشرف', coordinator: 'مسؤول دفعة', cs: 'خدمة عملاء', doctor: 'دكتور' };
 const NAV = {
-  admin: [['home', 'لوحة التحكم'], ['unis', 'الجامعات'], ['lectures', 'المحاضرات'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'الفريق'], ['ranking', 'الترتيب'], ['reports', 'التقارير'], ['penalties', 'العقوبات'], ['finance', 'الحسابات'], ['subs', 'الاشتراكات'], ['audit', 'سجل العمليات'], ['settings', 'الإعدادات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
-  supervisor: [['home', 'لوحة التحكم'], ['unis', 'دفعاتي'], ['lectures', 'المحاضرات'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'التيم'], ['reports', 'التقرير اليومي'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
+  admin: [['home', 'لوحة التحكم'], ['unis', 'الجامعات'], ['lectures', 'المحاضرات'], ['files', 'الملفات المرسلة'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'الفريق'], ['ranking', 'الترتيب'], ['reports', 'التقارير'], ['penalties', 'العقوبات'], ['finance', 'الحسابات'], ['subs', 'الاشتراكات'], ['audit', 'سجل العمليات'], ['settings', 'الإعدادات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
+  supervisor: [['home', 'لوحة التحكم'], ['unis', 'دفعاتي'], ['lectures', 'المحاضرات'], ['files', 'الملفات المرسلة'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'التيم'], ['reports', 'التقرير اليومي'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   coordinator: [['home', 'لوحة التحكم'], ['checklist', 'مهام اليوم'], ['lectures', 'المحاضرات'], ['tickets', 'الأسئلة والمشاكل'], ['unis', 'دفعاتي'], ['doctors', 'الدكاترة'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   cs: [['tickets', 'التذاكر'], ['subs', 'الاشتراكات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   doctor: [['home', 'مهامي'], ['myq', 'الأسئلة'], ['mysubjects', 'موادي'], ['leaves', 'الإجازات'], ['penalties', 'القرارات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
@@ -106,13 +106,13 @@ $('#modebtn').onclick = () => { const d = !isDark(); document.body.classList.tog
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => { let m = null; try { m = localStorage.getItem('vm-mode'); } catch {} if (!m) { document.body.classList.toggle('dark', e.matches); paintMode(); } });
 paintMode();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
-const NAV_EM = { bank: '🏦', claude: '🤖', unibank: '🎓', meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
-const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'lectures', 'tickets', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'bank', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['claude', 'unibank', 'overseer', 'academies']]];
+const NAV_EM = { files: '📁', fb: '📣', bank: '🏦', claude: '🤖', unibank: '🎓', meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
+const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'lectures', 'files', 'tickets', 'fb', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'bank', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['claude', 'unibank', 'overseer', 'academies']]];
 const navHtml = () => { const items = nav(); return NAV_GR.map(([g, keys]) => { const it = items.filter(([k]) => keys.includes(k)); return it.length ? `<small>${g}</small>` + it.map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">${NAV_EM[k] || '•'}</span><span>${l}</span></a>`).join('') : ''; }).join('') + items.filter(([k]) => !NAV_GR.some(([, ks]) => ks.includes(k))).map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">•</span><span>${l}</span></a>`).join(''); };
 const openNav = () => document.body.classList.add('nav-open'), closeNav = () => document.body.classList.remove('nav-open');
 $('#menubtn').onclick = openNav; $('#backdrop').onclick = closeNav; addEventListener('keydown', e => { if (e.key === 'Escape') closeNav(); });
 $('#nav').addEventListener('click', e => { if (e.target.closest('a')) closeNav(); });
-const nav = () => ME.role === 'bankonly' ? [['bank', 'بنك الدكاترة']] : [...NAV[ME.role], ...(ME.owner ? [['overseer', 'المشرف العام'], ['claude', 'Claude'], ['unibank', 'بنك الجامعات'], ['academies', 'الأكاديميات']] : []), ...(ME.bank ? [['bank', 'بنك الدكاترة']] : [])];
+const nav = () => ME.role === 'bankonly' ? [['bank', 'بنك الدكاترة']] : [...NAV[ME.role], ...(ME.owner ? [['overseer', 'المشرف العام'], ['claude', 'Claude'], ['unibank', 'بنك الجامعات'], ['academies', 'الأكاديميات']] : []), ...(ME.bank ? [['bank', 'بنك الدكاترة']] : []), ...(ME.fb ? [['fb', 'الفيدباك']] : [])];
 const initials = n => { const w = String(n || '').trim().split(/\s+/), caps = (w[0] || '').replace(/[^A-Z]/g, ''); return w[0] && w[0].length <= 4 ? w[0] : w.length === 1 && caps.length >= 2 ? caps.slice(0, 3) : w.map(x => x[0]).join('').slice(0, 3).toUpperCase(); };
 const TY = () => ME.types;
 const PRI = { 0: ['غير مهم', 'pd'], 1: ['عادي', 'rv'], 2: ['مهم', 'warn'], 3: ['مهم جداً', 'bad'] };
@@ -160,7 +160,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.15.3</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.16.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -414,18 +414,17 @@ V.tickets = async () => {
 };
 function newTicket() {
   modal('<b>تذكرة جديدة</b>', `<form id="tf"><div class="two"><label>النوع<select name="kind" id="tkind">${opts([['question', 'سؤال طالب'], ['problem', 'مشكلة']], 'question')}</select></label><label>الدفعة<select name="batch_id" id="tb" required>${opts(cache.batches.map(b => [b.id, b.code + ' · ' + b.uni]), '', 'اختار الدفعة')}</select></label></div>
-  <label>المحاضرة (للأسئلة)<select name="lecture_id" id="tl"><option value="">—</option></select></label><label id="tto" hidden>يروح لمين؟<select name="to" id="ttos"></select></label><label id="tgd" hidden>الدكتور (السؤال هيروحله على طول)<select name="doctor_id" id="tdoc"><option value="">اختار الدكتور</option></select></label><label>الطالب (اسم أو رقم)<input name="student"></label>
-  <div class="two"><label>الأولوية<select name="priority">${opts(Object.entries(PRI).map(([k, v]) => [k, v[0]]).reverse(), '1')}</select></label><label>عايز الرد خلال<select name="due_hours" id="tdue">${opts([['', 'من غير مهلة'], ['1', 'ساعة'], ['3', '3 ساعات'], ['6', '6 ساعات'], ['12', '12 ساعة'], ['24', '24 ساعة'], ['48', '48 ساعة'], ['c', 'مهلة تانية…']], '')}</select></label></div><label id="tduec" hidden>المهلة بالساعات<input type="number" min="0.25" step="0.25" id="tduen"></label><label>النص (لو السؤال ريكورد بس سيبه فاضي)<textarea name="body"></textarea></label><label>ريكورد أو صورة أو ملف السؤال (اختياري)<input type="file" name="att" accept="audio/*,image/*,video/*,.pdf,.ogg,.opus,.m4a,.mp3"></label><button class="btn a">فتح التذكرة</button></form>`);
+  <label>المحاضرة (للأسئلة)<select name="lecture_id" id="tl"><option value="">—</option></select></label><label id="tto" hidden>يروح لمين؟<select name="to" id="ttos"></select></label><label id="tgd" hidden>الدكتور (السؤال هيروحله على طول)<select name="doctor_id" id="tdoc"><option value="">اختار الدكتور</option></select></label>
+  <label>النص (لو السؤال ريكورد بس سيبه فاضي)<textarea name="body"></textarea></label><label>ريكورد أو صورة أو ملف السؤال (اختياري)<input type="file" name="att" accept="audio/*,image/*,video/*,.pdf,.ogg,.opus,.m4a,.mp3"></label><button class="btn a">فتح التذكرة</button></form>`);
   $('#tb').onchange = async () => { const ls = await api('GET', '/api/lectures?limit=200&batch=' + $('#tb').value); $('#tl').innerHTML = '<option value="">—</option><option value="doc">👨‍⚕️ سؤال لدكتور (من غير محاضرة)</option>' + ls.map(l => `<option value="${l.id}">#${l.id} ${esc(l.name)} · ${esc(l.doctor)}</option>`).join(''); };
   const toOpts = () => { const pb = $('#tkind').value === 'problem', g = $('#tl').value === 'doc';
     $('#ttos').innerHTML = pb ? opts([['coord', 'مسؤول الدفعة'], ['sup', '📣 مشرف الدفعة (شكوى، المسؤول مش هيشوفها)']], 'coord') : opts([['doctor', 'دكتور المحاضرة على طول'], ['coord', 'مسؤول الدفعة (يرد بنفسه أو يبعته)']], 'doctor');
     $('#tto').hidden = pb ? false : (!$('#tl').value || g); };
   toOpts(); $('#tkind').addEventListener('change', toOpts);
   $('#tl').onchange = async () => { const g = $('#tl').value === 'doc'; $('#tgd').hidden = !g; toOpts(); if (g && $('#tdoc').options.length < 2) { const ds = cache.doctors || (cache.doctors = await api('GET', '/api/doctors')); $('#tdoc').innerHTML += ds.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join(''); } };
-  $('#tdue').onchange = () => { $('#tduec').hidden = $('#tdue').value !== 'c'; };
   $('#tf').onsubmit = async e => { e.preventDefault(); const fd = new FormData(e.target);
     if (fd.get('lecture_id') === 'doc') { if (!fd.get('doctor_id')) return toast('اختار الدكتور'); fd.set('lecture_id', ''); } else fd.delete('doctor_id');
-    if (fd.get('due_hours') === 'c') fd.set('due_hours', $('#tduen').value || ''); if (!String(fd.get('body')).trim() && !(fd.get('att') && fd.get('att').size)) return toast('اكتب السؤال أو ارفع الريكورد'); const btn = e.target.querySelector('button'); btn.disabled = true; try { const r = await api('POST', '/api/tickets', fd); dlg.close(); toast('التذكرة اتفتحت #' + r.id); render(); } catch { btn.disabled = false; } };
+    if (!String(fd.get('body')).trim() && !(fd.get('att') && fd.get('att').size)) return toast('اكتب السؤال أو ارفع الريكورد'); const btn = e.target.querySelector('button'); btn.disabled = true; try { const r = await api('POST', '/api/tickets', fd); dlg.close(); toast('التذكرة اتفتحت #' + r.id); render(); } catch { btn.disabled = false; } };
 }
 async function openTicket(id) {
   let t = (cache.tickets || []).find(x => x.id === id);
@@ -927,10 +926,21 @@ V.settings = async () => {
     <div class="panel" style="padding:6px 10px"><table class="stack"><thead><tr><th>الكود</th><th>الجامعة</th><th>السنة</th><th>المشرف</th><th>المسؤول</th><th class="n">المتوقع</th><th></th></tr></thead><tbody>${bs.map(b => `<tr><td dir="ltr"><b>${esc(b.code)}</b></td><td>${esc(b.uni)}</td><td>${esc(b.year)}</td><td>${esc(b.supervisor || '—')}</td><td>${esc(b.coordinator || '—')}</td><td class="n">${b.expected_subs || '—'}</td><td><button class="btn g sm" data-be="${b.id}">تعديل</button></td></tr>`).join('')}</tbody></table></div>`;
     cache.batches = bs;
   } else {
-    const s = await api('GET', '/api/settings');
+    const s = await api('GET', '/api/settings'), staff = (await api('GET', '/api/users')).filter(x => x.active && ['coordinator', 'supervisor', 'cs'].includes(x.role));
+    const TM = ME.timing || {}, TU = ME.timing_users || {}, hrs = m => (m == null || m === '' ? '' : Math.round(m / 60 * 100) / 100);
+    const TR = [['coordinator', 'ماسك الدفعة', 'من ساعة ما السؤال أو المشكلة توصله لحد ما يرجّع الرد لخدمة العملاء (وقت الدكتور مش محسوب)', 'من ساعة ما الدكتور يسلّم الفيديو والأسئلة لحد ما يرفعهم'], ['supervisor', 'المشرف', 'الأسئلة والمشاكل اللي بتروح له، أو لو ماسك الدفعة اتأخر', 'لو ماسك الدفعة اتأخر في الرفع، يرفع هو'], ['cs', 'خدمة العملاء', 'من ساعة ما الرد يرجعلها لحد ما توصّله للطالب', '']];
+    const tmRow = (key, v, name, h1, h2, del) => `<tr ${del ? `data-tu="${key}"` : ''}><td><b>${name}</b></td><td><input type="time" data-tm="${key}:start" value="${esc(v.start || '')}"></td><td><input type="time" data-tm="${key}:end" value="${esc(v.end === '24:00' ? '23:59' : v.end || '')}"></td>
+      <td><input type="number" step="0.25" min="0.25" data-tm="${key}:q" value="${hrs(v.q)}" style="width:5em"> ساعة${h1 ? `<div class="mut">${h1}</div>` : ''}</td><td>${h2 !== '' ? `<input type="number" step="0.25" min="0.25" data-tm="${key}:file" value="${hrs(v.file)}" style="width:5em"> ساعة${h2 ? `<div class="mut">${h2}</div>` : ''}` : '—'}</td>
+      <td>${key === 'supervisor' || del ? `<input type="number" step="0.25" min="0.25" data-tm="${key}:review" value="${hrs(v.review)}" style="width:5em"> ساعة` : '—'}</td>${del ? `<td><button type="button" class="btn g sm" data-tudel="${key}">حذف</button></td>` : '<td></td>'}</tr>`;
+    const timingHtml = `<h3>⏱️ مواعيد العمل والمهلات</h3><p class="mut">التأخير بيتحسب جوه مواعيد الشغل بس. يعني سؤال يوصل الساعة 11:30 بالليل والشغل بيخلص 12، الساعة بتقف ونكمل العدّ من بداية الشغل اليوم اللي بعده. المهلات بالساعات (نص ساعة = 0.5).</p>
+      <table class="stack"><thead><tr><th>الوظيفة</th><th>الشغل بيبدأ</th><th>الشغل بيخلص</th><th>مهلة الأسئلة والمشاكل</th><th>مهلة رفع الملفات</th><th>مراجعة ملفات المحاضرات</th><th></th></tr></thead><tbody>
+      ${TR.map(([k, n, h1, h2]) => tmRow(k, TM[k] || {}, n, h1, h2)).join('')}</tbody></table>
+      <h4 style="margin-top:10px">استثناءات لأشخاص</h4><p class="mut">لو حد معين مواعيده أو مهلاته مختلفة عن باقي وظيفته. اكتب بس الخانات اللي مختلفة، والباقي بياخده من وظيفته.</p>
+      <table class="stack"><tbody id="tuRows">${Object.entries(TU).map(([uid, v]) => { const p = staff.find(x => String(x.id) === uid); return p ? tmRow(uid, v, esc(p.name), '', '', true) : ''; }).join('') || ''}</tbody></table>
+      <div class="row" style="gap:6px;margin-top:6px"><select id="tuAdd">${opts(staff.filter(x => !TU[x.id]).map(x => [x.id, `${x.name} · ${ROLE[x.role]}`]), '', 'اختار الشخص')}</select><button type="button" class="btn g sm" id="tuAddB">+ استثناء</button></div>`;
     const f = (k, l, t = 'number') => `<label>${l}<input name="${k}" type="${t}" value="${esc(s[k])}" ${t === 'number' ? 'step="any"' : ''}></label>`;
     const fl = (k, l, h) => `<label>${l}<input name="${k}" dir="ltr" inputmode="decimal" value="${esc(s[k] === '0' ? '' : s[k] || '')}" placeholder="مقفول"><small class="mut">${h}</small></label>`;
-    body = `<form id="gf" class="panel"><div class="two">${f('brand', 'الاسم', 'text')}${f('deadline_hours', 'مهلة الدكتور (ساعات)')}${f('upload_minutes', 'مهلة الرفع (دقايق)')}${f('coord_reply_minutes', 'مهلة مسؤول الدفعة في الرد (دقايق)')}${f('cs_reply_minutes', 'مهلة خدمة العملاء (دقايق)')}${f('exam_alert_days', 'تنبيه الامتحان قبلها بـ (أيام)')}${f('report_time', 'ميعاد التقرير اليومي', 'time')}${f('backup_time', 'ميعاد الباك أب', 'time')}</div>
+    body = `<form id="gf" class="panel">${timingHtml}<h3 style="margin-top:16px">⚙️ عام</h3><div class="two">${f('brand', 'الاسم', 'text')}${f('deadline_hours', 'مهلة الدكتور في تسليم المحاضرة (ساعات)')}${f('exam_alert_days', 'تنبيه الامتحان قبلها بـ (أيام)')}${f('report_time', 'ميعاد التقرير اليومي', 'time')}${f('backup_time', 'ميعاد الباك أب', 'time')}</div>
     <h3 style="margin-top:16px">💰 بونص التقييم لمسؤولين الدفعات</h3><p class="mut">بيتحسب لوحده أول كل شهر على الشهر اللي فات: عند الأساسي بياخد مرتبه، وكل خطوة زيادة بياخد المبلغ ده، وتحت الأساسي كل خطوة أو جزء منها بيتخصم نفس المبلغ.</p>
     <div class="four"><label>شغال؟<select name="pb_on">${opts([['1', 'أيوه'], ['0', 'لأ']], ME.pb && ME.pb.on ? '1' : '0')}</select></label><label>الأساسي عند (%)<input type="number" name="pb_base" min="0" max="100" value="${ME.pb ? ME.pb.base : 60}"></label><label>كل كام %<input type="number" name="pb_step" min="1" max="100" value="${ME.pb ? ME.pb.step : 10}"></label><label>المبلغ لكل خطوة<input type="number" name="pb_amount" min="0" value="${ME.pb ? ME.pb.amount : 1000}"></label></div>
     <h3 style="margin-top:16px">🏆 الترتيب اللي بيظهر للفريق</h3><p class="mut">بتأخّر المركز اللي كل واحد بيشوفه، وتكبّر العدد الإجمالي، عشان المنافسة. الترتيب الحقيقي بيفضل ظاهر عندك في صفحة «الترتيب» بس، والتقييم والنسب والبونص مش بيتأثروا.</p>
@@ -968,10 +978,15 @@ V.settings = async () => {
   document.querySelectorAll('[data-w]').forEach(i => (i.oninput = wsum)); wsum();
   const apBind = () => document.querySelectorAll('[data-aprm]').forEach(b => (b.onclick = () => b.closest('[data-aprow]').remove()));
   document.querySelectorAll('[data-apadd]').forEach(b => (b.onclick = () => { const box = $(`[data-aprows="${b.dataset.apadd}"]`); box.querySelector('[data-apnone]')?.remove(); box.insertAdjacentHTML('beforeend', apRow()); apBind(); })); apBind();
+  if ($('#tuAddB')) $('#tuAddB').onclick = () => { const id = $('#tuAdd').value; if (!id) return; const p = $('#tuAdd').selectedOptions[0].textContent; $('#tuRows').insertAdjacentHTML('beforeend', `<tr data-tu="${id}"><td><b>${esc(p)}</b></td>${['start', 'end'].map(fl => `<td><input type="time" data-tm="${id}:${fl}"></td>`).join('')}${['q', 'file', 'review'].map(fl => `<td><input type="number" step="0.25" min="0.25" data-tm="${id}:${fl}" style="width:5em"> ساعة</td>`).join('')}<td><button type="button" class="btn g sm" data-tudel="${id}">حذف</button></td></tr>`); $('#tuAdd').selectedOptions[0].remove(); bindTu(); };
+  const bindTu = () => document.querySelectorAll('[data-tudel]').forEach(b => (b.onclick = () => b.closest('tr').remove())); bindTu();
   if ($('#gf')) $('#gf').onsubmit = async e => { e.preventDefault(); const body = Object.fromEntries(new FormData(e.target)), w = {};
     document.querySelectorAll('[data-w]').forEach(i => { const [r, k] = i.dataset.w.split(':'); (w[r] ||= {})[k] = Number(i.value || 0); }); if (Object.keys(w).length) body.weights = w;
     const ap = {}; document.querySelectorAll('[data-apk]').forEach(g => (ap[g.dataset.apk] = [...g.querySelectorAll('[data-aprow]')].filter(r => r.querySelector('[data-aph]').value !== '' || r.querySelector('[data-app]').value !== '').map(r => ({ h: Number(r.querySelector('[data-aph]').value), p: Number(r.querySelector('[data-app]').value) })))); if (Object.keys(ap).length) body.auto_pen = ap;
     const rs = {}; document.querySelectorAll('[data-rs]').forEach(i => ((rs[i.dataset.rs] ||= {})[i.dataset.f] = Number(i.value || 0))); if (Object.keys(rs).length) body.rank_shift = rs;
+    const tm = {}, tu = {}; document.querySelectorAll('[data-tm]').forEach(i => { const [k, fld] = i.dataset.tm.split(':'), v = i.value.trim(); if (v === '') return; const val = ['start', 'end'].includes(fld) ? (v === '23:59' ? '24:00' : v) : Math.round(Number(v) * 60); ((/^\d+$/.test(k) ? tu : tm)[k] ||= {})[fld] = val; });
+    document.querySelectorAll('#tuRows [data-tu]').forEach(r => { tu[r.dataset.tu] ||= {}; }); body.timing = tm; body.timing_users = tu;
+    for (const k of Object.keys(body)) if (k.includes(':')) delete body[k];
     await api('PUT', '/api/settings', body); toast('اتحفظ'); ME = await api('GET', '/api/me'); };
   if ($('#rst')) {
     api('GET', '/api/reset').then(ps => { $('#rstp').innerHTML = ps.map(x => `<label class="chk" style="display:block;margin:6px 0"><input type="checkbox" name="parts" value="${x.key}" data-needs="${x.needs.join(',')}"> <b>${esc(x.label)}</b> <span class="mut">(${x.count})</span>${x.note ? `<br><small class="mut" style="margin-right:24px">${esc(x.note)}</small>` : ''}</label>`).join('');
@@ -1029,14 +1044,14 @@ V.meetings = async () => {
 
 /* ================= v2.13 بنك الدكاترة ================= */
 const BK = { tab: null, f: { sort: 'score' }, me: null, rv: null, sc: null, rng: null };
-const BKT = { sup: '🧭 الإشراف العام', risk: '⚠️ مواد فيها خطر', bank: '🏦 البنك', review: '⭐ طابور التقييم', team: '👥 الفريق والصلاحيات', link: '🔗 ربط التليجرام', set: '⚙️ الإعدادات' };
+const BKT = { sup: '🧭 الإشراف العام', risk: '⚠️ مواد فيها خطر', bank: '🏦 البنك', msgs: '✉️ رسايل الدكاترة', review: '⭐ طابور التقييم', team: '👥 الفريق والصلاحيات', link: '🔗 ربط التليجرام', set: '⚙️ الإعدادات' };
 const BST_C = { q1: 'warn', q2: 'warn', adm: 'rv', res: 'pd', work: 'ok', rej: 'bad', dec: 'pd', inc: 'pd', stop: 'bad' };
 const bkTags = d => pill(d.status_label, BST_C[d.status] || 'pd') + (d.trt ? pill('الخونة 🐍', 'bad') : '') + (d.urg ? pill('مستعجل', 'warn') : '') + (d.ban ? pill('محظور', 'bad') : '') + (d.prev ? pill('قدّم قبل كده', 'pd') : '') + (d.gap ? pill('اختلاف بين المشرفين', 'bad') : '') + (d.new_sample ? pill('🔔 عينة جديدة', 'warn') : '');
 const bkQs = o => Object.entries(o).filter(([, v]) => v !== '' && v != null && v !== 0).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
 V.bank = async () => {
   BK.me = await api('GET', '/api/bank/me');
   if (!BK.me.tabs.includes(BK.tab)) BK.tab = BK.me.tabs[0];
-  $('#main').innerHTML = `<div class="tabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${BK.me.tabs.map(t => `<button class="btn ${t === BK.tab ? '' : 'g'} sm" data-bkt="${t}">${BKT[t]}</button>`).join('')}</div><div id="bkv">${skeleton()}</div>`;
+  $('#main').innerHTML = `<div class="tabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${BK.me.tabs.map(t => `<button class="btn ${t === BK.tab ? '' : 'g'} sm" data-bkt="${t}">${BKT[t]}${t === 'msgs' && BK.me.unread ? ` <span class="badge">${BK.me.unread}</span>` : ''}</button>`).join('')}</div><div id="bkv">${skeleton()}</div>`;
   $('#main').querySelectorAll('[data-bkt]').forEach(b => (b.onclick = () => { BK.tab = b.dataset.bkt; V.bank(); }));
   await BKV[BK.tab]();
 };
@@ -1089,7 +1104,7 @@ async function bkDoctor(id) {
    <p class="mut">لما تحوّله لـ«مقبول احتياطي» أو «شغال معانا» أو «اترفض منّا»، البوت بيبعتله رسالة النتيجة أوتوماتيك.</p>
    <div class="row" style="gap:6px"><button class="btn g sm" id="btrt">${d.trt ? 'شيله من الخونة' : 'حطه في الخونة 🐍'}</button><button class="btn g sm" id="bban">${d.ban ? 'فك الحظر' : '⛔ حظر من البوت'}</button></div>
    <h4>إرسال إلى أكاديمية</h4>${d.academy ? `<p class="mut">شغال في ${esc(d.academy)}</p>` : ''}<div class="row" style="flex-wrap:wrap;gap:6px"><select id="bac">${opts(acs.map(a => [a.id, a.name]))}</select><input id="bem" placeholder="إيميل الدكتور للدخول" dir="ltr" style="flex:1"><button class="btn sm" id="bsend">ابعت بياناته واعمل له حساب</button></div>` : ''}
-  ${adm || cs ? `<h4>سجل المكالمات</h4>${(d.calls || []).map(c => `<div class="card" style="margin-bottom:4px"><span class="mut">${fmt(c.created_at)} · ${esc(c.member || '')}</span><br>${esc(c.text)}</div>`).join('') || '<p class="mut">لسه محدش كلمه</p>'}<div class="row"><input id="bcall" placeholder="اكتب نتيجة المكالمة" style="flex:1"><button class="btn sm" id="baddc">إضافة</button></div>` : ''}
+  ${adm || cs ? `<div class="row" style="margin-top:10px"><button class="btn g sm" id="bchat">✉️ الرسايل مع الدكتور</button></div><h4>سجل المكالمات</h4>${(d.calls || []).map(c => `<div class="card" style="margin-bottom:4px"><span class="mut">${fmt(c.created_at)} · ${esc(c.member || '')}</span><br>${esc(c.text)}</div>`).join('') || '<p class="mut">لسه محدش كلمه</p>'}<div class="row"><input id="bcall" placeholder="اكتب نتيجة المكالمة" style="flex:1"><button class="btn sm" id="baddc">إضافة</button></div>` : ''}
   ${d.history && d.history.length ? `<details style="margin-top:10px"><summary class="mut">السجل</summary>${d.history.map(h => `<div class="mut">${fmt(h.at)} · ${esc(h.t)}</div>`).join('')}</details>` : ''}`);
   const again = () => bkDoctor(id);
   document.querySelectorAll('[data-bsmp]').forEach(b => (b.onclick = () => bkSample(id, Number(b.dataset.bsmp))));
@@ -1103,6 +1118,7 @@ async function bkDoctor(id) {
     $('#bsend').onclick = async () => { const x = await api('POST', `/api/bank/doctors/${id}/send`, { aid: $('#bac').value, email: $('#bem').value });
       modal('<b>✅ اتعمل له حساب في ' + esc(x.academy) + '</b>', `<p>ابعت البيانات دي للدكتور <b>في رسالة خاصة</b>:</p><div class="card" dir="ltr">${esc(x.email)}<br>${esc(x.password)}</div><p class="mut">بعد ما يدخل يقدر يغيّر كلمة السر من «حسابي».</p>`); };
   }
+  if ($('#bchat')) $('#bchat').onclick = () => bkChat(id);
   if ($('#baddc')) $('#baddc').onclick = async () => { const t = $('#bcall').value.trim(); if (!t) return; await api('POST', `/api/bank/doctors/${id}/calls`, { text: t }); again(); };
 }
 let bkAcs = null;
@@ -1113,6 +1129,21 @@ async function bkSample(did, sid) {
   if (r.need_link) { const dl = r.bot ? `https://t.me/${r.bot}?start=${r.link_code}` : null;
     modal('<b>⚠️ إنت مش رابط التليجرام ببوت متابعة الدكاترة</b>', `<p>لازم تربط الأول عشان العينة توصلك على التليجرام.</p>${dl ? `<a class="btn" href="${dl}" target="_blank" rel="noopener">اربط دلوقتي</a>` : '<p class="mut">بوت متابعة الدكاترة لسه ما اتظبطش من الإعدادات.</p>'}`); return; }
   toast('العينة اتبعتت لك على التليجرام ✓');
+}
+BKV.msgs = async () => {
+  const r = await api('GET', '/api/bank/msgs'), el = $('#bkv');
+  el.innerHTML = `<h3>✉️ رسايل الدكاترة ${r.unread ? pill(r.unread + ' جديدة', 'bad') : ''}</h3><p class="mut">اللي الدكاترة بيبعتوه من بوت التقديم. دوس على أي واحد عشان تشوف المحادثة وترد عليه، وردك بيوصله على البوت.</p>
+  ${r.list.map(x => `<button class="card" style="width:100%;text-align:start;margin-bottom:6px;${x.unread ? 'border-color:var(--bad)' : ''}" data-bmsg="${x.id}"><div class="row sp"><b>${esc(x.name || 'دكتور')}</b><span>${x.unread ? pill(x.unread + ' جديدة', 'bad') : ''} <span class="mut">${fmt(x.at)}</span></span></div><div class="mut">${esc(x.status_label || '')} · ${esc(String(x.last || '').slice(0, 120))}</div></button>`).join('') || empty('لسه مفيش رسايل')}`;
+  el.querySelectorAll('[data-bmsg]').forEach(b => (b.onclick = () => bkChat(Number(b.dataset.bmsg))));
+};
+async function bkChat(id, name) {
+  const L = await api('GET', `/api/bank/doctors/${id}/msgs`);
+  modal(`<b>✉️ المحادثة</b> <button class="btn g sm" id="bchf">📂 ملف الدكتور</button>`, `<div id="bchl" style="max-height:55vh;overflow:auto">${L.map(m => `<div class="card" style="margin-bottom:6px;${m.dir === 'out' ? 'background:var(--soft,#eef3ff)' : ''}"><div class="mut">${m.dir === 'out' ? '🧑‍💼 ' + esc(m.by || 'إحنا') : '🩺 الدكتور' + (m.is_reply ? ' (رد)' : '')} · ${fmt(m.created_at)}</div><div style="white-space:pre-wrap">${esc(m.text || '')}</div>${m.kind ? `<button class="btn g sm" data-bmf="${m.id}">📎 ابعتلي الملف على التليجرام</button>` : ''}</div>`).join('') || '<p class="mut">مفيش رسايل</p>'}</div>
+  <form id="bchs" data-keep class="row" style="gap:6px;margin-top:8px"><textarea name="t" rows="2" style="flex:1" placeholder="اكتب ردك…" required></textarea><button class="btn">إرسال</button></form>`);
+  const box = $('#bchl'); box.scrollTop = 1e9;
+  $('#bchf').onclick = () => bkDoctor(id);
+  document.querySelectorAll('[data-bmf]').forEach(b => (b.onclick = async () => { await api('GET', `/api/bank/msgs/${b.dataset.bmf}/file`); toast('اتبعت لك على التليجرام ✓'); }));
+  $('#bchs').onsubmit = async e => { e.preventDefault(); await api('POST', `/api/bank/doctors/${id}/msgs`, { text: e.target.t.value }); toast('اتبعتت ✓'); bkChat(id); };
 }
 BKV.review = async () => {
   const r = await api('GET', '/api/bank/queue'), el = $('#bkv'), me = BK.me;
@@ -1211,7 +1242,11 @@ BKV.set = async () => {
   const c = await api('GET', '/api/bank/settings'), el = $('#bkv'), I = (k, v, w = 80) => `<input name="${k}" type="number" value="${v}" style="width:${w}px">`;
   el.innerHTML = `<form id="bsf">
   <h3>🤖 بوت التقديم</h3><div class="card"><p class="mut">بوت منفصل، من غير أي اسم أكاديمية. اعمله من @BotFather والصق التوكن هنا.</p>${c.has_bot ? `<p>${pill('✅ شغال', 'ok')} <b dir="ltr">@${esc(c.bot_username || '')}</b></p>` : ''}<div class="row" style="gap:6px"><input id="btok" placeholder="${c.has_bot ? 'توكن جديد (لو عايز تغيّره)' : 'توكن البوت'}" dir="ltr" style="flex:1" autocomplete="off"><button type="button" class="btn sm" id="bbot">ربط</button>${c.has_bot ? '<button type="button" class="btn g sm" id="bbotx">فصل</button>' : ''}</div>
-   <label style="display:block;margin-top:8px">آي دي القناة الخاصة اللي بتتحفظ فيها العينات <input name="channel_id" value="${esc(c.channel_id || '')}" dir="ltr" placeholder="-100…" style="width:100%"></label><p class="mut">ضيف البوت أدمن في القناة. ولو سبتها فاضية، العينات بتتحفظ عند تليجرام وتتبعت عادي.</p></div>
+   <label style="display:block;margin-top:8px">آي دي القناة الخاصة اللي بتتحفظ فيها العينات <input name="channel_id" value="${esc(c.channel_id || '')}" dir="ltr" placeholder="-100…" style="width:100%"></label><p class="mut">ضيف البوت أدمن في القناة ومعاه صلاحية «نشر الرسائل». الرقم بيبدأ بـ -100، أو الصق لينك أي رسالة من القناة. ولو سبتها فاضية، العينات بتفضل محفوظة وبتتبعت عادي.</p>
+   <div class="row" style="gap:6px"><button type="button" class="btn g sm" id="bchtest">🧪 جرّب القناة</button><button type="button" class="btn g sm" id="bchback">📤 ابعت العينات القديمة للقناة</button></div></div>
+  <h3>📚 نظام الشغل للي بيتقبل</h3><div class="card"><p class="mut">فيديو أو PDF بيتبعت أوتوماتيك لأي دكتور تحوّله «شغال معانا»، مع رسالة القبول. تليجرام بيقبل لحد 50 ميجا للملف.</p>
+   ${(c.onboard || []).map((f, i) => `<div class="row sp" style="padding:4px 0"><span>${/^video/.test(f.mime) ? '🎬' : '📄'} ${esc(f.title || f.name)} <span class="mut">(${Math.round(f.size / 1048576 * 10) / 10} ميجا)</span></span><button type="button" class="btn g sm" data-bobd="${i}">حذف</button></div>`).join('') || '<p class="mut">لسه مفيش ملفات</p>'}
+   <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px"><input type="file" id="bobf" accept="video/*,application/pdf"><input id="bobt" placeholder="عنوان (اختياري)" style="flex:1"><button type="button" class="btn sm" id="bobup">رفع</button>${(c.onboard || []).length ? '<button type="button" class="btn g sm" id="bobtest">ابعتهملي أجربهم</button>' : ''}</div></div>
   <h3>أوزان معايير التقييم</h3><div class="card">${[['exp', 'الشرح وتوصيل المعلومة'], ['del', 'الإلقاء'], ['pre', 'العرض والكتابة على الشاشة'], ['snd', 'الصوت'], ['rate', 'الريت اليومي (بيتحسب لوحده)']].map(([k, l]) => `<div class="row sp" style="padding:4px 0"><span>${l}</span><span><input name="w_${k}" type="number" value="${c.w[k]}" style="width:80px"> %</span></div>`).join('')}<p class="mut">المجموع لازم يبقى 100% · الريت: 4 محاضرات أو أكتر = 10 · 3 = 8 · 2 = 6 · 1 = 4</p></div>
   <h3>الحدود</h3><div class="card"><div class="row sp"><span>أقل من كده في التقييم الأول = رفض</span><span>${I('t1', c.t1)} %</span></div><div class="row sp"><span>من كده أو أكتر يطلع للأدمنز</span><span>${I('t2', c.t2)} %</span></div><div class="row sp"><span>فرق بين المشرفين يعتبر كبير (تتحسب الأعلى)</span><span>${I('gap', c.gap)} درجة</span></div><div class="row sp"><span>أقل عدد دكاترة «ممتاز» في كل مادة</span><span>${I('min_exc', c.min_exc)} دكتور</span></div><div class="row sp"><span>درجة البنك اللي تعتبر «ممتاز» للاحتياطي</span><span>${I('exc', c.exc)} %</span></div><div class="row sp"><span>تنبيه لو الطلب عدّى عليه من غير تقييم</span><span>${I('stale', c.stale)} ساعة</span></div></div>
   <h3>التزام المشرفين</h3><div class="card"><div class="row sp"><span>أقل عدد تقييمات في اليوم</span><span>${I('quota', c.quota)} دكتور</span></div><div class="row sp"><span>اقتراح الخصم عن كل يوم تحت الحد</span><span>${I('ded', c.ded, 100)} جنيه</span></div></div>
@@ -1220,6 +1255,11 @@ BKV.set = async () => {
   <button class="btn" style="margin-top:12px">حفظ الإعدادات</button></form>`;
   $('#bsf').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target), g = k => f.get(k);
     await api('PUT', '/api/bank/settings', { w: Object.fromEntries(['exp', 'del', 'pre', 'snd', 'rate'].map(k => [k, Number(g('w_' + k))])), ...Object.fromEntries(['t1', 't2', 'gap', 'stale', 'quota', 'ded', 'reap', 'rem', 'min_exc', 'exc'].map(k => [k, g(k)])), msgs: Object.fromEntries(['ok', 'wait', 'rej', 'system'].map(k => [k, g('m_' + k)])), channel_id: g('channel_id') }); toast('اتحفظ ✓'); };
+  $('#bchtest').onclick = async () => { const r = await api('POST', '/api/bank/channel/test'); r.ok ? toast('القناة شغالة ✓ شوف رسالة التجربة') : modal('<b>⚠️ القناة مش شغالة</b>', `<p>${esc(r.error)}</p><p class="mut">لو غيّرت الرقم، دوس «حفظ الإعدادات» الأول وبعدين جرّب تاني.</p>`); };
+  $('#bchback').onclick = async () => { const r = await api('POST', '/api/bank/channel/backfill'); toast(`اتبعت ${r.sent} عينة${r.failed ? ` · فشل ${r.failed}: ${r.error || ''}` : ''}`); };
+  $('#bobup').onclick = async () => { const f = $('#bobf').files[0]; if (!f) return toast('اختار الملف'); const fd = new FormData(); fd.append('file', f); fd.append('title', $('#bobt').value); await api('POST', '/api/bank/onboard', fd); toast('اترفع ✓'); BKV.set(); };
+  document.querySelectorAll('[data-bobd]').forEach(b => (b.onclick = async () => { if (!confirm('تحذف الملف ده؟')) return; await api('DELETE', '/api/bank/onboard/' + b.dataset.bobd); BKV.set(); }));
+  if ($('#bobtest')) $('#bobtest').onclick = async () => { await api('POST', '/api/bank/onboard/test'); toast('اتبعتوا لك على بوت التقديم ✓'); };
   $('#bbot').onclick = async () => { const x = await api('POST', '/api/bank/bot', { token: $('#btok').value.trim() }); toast('البوت اتربط ✓ @' + x.username); BKV.set(); };
   if ($('#bbotx')) $('#bbotx').onclick = async () => { if (!confirm('تفصل بوت التقديم؟')) return; await api('POST', '/api/bank/bot', { token: '' }); toast('اتفصل'); BKV.set(); };
 };
@@ -1320,6 +1360,54 @@ V.claude = async () => {
   $('#clf').onsubmit = e => { e.preventDefault(); const t = e.target.message.value; e.target.message.value = ''; send(t); };
   document.querySelectorAll('[data-clq]').forEach(b => (b.onclick = () => send(b.dataset.clq)));
   $('#clbrief').onclick = async () => { toast('بيتعمل…'); await api('POST', '/api/claude/brief'); V.claude(); };
+};
+
+
+/* ================= v2.16 الملفات المرسلة ================= */
+const FR = { day: null };
+V.files = async () => {
+  const td = new Date().toLocaleDateString('en-CA'), back = n => new Date(Date.now() - n * 864e5).toLocaleDateString('en-CA'); FR.day ||= td;
+  const r = await api('GET', '/api/files?day=' + FR.day), pend = r.list.filter(x => !x.checked_at);
+  $('#main').innerHTML = `<h2>📁 الملفات المرسلة</h2><p class="note">كل ملف محاضرة اتبعت للدكتور بيوصل للمشرف عشان يراجع العنوان والمحتوى. لازم يدوس «اتأكدت» خلال ${fmtMin(r.review_minutes)} من وقت الشغل، وإلا بيتحسب عليه تأخير.</p>
+  <div class="panel row" style="flex-wrap:wrap;gap:6px">${[['النهارده', 0], ['امبارح', 1], ['أول امبارح', 2]].map(([l, n]) => `<button class="btn ${FR.day === back(n) ? '' : 'g'} sm" data-frd="${back(n)}">${l}</button>`).join('')}<label>يوم <input type="date" id="frd" value="${FR.day}" max="${td}"></label></div>
+  <div class="kpis">${kpi(r.list.length, 'ملف اتبعت')}${kpi(pend.length, 'لسه ما اتراجعش', pend.length > 0)}${kpi(r.list.filter(x => x.late).length, 'اتأخر في المراجعة', r.list.some(x => x.late))}${kpi(r.list.filter(x => x.checked_at && !x.ok).length, 'فيه غلط')}</div>
+  <div class="panel" style="padding:6px 10px">${r.list.length ? `<table class="stack"><thead><tr><th>المحاضرة</th><th>الدفعة</th><th>بعته</th><th>الدكتور</th><th>الوقت</th><th>المراجعة</th><th></th></tr></thead><tbody>${r.list.map(x => `<tr><td><b>#${x.id} ${esc(x.name)}</b><div class="mut" dir="ltr">${esc(x.file_name || '')}</div></td><td>${esc(x.batch)} <span class="mut">${esc(x.uni)}</span></td><td>${esc(x.coord || '—')}</td><td>${esc(x.doctor || '—')}</td><td>${fmt(x.sent_at)}</td>
+    <td>${x.checked_at ? (x.ok ? pill('✅ اتأكد', 'ok') : pill('⚠️ فيه غلط', 'bad') + `<div class="mut">${esc(x.note || '')}</div>`) + `<div class="mut">${esc(x.reviewer || '')} · ${fmt(x.checked_at)}${x.late ? ' · متأخر' : ''}</div>` : x.late ? pill('⏰ متأخر', 'bad') : pill('مستني', 'warn')}</td>
+    <td><div class="row" style="gap:4px;flex-wrap:wrap"><a class="btn g sm" href="/api/lectures/${x.id}/file" target="_blank" rel="noopener">⬇️ الملف</a>${x.checked_at ? '' : `<button class="btn sm" data-frok="${x.id}">✅ اتأكدت</button><button class="btn g sm" data-frbad="${x.id}">⚠️ فيه غلط</button>`}</div></td></tr>`).join('')}</tbody></table>` : empty('مفيش ملفات اتبعتت في اليوم ده')}</div>`;
+  document.querySelectorAll('[data-frd]').forEach(b => (b.onclick = () => { FR.day = b.dataset.frd; V.files(); }));
+  $('#frd').onchange = e => { FR.day = e.target.value || td; V.files(); };
+  document.querySelectorAll('[data-frok]').forEach(b => (b.onclick = async () => { await api('POST', `/api/files/${b.dataset.frok}/review`, { ok: true }); toast('اتسجل ✓'); V.files(); }));
+  document.querySelectorAll('[data-frbad]').forEach(b => (b.onclick = () => { modal('<b>⚠️ إيه الغلط في الملف؟</b>', `<form id="frf"><textarea name="note" rows="3" required style="width:100%" placeholder="مثلًا: العنوان غلط، أو الملف مش بتاع المحاضرة دي"></textarea><p class="mut">هيوصل لماسك الدفعة على التليجرام.</p><button class="btn">إرسال</button></form>`);
+    $('#frf').onsubmit = async e => { e.preventDefault(); await api('POST', `/api/files/${b.dataset.frbad}/review`, { ok: false, note: e.target.note.value }); dlg.close(); toast('وصل لماسك الدفعة ✓'); V.files(); }; }));
+};
+const fmtMin = m => (m % 60 ? (m >= 60 ? `${Math.floor(m / 60)} ساعة و${m % 60} دقيقة` : `${m} دقيقة`) : `${m / 60} ${m / 60 === 1 ? 'ساعة' : m / 60 === 2 ? 'ساعتين' : 'ساعات'}`);
+
+
+/* ================= v2.16 الفيدباك ================= */
+const FBS = { cat: '' };
+V.fb = async () => {
+  const r = await api('GET', '/api/fb' + (FBS.cat ? '?cat=' + FBS.cat : '')), C = r.cats, col = { star: 'ok', good: 'ok', ok: 'pd', bad: 'warn', problem: 'bad' };
+  const item = (f, i) => i.kind === 'text' ? `<div style="white-space:pre-wrap">${esc(i.text)}</div>` : i.kind === 'photo' ? `<a href="/api/fb/${f.id}/file/${i.n}" target="_blank" rel="noopener"><img src="/api/fb/${f.id}/file/${i.n}" loading="lazy" style="max-width:220px;max-height:220px;border-radius:10px;margin:4px 0"></a>${i.text ? `<div>${esc(i.text)}</div>` : ''}` : i.kind === 'voice' ? `<audio controls preload="none" src="/api/fb/${f.id}/file/${i.n}"></audio>` : `<a class="btn g sm" href="/api/fb/${f.id}/file/${i.n}" target="_blank" rel="noopener">📎 ${esc(i.name || i.kind)}</a>${i.text ? ` ${esc(i.text)}` : ''}`;
+  $('#main').innerHTML = `<h2>📣 الفيدباك</h2><p class="note">خدمة العملاء بتبعت الفيدباك لبوت الفيدباك${r.bot ? ` (<span dir="ltr">@${esc(r.bot)}</span>)` : ''}، وبتختار تصنيفه. السيء والمشكلة بيتفتحوا لحد ما الأدمن أو مسؤولين الفيدباك يقفلوهم ويكتبوا اتعمل إيه.</p>
+  ${ME.role === 'admin' ? `<details class="panel"><summary><b>⚙️ إعدادات الفيدباك</b></summary><div id="fbset" class="mut">…</div></details>` : ''}
+  <div class="kpis"><div class="kpi click${FBS.cat === '' ? ' on' : ''}" data-fbc="" role="button"><b>${Object.values(r.counts).reduce((a, b) => a + b, 0)}</b><span>الكل · ${r.open} مفتوح</span></div>${Object.entries(C).map(([k, l]) => `<div class="kpi click" data-fbc="${k}" role="button" ${FBS.cat === k ? 'style="outline:2px solid var(--p)"' : ''}><b>${r.counts[k]}</b><span>${l}</span></div>`).join('')}</div>
+  ${r.list.map(f => `<div class="card" style="margin-bottom:8px;${f.status === 'open' ? 'border-inline-start:4px solid var(--bad)' : ''}"><div class="row sp" style="flex-wrap:wrap"><span><b>#${f.id}</b> ${pill(C[f.category], col[f.category])} ${f.status === 'open' ? pill('مفتوح', 'bad') : f.status === 'closed' ? pill('اتحل', 'ok') : ''}</span><span class="mut">${esc(f.by_name || '')} · ${fmt(f.created_at)}</span></div>
+    <div style="margin:6px 0">${f.items.map(i => item(f, i)).join('')}</div>
+    ${f.status === 'closed' ? `<div class="mut">✅ ${esc(f.closed_name || '')} · ${fmt(f.closed_at)}: ${esc(f.resolution || '')}</div>` : ''}
+    <div class="row" style="gap:6px;flex-wrap:wrap"><select data-fbcat="${f.id}">${opts(Object.entries(C), f.category)}</select>${f.status === 'open' && r.can_close ? `<button class="btn sm" data-fbclose="${f.id}">✅ اتحلت</button>` : ''}${f.status === 'closed' && r.can_close ? `<button class="btn g sm" data-fbre="${f.id}">افتحها تاني</button>` : ''}</div></div>`).join('') || empty('لسه مفيش فيدباك هنا')}`;
+  document.querySelectorAll('[data-fbc]').forEach(b => (b.onclick = () => { FBS.cat = b.dataset.fbc; V.fb(); }));
+  document.querySelectorAll('[data-fbcat]').forEach(s => (s.onchange = async () => { await api('PATCH', '/api/fb/' + s.dataset.fbcat, { category: s.value }); toast('اتغير ✓'); V.fb(); }));
+  document.querySelectorAll('[data-fbre]').forEach(b => (b.onclick = async () => { await api('PATCH', '/api/fb/' + b.dataset.fbre, { reopen: 1 }); V.fb(); }));
+  document.querySelectorAll('[data-fbclose]').forEach(b => (b.onclick = () => { modal('<b>✅ الفيدباك ده اتحل إزاي؟</b>', `<form id="fbcf"><textarea name="r" rows="3" required style="width:100%" placeholder="اتعمل إيه؟ مثلًا: كلمنا الطالب واتغيّر الدكتور"></textarea><button class="btn" style="margin-top:6px">قفل</button></form>`);
+    $('#fbcf').onsubmit = async e => { e.preventDefault(); await api('PATCH', '/api/fb/' + b.dataset.fbclose, { close: 1, resolution: e.target.r.value }); dlg.close(); toast('اتقفل ✓'); V.fb(); }; }));
+  if ($('#fbset')) { const st = await api('GET', '/api/fb-settings'), us = (await api('GET', '/api/users')).filter(x => x.active && x.role !== 'doctor');
+    $('#fbset').innerHTML = `<div class="mut" style="margin:6px 0">بوت الفيدباك: ${st.bot ? `${pill('✅ شغال', 'ok')} <b dir="ltr">@${esc(st.bot)}</b>` : 'لسه مش متربط'}. اعمل بوت جديد من @BotFather (مختلف عن بوت الفريق) والصق التوكن. أي حد من الفريق رابط حسابه ببوت الفريق يقدر يستخدمه على طول.</div>
+      <div class="row" style="gap:6px"><input id="fbtok" placeholder="توكن بوت الفيدباك" dir="ltr" style="flex:1" autocomplete="off"><button class="btn sm" id="fbtokb">ربط</button>${st.bot ? '<button class="btn g sm" id="fbtokx">فصل</button>' : ''}</div>
+      <h4>مسؤولين الفيدباك (غير الأدمن)</h4><p class="mut">بيوصلهم السيء والمشكلة على التليجرام على طول، وبيقدروا يقفلوهم.</p><div>${us.filter(x => x.role !== 'admin').map(x => `<label style="display:block"><input type="checkbox" data-fbh value="${x.id}" ${st.handlers.includes(x.id) ? 'checked' : ''}> ${esc(x.name)} <span class="mut">· ${ROLE[x.role]}</span></label>`).join('')}</div>
+      <label>لو فضل مفتوح، يتبعت تذكير كل (ساعات)<input type="number" id="fbrh" min="0.5" step="0.5" value="${st.remind_hours}" style="width:6em"></label><button class="btn sm" id="fbsave" style="margin-top:6px">حفظ</button>`;
+    $('#fbsave').onclick = async () => { await api('PUT', '/api/fb-settings', { handlers: [...document.querySelectorAll('[data-fbh]:checked')].map(x => Number(x.value)), remind_hours: $('#fbrh').value }); toast('اتحفظ ✓'); };
+    $('#fbtokb').onclick = async () => { const x = await api('PUT', '/api/fb-settings', { token: $('#fbtok').value.trim() }); toast('اتربط ✓ @' + x.username); V.fb(); };
+    if ($('#fbtokx')) $('#fbtokx').onclick = async () => { if (!confirm('تفصل بوت الفيدباك؟')) return; await api('PUT', '/api/fb-settings', { token: '' }); V.fb(); }; }
 };
 
 boot();

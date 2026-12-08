@@ -59,10 +59,37 @@ function lectureState(l) {
   if (!(l.video_ok_at && l.q_ok_at)) return 'review';
   return l.uploaded_at ? 'done' : 'upload';
 }
-const uploadLate = (l, extra = 0) => { const d = l.video_ok_at && l.q_ok_at ? Math.max(l.video_ok_at, l.q_ok_at) : null; if (!d) return false; const lim = num('upload_minutes') * 60e3 + extra; return l.uploaded_at ? l.uploaded_at - d > lim : now() - d > lim; };
+/* ---- v2.16 مواعيد العمل والمهلات: one simple table per job (+ per person). Lateness only counts inside working hours. ---- */
+const TDEF = { coordinator: { start: '10:00', end: '24:00', q: 120, file: 30 }, supervisor: { start: '10:00', end: '24:00', q: 150, file: 60, review: 120 }, cs: { start: '00:00', end: '24:00', q: 30 } };
+const jset = (k, d) => { try { return JSON.parse(setting(k) || '') || d; } catch { return d; } };
+function timing(role, uid) {
+  const base = { ...TDEF[role], ...((jset('timing', {}) || {})[role] || {}) };
+  if (role === 'cs' && !(jset('timing', {}).cs || {}).q && setting('cs_reply_minutes')) base.q = num('cs_reply_minutes');
+  return uid ? { ...base, ...((jset('timing_users', {}) || {})[uid] || {}) } : base;
+}
+const hmMin = v => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || '')); return m ? Math.min(1440, Number(m[1]) * 60 + Number(m[2])) : 0; };
+// working milliseconds between a and b for this job/person
+function bizMs(role, a, b, uid) {
+  if (!a || !b || b <= a) return 0;
+  const T = timing(role, uid), s = hmMin(T.start), e = hmMin(T.end) || 1440; if (s === 0 && e >= 1440) return b - a;
+  const wins = e > s ? [[s, e]] : [[s, 1440], [0, e]]; let tot = 0;
+  for (let d = dayStart(a - DAY); d < b; d = dayStart(d + 36 * H)) for (const [x, y] of wins) tot += Math.max(0, Math.min(b, d + y * 6e4) - Math.max(a, d + x * 6e4));
+  return tot;
+}
+const batchPeople = bid => one('SELECT coordinator_id, supervisor_id FROM batches WHERE id=?', bid) || {};
+// the coordinator's own time on a question/problem: until it reaches the doctor + from the doctor's reply until it is back with CS (doctor time not counted)
+function holdMs(t, role, uid) {
+  const N = now();
+  if (t.kind === 'problem') return role === 'coordinator' && t.to_sup ? 0 : bizMs(role, t.created_at, t.reply_at || t.closed_at || N, uid);
+  let u = 0; if (!t.direct) u += bizMs(role, t.created_at, t.sent_doctor_at || t.reply_at || N, uid);
+  if (t.reply_at) u += bizMs(role, t.reply_at, t.returned_at || N, uid);
+  return u;
+}
+const qLate = (t, sup = false) => { const bp = batchPeople(t.batch_id), role = sup ? 'supervisor' : 'coordinator', uid = sup ? bp.supervisor_id : bp.coordinator_id; return holdMs(t, role, uid) > timing(role, uid).q * 6e4; };
+const uploadLate = (l, sup = false) => { const d = l.video_ok_at && l.q_ok_at ? Math.max(l.video_ok_at, l.q_ok_at) : null; if (!d) return false; const bp = batchPeople(l.batch_id), role = sup ? 'supervisor' : 'coordinator', uid = sup ? bp.supervisor_id : bp.coordinator_id; return bizMs(role, d, l.uploaded_at || now(), uid) > timing(role, uid).file * 6e4; };
 // coordinator's ticket deadlines: send to doctor (send_alert_minutes[0] or coord limit), return reply (coord_reply_minutes)
-const sendLim = () => (numList('send_alert_minutes')[0] || num('coord_reply_minutes')) * 60e3;
-const returnLate = (t, extra = 0) => !!(t.reply_at && (t.returned_at || now()) - t.reply_at > num('coord_reply_minutes') * 60e3 + extra);
+const sendLim = () => timing('coordinator').q * 6e4;
+const returnLate = (t, sup = false) => !!((t.reply_at || t.kind === 'problem') && qLate(t, !!sup));
 // who holds a ticket right now
 function ticketHolder(t) {
   if (t.closed_at) return null;
@@ -95,7 +122,7 @@ function decorate(l) {
   const qs = l.no_q ? 'na' : fileState(l.q_at, l.q_ok_at, l.sent_at, l.excused);
   return { ...l, batch_code: b.code, batch_year: b.year, university: b.uni, doctor: d.name, coordinator: c.name, state: lectureState(l),
     v_state: fileState(l.video_at, l.video_ok_at, l.sent_at, l.excused), q_state: qs,
-    v_late: isLate(l.video_at, l.sent_at, l.excused), q_late: isLate(l.q_at, l.sent_at, l.excused), upload_late: uploadLate(l), upload_both_late: uploadLate(l, supGrace()), deadline_at: l.sent_at + deadline(), type_label: typeLabel(l), covers_names: coversOf(l),
+    v_late: isLate(l.video_at, l.sent_at, l.excused), q_late: isLate(l.q_at, l.sent_at, l.excused), upload_late: uploadLate(l), upload_both_late: uploadLate(l, true), deadline_at: l.sent_at + deadline(), type_label: typeLabel(l), covers_names: coversOf(l),
     ok_by_name: l.ok_by && l.ok_by !== l.coordinator_id ? nameRole(l.ok_by) : null, uploaded_by_name: l.uploaded_by && l.uploaded_by !== l.coordinator_id ? nameRole(l.uploaded_by) : null };
 }
 const coversOf = l => { try { const ids = JSON.parse(l.covers || '[]').map(Number).filter(Boolean); return ids.length ? all(`SELECT name FROM lectures WHERE id IN (${ids.join(',')}) ORDER BY sent_at`).map(x => x.name) : []; } catch { return []; } };
@@ -160,7 +187,7 @@ function coordinatorStats(id, w = defWin()) {
   const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id);
   const tk = all(`SELECT * FROM tickets WHERE batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to);
   const lim = num('coord_reply_minutes') * 60e3;
-  const rep = tk.filter(t => t.reply_at), repOk = rep.filter(t => (t.returned_at || now()) - t.reply_at <= lim);
+  const rep = tk.filter(t => t.reply_at || (t.kind === 'question' && !t.direct && (t.sent_doctor_at || qLate(t)))), repOk = rep.filter(t => !qLate(t));
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to).filter(l => l.video_ok_at && l.q_ok_at);
   const upOk = ls.filter(l => !uploadLate(l));
   const probs = tk.filter(t => t.kind === 'problem'), probsClosed = probs.filter(t => t.closed_at);
@@ -174,9 +201,11 @@ function supervisorStats(id, w = defWin()) {
   const bids = all('SELECT id FROM batches WHERE supervisor_id=?', id).map(r => r.id);
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
   let due = 0, ok = 0; for (const l of ls) for (const at of [l.video_at, l.q_at]) if (fileState(at, 1, l.sent_at, l.excused) !== 'pending') { due++; if (!isLate(at, l.sent_at, l.excused)) ok++; }
-  const appr = ls.filter(l => l.video_ok_at && l.q_ok_at); const up = appr.filter(l => !uploadLate(l, supGrace()));
-  const reps_ = all(`SELECT * FROM tickets WHERE reply_at IS NOT NULL AND batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to), repOk = reps_.filter(t => !returnLate(t, supGrace()));
+  const appr = ls.filter(l => l.video_ok_at && l.q_ok_at); const up = appr.filter(l => !uploadLate(l, true));
+  const reps_ = all(`SELECT * FROM tickets WHERE reply_at IS NOT NULL AND batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to), repOk = reps_.filter(t => !returnLate(t, true));
   due += reps_.length; ok += repOk.length;
+  // v2.16 lecture files he had to confirm
+  for (const l of ls.filter(x => x.fr_sent_at)) { due++; if (bizMs('supervisor', l.fr_sent_at, l.fr_at || now(), id) <= timing('supervisor', id).review * 6e4) ok++; }
   const probs = all(`SELECT * FROM tickets WHERE kind='problem' AND batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to);
   const open = probs.filter(p => !p.closed_at).length;
   const days = Math.min(winDays(w), 31);
@@ -411,5 +440,5 @@ function docAvail(did, t = now()) {
   return { day, suspended: d.suspended ? { reason: d.suspend_reason } : null, leave, reduced: red, cap, baseCap: d.capacity, today, open: open.length, late: open.filter(x => t - x.sent_at > D).length, full: today >= cap };
 }
 const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} اتبعتله النهارده ${a.today} من ${a.cap}${a.reduced ? ` (مخفّض لـ ${a.cap} بدل ${a.baseCap} لحد ${a.reduced.to_day})` : ''} المتفق عليهم` : null);
-module.exports = { summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+module.exports = { TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

@@ -39,17 +39,22 @@ async function remindersInner() {
   const upLim = num('upload_minutes') * M, upList = L.numList('upload_alert_minutes');
   for (const l of all('SELECT * FROM lectures WHERE video_ok_at IS NOT NULL AND q_ok_at IS NOT NULL AND uploaded_at IS NULL')) {
     const el = now - Math.max(l.video_ok_at, l.q_ok_at), m = stepHit(`up:${l.id}`, el, upList, M); if (m == null) continue;
-    const b = bInfo(l.batch_id), late = el > upLim;
+    const b = bInfo(l.batch_id), late = L.uploadLate(l);
     await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰ متأخر: ' : '⏳ تذكير: '}محاضرة #${l.id} ${l.name} (دفعة ${b.code}) اتعتمدت من ${L.fmtDur(el)} ولسه مااترفعتش على Nerdio وقناة تليجرام.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يسجّل الرفع بنفسه من اللوحة.` : ''}`);
   }
+  // v2.16 supervisor didn't confirm a lecture file in time → remind him once, tell the admin once
+  for (const l of all('SELECT l.*, b.supervisor_id, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.fr_sent_at IS NOT NULL AND l.fr_at IS NULL AND l.fr_sent_at>?', now - 7 * L.DAY)) {
+    if (L.bizMs('supervisor', l.fr_sent_at, now, l.supervisor_id) <= L.timing('supervisor', l.supervisor_id).review * M) continue;
+    if (once(`frl:${l.id}`)) await sendMany([tgOf(l.supervisor_id)], `⏰ ملف المحاضرة #${l.id} «${l.name}» (دفعة ${l.code}) لسه ما اتأكدتش منه، والمهلة عدّت. راجعه ودوس «اتأكدت» من البوت أو من صفحة «الملفات المرسلة».`);
+  }
   // tickets
-  const cLim = num('coord_reply_minutes') * M, csLim = num('cs_reply_minutes') * M;
+  const csLim = L.timing('cs').q * M;
   const sendList = L.numList('send_alert_minutes'), retList = L.numList('return_alert_minutes'), delList = L.numList('deliver_alert_minutes'), dueList = L.numList('due_alert_minutes');
   for (const t of all('SELECT * FROM tickets WHERE closed_at IS NULL')) {
     const b = bInfo(t.batch_id), head = `${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} (دفعة ${b.code})${t.priority >= 2 ? ' 🔴' : ''}`;
     if (t.kind === 'question' && !t.sent_doctor_at) {
       const el = now - t.created_at, m = stepHit(`snd:${t.id}`, el, sendList, M);
-      if (m != null) { const late = el > L.sendLim(); await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰' : '⏳'} ${head} لسه مااتبعتش للدكتور من ${L.fmtDur(el)}.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يبعته بنفسه.` : ''}`); }
+      if (m != null) { const late = L.qLate(t); await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰' : '⏳'} ${head} لسه مااتبعتش للدكتور من ${L.fmtDur(el)}.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يبعته بنفسه.` : ''}`); }
     } else if (t.sent_doctor_at && !t.reply_at && !t.returned_at && !t.due_at) {
       const el = now - t.sent_doctor_at, m = stepHit(`drp:${t.id}`, el, L.numList('doctor_reply_alert_hours'), L.H);
       if (m != null) { const dn = (one('SELECT name FROM users WHERE id=?', t.doctor_id) || {}).name || 'الدكتور';
@@ -57,7 +62,7 @@ async function remindersInner() {
         await sendMany([tgOf(b.coordinator_id)], `⏰ ${dn} مارد على ${head} من ${L.fmtDur(el)}.\nكلّمه من /msg.`); }
     } else if (t.reply_at && !t.returned_at && t.kind === 'question') {
       const el = now - t.reply_at, m = stepHit(`ret:${t.id}`, el, retList, M);
-      if (m != null) { const late = el > cLim; await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰' : '⏳'} الدكتور رد على ${head} من ${L.fmtDur(el)} والرد لسه مارجعش لخدمة العملاء.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يرجّعه بنفسه.` : ''}`); }
+      if (m != null) { const late = L.qLate(t); await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰' : '⏳'} الدكتور رد على ${head} من ${L.fmtDur(el)} والرد لسه مارجعش لخدمة العملاء.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يرجّعه بنفسه.` : ''}`); }
     } else if (t.returned_at && !t.delivered_at) {
       const el = now - t.returned_at, m = stepHit(`dlv:${t.id}`, el, delList, M);
       if (m != null) { const late = el > csLim; if (!SILENT) for (const c of new Set(csChats().map(String))) await bot.send(c, `${late ? '⏰' : '⏳'} الرد على ${head} رجع لخدمة العملاء من ${L.fmtDur(el)} ولسه ماوصلش للطالب.`, { reply_markup: { inline_keyboard: [[{ text: '📨 افتح الرد', callback_data: `tho:t${t.id}` }, { text: '✅ اتبعت للطالب', callback_data: `tc:${t.id}` }]] } }); if (late) await sendMany(adminChats(), `⏰ الرد على ${head} رجع لخدمة العملاء من ${L.fmtDur(el)} ولسه ماوصلش للطالب.`); }
@@ -110,6 +115,7 @@ async function tickOne() {
   try {
     if (!last('alerts_primed_v17')) { await reminders(true); mark('alerts_primed_v17', String(Date.now())); } // after upgrade: no burst for things already pending
     await reminders();
+    try { await require('./feedback').tick(); } catch (e) { console.error('fb tick', e); }
     await autoPenalties();
     try { await require('./overseer').tick(); } catch (e) { console.error('overseer', e); }
     try { await require('./digest').tick(); } catch (e) { console.error('digest', e); }

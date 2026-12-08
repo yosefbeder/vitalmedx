@@ -152,12 +152,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     tgCalls.length = 0; await cbq(6001, lBtn.callback_data);
     const toK = tgCalls.find(c => /يروح لمين/.test(c.body.text || '')); ok(toK, 'bot asks route');
     tgCalls.length = 0; await cbq(6001, toK.body.reply_markup.inline_keyboard[1][0].callback_data);
-    const askS = tgCalls.find(c => /اسم الطالب/.test(c.body.text || '')); ok(askS && /ts:/.test(JSON.stringify(askS.body.reply_markup)), 'bot asks student name with skip');
-    tgCalls.length = 0; await hook(msg(6001, { text: 'أحمد 0555123456' })); await sleep(150);
-    const prK = tgCalls.find(c => /الأولوية/.test(c.body.text || '')); ok(prK, 'bot asks priority');
-    tgCalls.length = 0; await cbq(6001, prK.body.reply_markup.inline_keyboard[0][0].callback_data);
-    const dueK = tgCalls.find(c => /خلال قد إيه/.test(c.body.text || '')); ok(dueK, 'bot asks deadline');
-    tgCalls.length = 0; await cbq(6001, dueK.body.reply_markup.inline_keyboard[1][1].callback_data); await sleep(100);
+    await sleep(100); ok(!tgCalls.some(c => /اسم الطالب|الأولوية؟|خلال قد إيه/.test(c.body.text || '')), 'no student / priority / deadline questions any more');
     const toCoord = tgCalls.find(c => String(c.body.chat_id) === '6002' && /سؤال جديد/.test(c.body.text || '')); ok(toCoord, 'coordinator notified');
     ok(tgCalls.some(c => c.method === 'sendVoice' && String(c.body.chat_id) === '6002' && c.body.voice === 'CSVOICE'), 'coordinator got voice');
     ok(/هرد أنا/.test(toCoord.body.reply_markup.inline_keyboard[0][0].text), 'self-reply button');
@@ -171,8 +166,8 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     const toC2 = tgCalls.find(c => String(c.body.chat_id) === '6002' && /رد على السؤال/.test(c.body.text || '')); ok(toC2 && /الإجابة كذا/.test(toC2.body.text) && /راح لخدمة العملاء/.test(toC2.body.text), 'coordinator informed of reply');
     const toCs = tgCalls.find(c => String(c.body.chat_id) === '6001' && /الرد على السؤال #\d+ — جاهز للطالب/.test(c.body.text || '')); ok(toCs, 'cs got reply');
     await cbq(6001, toCs.body.reply_markup.inline_keyboard[0][0].callback_data);
-    const bt = (await admin.req('GET', '/api/tickets')).find(t => t.id === btid); ok(bt.stage === 'closed' && bt.att_kind === 'voice' && bt.lecture_id === L1.id && bt.student === 'أحمد 0555123456', 'bot flow closed (with student)');
-    ok(bt.priority === 3 && bt.due_at && Math.abs(bt.due_at - bt.created_at - 24 * 3600e3) < 5000, 'priority + 24h deadline from bot');
+    const bt = (await admin.req('GET', '/api/tickets')).find(t => t.id === btid); ok(bt.stage === 'closed' && bt.att_kind === 'voice' && bt.lecture_id === L1.id && !bt.student, 'bot flow closed');
+    ok(bt.priority === 1 && !bt.due_at, 'normal priority, no CS deadline');
     const attB = await fetch(`http://127.0.0.1:${PORT}/api/tickets/${btid}/attachment`, { headers: { cookie: cs.cookie } }); ok((await attB.text()) === 'OGGDATA', 'tg attachment proxied');
     // payout + contact + admin notify + finance message
     tgCalls.length = 0;
@@ -417,6 +412,14 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     // v2.8 lecture file: kept on the server; doctor opens it from the dashboard or asks the bot again
     { const fdl = new FormData(); fdl.append('force', '1'); fdl.append('batch_id', b11.id); fdl.append('doctor_id', d.id); fdl.append('type', 'theory'); fdl.append('name', 'With file'); fdl.append('lec', new Blob([Buffer.from('%PDF-1.4 test')], { type: 'application/pdf' }), 'heart.pdf');
       const LF = await walaa.req('POST', '/api/lectures', fdl);
+      // v2.16 the file also reaches the batch supervisor, who confirms it
+      const sf = await sup.req('GET', '/api/files'); const it = sf.list.find(x => x.id === LF.id);
+      ok(it && !it.checked_at && it.coord && /heart/.test(it.file_name), 'sent file listed for the supervisor');
+      await walaa.req('GET', '/api/files').then(() => ok(false), e => ok(e.status === 403, 'coordinator has no files page'));
+      await sup.req('POST', `/api/files/${LF.id}/review`, { ok: false }).then(() => ok(false), e => ok(e.status === 400, 'a wrong file needs a note'));
+      tgCalls.length = 0; await sup.req('POST', `/api/files/${LF.id}/review`, { ok: false, note: 'العنوان غلط' }); await sleep(80);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /العنوان غلط/.test(c.body.text || '')), 'coordinator told about the wrong file');
+      ok((await sup.req('GET', '/api/files')).list.find(x => x.id === LF.id).checked_at, 'review saved');
       const dl = await doc.req('GET', '/api/lectures/' + LF.id); ok(dl.has_lec_file && !('lec_path' in dl) && !('lec_file' in dl), 'doctor sees the lecture has a file');
       tgCalls.length = 0; await hook(msg(5551, { text: '/file' })); await sleep(120);
       const fk = lastKb(); ok(fk && JSON.stringify(fk.body.reply_markup).includes('lf:' + LF.id), 'bot /file lists lectures with files');
@@ -653,10 +656,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     const route9 = tgCalls.filter(c => /يروح لمين/.test(c.body.text || '')).at(-1);
     tgCalls.length = 0; await hook(msg(6001, { text: 'صورة كمان' })); await sleep(80); // arrives mid-flow → he is asked
     const hk = tgCalls.find(c => /في نص تسجيل سؤال/.test(c.body.text || '')); ok(hk, 'mid-registration message: bot asks'); await cbq(6001, btn(hk, 'cq:hold'));
-    k9 = route9; await cbq(6001, k9.body.reply_markup.inline_keyboard[0][0].callback_data);
-    await cbq(6001, lastKb().body.reply_markup.inline_keyboard[0][0].callback_data); // skip student
-    await cbq(6001, lastKb().body.reply_markup.inline_keyboard[1][0].callback_data); // priority عادي
-    const nodl = lastKb().body.reply_markup.inline_keyboard[2][0].callback_data; tgCalls.length = 0; await cbq(6001, nodl); await sleep(120); // no deadline
+    k9 = route9; tgCalls.length = 0; await cbq(6001, k9.body.reply_markup.inline_keyboard[0][0].callback_data); await sleep(120); // created right away
     const mt = (await walaa.req('GET', '/api/tickets')).filter(x => x.batch_id === b11.id).sort((a, b) => b.id - a.id)[0];
     ok(mt.parts_count === 2 && mt.att_kind === 'voice', 'ticket has main voice + 2 parts');
     ok(tgCalls.filter(c => String(c.body.chat_id) === '5551' && /تكملة السؤال/.test(c.body.text || '')).length === 2, 'doctor got the parts');
@@ -708,9 +708,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     let kp = tgCalls.find(c => /ده سؤال لدكتور ولا مشكلة/.test(c.body.text || '')); await cbq(6001, kp.body.reply_markup.inline_keyboard[0][1].callback_data);
     kp = lastKb(); await cbq(6001, kp.body.reply_markup.inline_keyboard.flat().find(x => x.text.startsWith('1-1')).callback_data);
     kp = tgCalls.filter(c => /المشكلة تروح لمين/.test(c.body.text || '')).at(-1); ok(kp, 'bot asks complaint route');
-    await cbq(6001, kp.body.reply_markup.inline_keyboard[1][0].callback_data);
-    await cbq(6001, lastKb().body.reply_markup.inline_keyboard[0][0].callback_data); await cbq(6001, lastKb().body.reply_markup.inline_keyboard[1][0].callback_data);
-    const nd = lastKb().body.reply_markup.inline_keyboard[2][0].callback_data; await cbq(6001, nd); await sleep(100);
+    await cbq(6001, kp.body.reply_markup.inline_keyboard[1][0].callback_data); await sleep(100);
     ok((await sup.req('GET', '/api/tickets')).some(x => x.to_sup && x.body === 'المسؤول مابيردش'), 'bot complaint to supervisor');
     // weights + meeting + manual adjustment
     const st0 = await admin.req('GET', '/api/settings'); ok(st0.weights.doctor.dl === 30 && st0.weights.doctor.vol === 10 && st0.weights.cs.ontime === 100, 'default weights (with work volume)');
@@ -1003,6 +1001,42 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await admin.req('GET', '/api/batches')).length === 19, 'structure kept');
     ok((await mgr.req('GET', '/api/users')).some(x => x.email === 'coord@drs.app'), 'other academy untouched');
     await walaa.req('GET', '/api/me').then(x => ok(x.email === 'walaa@vitalmedx.app', 'staff still logged in'));
+    /* ---------- v2.16 feedback bot ---------- */
+    {
+      await cs.req('PUT', '/api/fb-settings', { token: '1:x' }).then(() => ok(false), e => ok(e.status === 403, 'only admin sets the feedback bot'));
+      await admin.req('PUT', '/api/fb-settings', { token: '654321:' + 'F'.repeat(35) });
+      const fbb = DB.core.prepare('SELECT * FROM fb_bots WHERE aid=1').get(); ok(fbb && fbb.secret, 'feedback bot linked');
+      const fh = u => fetch(`http://127.0.0.1:${PORT}/tg/fb/1/${fbb.secret}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': fbb.secret }, body: JSON.stringify(u) }).then(() => sleep(120));
+      const fm = (from, extra) => fh({ update_id: upd++, message: { message_id: upd, from: { id: from }, chat: { id: from, type: 'private' }, date: 0, ...extra } });
+      const fc = (from, data) => fh({ update_id: upd++, callback_query: { id: 'f' + upd, from: { id: from }, data, message: { message_id: 3, chat: { id: from, type: 'private' } } } });
+      tgCalls.length = 0; await fm(4242, { text: 'hi' }); ok(tgCalls.some(c => /للفريق بس/.test(c.body.text || '')), 'strangers cannot use the feedback bot');
+      tgCalls.length = 0; await fm(6001, { text: 'الدكتور بيشرح بسرعة ومش فاهمين' }); await fm(6001, { photo: [{ file_id: 'P1' }], caption: 'سكرين' });
+      ok(tgCalls.some(c => /اتضاف ✓ \(2\)/.test(c.body.text || '')), 'collects several messages');
+      tgCalls.length = 0; await fm(6001, { text: 'خلصت' }); ok(tgCalls.some(c => /تصنيفه إيه/.test(c.body.text || '') && /fb:c:problem/.test(JSON.stringify(c.body.reply_markup))), 'asks the 5 categories');
+      tgCalls.length = 0; await fc(6001, 'fb:c:bad'); await sleep(100);
+      ok(tgCalls.some(c => /👎 سيء فيدباك #\d+/.test(c.body.text || '')), 'bad feedback alerted to admins');
+      const fl = await admin.req('GET', '/api/fb'); const f1 = fl.list[0]; ok(fl.open === 1 && f1.category === 'bad' && f1.status === 'open' && f1.items.length === 2 && f1.items[1].kind === 'photo', 'bad feedback open in dashboard');
+      await cs.req('PATCH', '/api/fb/' + f1.id, { close: 1, resolution: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'CS cannot close'));
+      await admin.req('PATCH', '/api/fb/' + f1.id, { close: 1 }).then(() => ok(false), e => ok(e.status === 400, 'closing needs what was done'));
+      await admin.req('PATCH', '/api/fb/' + f1.id, { close: 1, resolution: 'كلمنا الدكتور' }); ok((await admin.req('GET', '/api/fb')).open === 0, 'closed');
+      await fm(6001, { text: 'شرح ممتاز جدا' }); await fc(6001, 'fb:done'); await fc(6001, 'fb:c:star');
+      ok((await cs.req('GET', '/api/fb?cat=star')).list.length === 1, 'worth publishing saved');
+      await doc.req('GET', '/api/fb').then(() => ok(false), e => ok(e.status === 403, 'doctors never see feedback'));
+    }
+    /* ---------- v2.16 working hours & deadlines ---------- */
+    {
+      await admin.req('PUT', '/api/settings', { timing: { coordinator: { start: '25:00' } } }).then(() => ok(false), e => ok(e.status === 400, 'bad time refused'));
+      await admin.req('PUT', '/api/settings', { timing: { coordinator: { start: '10:00', end: '24:00', q: 120, file: 30 }, supervisor: { q: 150, review: 120 } }, timing_users: { [String((await walaa.req('GET', '/api/me')).id)]: { q: 90 } } });
+      const me = await admin.req('GET', '/api/me'); ok(me.timing.coordinator.q === 120 && me.timing.supervisor.review === 120 && Object.values(me.timing_users)[0].q === 90, 'timing saved');
+      const Lg = require('../src/logic'), Dg = require('../src/db');
+      Dg.withAcademy(1, () => {
+        const day = Lg.dayStart(Date.now() + 2 * 864e5), H = 36e5;
+        ok(Lg.bizMs('coordinator', day + 23.5 * H, day + 24 * H + 10.5 * H) === H, '23:30 → next day 10:30 = 1 working hour');
+        ok(Lg.bizMs('coordinator', day + 2 * H, day + 9 * H) === 0, 'night time not counted');
+        ok(Lg.bizMs('cs', day + 2 * H, day + 3 * H) === H, 'CS works all day');
+      });
+      await admin.req('PUT', '/api/settings', { timing: {}, timing_users: {} });
+    }
     /* ---------- v2.15 بنك الجامعات + Claude ---------- */
     {
       const xb = fs.readFileSync(path.join(__dirname, 'fixtures', 'nerdio-sample.xlsx'));
@@ -1072,12 +1106,15 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const A1 = 5551; tgCalls.length = 0;
       await bm(A1, '/start'); ok(tgCalls.some(c => /اكتب اسمك/.test(c.body.text || '')), 'bot asks name');
       ok(!tgCalls.some(c => /VitalMedX|DRs/i.test(c.body.text || '')), 'no academy name in recruit bot');
-      await bm(A1, 'أحمد سمير'); await bm(A1, '٠١٠١٢٣٤٥٦٧٨'); await bc(A1, 'bk:same'); await bc(A1, 'bk:t:1'); await bc(A1, 'bk:s:1');
+      await bm(A1, 'أحمد سمير'); await bc(A1, 'bk:t:1'); await bc(A1, 'bk:s:1');
       await bc(A1, 'bk:sbd'); ok(tgCalls.some(c => /مادة واحدة على الأقل/.test(c.body.text || '')), 'must pick a subject');
       await bc(A1, 'bk:sb:0'); await bc(A1, 'bk:sb:1'); await bc(A1, 'bk:sbd'); await bc(A1, 'bk:d:3');
       await bc(A1, 'bk:smd'); ok(tgCalls.some(c => /عينة واحدة على الأقل/.test(c.body.text || '')), 'sample required');
       await bm(A1, null, { video: { file_id: 'VID1' } }); await bc(A1, 'bk:ss:0'); await bm(A1, 'https://youtu.be/x'); await bc(A1, 'bk:ss:1');
-      await bc(A1, 'bk:smd'); ok(tgCalls.some(c => /نظام الشغل/.test(c.body.text || '')) && !tgCalls.some(c => /ملف الأسئلة/.test(c.body.text || '')), 'work system shown, no questions file');
+      ok(tgCalls.some(c => /يوتيوب/.test(c.body.text || '') && /أنهي مادة/.test(c.body.text || '')), 'sample prompt explains video / YouTube and subject');
+      tgCalls.length = 0; await bc(A1, 'bk:smd'); ok(tgCalls.some(c => /رقم الواتساب/.test(c.body.text || '')) && !tgCalls.some(c => /نظام الشغل/.test(c.body.text || '')), 'contact numbers come after the samples');
+      await bm(A1, '٠١٠١٢٣٤٥٦٧٨'); await bc(A1, 'bk:same');
+      ok(tgCalls.some(c => /نظام الشغل/.test(c.body.text || '')) && !tgCalls.some(c => /ملف الأسئلة/.test(c.body.text || '')), 'then the work system, no questions file');
       await bc(A1, 'bk:a:note'); await bc(A1, 'bk:o:0'); await bm(A1, 'أقدر أبدأ من 650');
       ok(tgCalls.some(c => /طلبك وصل/.test(c.body.text || '')), 'application finished');
       let L1 = await admin.req('GET', '/api/bank/doctors?q=' + encodeURIComponent('أحمد سمير')); const d1 = L1.list[0];
@@ -1102,8 +1139,17 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await bm(9900, sm.link_code); tgCalls.length = 0;
       const sm2 = await admin.req('POST', `/api/bank/doctors/${d1.id}/sample/${full.samples[0].id}`); ok(sm2.ok && tgCalls.some(c => c.method === 'sendVideo' && String(c.body.chat_id) === '9900'), 'sample sent to linked owner');
       // same phone again → joins the same file
-      await bm(7002, '/start'); await bm(7002, 'أحمد'); await bm(7002, '01012345678'); await bm(7002, '01012345678');
+      await bm(7002, '/start'); await bm(7002, 'أحمد'); await bc(7002, 'bk:t:1'); await bc(7002, 'bk:s:1'); await bc(7002, 'bk:sb:0'); await bc(7002, 'bk:sbd'); await bc(7002, 'bk:d:3'); await bm(7002, 'https://youtu.be/new'); await bc(7002, 'bk:ss:0'); await bc(7002, 'bk:smd'); await bm(7002, '01012345678'); await bm(7002, '01012345678');
       ok((await admin.req('GET', '/api/bank/doctors?q=01012345678')).list.length === 1, 'duplicate merged into one file');
+      ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).samples.length === 3, 'samples of the repeat application moved to the old file');
+      // a message from the doctor after applying → dashboard → our reply reaches him
+      tgCalls.length = 0; await bc(7002, 'bk:msg'); await bm(7002, 'عايز أسأل عن المواعيد');
+      ok(tgCalls.some(c => /وصلت رسالتك/.test(c.body.text || '') && /bk:sample/.test(JSON.stringify(c.body.reply_markup || {}))), 'doctor message saved, menu shown');
+      const mL = await admin.req('GET', '/api/bank/msgs'); ok(mL.unread === 1 && mL.list[0].id === d1.id, 'message in dashboard (unread)');
+      ok((await admin.req('GET', `/api/bank/doctors/${d1.id}/msgs`)).some(x => x.text === 'عايز أسأل عن المواعيد') && (await admin.req('GET', '/api/bank/msgs')).unread === 0, 'opened → read');
+      tgCalls.length = 0; await admin.req('POST', `/api/bank/doctors/${d1.id}/msgs`, { text: 'المواعيد مرنة' });
+      ok(tgCalls.some(c => String(c.body.chat_id) === '7002' && /المواعيد مرنة/.test(c.body.text || '') && /bk:msg/.test(JSON.stringify(c.body.reply_markup || {}))), 'our reply has a reply button');
+      await bm(7002, 'شكرا'); ok((await admin.req('GET', '/api/bank/msgs')).unread === 1, 'free text after applying is a message too');
       // new sample from an old applicant
       await bc(7002, 'bk:sample'); await bm(7002, null, { video: { file_id: 'VID2' } }); await bc(7002, 'bk:ss:0');
       ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).new_sample, 'new sample flag');
@@ -1111,10 +1157,10 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await bm(7003, '/start'); await bm(7003, 'منى');
       DB.core.prepare('UPDATE bank_doctors SET updated_at=? WHERE tg_id=?').run(Date.now() - 30 * 36e5, '7003');
       tgCalls.length = 0; await BKm.tick(); await BKm.tick(); ok(tgCalls.filter(c => /فاضل لك خطوة/.test(c.body.text || '')).length === 1, 'one reminder only');
-      await bc(7003, 'bk:go'); ok(tgCalls.some(c => /رقم الواتساب/.test(c.body.text || '')), 'continue at exact step');
+      await bc(7003, 'bk:go'); ok(tgCalls.some(c => /شرحت أونلاين/.test(c.body.text || '')), 'continue at exact step');
       await bc(7003, 'bk:no'); const out = await admin.req('GET', '/api/bank/doctors?st=out'); ok(out.list.some(d => d.status === 'dec' && /منى/.test(d.name)), 'not interested → declined');
       // pause a sup → their pending moves
-      await bm(7004, '/start'); await bm(7004, 'سارة'); await bm(7004, '01099998888'); await bc(7004, 'bk:same'); await bc(7004, 'bk:t:0'); await bc(7004, 'bk:s:0'); await bc(7004, 'bk:sb:0'); await bc(7004, 'bk:sbd'); await bc(7004, 'bk:d:2'); await bm(7004, 'https://x.y/z'); await bc(7004, 'bk:ss:0'); await bc(7004, 'bk:smd'); await bc(7004, 'bk:a:yes');
+      await bm(7004, '/start'); await bm(7004, 'سارة'); await bc(7004, 'bk:t:0'); await bc(7004, 'bk:s:0'); await bc(7004, 'bk:sb:0'); await bc(7004, 'bk:sbd'); await bc(7004, 'bk:d:2'); await bm(7004, 'https://x.y/z'); await bc(7004, 'bk:ss:0'); await bc(7004, 'bk:smd'); await bm(7004, '01099998888'); await bc(7004, 'bk:same'); await bc(7004, 'bk:a:yes');
       const d4 = (await admin.req('GET', '/api/bank/doctors?q=' + encodeURIComponent('سارة'))).list[0]; ok(d4.status === 'q1' && !d4.trt, 'second applicant');
       const holder = (await walaa.req('GET', '/api/bank/queue')).list.some(x => x.id === d4.id) ? 'w' : 's';
       const tm = (await admin.req('GET', '/api/bank/team')).team, hm = tm.find(m => holder === 'w' ? /ولاء/.test(m.name) : m.login === 'sup2@bank.test');

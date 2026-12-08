@@ -85,6 +85,27 @@ async function sendLecture(l, files = []) {
   }
   return true;
 }
+// v2.16 every lecture file sent to a doctor also goes to the batch supervisor, who confirms he checked it (name + content)
+async function fileToSupervisor(l, by) {
+  const b = one('SELECT b.code, b.year, b.supervisor_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.id=?', l.batch_id) || {};
+  run('UPDATE lectures SET fr_sent_at=? WHERE id=?', Date.now(), l.id);
+  const sup = b.supervisor_id && one('SELECT tg_id FROM users WHERE id=? AND active=1', b.supervisor_id); if (!sup || !sup.tg_id) return false;
+  const doc = one('SELECT name FROM users WHERE id=?', l.doctor_id) || {}, lim = L.timing('supervisor', b.supervisor_id).review;
+  const cap = `📁 ملف اتبعت للدكتور — راجعه\n#${l.id} ${l.name}\nالدفعة: ${b.code} · ${b.uni || ''} ${b.year || ''}\nالدكتور: ${doc.name || '—'} · بعته: ${by && by.name || '—'}\nاتأكد إن العنوان والملف صح، ودوس «اتأكدت» خلال ${L.fmtDur(lim * 6e4)}.`;
+  const kbf = { inline_keyboard: [[{ text: '✅ اتأكدت، الملف سليم', callback_data: `fr:${l.id}:ok` }], [{ text: '⚠️ فيه غلط', callback_data: `fr:${l.id}:bad` }]] };
+  if (l.lec_file) { const r = await sendByKind(sup.tg_id, 'document', l.lec_file, cap, { reply_markup: kbf }); if (r) return true; }
+  const fs = require('node:fs'); if (l.lec_path && fs.existsSync(l.lec_path)) { const r = await sendFile('sendDocument', 'document', sup.tg_id, fs.readFileSync(l.lec_path), l.lec_name || 'file', cap, l.lec_mime, null, kbf); if (r) return true; }
+  return !!(await send(sup.tg_id, cap, { reply_markup: kbf }));
+}
+async function fileReviewed(u, lid, okv, note) {
+  const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l) return null;
+  const b = one('SELECT coordinator_id, supervisor_id, code FROM batches WHERE id=?', l.batch_id) || {};
+  if (!(u.role === 'admin' || (u.role === 'supervisor' && b.supervisor_id === u.id))) return null;
+  run('UPDATE lectures SET fr_at=?, fr_by=?, fr_ok=?, fr_note=? WHERE id=?', Date.now(), u.id, okv ? 1 : 0, note || null, l.id);
+  audit(u.id, 'file_review', { id: l.id, ok: okv });
+  if (!okv) { const c = b.coordinator_id && one('SELECT tg_id, name FROM users WHERE id=?', b.coordinator_id); if (c && c.tg_id) await send(c.tg_id, `⚠️ المشرف لقى غلط في ملف المحاضرة #${l.id} «${l.name}» (دفعة ${b.code}):\n${note || 'راجع الملف والعنوان'}\nصلّحه وابعته للدكتور تاني.`); }
+  return l;
+}
 // the doctor (or staff) asks for the lecture file again
 async function sendLecFile(chat, l) {
   if (l.lec_file) { const r = await sendByKind(chat, 'document', l.lec_file, `📎 ملف المحاضرة #${l.id}\n${l.name}`); if (r) return true; }
@@ -207,12 +228,12 @@ async function afterDoctorReply(t) {
   if (c && c.tg_id) await send(c.tg_id, `✓ ${d.name || 'الدكتور'} رد على ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id}، والرد راح لخدمة العملاء.\n${tkHead(t)}\n\nالرد: ${t.reply || ''}`);
 }
 async function notifyCsReturn(t) {
-  const full = { reply_markup: { inline_keyboard: [[{ text: '✅ اتبعت للطالب', callback_data: `tc:${t.id}` }], [{ text: t.kind === 'problem' ? '↩️ لسه موجودة' : '↩️ الطالب لسه مش فاهم', callback_data: `tn:${t.id}` }], ...(t.reply ? [[{ text: '📋 انسخ الرد', copy_text: { text: String(t.reply).slice(0, 250) } }]] : [])] } };
+  const full = { reply_markup: { inline_keyboard: [[{ text: '✅ اتبعت للطالب', callback_data: `tc:${t.id}` }], [{ text: t.kind === 'problem' ? '↩️ لسه موجودة' : '↩️ الطالب لسه مش فاهم', callback_data: `tn:${t.id}` }], ...(t.reply ? [[{ text: '📋 انسخ السؤال والإجابة', copy_text: { text: `❓ ${String(t.body || '')}\n✅ ${String(t.reply)}`.slice(0, 256) } }]] : [])] } };
   const basic = { reply_markup: { inline_keyboard: full.reply_markup.inline_keyboard.slice(0, 2) } };
   let okAny = false, err = null;
   for (const c of all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL")) {
     try { t = await ensureReplyFile(t, c.tg_id); } catch (e) { console.error('reply file', e.message); }
-    const txt = `✅ الرد على ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} — جاهز للطالب\n${(() => { try { return tkHead(t); } catch (e) { console.error('tkHead', e.message); return ''; } })()}\n\n${t.kind === 'problem' ? 'المشكلة' : 'السؤال'}: ${t.body || ''}\n\nالرد: ${t.reply || ''}${t.reply_file_id ? '\n(الرد الصوتي/الملف تحت الرسالة دي، اعمله Forward للطالب)' : ''}`;
+    const txt = `✅ الرد على ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} — جاهز للطالب\n${(() => { try { return tkHead(t); } catch (e) { console.error('tkHead', e.message); return ''; } })()}\n\n📋 ابعت ده للطالب:\n❓ ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'}: ${t.body || ''}\n✅ ${t.kind === 'problem' ? 'الحل' : 'الإجابة'}: ${t.reply || ''}${t.reply_file_id ? '\n(الرد الصوتي/الملف تحت الرسالة دي، اعمله Forward للطالب)' : ''}`;
     // if Telegram refuses the message for any reason, try again simpler so the answer is never lost (v2.15.1)
     lastTgError = null; let m = await send(c.tg_id, txt, full);
     if (!m) { err = lastTgError; m = await send(c.tg_id, txt, basic); }
@@ -421,6 +442,12 @@ async function onCallback(q) {
   if (/^(mn|nf|cm|ap|upl|ck|ex|sb|pa|lx|lxy):/.test(q.data || '')) return onFlowCallback(q, from, chat);
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
   if (/^lvk?:/.test(q.data || '')) return onLeaveCallback(q, from, chat);
+  if (/^fr:/.test(q.data || '')) {
+    const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from), [, id, v] = q.data.split(':');
+    if (!u) return ans(q);
+    if (v === 'ok') { const l = await fileReviewed(u, Number(id), true); if (!l) return ans(q, 'مش مسموح'); await ans(q, 'اتسجل ✓'); return call('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: '✅ اتأكدت منه', callback_data: 'noop' }]] } }).catch(() => null); }
+    setFlow(from, 'frn', 'note', { id: Number(id) }); await ans(q); return send(chat, `⚠️ اكتب الغلط في ملف المحاضرة #${id} (العنوان، المحتوى…) وهيوصل لماسك الدفعة:`);
+  }
   if (/^ov[ms]:/.test(q.data || '')) return require('./overseer').onCallback(q, one('SELECT * FROM users WHERE tg_id=? AND active=1', from));
   if (/^rv[a-z]*:/.test(q.data || '')) return onRevCallback(q, from, chat);
   if (/^(tho|thx|thf|tn):/.test(q.data || '')) return onThreadCallback(q, from, chat);
@@ -769,9 +796,13 @@ async function askDue(q, chat, draftId) {
   const o = [1, 3, 6, 12, 24, 48].map(h => ({ text: `${h} ساعة`, callback_data: `tdl:${draftId}:${h}` }));
   return editMsg(q, 'تمام.').then(() => send(chat, 'عايزة الرد يرجعلك خلال قد إيه؟', { reply_markup: { inline_keyboard: [o.slice(0, 3), o.slice(3), [{ text: 'من غير مهلة', callback_data: `tdl:${draftId}:0` }]] } }));
 }
+// v2.16: no student name, priority or deadline any more — the ticket is created right after its route is chosen
 async function askStudent(q, chat, draftId, lectureId) {
-  run('UPDATE bot_drafts SET lecture_id=?, await_student=1, created_at=? WHERE id=?', lectureId, Date.now(), draftId);
-  return editMsg(q, 'تمام.').then(() => send(chat, 'اسم الطالب أو رقمه؟ اكتبه هنا، أو دوس تخطي.', { reply_markup: { inline_keyboard: [[{ text: 'تخطي', callback_data: `ts:${draftId}` }]] } }));
+  run('UPDATE bot_drafts SET lecture_id=?, await_student=0, priority=1 WHERE id=?', lectureId, draftId);
+  const dr = one('SELECT * FROM bot_drafts WHERE id=?', draftId), user = one('SELECT * FROM users WHERE tg_id=? AND active=1', String(chat));
+  if (!dr || !user) return q ? ans(q) : null;
+  if (q) await editMsg(q, 'تمام.').catch(() => null);
+  return createFromDraft(null, chat, user, dr);
 }
 async function createFromDraft(q, chat, user, dr) {
   const lectureId = dr.lecture_id, n = Date.now();
@@ -936,6 +967,7 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
     const r = await require('./actions').sendChat(user, to, { body: text || m.caption || '', file: mc ? { file_id: mc[1], kind: mc[0] } : null });
     return send(chat, r.delivered ? `↗️ اتبعتت لـ ${to.name} ✓` : `↗️ اتسجلت لـ ${to.name}، بس هو مش رابط البوت (هيشوفها في اللوحة).`, endKb('⏹ إنهاء المحادثة'));
   }
+  if (fl.kind === 'frn' && text) { const l = await fileReviewed(user, d.id, false, text.slice(0, 1000)); endFlow(tg); return send(chat, l ? '✓ اتسجل، والغلط وصل لماسك الدفعة.' : 'مش مسموح'); }
   if (fl.kind === 'th') return onThreadInput(d, m, user, chat, tg, text, mc);
   if (fl.kind === 'new' && fl.step === 'subject' && text) {
     const subs = all('SELECT id, name FROM subjects WHERE active=1'), hits = require('../public/subjsearch.js').subjMatch(text, subs, 6);
@@ -1113,4 +1145,4 @@ async function menuAction(a, user, chat, tg) {
   return null;
 }
 
-module.exports = { notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };

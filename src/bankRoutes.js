@@ -18,11 +18,12 @@ module.exports = function register(route) {
     const tabs = [];
     if (w.owner || w.roles.includes('admin')) tabs.push('sup', 'risk');
     if (perms.search) tabs.push('bank');
+    if (w.owner || w.roles.includes('admin') || w.roles.includes('cs')) tabs.push('msgs');
     if (w.owner || w.roles.some(r => ['sup', 'admin'].includes(r))) tabs.push('review');
     if (w.owner) tabs.push('team');
     tabs.push('link');
     if (w.owner) tabs.push('set');
-    return { id: w.id, name: w.name, roles: w.roles, owner: !!w.owner, perms, tabs, bot: c.bot_username || null, linked: !!w.tg_id, link_code: w.link_code, paused: !!w.paused, external: !w.owner && !w.src_aid,
+    return { unread: one("SELECT COUNT(*) n FROM bank_msgs WHERE dir='in' AND read_at IS NULL").n, id: w.id, name: w.name, roles: w.roles, owner: !!w.owner, perms, tabs, bot: c.bot_username || null, linked: !!w.tg_id, link_code: w.link_code, paused: !!w.paused, external: !w.owner && !w.src_aid,
       ST: B.ST, AG: B.AG, OC: B.OC, CRIT: B.CRIT, w: c.w, t1: c.t1, t2: c.t2, gap: c.gap, quota: c.quota, min_exc: c.min_exc, subjects: B.subjects() };
   });
 
@@ -89,6 +90,27 @@ module.exports = function register(route) {
     return { ok: true, n };
   });
   R('GET', '/api/bank/report', async ({ w, q }) => { if (!B.can(w, 'search')) fail(403, 'مش مسموح'); return { text: B.claudeReport(q, w) }; });
+
+  /* ---------- messages from doctors (recruitment bot) ---------- */
+  const canMsg = w => w.owner || w.roles.includes('admin') || w.roles.includes('cs');
+  R('GET', '/api/bank/msgs', async ({ w }) => {
+    if (!canMsg(w)) fail(403, 'مش مسموح');
+    const last = all("SELECT d.id, d.name, d.status, MAX(m.created_at) at, SUM(CASE WHEN m.dir='in' AND m.read_at IS NULL THEN 1 ELSE 0 END) unread, (SELECT text FROM bank_msgs x WHERE x.doctor_id=d.id ORDER BY x.id DESC LIMIT 1) last FROM bank_msgs m JOIN bank_doctors d ON d.id=m.doctor_id GROUP BY d.id ORDER BY unread>0 DESC, at DESC LIMIT 200");
+    return { list: last.map(x => ({ ...x, status_label: B.ST[x.status] })), unread: last.reduce((s, x) => s + (x.unread || 0), 0) };
+  });
+  R('GET', '/api/bank/doctors/:id/msgs', async ({ w, p }) => { if (!canMsg(w)) fail(403, 'مش مسموح'); const d = doc(p.id); run("UPDATE bank_msgs SET read_at=? WHERE doctor_id=? AND dir='in' AND read_at IS NULL", Date.now(), d.id); return all('SELECT id, dir, text, kind, is_reply, by, created_at FROM bank_msgs WHERE doctor_id=? ORDER BY id', d.id); });
+  R('POST', '/api/bank/doctors/:id/msgs', async ({ w, p, body }) => {
+    if (!canMsg(w)) fail(403, 'مش مسموح'); const d = doc(p.id), t = str(body.text, 3500) || fail(400, 'اكتب الرسالة');
+    if (!d.tg_id) fail(400, 'الدكتور ده مش متواصل مع بوت التقديم');
+    const r = await B.tgSend(d.tg_id, `💬 رسالة من فريق المتابعة:\n${t}`, { reply_markup: { inline_keyboard: [[{ text: '↩️ ابعت رد', callback_data: 'bk:msg' }]] } });
+    if (!r) fail(400, 'الرسالة ما وصلتش (ممكن يكون عامل بلوك للبوت)');
+    run('INSERT INTO bank_msgs(doctor_id,dir,text,by,read_at,created_at) VALUES(?,?,?,?,?,?)', d.id, 'out', t, w.name, Date.now(), Date.now()); return { ok: true };
+  });
+  R('GET', '/api/bank/msgs/:mid/file', async ({ w, p, res }) => {
+    if (!canMsg(w)) fail(403, 'مش مسموح'); const m = one('SELECT * FROM bank_msgs WHERE id=?', Number(p.mid)); if (!m || !m.file_id) fail(404, 'مفيش ملف');
+    if (!w.tg_id) fail(400, 'اربط حسابك ببوت التقديم الأول'); const kind = { voice: ['sendVoice', 'voice'], photo: ['sendPhoto', 'photo'], video: ['sendVideo', 'video'] }[m.kind] || ['sendDocument', 'document'];
+    await B.tgSend(w.tg_id, `ملف من رسالة الدكتور #${m.doctor_id}`); return { ok: true, sent: !!(await require('./bank').tgRaw(kind[0], { chat_id: w.tg_id, [kind[1]]: m.file_id })) };
+  });
 
   /* ---------- rating ---------- */
   R('GET', '/api/bank/queue', async ({ w }) => {
@@ -193,9 +215,23 @@ module.exports = function register(route) {
     for (const k of ['t1', 't2', 'gap', 'quota', 'ded', 'reap', 'rem', 'stale', 'min_exc', 'exc']) if (body[k] != null && body[k] !== '') { const v = Number(body[k]); if (!(v >= 0)) fail(400, 'رقم غلط'); B.setCfg(k, v); }
     if (body.msgs) { const m = {}; for (const k of ['ok', 'wait', 'rej', 'system']) if (body.msgs[k] != null) m[k] = String(body.msgs[k]).slice(0, 3000); B.setCfg('msgs', m); }
     if (body.perm) { const pr = {}; for (const r of ['sup', 'cs', 'admin']) if (body.perm[r]) pr[r] = Object.fromEntries(['own', 'other', 'admin', 'status', 'search', 'phones'].map(k => [k, body.perm[r][k] ? 1 : 0])); B.setCfg('perm', pr); }
-    if (body.channel_id !== undefined) B.setCfg('channel_id', str(body.channel_id, 40) || null);
+    if (body.channel_id !== undefined) { try { B.setCfg('channel_id', B.normChannel(body.channel_id)); } catch (e) { fail(400, e.message); } }
     return { ok: true };
   });
+  R('POST', '/api/bank/channel/test', async ({ w }) => { if (!w.owner) fail(403, 'الأدمن الرئيسي بس'); return B.testChannel(); });
+  R('POST', '/api/bank/channel/backfill', async ({ w }) => { if (!w.owner) fail(403, 'الأدمن الرئيسي بس'); return B.backfillChannel(); });
+  // work-system files sent to every accepted doctor
+  R('POST', '/api/bank/onboard', async ({ w, body, files }) => {
+    if (!w.owner) fail(403, 'الأدمن الرئيسي بس'); const f = files.file || fail(400, 'اختار الملف');
+    if (!/^(video\/|application\/pdf)/.test(f.mime || '') && !/\.(pdf|mp4|mov|m4v)$/i.test(f.name || '')) fail(400, 'ارفع فيديو أو PDF');
+    if (f.buf.length > 49 * 1024 * 1024) fail(400, 'تليجرام بيقبل لحد 50 ميجا. اضغط الفيديو أو ارفعه على يوتيوب وحط اللينك في رسالة القبول');
+    const dir = require('node:path').join(process.env.DATA_DIR || 'data', 'bank'); require('node:fs').mkdirSync(dir, { recursive: true });
+    const p = require('node:path').join(dir, `onboard-${Date.now()}${(/\.[a-z0-9]+$/i.exec(f.name || '') || ['.bin'])[0]}`); require('node:fs').writeFileSync(p, f.buf);
+    const list = Array.isArray(B.cfg().onboard) ? B.cfg().onboard : []; list.push({ name: f.name, title: str(body.title, 200) || '', mime: f.mime || (/\.pdf$/i.test(f.name) ? 'application/pdf' : 'video/mp4'), path: p, size: f.buf.length, at: Date.now() });
+    B.setCfg('onboard', list); return { ok: true };
+  });
+  R('DELETE', '/api/bank/onboard/:i', async ({ w, p }) => { if (!w.owner) fail(403, 'الأدمن الرئيسي بس'); const list = Array.isArray(B.cfg().onboard) ? B.cfg().onboard : []; const [x] = list.splice(Number(p.i), 1); if (x) try { require('node:fs').unlinkSync(x.path); } catch {} B.setCfg('onboard', list); return { ok: true }; });
+  R('POST', '/api/bank/onboard/test', async ({ w }) => { if (!w.owner) fail(403, 'الأدمن الرئيسي بس'); if (!w.tg_id) fail(400, 'اربط حسابك ببوت التقديم الأول من «ربط التليجرام»'); await B.sendOnboarding(w.tg_id); return { ok: true }; });
   R('POST', '/api/bank/bot', async ({ w, body }) => {
     if (!w.owner) fail(403, 'الأدمن الرئيسي بس');
     try { return await B.setBot(str(body.token, 200)); } catch (e) { fail(e.status || 400, e.message); }
