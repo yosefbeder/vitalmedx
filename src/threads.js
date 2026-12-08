@@ -82,17 +82,26 @@ function keyboardFor(u) {
   const map = Object.fromEntries(items.map(x => [x.label, x.key]));
   return { markup: { keyboard: rows, resize_keyboard: true, is_persistent: true, input_field_placeholder: items.length ? 'اختار من تحت، أو اكتب في اللي فاتحه' : 'اكتب أو اختار ➕ جديد' }, map, sig: JSON.stringify(rows), items };
 }
-// remember what the buttons mean for this person; the keyboard is attached to `text` (or a silent message that is deleted)
+// remember what the buttons mean for this person.
+// v2.15.3: Telegram hides a reply keyboard when the message that carried it is deleted, so the keyboard now rides on
+// real messages: plain bot messages pick it up (bot.send), and a new open item sends one short silent line that stays.
 async function refresh(u, { text = null, force = false, extra = {} } = {}) {
   if (!u || !u.tg_id) return null;
-  const bot = require('./bot'), k = keyboardFor(u), old = one('SELECT sig FROM thread_kb WHERE tg_id=?', String(u.tg_id));
+  const bot = require('./bot'), k = keyboardFor(u), old = one('SELECT map, sig FROM thread_kb WHERE tg_id=?', String(u.tg_id));
   run('INSERT INTO thread_kb(tg_id,map,sig,at) VALUES(?,?,?,?) ON CONFLICT(tg_id) DO UPDATE SET map=excluded.map, at=excluded.at', String(u.tg_id), JSON.stringify(k.map), old ? old.sig : '', Date.now());
   if (text) { run('UPDATE thread_kb SET sig=? WHERE tg_id=?', k.sig, String(u.tg_id)); return bot.send(u.tg_id, text, { ...extra, reply_markup: k.markup }); }
   if (!force && old && old.sig === k.sig) return null;
+  const before = new Set(Object.keys(old && old.map ? JSON.parse(old.map) : {})), added = Object.keys(k.map).filter(l => !before.has(l));
+  if (!added.length && !force) return null; // only removals/answers: the next ordinary message brings the fresh keyboard
   run('UPDATE thread_kb SET sig=? WHERE tg_id=?', k.sig, String(u.tg_id));
-  const m = await bot.send(u.tg_id, '🔄', { reply_markup: k.markup, disable_notification: true });
-  if (m && m.message_id) await bot.call('deleteMessage', { chat_id: u.tg_id, message_id: m.message_id }).catch(() => null);
-  return m;
+  const n = Object.keys(k.map).length;
+  return bot.send(u.tg_id, n ? `📂 المفتوح عندك: ${n} — الزراير تحت` : '📂 مفيش حاجة مفتوحة عندك', { reply_markup: k.markup, disable_notification: true, _kb: 1 });
+}
+// the current keyboard for a chat (to attach to an ordinary message), or null
+function markupFor(tg) {
+  const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', String(tg)); if (!u) return null;
+  const k = keyboardFor(u); run('INSERT INTO thread_kb(tg_id,map,sig,at) VALUES(?,?,?,?) ON CONFLICT(tg_id) DO UPDATE SET map=excluded.map, sig=excluded.sig, at=excluded.at', String(tg), JSON.stringify(k.map), k.sig, Date.now());
+  return k.markup;
 }
 async function refreshIds(ids) { for (const id of new Set(ids.filter(Boolean))) { const u = one('SELECT * FROM users WHERE id=? AND active=1', id); if (u) await refresh(u).catch(e => console.error('kb', e)); } }
 // everyone a ticket concerns
@@ -102,7 +111,11 @@ function peopleOf(t) {
 }
 const touchTicket = t => refreshIds(peopleOf(typeof t === 'number' ? one('SELECT * FROM tickets WHERE id=?', t) : t));
 // periodic: keep every linked person's buttons right (catches dashboard actions too)
-async function sync() { for (const u of all('SELECT * FROM users WHERE active=1 AND tg_id IS NOT NULL')) await refresh(u).catch(() => null); }
+async function sync() {
+  // once after v2.15.3: everyone with open items gets the keyboard back (the old silent messages were deleted, which hid it)
+  const first = run("INSERT OR IGNORE INTO alert_log(key,at) VALUES('kb_v2',?)", Date.now()).changes > 0;
+  for (const u of all('SELECT * FROM users WHERE active=1 AND tg_id IS NOT NULL')) await refresh(u, { force: first && openFor(u).length > 0 }).catch(() => null);
+}
 function keyFromText(tg, text) {
   const r = one('SELECT map FROM thread_kb WHERE tg_id=?', String(tg)); if (!r) return null;
   try { return JSON.parse(r.map)[text] || null; } catch { return null; }
@@ -124,4 +137,4 @@ async function tick(t = Date.now()) {
   await sync();
 }
 
-module.exports = { openFor, keyboardFor, refresh, refreshIds, touchTicket, peopleOf, sync, keyFromText, markSeen, closeChat, tick, holderName, NEW, MENU, MORE, CHAT_IDLE };
+module.exports = { markupFor, openFor, keyboardFor, refresh, refreshIds, touchTicket, peopleOf, sync, keyFromText, markSeen, closeChat, tick, holderName, NEW, MENU, MORE, CHAT_IDLE };

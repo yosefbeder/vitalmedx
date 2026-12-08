@@ -61,7 +61,13 @@ function tagAcademy(chat, text) {
   if (o ? o.bot_aid === s.aid : !env) return text;
   return `🏫 ${(D.academy(s.aid) || {}).name}\n${text}`;
 }
-const send = (chat_id, text, extra = {}) => (chat_id ? call('sendMessage', { chat_id, text: tagAcademy(chat_id, text), ...extra }) : null);
+// every ordinary private message carries the open-threads keyboard (so it never disappears)
+const send = (chat_id, text, extra = {}) => {
+  if (!chat_id) return null;
+  const { _kb, ...ex } = extra;
+  if (!ex.reply_markup && !_kb && Number(chat_id) > 0) { try { const mk = require('./threads').markupFor(chat_id); if (mk) ex.reply_markup = mk; } catch {} }
+  return call('sendMessage', { chat_id, text: tagAcademy(chat_id, text), ...ex });
+};
 
 const coversNames = l => { try { const ids = JSON.parse(l.covers || '[]'); return ids.length ? all(`SELECT name FROM lectures WHERE id IN (${ids.map(Number).join(',')}) ORDER BY sent_at`).map(x => x.name) : []; } catch { return []; } };
 function lectureText(l, title) {

@@ -369,6 +369,9 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; await hook(msg(6001, { text: '/now' })); await sleep(80);
       const nw = tgCalls.find(c => String(c.body.chat_id) === '6001' && /ردود جاهزة/.test(c.body.text || ''));
       ok(nw && JSON.stringify(nw.body.reply_markup || {}).includes(`tho:t${lq.id}`), '/now has open-reply buttons');
+      tgCalls.length = 0; await hook(msg(6001, { text: 'مرحبا' })); await sleep(100);
+      ok(tgCalls.filter(c => String(c.body.chat_id) === '6001' && c.method === 'sendMessage' && !(c.body.reply_markup || {}).inline_keyboard).every(c => (c.body.reply_markup || {}).keyboard), 'plain bot messages carry the open-threads keyboard');
+      ok(!tgCalls.some(c => c.method === 'deleteMessage'), 'keyboard message is never deleted');
       tgCalls.length = 0; await hook(cbq(6001, `tho:t${lq.id}`)); await sleep(100);
       ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && /شرح مفصل/.test(c.body.text || '')), 'button opens the reply');
       await cs.req('PATCH', '/api/tickets/' + lq.id, { action: 'deliver' }); DB.run('DELETE FROM bot_flows WHERE tg_id=?', '6001');
