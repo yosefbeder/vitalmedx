@@ -314,7 +314,16 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await walaa.req('GET', '/api/lectures/' + LP.id)).state === 'late', 'late before excuse');
     await sup.req('PATCH', '/api/lectures/' + LP.id, { action: 'excuse', note: 'اتقدم عليها' });
     ok((await walaa.req('GET', '/api/lectures/' + LP.id)).state === 'progress', 'excused not late');
-    await sup.req('POST', `/api/doctors/${d.id}/queue`, { order: [LP.id, L2.id] }); tgCalls.length = 0;
+    { // v2.24 the doctor is told the new order; the coordinator's name shows, never the batch code
+      await sup.req('POST', `/api/doctors/${d.id}/queue`, { order: [L2.id, LP.id] }); tgCalls.length = 0;
+      const qr = await sup.req('POST', `/api/doctors/${d.id}/queue`, { order: [LP.id, L2.id] }); await sleep(50);
+      const nm = tgCalls.find(c => String(c.body.chat_id) === '5551' && /رتّبنالك/.test(c.body.text || ''));
+      ok(qr.changed && qr.notified && nm && nm.body.text.indexOf('#' + LP.id) < nm.body.text.indexOf('#' + L2.id), 'doctor notified with the new priority order');
+      ok(/👤/.test(nm.body.text) && !nm.body.text.includes(b11.code), 'order message shows the follower, not the batch code');
+      tgCalls.length = 0; ok(!(await sup.req('POST', `/api/doctors/${d.id}/queue`, { order: [LP.id, L2.id] })).changed && !tgCalls.length, 'same order → no message');
+      const dl = await doc.req('GET', '/api/lectures'); ok(dl.length && dl.every(l => l.follower && !l.batch_code && !l.coordinator_id), 'doctor sees who follows the batch, not the batch');
+    }
+    tgCalls.length = 0;
     await hook(msg(5551, { text: '/tasks' })); await sleep(100);
     const tasksTxt = tgCalls.find(c => c.method === 'sendMessage').body.text; ok(tasksTxt.indexOf('#' + LP.id) < tasksTxt.indexOf('#' + L2.id) && !/مهم/.test(tasksTxt), 'queue order in bot, no priority');
     const mr = await walaa.req('GET', '/api/myrank'); ok(mr.rank >= 1 && mr.of === 5, 'myrank');

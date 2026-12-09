@@ -118,6 +118,8 @@ function finishScore(sc, role, id, w, extraAdj = 0) {
   sc.adj = (x.adj || 0) + extraAdj; sc.max = W; sc.total = Math.round(clamp(parts + sc.adj, 0, 100));
   return sc;
 }
+// v2.24 the name of whoever follows the lecture's batch now (shown to the doctor; name only)
+function followerName(l) { const r = one('SELECT u.name FROM batches b JOIN users u ON u.id=b.coordinator_id WHERE b.id=?', l.batch_id) || one('SELECT name FROM users WHERE id=?', l.coordinator_id); return r ? r.name : null; }
 function decorate(l) {
   const b = one('SELECT b.code, b.year, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id WHERE b.id=?', l.batch_id) || {};
   const d = one('SELECT name FROM users WHERE id=?', l.doctor_id) || {}, c = one('SELECT name FROM users WHERE id=?', l.coordinator_id) || {};
@@ -513,5 +515,5 @@ function docAvail(did, t = now()) {
   return { day, suspended: d.suspended ? { reason: d.suspend_reason } : null, leave, reduced: red, cap, baseCap: d.capacity, today, open: open.length, late: open.filter(x => t - x.sent_at > D).length, full: today >= cap };
 }
 const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} مش باقي له محاضرات النهارده${a.late ? ` (ومتأخر عنده ${a.late})` : ''}` : null); // v2.19: the daily rate itself is shown only to the main owner
-module.exports = { QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+module.exports = { followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

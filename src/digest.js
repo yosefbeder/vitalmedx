@@ -13,7 +13,7 @@ const left = (due, T) => (due > T ? `فاضل ${fmtDur(due - T)}` : `متأخر�
 function doctor(u, T) {
   const Dl = L.deadline(), out = [];
   const ls = all('SELECT l.*, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.doctor_id=? AND l.excused=0 AND (l.video_at IS NULL OR (l.no_q=0 AND l.q_at IS NULL)) ORDER BY COALESCE(l.queue_pos, 1e9), l.sent_at', u.id);
-  if (ls.length) { out.push(`🎬 محاضراتك المفتوحة (${ls.length}) بالترتيب:`); out.push(...cap(ls, 10, (l, i) => `${i + 1}) ${l.name} · دفعة ${l.code}\n   ${left(l.sent_at + Dl, T)} · ناقص ${[!l.video_at && 'الفيديو', !l.no_q && !l.q_at && 'ملف الأسئلة'].filter(Boolean).join(' و')}`)); }
+  if (ls.length) { out.push(`🎬 محاضراتك المفتوحة (${ls.length}) بالترتيب:`); out.push(...cap(ls, 10, (l, i) => `${i + 1}) ${l.name}${L.followerName(l) ? ` · 👤 ${L.followerName(l)}` : ''}\n   ${left(l.sent_at + Dl, T)} · ناقص ${[!l.video_at && 'الفيديو', !l.no_q && !l.q_at && 'ملف الأسئلة'].filter(Boolean).join(' و')}`)); }
   const qs = all("SELECT t.*, b.code FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.doctor_id=? AND t.sent_doctor_at IS NOT NULL AND t.reply_at IS NULL AND t.closed_at IS NULL ORDER BY t.priority DESC, t.sent_doctor_at", u.id);
   if (qs.length) { out.push('', `💬 أسئلة طلاب مستنية ردك (${qs.length}):`); out.push(...cap(qs, 8, t => `• #${t.id}${t.priority >= 3 ? ' مستعجل 🔴' : ''} · من ${fmtDur(T - t.sent_doctor_at)}: ${String(t.body).slice(0, 60)}`)); out.push('رد بـ Reply على رسالة السؤال.'); }
   return out;

@@ -73,7 +73,8 @@ const coversNames = l => { try { const ids = JSON.parse(l.covers || '[]'); retur
 function lectureText(l, title) {
   const cv = coversNames(l); title = title || (l.type === 'revision' ? '📚 مراجعة جديدة' : 'محاضرة جديدة');
   const md = l.module_id && l.show_module ? (one('SELECT name FROM modules WHERE id=?', l.module_id) || {}).name : null;
-  return `${title} #${l.id}\n${l.name}${md ? `\nالموديول: ${md}` : ''}${cv.length ? `\nعلى المحاضرات: ${cv.join('، ')}` : ''}\nالنوع: ${L.typeLabel(l)}\nالسعر: ${money(l.price)}\n${l.no_q ? 'المطلوب: فيديو الشرح بس (مفيش ملف أسئلة)' : 'المطلوب: فيديو الشرح + ملف الأسئلة'}\nآخر موعد: ${fmt(l.sent_at + L.deadline())}`;
+  const fl = L.followerName(l);
+  return `${title} #${l.id}\n${l.name}${md ? `\nالموديول: ${md}` : ''}${fl ? `\n👤 متابع الدفعة: ${fl}` : ''}${cv.length ? `\nعلى المحاضرات: ${cv.join('، ')}` : ''}\nالنوع: ${L.typeLabel(l)}\nالسعر: ${money(l.price)}\n${l.no_q ? 'المطلوب: فيديو الشرح بس (مفيش ملف أسئلة)' : 'المطلوب: فيديو الشرح + ملف الأسئلة'}\nآخر موعد: ${fmt(l.sent_at + L.deadline())}`;
 }
 async function sendLecture(l, files = []) {
   const d = one('SELECT tg_id FROM users WHERE id=?', l.doctor_id);
@@ -919,7 +920,7 @@ const showMenu = (chat, u, title) => send(chat, title || 'اختار:', kb(menuR
 function tasksText(u) {
   const ls = all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) ORDER BY queue_pos IS NULL, queue_pos, sent_at', u.id);
   if (!ls.length) return 'مفيش محاضرات مفتوحة دلوقتي ✓';
-  return 'المحاضرات بالترتيب اللي المفروض تبدأ بيه:\n\n' + ls.map((l, i) => `${i + 1}) #${l.id} ${l.name} (${L.typeLabel(l)})${coversNames(l).length ? `\n   على: ${coversNames(l).join('، ')}` : ''}\nناقص: ${[!l.video_at && 'فيديو', !l.q_at && 'أسئلة'].filter(Boolean).join(' و')} · آخر موعد ${fmt(l.sent_at + L.deadline())}${L.isLate(null, l.sent_at, l.excused) ? ' ⚠️ متأخرة' : ''}`).join('\n\n');
+  return 'المحاضرات بالترتيب اللي المفروض تبدأ بيه:\n\n' + ls.map((l, i) => `${i + 1}) #${l.id} ${l.name} (${L.typeLabel(l)})${L.followerName(l) ? ` · 👤 ${L.followerName(l)}` : ''}${coversNames(l).length ? `\n   على: ${coversNames(l).join('، ')}` : ''}\nناقص: ${[!l.video_at && 'فيديو', !l.q_at && 'أسئلة'].filter(Boolean).join(' و')} · آخر موعد ${fmt(l.sent_at + L.deadline())}${L.isLate(null, l.sent_at, l.excused) ? ' ⚠️ متأخرة' : ''}`).join('\n\n');
 }
 async function newFlowStart(chat, user, tg) {
   const bs = L.batchRows(user); if (!bs.length) return send(chat, 'مفيش دفعات عندك.');
@@ -1171,4 +1172,4 @@ async function menuAction(a, user, chat, tg) {
   return null;
 }
 
-module.exports = { reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };

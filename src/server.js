@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.23.1';
+const VERSION = '2.24.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -39,7 +39,7 @@ function canBatch(u, bid) { const ids = L.batchIds(u); return u.role !== 'doctor
 function sanitizeLecture(l, u) {
   const d = L.decorate(l);
   if (l.module_id) { const m = one('SELECT name, code FROM modules WHERE id=?', l.module_id); if (m && (u.role !== 'doctor' || l.show_module)) d.module_name = m.name; }
-  if (u.role === 'doctor') { delete d.module_id; delete d.show_module; }
+  if (u.role === 'doctor') { delete d.module_id; delete d.show_module; d.follower = L.followerName(l); }
   if (u.role === 'doctor') { delete d.batch_code; delete d.batch_year; delete d.university; delete d.coordinator; delete d.batch_id; delete d.coordinator_id; delete d.lec_file; delete d.src_q_file; delete d.video_file; delete d.q_file; delete d.priority; delete d.excuse_note; delete d.ok_by_name; delete d.uploaded_by_name; }
   return d;
 }
@@ -294,8 +294,13 @@ route('PATCH', '/api/doctors/:id', async ({ u, body, p }) => {
 
 route('POST', '/api/doctors/:id/queue', async ({ u, body, p }) => {
   need(u, 'admin', 'supervisor'); const did = int(p.id), ids = (Array.isArray(body.order) ? body.order : []).map(Number);
+  const before = all('SELECT id FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) ORDER BY queue_pos IS NULL, queue_pos, sent_at', did).map(x => x.id).join(',');
   tx(() => ids.forEach((lid, i) => { const l = one('SELECT batch_id FROM lectures WHERE id=? AND doctor_id=?', lid, did); if (l && canBatch(u, l.batch_id)) run('UPDATE lectures SET queue_pos=? WHERE id=?', i + 1, lid); }));
-  return { ok: true };
+  const after = all('SELECT id FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) ORDER BY queue_pos IS NULL, queue_pos, sent_at', did).map(x => x.id).join(',');
+  let notified = false; // v2.24 tell the doctor the new order so he starts with the most important
+  if (after !== before && body.notify !== false) { const d = one('SELECT * FROM users WHERE id=?', did); if (d && d.tg_id) notified = !!(await bot.send(d.tg_id, '🔢 رتّبنالك محاضراتك حسب الأهمية، ابدأ بالأولى وبعدها اللي بعدها:\n\n' + bot.tasksText(d))); }
+  audit(u.id, 'doctor_queue', { doctor: did, order: ids });
+  return { ok: true, changed: after !== before, notified };
 });
 route('GET', '/api/myrank', async ({ u }) => {
   if (u.role === 'admin') return { rank: null };
