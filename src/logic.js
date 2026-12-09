@@ -97,12 +97,13 @@ function ticketHolder(t) {
   if (t.returned_at) return 'cs'; if (!t.sent_doctor_at) return 'coordinator'; if (!t.reply_at) return 'doctor'; if (!t.returned_at) return 'coordinator'; return 'cs';
 }
 /* ---------- score weights (admin-editable), meetings, manual adjustment ---------- */
-const DEF_W = { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, vol: 10, meet: 0 }, coordinator: { org: 15, upload: 15, rate: 10, reviews: 15, urge: 15, meet: 10, channels: 10, checklist: 5, subs: 5 }, supervisor: { subs: 40, delays: 30, problems: 20, reports: 10, meet: 0 }, cs: { ontime: 100, meet: 0 } };
+const DEF_W = { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, vol: 10, meet: 0 }, coordinator: { org: 15, upload: 15, rate: 10, reviews: 15, urge: 15, meet: 10, channels: 10, checklist: 5, subs: 5 }, supervisor: { team: 35, files: 15, dash: 15, problems: 15, reports: 10, meet: 10 }, cs: { ontime: 100, meet: 0 } };
 const W_LABELS = { dl: 'الالتزام بالمهلة', video: 'جودة الفيديو', q: 'ملف الأسئلة', instr: 'الالتزام بالتعليمات', comm: 'التواصل', subs: 'الاشتراكات مقابل المتوقع', deadlines: 'المهل', problems: 'المشاكل', checklist: 'مهام اليوم', delays: 'التأخيرات', reports: 'التقرير اليومي', ontime: 'الردود في معادها', vol: 'حجم الشغل (عدد المحاضرات)', meet: 'الالتزام بالميتينج' };
 function weights(role) {
   let w = {}; try { w = JSON.parse(setting('score_weights') || '{}')[role] || {}; } catch {}
   // weights saved before v2.8 have no "vol": make room for it (others scaled to 90)
-  if (role === 'coordinator' && ('deadlines' in w || 'problems' in w)) w = {}; // v2.17 new points system replaces the old split
+  if (role === 'coordinator' && ('deadlines' in w || 'problems' in w)) w = {};
+  if (role === 'supervisor' && ('subs' in w || 'delays' in w)) w = {}; // v2.19 supervisors on points too // v2.17 new points system replaces the old split
   if (role === 'doctor' && Object.keys(w).length && w.vol == null) { const k = 0.9; for (const x of Object.keys(w)) w[x] = Math.round(w[x] * k * 10) / 10; w.vol = 10; }
   return { ...DEF_W[role], ...w };
 }
@@ -189,7 +190,7 @@ const COORD_ITEMS = { org: 'تنظيم المحاضرات', upload: 'رفع وت
 const GIVEN = [];
 function strict(r) {
   if (r == null) return 0.6; // nothing to measure this month → stays at his salary level (60%)
-  const f = num('strict_full') || 98, h = num('strict_half') || 90, z = num('strict_zero') || 80, p = r * 100;
+  const LV = { easy: [90, 75, 60], medium: [95, 85, 70], hard: [98, 90, 80] }, [f, h, z] = LV[setting('score_level')] || LV.medium, p = r * 100; // صعوبة التقييم لكل أكاديمية
   return p >= f ? 1 : p >= h ? 0.5 + 0.5 * (p - h) / (f - h) : p > z ? 0.5 * (p - z) / (h - z) : 0;
 }
 // المراجعات قبل الامتحانات: filled from module exams (v2.18); no exam in the period → neutral 60%
@@ -244,7 +245,30 @@ function coordinatorStatsOld(id, w = defWin()) {
   const W = weights('coordinator'), s = finishScore({ subs: W.subs * subsRatio(bids, dayStr(Math.min(w.to - 1, now()))), deadlines: W.deadlines * ratio(repOk.length + upOk.length, rep.length + ls.length), problems: W.problems * ratio(probsClosed.length, probs.length), checklist: W.checklist * clamp(done / items, 0, 1) }, 'coordinator', id, w);
   return { batches: bids.length, replyLate: rep.length - repOk.length, uploadLate: ls.length - upOk.length, openProblems: probs.length - probsClosed.length, score: s };
 }
+/* v2.19 تقييم المشرف بالنقط: أداء التيم 35 · مراجعة الملفات 15 · مراجعة الداشبورد 15 · المشاكل المفتوحة 15 · التقرير اليومي 10 · الميتنج 10 */
+const SUP_ITEMS = { team: 'أداء التيم (متوسط نقط ماسكين الدفعات)', files: 'مراجعة الملفات المرسلة', dash: 'مراجعة الداشبورد', problems: 'المشاكل المفتوحة', reports: 'التقرير اليومي', meet: 'الميتنج الأسبوعي' };
 function supervisorStats(id, w = defWin()) {
+  const bids = all('SELECT id FROM batches WHERE supervisor_id=?', id).map(r => r.id), W = weights('supervisor'), month = scoreMonth(w), adj = itemAdj(id, month);
+  const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
+  const coords = all(`SELECT DISTINCT coordinator_id id FROM batches WHERE supervisor_id=? AND coordinator_id IS NOT NULL`, id).map(r => r.id).filter(c => one("SELECT 1 FROM users WHERE id=? AND active=1 AND role='coordinator'", c));
+  const team = coords.length ? coords.reduce((s, c) => s + coordinatorStats(c, w).score.total, 0) / coords.length / 100 : 0.6;
+  const fr = ls.filter(l => l.fr_sent_at), frOk = fr.filter(l => bizMs('supervisor', l.fr_sent_at, l.fr_at || now(), id) <= timing('supervisor', id).review * 6e4);
+  const probs = all(`SELECT * FROM tickets WHERE kind='problem' AND batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to), sla = (num('issue_sla_hours') || 24) * H;
+  const pOk = probs.filter(p => (p.closed_at || now()) - p.created_at <= sla);
+  let days = Math.min(winDays(w), 31); if (w.from <= now() && now() < w.to && !ckDue(dayStr())) days = Math.max(1, days - 1);
+  const d0 = dayStr(w.from), d1 = dayStr(Math.min(w.to - 1, now()));
+  const reps = (one('SELECT COUNT(*) n FROM reports WHERE user_id=? AND day>=? AND day<=?', id, d0, d1) || {}).n, dash = (one("SELECT COUNT(*) n FROM sup_checks WHERE user_id=? AND kind='dash' AND day>=? AND day<=?", id, d0, d1) || {}).n;
+  const auto = { team: W.team * clamp(team, 0, 1), files: W.files * strict(fr.length ? frOk.length / fr.length : null), dash: W.dash * clamp(dash / days, 0, 1), problems: W.problems * strict(probs.length ? pOk.length / probs.length : null), reports: W.reports * clamp(reps / days, 0, 1) };
+  const sc = {}; for (const k of Object.keys(auto)) sc[k] = clamp(auto[k] + (adj[k] || 0), 0, W[k]);
+  sc.auto = auto;
+  const s = finishScore(sc, 'supervisor', id, w);
+  if (s.meet_pct == null) s.meet = W.meet * 0.6;
+  s.meet_auto = s.meet; s.meet = clamp(s.meet + (adj.meet || 0), 0, W.meet);
+  s.total = Math.round(clamp(Object.keys(W).reduce((a, k) => a + (s[k] ?? 0), 0) + (s.adj || 0), 0, 100));
+  const appr = ls.filter(l => l.video_ok_at && l.q_ok_at), up = appr.filter(l => !uploadLate(l, true));
+  return { batches: bids.length, coordinators: coords.length, team_avg: Math.round(team * 100), filesLate: fr.length - frOk.length, dashDays: dash, bothLate: appr.length - up.length, openProblems: probs.filter(p => !p.closed_at).length, lateNow: ls.filter(l => lectureState(l) === 'late').length, score: s };
+}
+function supervisorStatsOld(id, w = defWin()) {
   const bids = all('SELECT id FROM batches WHERE supervisor_id=?', id).map(r => r.id);
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
   let due = 0, ok = 0; for (const l of ls) for (const at of [l.video_at, l.q_at]) if (fileState(at, 1, l.sent_at, l.excused) !== 'pending') { due++; if (!isLate(at, l.sent_at, l.excused)) ok++; }
@@ -326,7 +350,9 @@ function batchRows(u) {
   return all(`SELECT b.*, un.name uni, un.code ucode, s.name supervisor, c.name coordinator FROM batches b JOIN universities un ON un.id=b.university_id
     LEFT JOIN users s ON s.id=b.supervisor_id LEFT JOIN users c ON c.id=b.coordinator_id WHERE b.active=1 ${ids ? `AND b.id IN (${inList(ids)})` : ''} ORDER BY un.code, b.code`)
     .map(b => {
-      const exams = all('SELECT id, date, name FROM exams WHERE batch_id=? AND date>=? ORDER BY date', b.id, dayStr());
+      // v2.19 module exams are the source now (old batch exams still counted if any)
+      let mex = []; try { require('./modules').ensure(); mex = all("SELECT e.id, e.date, m.name || COALESCE(' · ' || e.title, '') name FROM module_exams e JOIN modules m ON m.id=e.module_id WHERE m.batch_id=? AND e.date>=? ORDER BY e.date", b.id, dayStr()); } catch {}
+      const exams = [...mex, ...all('SELECT id, date, name FROM exams WHERE batch_id=? AND date>=? ORDER BY date', b.id, dayStr())].sort((x, y) => x.date.localeCompare(y.date));
       b.exam_date = exams[0] ? exams[0].date : null; b.exam_note = exams[0] ? exams[0].name : null; b.exams = exams;
       const ls = all('SELECT * FROM lectures WHERE batch_id=?', b.id), sb = latestSubs(b.id);
       const days = b.exam_date ? Math.ceil((Date.parse(b.exam_date + 'T00:00:00Z') - Date.parse(dayStr() + 'T00:00:00Z')) / DAY) : null;
@@ -486,6 +512,6 @@ function docAvail(did, t = now()) {
   const open = all('SELECT sent_at FROM lectures WHERE doctor_id=? AND excused=0 AND (video_at IS NULL OR (no_q=0 AND q_at IS NULL))', did), D = deadline();
   return { day, suspended: d.suspended ? { reason: d.suspend_reason } : null, leave, reduced: red, cap, baseCap: d.capacity, today, open: open.length, late: open.filter(x => t - x.sent_at > D).length, full: today >= cap };
 }
-const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} اتبعتله النهارده ${a.today} من ${a.cap}${a.reduced ? ` (مخفّض لـ ${a.cap} بدل ${a.baseCap} لحد ${a.reduced.to_day})` : ''} المتفق عليهم` : null);
-module.exports = { COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} مش باقي له محاضرات النهارده${a.late ? ` (ومتأخر عنده ${a.late})` : ''}` : null); // v2.19: the daily rate itself is shown only to the main owner
+module.exports = { SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

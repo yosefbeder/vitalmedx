@@ -70,19 +70,27 @@ module.exports = function register(route) {
   });
   // send to an academy: makes a doctor account there with the bank data
   R('POST', '/api/bank/doctors/:id/send', async ({ w, p, body }) => {
-    needAny(w, 'admin'); const d = doc(p.id), a = D.academy(Number(body.aid)); if (!a || !a.active) fail(400, 'اختار الأكاديمية');
+    // v2.19 only the main owner decides where a doctor works: one academy or several (same email + password → one login, pick the academy)
+    if (!w.owner) fail(403, 'الأدمن الرئيسي بس اللي بيضيف الدكاترة للأكاديميات'); const d = doc(p.id);
+    const aids = [...new Set((Array.isArray(body.aids) ? body.aids : [body.aid]).map(Number).filter(Boolean))], acs = aids.map(a => D.academy(a)).filter(a => a && a.active); if (!acs.length) fail(400, 'اختار أكاديمية واحدة على الأقل');
     const email = (str(body.email, 200) || '').toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(400, 'اكتب إيميل صحيح للدكتور');
-    if (D.emailOwner(email)) fail(400, 'الإيميل ده مستخدم قبل كده');
-    const pass = require('node:crypto').randomBytes(6).toString('base64url');
-    const uid = D.withAcademy(a.id, () => D.tx(() => {
-      const r = D.run('INSERT INTO users(name,email,pass,role,phone,whatsapp,tg_username,link_code,created_at) VALUES(?,?,?,?,?,?,?,?,?)', d.name, email, A.hash(pass), 'doctor', d.phone, d.wa, d.tg_user, A.linkCode(), Date.now());
-      const id = Number(r.lastInsertRowid); D.run('INSERT INTO doctors(user_id,price_theory,price_practical,price_revision,capacity) VALUES(?,?,?,?,?)', id, 0, 0, 0, d.daily || 3);
-      for (const sn of J(d.subjects)) { const s = D.one('SELECT id FROM subjects WHERE name=?', sn); if (s) D.run("INSERT OR IGNORE INTO doctor_subjects(doctor_id,subject_id,status,created_at) VALUES(?,?,'approved',?)", id, s.id, Date.now()); }
-      return id;
-    }));
-    run('UPDATE bank_doctors SET acad_aid=?, acad_uid=? WHERE id=?', a.id, uid, d.id);
-    if (d.status !== 'work') B.setStatus(d, 'work', w.name, { note: `اتبعت لـ ${a.name}` }); else B.audit(d.id, `${w.name}: اتبعت لـ ${a.name}`);
-    return { ok: true, academy: a.name, email, password: pass };
+    for (const a of acs) if (D.emailTaken(email, a.id)) fail(400, `الإيميل ده مستخدم في ${a.name} لحد تاني`);
+    const pass = require('node:crypto').randomBytes(6).toString('base64url'), out = [], acads = B.J(d.acads, []);
+    for (const a of acs) {
+      const uid = D.withAcademy(a.id, () => D.tx(() => {
+        const code = A.linkCode(); const r = D.run('INSERT INTO users(name,email,pass,role,phone,whatsapp,tg_username,link_code,created_at) VALUES(?,?,?,?,?,?,?,?,?)', d.name, email, A.hash(pass), 'doctor', d.phone, d.wa, d.tg_user, code, Date.now());
+        const id = Number(r.lastInsertRowid); D.run('INSERT INTO doctors(user_id,price_theory,price_practical,price_revision,capacity) VALUES(?,?,?,?,?)', id, 0, 0, 0, d.daily || 3);
+        for (const sn of J(d.subjects)) { const s = D.one('SELECT id FROM subjects WHERE name=?', sn); if (s) D.run("INSERT OR IGNORE INTO doctor_subjects(doctor_id,subject_id,status,created_at) VALUES(?,?,'approved',?)", id, s.id, Date.now()); }
+        return id;
+      }));
+      const lc = D.withAcademy(a.id, () => (D.one('SELECT link_code FROM users WHERE id=?', uid) || {}).link_code);
+      if (!d.acad_aid && !acads.length && !out.length) run('UPDATE bank_doctors SET acad_aid=?, acad_uid=? WHERE id=?', a.id, uid, d.id); else acads.push({ aid: a.id, uid });
+      out.push({ academy: a.name, bot: a.bot_username || null, link_code: lc });
+    }
+    if (acads.length) run('UPDATE bank_doctors SET acads=? WHERE id=?', JSON.stringify(acads), d.id);
+    const names = out.map(x => x.academy).join(' و ');
+    if (d.status !== 'work') B.setStatus(d, 'work', w.name, { note: `اتضاف لـ ${names}` }); else B.audit(d.id, `${w.name}: اتضاف لـ ${names}`);
+    return { ok: true, academy: names, academies: out, email, password: pass };
   });
   R('POST', '/api/bank/urgent', async ({ w, body }) => {
     needAny(w, 'admin'); const sub = str(body.sub, 100) || fail(400, 'اختار المادة'); let n = 0;

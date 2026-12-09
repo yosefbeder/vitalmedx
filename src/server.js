@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.18.0';
+const VERSION = '2.19.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -126,8 +126,9 @@ route('GET', '/api/me', async ({ u, req }) => {
   const ac = D.academy(D.aid());
   const bu = ac.bot_username || process.env.BOT_USERNAME || null;
   return { ...x, accounts: !u.owner_id && req ? (accts => accts.length > 1 ? accts : undefined)(accountsOf(A.readRaw(req, 'accts', 'accts:'))) : undefined, fb: ['admin', 'supervisor', 'cs'].includes(x.role) || require('./feedback').handlers().includes(x.id), bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
-    impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), pb: { on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
+    impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), pb: { sup: setting('pb_sup') === '1', on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     timing: { coordinator: L.timing('coordinator'), supervisor: L.timing('supervisor'), cs: L.timing('cs') }, timing_users: (() => { try { return JSON.parse(setting('timing_users') || '{}'); } catch { return {}; } })(),
+    score_level: setting('score_level') || 'medium',
     settings: { deadline_hours: setting('deadline_hours'), upload_minutes: setting('upload_minutes'), coord_reply_minutes: setting('coord_reply_minutes'), cs_reply_minutes: setting('cs_reply_minutes'), sup_grace_minutes: setting('sup_grace_minutes') }, kinds: L.KINDS, today: L.dayStr(), week: L.weekStr() };
 });
 route('POST', '/api/me/password', async ({ u, body }) => {
@@ -247,7 +248,8 @@ route('PATCH', '/api/batches/:id', async ({ u, body, p }) => {
 function doctorRow(id, u) {
   const d = one('SELECT u.id,u.name,u.email,u.phone,u.tg_id,u.link_code,u.active,doc.* FROM users u JOIN doctors doc ON doc.user_id=u.id WHERE u.id=?', id);
   if (!d) return null;
-  const st = L.doctorStats(id); const r = { ...d, linked: !!d.tg_id, stats: st };
+  const st = L.doctorStats(id); const r = { ...d, linked: !!d.tg_id, stats: { ...st } };
+  { const a = L.docAvail(id); r.left_today = Math.max(0, a.cap - a.today); r.late_now = a.late; } if (!u.owner_id && u.id !== id) { delete r.capacity; delete r.stats.capacity; }
   delete r.tg_id; if (u.role !== 'admin') { delete r.link_code; delete r.adj; }
   if (!['admin', 'coordinator', 'supervisor'].includes(u.role)) { delete r.price_theory; delete r.price_practical; delete r.price_revision; }
   return r;
@@ -285,6 +287,7 @@ route('DELETE', '/api/notes/:id', async ({ u, p }) => {
 });
 route('PATCH', '/api/doctors/:id', async ({ u, body, p }) => {
   need(u, 'admin'); const id = int(p.id);
+  if ('capacity' in body && !u.owner_id) delete body.capacity;
   for (const k of ['price_theory', 'price_practical', 'price_revision', 'capacity', 'adj']) if (k in body) run(`UPDATE doctors SET ${k}=? WHERE user_id=?`, real(body[k]) ?? 0, id);
   return { ok: true };
 });
@@ -334,7 +337,7 @@ const FB = require('./feedback');
 const fbCan = u => ['admin', 'supervisor', 'cs'].includes(u.role) || FB.handlers().includes(u.id);
 route('GET', '/api/fb', async ({ u, q }) => {
   if (!fbCan(u)) fail(403, 'مش مسموح'); FB.ensure();
-  const cat = FB.CAT[q.cat] ? q.cat : null, rows = all(`SELECT f.*, a.name by_name, c.name closed_name FROM feedback f LEFT JOIN users a ON a.id=f.by LEFT JOIN users c ON c.id=f.closed_by ${cat ? 'WHERE f.category=?' : ''} ORDER BY (f.status='open') DESC, f.id DESC LIMIT 300`, ...(cat ? [cat] : []));
+  const cat = FB.CAT[q.cat] ? q.cat : null, rows = all(`SELECT f.*, a.name by_name, c.name closed_name, bt.code batch_code FROM feedback f LEFT JOIN users a ON a.id=f.by LEFT JOIN users c ON c.id=f.closed_by LEFT JOIN batches bt ON bt.id=f.batch_id ${cat ? 'WHERE f.category=?' : ''} ORDER BY (f.status='open') DESC, f.id DESC LIMIT 300`, ...(cat ? [cat] : []));
   const counts = Object.fromEntries(Object.keys(FB.CAT).map(k => [k, (one('SELECT COUNT(*) n FROM feedback WHERE category=?', k) || {}).n || 0]));
   return { cats: FB.CAT, counts, open: (one("SELECT COUNT(*) n FROM feedback WHERE status='open'") || {}).n || 0, list: rows.map(f => ({ ...f, items: JSON.parse(f.items || '[]').map((i, n) => ({ kind: i.kind, text: i.text || '', name: i.name || null, n })) })),
     bot: FB.botOf(D.aid()).username || null, can_close: u.role === 'admin' || FB.handlers().includes(u.id) };
@@ -742,24 +745,32 @@ const statementPdf = sid => PDF.statementPdf(statementData(sid));
 const MON = () => require('./monthly');
 /* v2.17 نقط ماسك الدفعة: the supervisor / admin sees every item and can add or take points on any of them */
 const canPoints = (u, cid) => u.role === 'admin' || (u.role === 'supervisor' && !!one('SELECT 1 FROM batches WHERE coordinator_id=? AND supervisor_id=?', cid, u.id));
+const ptsRole = id => (one("SELECT role FROM users WHERE id=? AND role IN ('coordinator','supervisor')", id) || {}).role;
 route('GET', '/api/coord-points/:id', async ({ u, p, q }) => {
-  const cid = Number(p.id), c = one("SELECT * FROM users WHERE id=? AND role='coordinator'", cid) || fail(404, 'مش موجود');
+  const cid = Number(p.id), c = one("SELECT * FROM users WHERE id=? AND role IN ('coordinator','supervisor')", cid) || fail(404, 'مش موجود'), isSup = c.role === 'supervisor';
   if (u.id !== cid && !canPoints(u, cid)) fail(403, 'مش مسموح');
-  const month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), st = L.coordinatorStats(cid, L.monthWin(month)), s = st.score, W = L.weights('coordinator');
+  const month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), st = isSup ? L.supervisorStats(cid, L.monthWin(month)) : L.coordinatorStats(cid, L.monthWin(month)), s = st.score, W = L.weights(c.role);
   const reasons = Object.fromEntries(all('SELECT item, reason, delta, at, by FROM score_items WHERE user_id=? AND month=?', cid, month).map(r => [r.item, r]));
-  const items = Object.entries(L.COORD_ITEMS).map(([k, label]) => ({ key: k, label, max: W[k], auto: Math.round(((k === 'meet' ? s.meet_auto : (s.auto || {})[k]) ?? 0) * 10) / 10, adj: (reasons[k] || {}).delta || 0, reason: (reasons[k] || {}).reason || '', final: Math.round((s[k] ?? 0) * 10) / 10, given: L.GIVEN.includes(k) }));
+  const items = Object.entries(isSup ? L.SUP_ITEMS : L.COORD_ITEMS).map(([k, label]) => ({ key: k, label, max: W[k], auto: Math.round(((k === 'meet' ? s.meet_auto : (s.auto || {})[k]) ?? 0) * 10) / 10, adj: (reasons[k] || {}).delta || 0, reason: (reasons[k] || {}).reason || '', final: Math.round((s[k] ?? 0) * 10) / 10, given: L.GIVEN.includes(k) }));
   const c_ = MON().bonusPreview(cid, month);
-  return { name: c.name, month, items, total: s.total, salary: c.salary, bonus: c_ ? c_.amount : null, stats: { replyLate: st.replyLate, uploadLate: st.uploadLate, unrated: st.unrated, wrongFiles: st.wrongFiles }, can_edit: canPoints(u, cid) && u.id !== cid };
+  return { name: c.name, role: c.role, month, items, total: s.total, salary: c.salary, bonus: c_ ? c_.amount : null, stats: isSup ? { team_avg: st.team_avg, filesLate: st.filesLate, dashDays: st.dashDays, openProblems: st.openProblems } : { replyLate: st.replyLate, uploadLate: st.uploadLate, unrated: st.unrated, wrongFiles: st.wrongFiles }, can_edit: (isSup ? u.role === 'admin' : canPoints(u, cid)) && u.id !== cid };
+});
+// مراجعة الداشبورد: the supervisor confirms once a day that he checked what is uploaded / open / missing
+route('GET', '/api/sup-check', async ({ u }) => { need(u, 'supervisor'); return one("SELECT * FROM sup_checks WHERE user_id=? AND day=? AND kind='dash'", u.id, L.dayStr()) || {}; });
+route('POST', '/api/sup-check', async ({ u, body }) => {
+  need(u, 'supervisor'); const note = str(body.note, 1000) || fail(400, 'اكتب لقيت إيه (اللي مرفوع، اللي مفتوح، اللي ناقص)');
+  run("INSERT INTO sup_checks(user_id,day,kind,note,at) VALUES(?,?,'dash',?,?) ON CONFLICT(user_id,day,kind) DO UPDATE SET note=excluded.note, at=excluded.at", u.id, L.dayStr(), note, Date.now()); return { ok: true };
 });
 route('PUT', '/api/coord-points/:id', async ({ u, p, body }) => {
-  const cid = Number(p.id); if (!canPoints(u, cid) || u.id === cid) fail(403, 'مش مسموح');
-  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : L.dayStr().slice(0, 7), item = String(body.item || ''); if (!L.COORD_ITEMS[item]) fail(400, 'البند غلط');
-  const W = L.weights('coordinator'), d = Number(L.toEn(body.delta ?? 0)); if (!Number.isFinite(d) || Math.abs(d) > W[item]) fail(400, `من −${W[item]} لـ +${W[item]}`);
+  const cid = Number(p.id), role = ptsRole(cid); if (!role || (role === 'supervisor' ? u.role !== 'admin' : !canPoints(u, cid)) || u.id === cid) fail(403, 'مش مسموح');
+  const ITEMS = role === 'supervisor' ? L.SUP_ITEMS : L.COORD_ITEMS;
+  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : L.dayStr().slice(0, 7), item = String(body.item || ''); if (!ITEMS[item]) fail(400, 'البند غلط');
+  const W = L.weights(role), d = Number(L.toEn(body.delta ?? 0)); if (!Number.isFinite(d) || Math.abs(d) > W[item]) fail(400, `من −${W[item]} لـ +${W[item]}`);
   const reason = str(body.reason, 500); if (d && !reason) fail(400, 'اكتب السبب');
   if (!d) run('DELETE FROM score_items WHERE user_id=? AND month=? AND item=?', cid, month, item);
   else run('INSERT INTO score_items(user_id,month,item,delta,reason,by,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,month,item) DO UPDATE SET delta=excluded.delta, reason=excluded.reason, by=excluded.by, at=excluded.at', cid, month, item, d, reason, u.id, Date.now());
   audit(u.id, 'coord_points', { cid, month, item, d });
-  const c = one('SELECT tg_id FROM users WHERE id=?', cid); if (c && c.tg_id && d) bot.send(c.tg_id, `${d > 0 ? '🌟' : '⚠️'} ${u.name} ${d > 0 ? 'اداك' : 'خصم منك'} ${Math.abs(d)} نقطة في «${L.COORD_ITEMS[item]}» (شهر ${month})\nالسبب: ${reason}`).catch(() => null);
+  const c = one('SELECT tg_id FROM users WHERE id=?', cid); if (c && c.tg_id && d) bot.send(c.tg_id, `${d > 0 ? '🌟' : '⚠️'} ${u.name} ${d > 0 ? 'اداك' : 'خصم منك'} ${Math.abs(d)} نقطة في «${ITEMS[item]}» (شهر ${month})\nالسبب: ${reason}`).catch(() => null);
   return { ok: true };
 });
 route('GET', '/api/monthly-report/:uid', async ({ u, p, q, res }) => {
@@ -1005,10 +1016,12 @@ route('PUT', '/api/settings', async ({ u, body }) => {
     if (body.timing !== undefined) run("INSERT INTO settings(key,value) VALUES('timing',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(clean(body.timing, ['coordinator', 'supervisor', 'cs'])));
     if (body.timing_users !== undefined) run("INSERT INTO settings(key,value) VALUES('timing_users',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(clean(body.timing_users)));
   }
+  if (body.score_level !== undefined) { if (!['easy', 'medium', 'hard'].includes(body.score_level)) fail(400, 'اختار الصعوبة'); run("INSERT INTO settings(key,value) VALUES('score_level',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.score_level); }
   for (const k of ALERT_KEYS) if (k in body) { const v = String(body[k]).trim(); if (v && !/^[\d.]+([,،\s]+[\d.]+)*$/.test(v)) fail(400, 'التنبيهات: اكتب أرقام بينها فاصلة، زي 6, 3, 1'); if (k === 'sup_grace_minutes' && !(Number(v) > 0)) fail(400, 'مهلة المشرف لازم رقم'); }
   for (const k of ALERT_KEYS) if (k in body && String(body[k]).trim() === '' && k !== 'sup_grace_minutes') run("INSERT INTO settings(key,value) VALUES(?,'0') ON CONFLICT(key) DO UPDATE SET value='0'", k);
   if (str(body.brand, 60)) D.core.prepare('UPDATE academies SET name=? WHERE id=?').run(str(body.brand, 60), D.aid());
   for (const [k, lo, hi] of [['pb_base', 0, 100], ['pb_step', 1, 100], ['pb_amount', 0, 1e6]]) if (k in body && body[k] !== '') { const n = Number(body[k]); if (!(n >= lo && n <= hi)) fail(400, 'أرقام البونص غلط'); run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(n)); }
+  if ('pb_sup' in body) run("INSERT INTO settings(key,value) VALUES('pb_sup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.pb_sup === '1' ? '1' : '0');
   if ('pb_on' in body) run("INSERT INTO settings(key,value) VALUES('pb_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.pb_on === '1' || body.pb_on === true || body.pb_on === 'on' ? '1' : '0');
   if ('dhikr_minutes' in body) { const n = int(body.dhikr_minutes); if (!(n >= 0 && n <= 600)) fail(400, 'المدة غلط'); run("INSERT INTO settings(key,value) VALUES('dhikr_minutes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   if ('theme' in body) { if (!THEMES.includes(body.theme)) fail(400, 'اللون غلط'); run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme); }
@@ -1112,7 +1125,7 @@ route('DELETE', '/api/my-subjects/:sid', async ({ u, p }) => { need(u, 'doctor')
 route('GET', '/api/subjects/:id/candidates', async ({ u, p }) => {
   if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح');
   const rows = all("SELECT ds.doctor_id id, ds.level, ds.rank, u.name, u.tg_id FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.subject_id=? AND ds.status='approved' AND u.active=1 ORDER BY COALESCE(ds.rank, 999), u.name", int(p.id));
-  const out = rows.map(r => { const a = L.docAvail(r.id); return { id: r.id, name: r.name, level: r.level, rank: r.rank, linked: !!r.tg_id, suspended: !!a.suspended, today: a.today, cap: a.cap, late: a.late, open: a.open, leave: a.leave ? { to: a.leave.to_day, reason: a.leave.reason } : null, reduced: a.reduced ? { cap: a.cap, to: a.reduced.to_day } : null, free: !a.leave && !a.full && !a.suspended }; });
+  const out = rows.map(r => { const a = L.docAvail(r.id); return { id: r.id, name: r.name, level: r.level, rank: r.rank, linked: !!r.tg_id, suspended: !!a.suspended, today: a.today, left: Math.max(0, a.cap - a.today), ...(u.owner_id ? { cap: a.cap } : {}), late: a.late, open: a.open, leave: a.leave ? { to: a.leave.to_day, reason: a.leave.reason } : null, reduced: a.reduced ? { to: a.reduced.to_day, ...(u.owner_id ? { cap: a.cap } : {}) } : null, free: !a.leave && !a.full && !a.suspended }; });
   const best = out.find(x => x.free && !x.late) || out.find(x => x.free) || null;
   return { doctors: out, suggested: best && best.id };
 });

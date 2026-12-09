@@ -924,7 +924,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await sup.req('POST', '/api/leaves/' + lv1.id, { act: 'reject' }).then(() => ok(false), e => ok(e.status === 400, 'cannot decide twice'));
     const lv2 = await (async () => { const x = await new Client(); await x.login('dr2@test.com', 'doctor-pass-2'); return x.req('POST', '/api/leaves', { kind: 'reduce', from_day: today6, to_day: tom6, cap: 1 }); })();
     await admin.req('POST', '/api/leaves/' + lv2.id, { act: 'approve', cap: 2 }); cand = await walaa.req('GET', `/api/subjects/${sP.id}/candidates`);
-    ok(cand.doctors.find(x => x.id === d2.id).cap === 2 && cand.doctors.find(x => x.id === d2.id).reduced, 'reduced daily count applied');
+    ok((await admin.req('GET', `/api/subjects/${sP.id}/candidates`)).doctors.find(x => x.id === d2.id).cap === 2 && cand.doctors.find(x => x.id === d2.id).reduced && cand.doctors.find(x => x.id === d2.id).cap === undefined, 'reduced daily count applied (rate visible to the main owner only)');
     // bot: doctor asks for leave, supervisor rejects from the bot
     tgCalls.length = 0; await cbq(5551, 'mn:lv'); await cbq(5551, 'lvk:leave'); await hook(msg(5551, { text: 'بكرة' })); await sleep(80); await cbq(5551, 'lvk:skip'); await sleep(80);
     const lv3 = DB.one('SELECT * FROM leave_requests WHERE doctor_id=? ORDER BY id DESC', d.id); ok(lv3.status === 'pending' && lv3.from_day === tom6, 'leave requested from the bot');
@@ -1069,9 +1069,13 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; await fm(6001, { text: 'الدكتور بيشرح بسرعة ومش فاهمين' }); await fm(6001, { photo: [{ file_id: 'P1' }], caption: 'سكرين' });
       ok(tgCalls.some(c => /اتضاف ✓ \(2\)/.test(c.body.text || '')), 'collects several messages');
       tgCalls.length = 0; await fm(6001, { text: 'خلصت' }); ok(tgCalls.some(c => /تصنيفه إيه/.test(c.body.text || '') && /fb:c:problem/.test(JSON.stringify(c.body.reply_markup))), 'asks the 5 categories');
-      tgCalls.length = 0; await fc(6001, 'fb:c:bad'); await sleep(100);
+      tgCalls.length = 0; await fc(6001, 'fb:c:bad'); await sleep(80);
+      ok(tgCalls.some(c => /fb:b:/.test(JSON.stringify(c.body.reply_markup || {}))), 'bad feedback asks for the batch');
+      await fc(6001, `fb:b:${b11.id}`); ok(tgCalls.some(c => /fb:to:sc/.test(JSON.stringify(c.body.reply_markup || {}))), 'then who gets it');
+      tgCalls.length = 0; await fc(6001, 'fb:to:sc'); await sleep(100);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /دفعة/.test(c.body.text || '')), 'coordinator of the batch got it too');
       ok(tgCalls.some(c => /👎 سيء فيدباك #\d+/.test(c.body.text || '')), 'bad feedback alerted to admins');
-      const fl = await admin.req('GET', '/api/fb'); const f1 = fl.list[0]; ok(fl.open === 1 && f1.category === 'bad' && f1.status === 'open' && f1.items.length === 2 && f1.items[1].kind === 'photo', 'bad feedback open in dashboard');
+      const fl = await admin.req('GET', '/api/fb'); const f1 = fl.list[0]; ok(fl.open === 1 && f1.category === 'bad' && f1.status === 'open' && f1.items.length === 2 && f1.items[1].kind === 'photo' && f1.batch_code && f1.to_coord === 1, 'bad feedback open in dashboard, tied to the batch');
       await cs.req('PATCH', '/api/fb/' + f1.id, { close: 1, resolution: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'CS cannot close'));
       await admin.req('PATCH', '/api/fb/' + f1.id, { close: 1 }).then(() => ok(false), e => ok(e.status === 400, 'closing needs what was done'));
       await admin.req('PATCH', '/api/fb/' + f1.id, { close: 1, resolution: 'كلمنا الدكتور' }); ok((await admin.req('GET', '/api/fb')).open === 0, 'closed');
@@ -1237,8 +1241,11 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const csC = new Client(); await csC.login('cs@bank.test', 'bank-pass-1'); const csd = await csC.req('GET', '/api/bank/doctors/' + d1.id); ok(csd.phone === '01012345678', 'cs sees phones');
       await csC.req('POST', `/api/bank/doctors/${d1.id}/calls`, { text: 'كلمناه' }); await csC.req('PATCH', '/api/bank/doctors/' + d1.id, { status: 'work' }).then(() => ok(false), e => ok(e.status === 403, 'cs cannot change status'));
       // send to academy → account
-      const sent = await admin.req('POST', `/api/bank/doctors/${d1.id}/send`, { aid: 1, email: 'ahmed.bank@x.com' }); ok(sent.password && sent.academy, 'account created in academy');
-      const dl = new Client(); await dl.login('ahmed.bank@x.com', sent.password); ok((await dl.req('GET', '/api/me')).role === 'doctor', 'new doctor can log in');
+      await csC.req('POST', `/api/bank/doctors/${d1.id}/send`, { aids: [1], email: 'z@x.com' }).then(() => ok(false), e => ok(e.status === 403, 'only the main owner adds doctors to academies'));
+      const sent = await admin.req('POST', `/api/bank/doctors/${d1.id}/send`, { aids: [1, 2], email: 'ahmed.bank@x.com' }); ok(sent.password && sent.academies.length === 2 && sent.academies.every(a => a.link_code), 'account created in both academies with their bot codes');
+      const dl2 = new Client(); const lr3 = await dl2.req('POST', '/api/login', { email: 'ahmed.bank@x.com', pass: sent.password }); ok(lr3.choose && lr3.choose.length === 2, 'doctor picks the academy at login');
+      ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).academy.includes(' و '), 'one bank file shows both academies');
+      await dl2.req('POST', '/api/login/academy', { aid: 2 }); ok((await dl2.req('GET', '/api/me')).role === 'doctor', 'new doctor can log in');
       ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).status === 'work', 'now working');
     }
     // static

@@ -10,6 +10,8 @@ D.core.exec('CREATE TABLE IF NOT EXISTS fb_bots(aid INTEGER PRIMARY KEY, token T
 function ensure() {
   D.cur().exec(`CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, by INTEGER, category TEXT, items TEXT NOT NULL, batch_id INTEGER, status TEXT, created_at INTEGER NOT NULL, closed_at INTEGER, closed_by INTEGER, resolution TEXT, reminded_at INTEGER);
     CREATE TABLE IF NOT EXISTS fb_drafts(tg_id TEXT PRIMARY KEY, items TEXT NOT NULL, at INTEGER NOT NULL);`);
+  for (const c of ['cat TEXT', 'batch_id INTEGER']) { try { D.cur().exec(`ALTER TABLE fb_drafts ADD COLUMN ${c}`); } catch {} }
+  try { D.cur().exec('ALTER TABLE feedback ADD COLUMN to_coord INTEGER'); } catch {}
 }
 const botOf = aid => D.core.prepare('SELECT * FROM fb_bots WHERE aid=?').get(aid) || {};
 const TGAPI = () => process.env.TG_API || 'https://api.telegram.org';
@@ -43,15 +45,30 @@ async function onUpdate(aid, u) {
 }
 const askCat = (aid, chat) => { const dr = D.one('SELECT * FROM fb_drafts WHERE tg_id=?', chat); if (!dr) return tg(aid, 'sendMessage', { chat_id: chat, text: 'لسه مبعتش فيدباك. ابعته الأول.' }); return tg(aid, 'sendMessage', { chat_id: chat, text: `الفيدباك ده (${JSON.parse(dr.items).length}) تصنيفه إيه؟`, ...catKb() }); };
 async function onCb(aid, q) {
-  const chat = String(q.message ? q.message.chat.id : q.from.id), user = D.one("SELECT * FROM users WHERE tg_id=? AND active=1 AND role<>'doctor'", chat), [, k, v] = String(q.data || '').split(':');
+  const chat = String(q.message ? q.message.chat.id : q.from.id), user = D.one("SELECT * FROM users WHERE tg_id=? AND active=1 AND role<>'doctor'", chat); let [, k, v] = String(q.data || '').split(':');
   await tg(aid, 'answerCallbackQuery', { callback_query_id: q.id });
   if (!user) return null;
   const edit = t => tg(aid, 'editMessageText', { chat_id: chat, message_id: q.message && q.message.message_id, text: t });
   if (k === 'cancel') { D.run('DELETE FROM fb_drafts WHERE tg_id=?', chat); return edit('اتلغى 🗑'); }
   if (k === 'done') return askCat(aid, chat);
-  if (k === 'c' && CAT[v]) {
+  // v2.19 bad / problem must be tied to a batch, and the sender picks: supervisor only, or supervisor + coordinator
+  if (k === 'c' && OPEN.includes(v)) {
     const dr = D.one('SELECT * FROM fb_drafts WHERE tg_id=?', chat); if (!dr) return edit('الفيدباك ده اتسجل قبل كده ✓');
-    const r = D.run('INSERT INTO feedback(by,category,items,status,created_at) VALUES(?,?,?,?,?)', user.id, v, dr.items, OPEN.includes(v) ? 'open' : null, Date.now()); D.run('DELETE FROM fb_drafts WHERE tg_id=?', chat);
+    D.run('UPDATE fb_drafts SET cat=? WHERE tg_id=?', v, chat);
+    const bs = D.all('SELECT b.id, b.code, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.active=1 ORDER BY un.name, b.code');
+    const rows = []; for (let i = 0; i < bs.length; i += 2) rows.push(bs.slice(i, i + 2).map(b => ({ text: `${b.code} · ${b.uni}`.slice(0, 40), callback_data: `fb:b:${b.id}` })));
+    return edit(`${CAT[v]} — الفيدباك ده تبع أنهي دفعة؟`).then(() => tg(aid, 'sendMessage', { chat_id: chat, text: 'اختار الدفعة:', ...ik(rows.slice(0, 40)) }));
+  }
+  if (k === 'b') {
+    const dr = D.one('SELECT * FROM fb_drafts WHERE tg_id=?', chat); if (!dr || !dr.cat) return edit('ابعت الفيدباك من الأول.');
+    D.run('UPDATE fb_drafts SET batch_id=? WHERE tg_id=?', Number(v), chat); const b = D.one('SELECT code FROM batches WHERE id=?', Number(v)) || {};
+    return edit(`دفعة ${b.code} ✓ — يتبعت لمين؟`).then(() => tg(aid, 'sendMessage', { chat_id: chat, text: 'يتبعت لمين؟', ...ik([[{ text: '👤 المشرف بس', callback_data: 'fb:to:s' }], [{ text: '👥 المشرف وماسك الدفعة', callback_data: 'fb:to:sc' }]]) }));
+  }
+  if (k === 'to' || (k === 'c' && CAT[v])) {
+    const dr = D.one('SELECT * FROM fb_drafts WHERE tg_id=?', chat); if (!dr) return edit('الفيدباك ده اتسجل قبل كده ✓');
+    if (k === 'to') { v = dr.cat; if (!dr.batch_id) return edit('اختار الدفعة الأول.'); }
+    const toC = k === 'to' && String(q.data).endsWith(':sc') ? 1 : 0;
+    const r = D.run('INSERT INTO feedback(by,category,items,status,batch_id,to_coord,created_at) VALUES(?,?,?,?,?,?,?)', user.id, v, dr.items, OPEN.includes(v) ? 'open' : null, k === 'to' ? dr.batch_id : null, toC, Date.now()); D.run('DELETE FROM fb_drafts WHERE tg_id=?', chat);
     const id = Number(r.lastInsertRowid); await edit(`اتسجل ✓ #${id} · ${CAT[v]}${OPEN.includes(v) ? '\nوصل للإدارة عشان يتحل بسرعة.' : ''}`);
     if (OPEN.includes(v)) await alertOpen(one(id));
   }
@@ -62,8 +79,9 @@ function preview(f) { const its = JSON.parse(f.items || '[]'); return its.map(i 
 // bad / problem → the admins + the people chosen for feedback, on the team bot
 async function alertOpen(f, again = false) {
   const bot = require('./bot'), by = D.one('SELECT name FROM users WHERE id=?', f.by) || {};
-  const ids = new Set([...D.all("SELECT id FROM users WHERE role='admin' AND active=1").map(x => x.id), ...handlers()]);
-  const txt = `${again ? '⏰ لسه مفتوح: ' : ''}${CAT[f.category]} فيدباك #${f.id} من ${by.name || '—'}\n\n${preview(f)}\n\nاتعامل معاه وقفله من الداشبورد ← «الفيدباك».`; let sent = false;
+  const b = f.batch_id ? D.one('SELECT b.code, b.supervisor_id, b.coordinator_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.id=?', f.batch_id) : null;
+  const ids = new Set([...D.all("SELECT id FROM users WHERE role='admin' AND active=1").map(x => x.id), ...handlers(), ...(b ? [b.supervisor_id, f.to_coord ? b.coordinator_id : null].filter(Boolean) : [])]);
+  const txt = `${again ? '⏰ لسه مفتوح: ' : ''}${CAT[f.category]} فيدباك #${f.id} من ${by.name || '—'}${b ? `\nالدفعة: ${b.code} · ${b.uni}` : ''}\n\n${preview(f)}\n\nاتعامل معاه وقفله من الداشبورد ← «الفيدباك».`; let sent = false;
   for (const id of ids) { const u = D.one('SELECT tg_id FROM users WHERE id=? AND active=1', id); if (u && u.tg_id) { await bot.send(u.tg_id, txt).catch(() => null); sent = true; } }
   if (!sent && bot.sendAdmin) await bot.sendAdmin(txt).catch(() => null);
 }

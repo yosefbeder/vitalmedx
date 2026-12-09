@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS bank_ded(id INTEGER PRIMARY KEY, member_id INTEGER NO
 CREATE TABLE IF NOT EXISTS bank_msgs(id INTEGER PRIMARY KEY, doctor_id INTEGER NOT NULL, dir TEXT NOT NULL, text TEXT, file_id TEXT, kind TEXT, is_reply INTEGER NOT NULL DEFAULT 0, by TEXT, read_at INTEGER, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bank_bot(tg_id TEXT PRIMARY KEY, doctor_id INTEGER, step TEXT, data TEXT, at INTEGER);`);
 const one = (s, ...a) => C.prepare(s).get(...a), all = (s, ...a) => C.prepare(s).all(...a), run = (s, ...a) => C.prepare(s).run(...a);
+try { C.exec('ALTER TABLE bank_doctors ADD COLUMN acads TEXT'); } catch {}
 
 /* ================= settings ================= */
 const DEF = {
@@ -91,15 +92,35 @@ function workingMatch(d) {
   return null;
 }
 // every academy doctor is in the bank as "شغال معانا" (now and whenever a new one is added)
+// v2.19 one file per doctor even when he works in both academies (same phone / WhatsApp / Telegram)
+const acadsOf = d => { const l = J(d.acads, []); if (d.acad_aid && !l.some(x => x.aid === d.acad_aid)) l.unshift({ aid: d.acad_aid, uid: d.acad_uid }); return l; };
+function sameDoctor(u) {
+  const ph = [u.phone, u.whatsapp].map(digits).filter(x => x.length >= 10), tgid = u.tg_id && String(u.tg_id);
+  return all('SELECT * FROM bank_doctors WHERE imported=1').find(d => (tgid && String(d.tg_id) === tgid) || [d.phone, d.wa].some(p => p && ph.includes(digits(p))));
+}
 function importUser(aid, u, dr = {}) {
-  if (one('SELECT 1 FROM bank_doctors WHERE acad_aid=? AND acad_uid=?', aid, u.id)) return;
+  if (one('SELECT 1 FROM bank_doctors WHERE acad_aid=? AND acad_uid=?', aid, u.id) || all("SELECT acads FROM bank_doctors WHERE acads IS NOT NULL").some(d => J(d.acads, []).some(x => x.aid === aid && x.uid === u.id))) return;
+  const ex = sameDoctor(u);
+  if (ex) { const l = acadsOf(ex); l.push({ aid, uid: u.id }); run('UPDATE bank_doctors SET acads=?, updated_at=? WHERE id=?', JSON.stringify(l), Date.now(), ex.id); return; }
   const subs = (() => { try { return D.open(aid).prepare("SELECT s.name FROM doctor_subjects ds JOIN subjects s ON s.id=ds.subject_id WHERE ds.doctor_id=? AND ds.status='approved'").all(u.id).map(r => r.name); } catch { return []; } })();
   const n = Date.now();
   run("INSERT INTO bank_doctors(name,phone,wa,tg_id,tg_user,subjects,daily,status,imported,acad_aid,acad_uid,created_at,updated_at,submitted_at) VALUES(?,?,?,?,?,?,?,'work',1,?,?,?,?,?)",
     u.name, u.phone || null, u.whatsapp || null, u.tg_id || null, u.tg_username || null, JSON.stringify(subs), dr.capacity || null, aid, u.id, n, n, n);
 }
+function dedupeImported() {
+  const ds = all('SELECT * FROM bank_doctors WHERE imported=1 ORDER BY id');
+  for (const d of ds) { if (!one('SELECT 1 FROM bank_doctors WHERE id=?', d.id)) continue;
+    const ph = [d.phone, d.wa].map(digits).filter(x => x.length >= 10);
+    for (const o of ds) { if (o.id <= d.id || !one('SELECT 1 FROM bank_doctors WHERE id=?', o.id)) continue;
+      if (!((d.tg_id && String(o.tg_id) === String(d.tg_id)) || [o.phone, o.wa].some(p => p && ph.includes(digits(p))))) continue;
+      const cur = one('SELECT * FROM bank_doctors WHERE id=?', d.id), l = acadsOf(cur); for (const x of acadsOf(o)) if (!l.some(y => y.aid === x.aid)) l.push(x);
+      run('UPDATE bank_doctors SET acads=?, subjects=? WHERE id=?', JSON.stringify(l), JSON.stringify([...new Set([...J(cur.subjects), ...J(o.subjects)])]), d.id);
+      run('UPDATE bank_samples SET doctor_id=? WHERE doctor_id=?', d.id, o.id); run('UPDATE bank_calls SET doctor_id=? WHERE doctor_id=?', d.id, o.id); run('UPDATE bank_msgs SET doctor_id=? WHERE doctor_id=?', d.id, o.id);
+      run('DELETE FROM bank_doctors WHERE id=?', o.id); } }
+}
 function importAll() {
   for (const a of D.academies(true)) { try { const db = D.open(a.id); for (const u of db.prepare("SELECT u.*, d.capacity FROM users u LEFT JOIN doctors d ON d.user_id=u.id WHERE u.role='doctor'").all()) importUser(a.id, u, u); } catch (e) { console.error('bank import', e.message); } }
+  dedupeImported();
 }
 // share applications among supervisors (not paused, never the same person twice for one doctor)
 function assign(docId, round) {
@@ -125,7 +146,7 @@ function setStatus(d, st, by, extra = {}) {
 }
 function row(d, w, c, opt = {}) {
   const rs = reviews(d.id), f = final(rs), smp = all('SELECT id, kind, subject, created_at FROM bank_samples WHERE doctor_id=? ORDER BY id', d.id), phones = can(w, 'phones', c);
-  const ac = d.acad_aid ? (D.academy(d.acad_aid) || {}).name : null;
+  const ac = acadsOf(d).map(x => (D.academy(x.aid) || {}).name).filter(Boolean).join(' و ') || null;
   const out = { id: d.id, name: d.name, study: d.study, taught: d.taught, subjects: J(d.subjects), daily: d.daily, agree: d.agree, oc: d.oc, objection: d.objection, status: d.status, status_label: ST[d.status],
     trt: !!d.trt, urg: !!d.urg, ban: !!d.ban, imported: !!d.imported, academy: ac, step: d.status === 'inc' ? d.step : null, score: f, gap: rs.length === 2 && Math.abs(rs[0].final - rs[1].final) >= c.gap,
     prev: J(d.history).some(h => /قدّم تاني/.test(h.t)), new_sample: !!d.new_sample_at, samples: smp, created_at: d.created_at, submitted_at: d.submitted_at, dec_cat: d.dec_cat, dec_text: d.dec_text };

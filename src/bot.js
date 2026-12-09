@@ -1049,7 +1049,7 @@ async function onFlowCallback(q, from, chat) {
         const r = await require('./actions').createLecture(user, d, {}); endFlow(from);
         if (d.lec_file_id) { const doc = one('SELECT tg_id FROM users WHERE id=?', d.doctor_id); if (doc && doc.tg_id) { const fm = await sendByKind(doc.tg_id, 'document', d.lec_file_id, `ملف المحاضرة #${r.id}`); if (fm && fm.message_id) run('INSERT INTO lecture_msgs(lecture_id,chat,msg_id) VALUES(?,?,?)', r.id, String(doc.tg_id), fm.message_id); } run('UPDATE lectures SET lec_file=? WHERE id=?', d.lec_file_id, r.id); }
         if (q.message) await call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => null);
-        return send(chat, `اتبعتت لـ ${r.doctor} ✓ #${r.id}${r.delivered_to_bot ? '' : ' (الدكتور مش رابط البوت، هيشوفها في اللوحة)'}${r.over_capacity ? `\n⚠️ الدكتور عدّى عدد المحاضرات المتفق عليه في اليوم (${r.today}/${r.capacity})` : ''}`, kb([[{ text: '🗑️ بعتها غلط؟ امسحها', callback_data: `lx:${r.id}` }]]));
+        return send(chat, `اتبعتت لـ ${r.doctor} ✓ #${r.id}${r.delivered_to_bot ? '' : ' (الدكتور مش رابط البوت، هيشوفها في اللوحة)'}${r.over_capacity ? '\n⚠️ الدكتور ده مكانش باقي له محاضرات النهارده' : ''}`, kb([[{ text: '🗑️ بعتها غلط؟ امسحها', callback_data: `lx:${r.id}` }]]));
       } catch (e) { if (e.warn) { setFlow(from, 'new', 'confirm', d); return send(chat, `⚠️ ${e.message}`, kb([[{ text: 'أيوه ابعتها', callback_data: 'nf:gof' }, { text: 'لأ', callback_data: 'nf:x' }]])); } endFlow(from); return send(chat, `ماتبعتتش: ${e.message}`); }
     }
     return;

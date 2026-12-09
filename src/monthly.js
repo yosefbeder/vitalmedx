@@ -27,14 +27,14 @@ function scoreOf(u, month) {
   return { score: null, s: {} };
 }
 function bonusPreview(uid, month = L.dayStr().slice(0, 7)) {
-  const u = one('SELECT * FROM users WHERE id=?', uid); if (!u || u.role !== 'coordinator') return null;
+  const u = one('SELECT * FROM users WHERE id=?', uid); if (!u || !(u.role === 'coordinator' || (u.role === 'supervisor' && setting('pb_sup') === '1'))) return null;
   const c = bonusCfg(); if (!c.on) return null; const { score } = scoreOf(u, month);
   return { month, score, amount: perfBonus(score, c), salary: u.salary, cfg: c };
 }
 async function applyMonthBonuses(month) {
   const c = bonusCfg(); if (!c.on) return [];
   const bot = require('./bot'), out = [], n = Date.now();
-  for (const u of all("SELECT * FROM users WHERE role='coordinator' AND active=1")) {
+  for (const u of all(`SELECT * FROM users WHERE active=1 AND (role='coordinator'${setting('pb_sup') === '1' ? " OR role='supervisor'" : ''})`)) {
     const { score } = scoreOf(u, month), amt = perfBonus(score, c), note = `بونص التقييم لشهر ${month} (${score}%)`;
     if (!amt || one('SELECT 1 FROM bonuses WHERE user_id=? AND note=?', u.id, note) || one('SELECT 1 FROM penalties WHERE user_id=? AND reason=?', u.id, `خصم التقييم لشهر ${month} (${score}%)`)) continue;
     if (amt > 0) run('INSERT INTO bonuses(user_id,amount,note,created_at) VALUES(?,?,?,?)', u.id, amt, note, n);
