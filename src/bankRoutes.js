@@ -24,7 +24,7 @@ module.exports = function register(route) {
     tabs.push('link');
     if (w.owner) tabs.push('set');
     return { unread: one("SELECT COUNT(*) n FROM bank_msgs WHERE dir='in' AND read_at IS NULL").n, id: w.id, name: w.name, roles: w.roles, owner: !!w.owner, perms, tabs, bot: c.bot_username || null, linked: !!w.tg_id, link_code: w.link_code, paused: !!w.paused, external: !w.owner && !w.src_aid,
-      ST: B.ST, AG: B.AG, OC: B.OC, CRIT: B.CRIT, w: c.w, t1: c.t1, t2: c.t2, gap: c.gap, quota: c.quota, min_exc: c.min_exc, subjects: B.subjects() };
+      ST: B.ST, AG: B.AG, OC: B.OC, CRIT: B.CRIT, w: c.w, t1: c.t1, t2: c.t2, gap: c.gap, quota: c.quota, stale: c.stale, min_exc: c.min_exc, subjects: B.subjects() };
   });
 
   /* ---------- the bank ---------- */
@@ -121,17 +121,30 @@ module.exports = function register(route) {
   });
 
   /* ---------- rating ---------- */
-  R('GET', '/api/bank/queue', async ({ w }) => {
+  R('GET', '/api/bank/queue', async ({ w, q }) => {
     const c = B.cfg();
-    if (w.roles.includes('sup') && !w.owner) {
+    const v = String(q.view || ''), adminish = w.owner || w.roles.includes('admin');
+    // a supervisor sees his own queue; an admin who also rates sees his own by default and can switch views
+    if (w.roles.includes('sup') && (!adminish || v === 'mine' || (!v && !w.owner))) {
       const list = all("SELECT d.*, a.round FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND d.status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round) ORDER BY d.urg DESC, a.at", w.id)
         .map(d => ({ ...B.row(d, { ...w, roles: ['sup'] }, c), round: d.round }));
       const y = L.dayStr(Date.now() - L.DAY), yN = one('SELECT COUNT(*) n FROM bank_reviews WHERE member_id=? AND created_at>=? AND created_at<?', w.id, L.dayStart(Date.now() - L.DAY), L.dayStart()).n;
       const why = one('SELECT 1 FROM bank_late WHERE member_id=? AND day=?', w.id, y);
-      return { mode: 'sup', list, yesterday: { day: y, n: yN, low: yN < c.quota && !why, quota: c.quota }, paused: !!w.paused };
+      return { mode: 'sup', can_admin: adminish, list, yesterday: { day: y, n: yN, low: yN < c.quota && !why, quota: c.quota }, paused: !!w.paused };
     }
     needAny(w, 'admin');
-    return { mode: 'adm', list: all("SELECT * FROM bank_doctors WHERE status='adm' ORDER BY urg DESC, updated_at").map(d => B.row(d, w, c)) };
+    const sups = all('SELECT id, name, paused, roles, active FROM bank_members').filter(m => B.J(m.roles).includes('sup')).map(m => ({ id: m.id, name: m.name, paused: !!m.paused, active: !!m.active }));
+    const pend = mid => all(`SELECT d.id, d.name, d.subjects, d.urg, a.round, a.at, a.member_id FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE ${mid ? 'a.member_id=? AND ' : ''}d.status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round) ORDER BY d.urg DESC, a.at`, ...(mid ? [mid] : []))
+      .map(x => ({ id: x.id, name: x.name, subjects: B.J(x.subjects), urg: !!x.urg, round: x.round, since: x.at, hours: Math.round((Date.now() - x.at) / L.H), member_id: x.member_id }));
+    if (v === 'sups') {
+      const P = pend(0), unassigned = all("SELECT id, name, subjects, status FROM bank_doctors d WHERE status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_assign a WHERE a.doctor_id=d.id AND a.round=(CASE d.status WHEN 'q1' THEN 1 ELSE 2 END))").map(d => ({ id: d.id, name: d.name, subjects: B.J(d.subjects), round: d.status === 'q1' ? 1 : 2 }));
+      return { mode: 'sups', sups, groups: sups.map(s => ({ ...s, list: P.filter(x => x.member_id === s.id), today: one('SELECT COUNT(*) n FROM bank_reviews WHERE member_id=? AND created_at>=?', s.id, L.dayStart()).n })).filter(g => g.active || g.list.length), unassigned, stale_h: B.cfg().stale };
+    }
+    if (/^sup:\d+$/.test(v)) {
+      const mid = Number(v.slice(4)), m = sups.find(s => s.id === mid) || fail(404, 'المشرف مش موجود');
+      return { mode: 'one', sups, sup: m, pending: pend(mid), ...B.memberReviews(mid, q.from, q.to) };
+    }
+    return { mode: 'adm', sups, can_sup: w.roles.includes('sup'), list: all("SELECT * FROM bank_doctors WHERE status='adm' ORDER BY urg DESC, updated_at").map(d => B.row(d, w, c)) };
   });
   R('POST', '/api/bank/doctors/:id/review', async ({ w, p, body }) => {
     const c = B.cfg(), d = doc(p.id);
@@ -157,6 +170,7 @@ module.exports = function register(route) {
 
   R('GET', '/api/bank/risk', async ({ w }) => { if (!w.owner && !w.roles.includes('admin') && !B.can(w, 'search')) fail(403, 'مش مسموح'); return B.risk(); });
 
+  R('GET', '/api/bank/reviews', async ({ w, q }) => { needAny(w, 'admin'); const mid = Number(q.member_id) || fail(400, 'اختار المشرف'); return B.memberReviews(mid, q.from, q.to); });
   /* ---------- supervision ---------- */
   R('GET', '/api/bank/supervision', async ({ w, q }) => {
     needAny(w, 'admin'); const today = L.dayStr(), from = /^\d{4}-\d{2}-\d{2}$/.test(q.from || '') ? q.from : today, to = /^\d{4}-\d{2}-\d{2}$/.test(q.to || '') ? q.to : today;

@@ -174,7 +174,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.20.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.21.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -1167,18 +1167,54 @@ async function bkChat(id, name) {
   document.querySelectorAll('[data-bmf]').forEach(b => (b.onclick = async () => { await api('GET', `/api/bank/msgs/${b.dataset.bmf}/file`); toast('اتبعت لك على التليجرام ✓'); }));
   $('#bchs').onsubmit = async e => { e.preventDefault(); await api('POST', `/api/bank/doctors/${id}/msgs`, { text: e.target.t.value }); toast('اتبعتت ✓'); bkChat(id); };
 }
+// v2.21 queue views for admins/owner: admins · all supervisors · one supervisor (+ his reviews in any period)
+function bkQBar(r) {
+  const v = BK.qv || '', b = (k, l) => `<button class="btn ${v === k ? '' : 'g'} sm" data-bqv="${k}">${l}</button>`;
+  return `<div class="panel row" style="flex-wrap:wrap;gap:6px;align-items:center">${r.mode === 'sup' || r.can_sup ? b('mine', '🙋 طابوري') : ''}${b('adm', '👑 طابور الأدمنز')}${b('sups', '👥 طابور المشرفين')}
+   <label>مشرف معيّن <select id="bqsup"><option value="">— اختار —</option>${(r.sups || []).map(x => `<option value="${x.id}" ${v === 'sup:' + x.id ? 'selected' : ''}>${esc(x.name)}${x.active ? '' : ' (موقوف)'}${x.paused ? ' (إجازة)' : ''}</option>`).join('')}</select></label></div>`;
+}
+function bkQBind(el) {
+  el.querySelectorAll('[data-bqv]').forEach(b => (b.onclick = () => { BK.qv = b.dataset.bqv; BKV.review(); }));
+  const s = $('#bqsup'); if (s) s.onchange = () => { if (s.value) { BK.qv = 'sup:' + s.value; BKV.review(); } };
+  el.querySelectorAll('[data-bdoc]').forEach(t => (t.onclick = e => { e.preventDefault(); bkDoctor(Number(t.dataset.bdoc)); }));
+}
+const bkWait = h => (h < 1 ? 'لسه واصل' : h < 24 ? `من ${h} ساعة` : `من ${Math.floor(h / 24)} يوم`);
+const bkPend = (x, late) => `<button class="card" style="width:100%;text-align:start;margin-bottom:6px;${x.hours >= late ? 'border:1px solid var(--bad)' : ''}" data-bdoc="${x.id}"><div class="row sp"><b>${esc(x.name || 'بدون اسم')}</b>${pill(x.round === 1 ? 'تقييم أول' : 'تقييم تاني', 'rv')}</div><div class="mut">${x.subjects.join(' · ')} · مستني ${bkWait(x.hours)}${x.urg ? ' · ⚡ مستعجل' : ''}</div></button>`;
 BKV.review = async () => {
-  const r = await api('GET', '/api/bank/queue'), el = $('#bkv'), me = BK.me;
-  if (r.mode === 'adm') { el.innerHTML = `<h3>طابور الأدمنز ${pill(r.list.length, 'rv')}</h3><p class="mut">دول عدّوا ${me.t2}% بعد التقييمين، وإنت اللي تحسم.</p>${r.list.map(d => `<button class="card" style="width:100%;text-align:start;margin-bottom:6px" data-bdoc="${d.id}"><div class="row sp"><b>${esc(d.name)}</b><b>${d.score}%</b></div><div class="mut">${d.subjects.join(' · ')}</div>${d.urg ? pill('مستعجل', 'warn') : ''}</button>`).join('') || empty('الطابور فاضي 👌')}`;
-    el.querySelectorAll('[data-bdoc]').forEach(t => (t.onclick = () => bkDoctor(Number(t.dataset.bdoc)))); return; }
+  const me = BK.me, adminish = me.owner || me.roles.includes('admin');
+  const R = BK.qrng || {}, qs = new URLSearchParams({ view: BK.qv || '', ...(R.from ? { from: R.from } : {}), ...(R.to ? { to: R.to } : {}) });
+  const r = await api('GET', '/api/bank/queue?' + qs), el = $('#bkv'), bar = adminish ? bkQBar(r) : '';
+  if (r.mode === 'sups') {
+    el.innerHTML = `${bar}<h3>طابور المشرفين ${pill(r.groups.reduce((a, g) => a + g.list.length, 0), 'rv')}</h3><p class="mut">كل مشرف والدكاترة اللي مستنيين تقييمه. الأحمر عدّى عليه أكتر من ${r.stale_h} ساعة. دوس على اسم المشرف تشوف كل اللي قيّمه.</p>
+    ${r.unassigned.length ? `<div class="panel" style="border:1px solid var(--warn)">⚠️ ${r.unassigned.length} طلب مش متوزع على حد: ${r.unassigned.map(x => `<a href="#" data-bdoc="${x.id}">${esc(x.name || '#' + x.id)}</a>`).join('، ')}</div>` : ''}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">${r.groups.map(g => `<div class="panel"><div class="row sp"><a href="#" data-bqs="${g.id}"><b>${esc(g.name)}</b></a><span>${g.paused ? pill('إجازة', 'warn') : ''} ${pill(`مستني ${g.list.length}`, g.list.length ? 'rv' : 'ok')}</span></div><div class="mut" style="margin:4px 0">قيّم النهارده ${g.today}</div>${g.list.map(x => bkPend(x, r.stale_h)).join('') || '<div class="mut">مفيش حاجة مستنياه ✓</div>'}</div>`).join('')}</div>`;
+    bkQBind(el); el.querySelectorAll('[data-bqs]').forEach(a => (a.onclick = e => { e.preventDefault(); BK.qv = 'sup:' + a.dataset.bqs; BKV.review(); })); return;
+  }
+  if (r.mode === 'one') {
+    const td = new Date().toLocaleDateString('en-CA'), back = n => new Date(Date.now() - n * 864e5).toLocaleDateString('en-CA'), isP = n => R.from === back(n) && R.to === td;
+    el.innerHTML = `${bar}<h3>${esc(r.sup.name)} ${r.sup.paused ? pill('إجازة', 'warn') : ''}</h3>
+    <div class="panel row" style="flex-wrap:wrap;gap:6px">${[['النهارده', 0], ['إمبارح', -1], ['آخر 7 أيام', 6], ['آخر 30 يوم', 29]].map(([l, n]) => `<button class="btn ${n < 0 ? (R.from === back(1) && R.to === back(1) ? '' : 'g') : isP(n) ? '' : 'g'} sm" data-bqr="${n}">${l}</button>`).join('')}<button class="btn ${!R.from && !R.to ? '' : 'g'} sm" data-bqr="all">كل التقييمات</button>
+     <label>من <input type="date" id="bqf" value="${R.from || ''}"></label><label>لحد <input type="date" id="bqt" value="${R.to || ''}"></label></div>
+    <div class="kpis">${kpi(r.count, r.from || r.to ? `قيّم ${r.from === r.to && r.from ? 'يوم ' + r.from : `من ${r.from || 'الأول'} لحد ${r.to || 'النهارده'}`}` : 'قيّم من الأول')}${kpi(r.r1, 'تقييم أول')}${kpi(r.r2, 'تقييم تاني')}${kpi(r.avg == null ? '—' : r.avg + '%', 'متوسط درجاته')}${kpi(r.overrides, 'عدّل الدرجة المقترحة')}${kpi(r.total, 'إجمالي من الأول')}${kpi(r.pending.length, 'لسه ما قيّمهمش', r.pending.length > 0)}</div>
+    <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:12px" class="bkrv">
+     <div><h3>لسه ما قيّمهمش ${pill(r.pending.length, r.pending.length ? 'rv' : 'ok')}</h3>${r.pending.map(x => bkPend(x, me.stale || 48)).join('') || '<div class="mut">مفيش حاجة مستنياه ✓</div>'}
+      ${r.per_day.length ? `<h3>كل يوم قيّم كام</h3><table><tbody>${r.per_day.map(d => `<tr><td>${d.day}</td><td class="n"><b>${d.n}</b></td><td>${d.n < (me.quota || 0) ? pill('تحت الحد', 'bad') : ''}</td></tr>`).join('')}</tbody></table>` : ''}</div>
+     <div><h3>قيّم مين ${pill(r.count, 'ok')}</h3>${r.reviews.length ? `<table class="stack"><thead><tr><th>الدكتور</th><th>التقييم</th><th>اليوم</th><th class="n">المقترح ← النهائي</th><th>حالته دلوقتي</th></tr></thead><tbody>${r.reviews.map(x => `<tr><td><a href="#" data-bdoc="${x.doctor_id}"><b>${esc(x.name || '#' + x.doctor_id)}</b></a><div class="mut">${x.subjects.join(' · ')}</div>${x.note ? `<div class="mut">سبب التعديل: <i>${esc(x.note)}</i></div>` : ''}</td><td>${x.round === 1 ? 'أول' : 'تاني'}</td><td>${x.day} <span class="mut">${new Date(x.at).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}</span></td><td class="n">${x.suggested}% ← <b ${x.final !== x.suggested ? 'style="color:var(--warn)"' : ''}>${x.final}%</b></td><td>${pill(x.status_label || x.status, 'pd')}</td></tr>`).join('')}</tbody></table>` : '<div class="mut">مقيّمش حد في الفترة دي.</div>'}</div></div>`;
+    bkQBind(el);
+    el.querySelectorAll('[data-bqr]').forEach(b => (b.onclick = () => { const n = b.dataset.bqr; BK.qrng = n === 'all' ? {} : n === '-1' ? { from: back(1), to: back(1) } : { from: back(Number(n)), to: td }; BKV.review(); }));
+    const dt = () => { let a = $('#bqf').value, b = $('#bqt').value; if (a && b && a > b) [a, b] = [b, a]; BK.qrng = { from: a, to: b }; BKV.review(); }; $('#bqf').onchange = dt; $('#bqt').onchange = dt; return;
+  }
+  if (r.mode === 'adm') { el.innerHTML = `${bar}<h3>طابور الأدمنز ${pill(r.list.length, 'rv')}</h3><p class="mut">دول عدّوا ${me.t2}% بعد التقييمين، وإنت اللي تحسم.</p>${r.list.map(d => `<button class="card" style="width:100%;text-align:start;margin-bottom:6px" data-bdoc="${d.id}"><div class="row sp"><b>${esc(d.name)}</b><b>${d.score}%</b></div><div class="mut">${d.subjects.join(' · ')}</div>${d.urg ? pill('مستعجل', 'warn') : ''}</button>`).join('') || empty('الطابور فاضي 👌')}`;
+    bkQBind(el); return; }
   if (!r.list.find(d => d.id === BK.rv)) { BK.rv = r.list[0] && r.list[0].id; BK.sc = null; }
   const d = r.list.find(x => x.id === BK.rv);
-  el.innerHTML = `<h3>طابورك ${pill(r.list.length, 'rv')}</h3>${r.paused ? '<div class="panel" style="border:1px solid var(--warn)">إنت في إجازة من التقييم دلوقتي، والطلبات الجديدة بتروح لزمايلك.</div>' : ''}
+  el.innerHTML = `${bar}<h3>طابورك ${pill(r.list.length, 'rv')}</h3>${r.paused ? '<div class="panel" style="border:1px solid var(--warn)">إنت في إجازة من التقييم دلوقتي، والطلبات الجديدة بتروح لزمايلك.</div>' : ''}
   <p class="mut">التقييم الأول: أقل من ${me.t1}% يترفض ويفضل في البنك، و${me.t1}% أو أكتر يروح لمشرف تاني · التقييم التاني: مش هتشوف درجة زميلك، ولو المتوسط ${me.t2}% أو أكتر يطلع للأدمنز.</p>
   ${r.yesterday.low ? `<div class="panel" style="border:1px solid var(--warn)"><b>إمبارح قيّمت ${r.yesterday.n} بس، والحد الأدنى ${r.yesterday.quota} في اليوم.</b><div class="mut">اكتب السبب، وهيوصل للإشراف العام.</div><form id="blate" class="row" style="margin-top:6px"><input name="reason" required placeholder="سبب التأخير" style="flex:1"><button class="btn sm">إرسال</button></form></div>` : ''}
   <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:12px" class="bkrv"><div>${r.list.map(x => `<button class="card" style="width:100%;text-align:start;margin-bottom:6px;${x.id === BK.rv ? 'outline:2px solid var(--p)' : ''}" data-brv="${x.id}"><b>${esc(x.name || 'بدون اسم')}</b><div class="mut">${x.subjects.join(' · ')}</div>${pill(x.round === 1 ? 'تقييم أول' : 'تقييم تاني', 'pd')}${x.urg ? pill('مستعجل', 'warn') : ''}</button>`).join('') || empty('الطابور فاضي 👌')}</div>
   <div>${d ? bkRateForm(d) : ''}</div></div>`;
   el.querySelectorAll('[data-brv]').forEach(b => (b.onclick = () => { BK.rv = Number(b.dataset.brv); BK.sc = null; BKV.review(); }));
+  if (adminish) { el.querySelectorAll('[data-bqv]').forEach(b => (b.onclick = () => { BK.qv = b.dataset.bqv; BKV.review(); })); const s = $('#bqsup'); if (s) s.onchange = () => { if (s.value) { BK.qv = 'sup:' + s.value; BKV.review(); } }; }
   if ($('#blate')) $('#blate').onsubmit = async e => { e.preventDefault(); await api('POST', '/api/bank/late', { reason: e.target.reason.value, day: r.yesterday.day }); toast('السبب وصل للإشراف العام ✓'); BKV.review(); };
   if (!d) return;
   const w = me.w, rs = n => (n >= 4 ? 10 : n === 3 ? 8 : n === 2 ? 6 : 4), calc = () => Math.round(me.CRIT.reduce((s, [k]) => s + w[k] * BK.sc[k] / 10, 0) + w.rate * rs(d.daily || 1) / 10);
@@ -1207,12 +1243,13 @@ BKV.sup = async () => {
   <h3>الفترة</h3><div class="panel row" style="flex-wrap:wrap;gap:6px">${[['النهارده', 0], ['آخر 7 أيام', 6], ['آخر 30 يوم', 29]].map(([l, n]) => `<button class="btn ${R.from === back(n) && R.to === td ? '' : 'g'} sm" data-brg="${n}">${l}</button>`).join('')}<label>من <input type="date" id="brf" value="${R.from}"></label><label>لحد <input type="date" id="brt" value="${R.to}"></label></div>
   <p class="mut">الحد الأدنى ${r.quota} تقييمات في اليوم لكل مشرف · اقتراح الخصم ${money(r.ded)} ج عن كل يوم تحت الحد (مجرد اقتراح، مش بيتطبق غير لما تعتمده)</p>
   <table class="stack"><thead><tr><th>المشرف</th><th class="n">قيّم في الفترة</th><th class="n">إجمالي</th><th class="n">مستني عنده</th><th class="n">متوسط درجاته</th><th class="n">عدّل المقترح</th><th>أيام تحت الحد</th><th>اقتراح خصم</th></tr></thead><tbody>
-  ${r.sups.map(s => `<tr><td><b>${esc(s.name)}</b>${s.paused ? pill('إجازة', 'pd') : ''}</td><td class="n">${s.in_range}</td><td class="n">${s.total}</td><td class="n">${s.pending}</td><td class="n" ${s.high ? 'style="color:var(--bad)"' : ''}>${s.avg == null ? '—' : s.avg + '%'}${s.high ? ' · أعلى من زمايله' : ''}</td><td class="n">${s.overrides}</td>
+  ${r.sups.map(s => `<tr><td><a href="#" data-bsupv="${s.id}" title="شوف قيّم مين"><b>${esc(s.name)}</b></a>${s.paused ? pill('إجازة', 'pd') : ''}</td><td class="n">${s.in_range}</td><td class="n">${s.total}</td><td class="n">${s.pending}</td><td class="n" ${s.high ? 'style="color:var(--bad)"' : ''}>${s.avg == null ? '—' : s.avg + '%'}${s.high ? ' · أعلى من زمايله' : ''}</td><td class="n">${s.overrides}</td>
    <td>${s.low.length ? s.low.map(x => pill(`${x.day.slice(5)}: ${x.n}`, 'bad')).join(' ') : pill('ملتزم', 'ok')}</td>
    <td>${s.deduction ? (s.ded_status ? pill(s.ded_status === 'ok' ? `اتعتمد خصم ${money(s.deduction)} ج` : 'اتلغى', s.ded_status === 'ok' ? 'bad' : 'pd') : `<b class="red">${money(s.deduction)} ج</b><div class="row" style="gap:4px"><button class="btn sm" data-bded="${s.id}" data-v="ok">اعتمد</button><button class="btn g sm" data-bded="${s.id}" data-v="no">إلغاء</button></div>`) : '—'}</td></tr>`).join('') || `<tr><td colspan="8">${empty('مفيش مشرفين لسه. ضيفهم من «الفريق والصلاحيات».')}</td></tr>`}</tbody></table>
   <h3>المشاكل وأسباب التأخير</h3>${r.sups.filter(s => s.low.length || s.high || s.reasons.length).map(s => `<div class="card" style="margin-bottom:6px"><b>${esc(s.name)}</b> · ${s.low.length} يوم تحت الحد في الفترة دي${s.reasons.length ? s.reasons.map(x => `<div>السبب اللي كتبه (${x.day}): <i>${esc(x.reason)}</i></div>`).join('') : s.low.length ? '<div class="red">مكتبش سبب</div>' : ''}${s.high ? '<div>درجاته أعلى من زمايله بكتير، يستاهل تراجع عينة من تقييماته</div>' : ''}${s.overrides >= 10 ? `<div>عدّل الدرجة المقترحة ${s.overrides} مرة</div>` : ''}</div>`).join('') || '<p class="mut">مفيش مشاكل في الفترة دي 👌</p>'}`;
   el.querySelectorAll('[data-brg]').forEach(b => (b.onclick = () => { BK.rng = { from: back(Number(b.dataset.brg)), to: td }; BKV.sup(); }));
   const dt = () => { let a = $('#brf').value, b = $('#brt').value; if (a > b) [a, b] = [b, a]; BK.rng = { from: a, to: b }; BKV.sup(); }; $('#brf').onchange = dt; $('#brt').onchange = dt;
+  el.querySelectorAll('[data-bsupv]').forEach(a => (a.onclick = e => { e.preventDefault(); BK.qv = 'sup:' + a.dataset.bsupv; BK.qrng = { from: R.from, to: R.to }; BK.tab = 'review'; V.bank(); }));
   el.querySelectorAll('[data-bded]').forEach(b => (b.onclick = async () => { await api('POST', '/api/bank/ded', { member_id: Number(b.dataset.bded), status: b.dataset.v, from: R.from, to: R.to }); toast(b.dataset.v === 'ok' ? 'اتعتمد الخصم' : 'اتلغى الخصم'); BKV.sup(); }));
   el.querySelectorAll('[data-bdoc]').forEach(a => (a.onclick = e => { e.preventDefault(); bkDoctor(Number(a.dataset.bdoc)); }));
 };

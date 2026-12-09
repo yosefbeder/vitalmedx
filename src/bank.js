@@ -184,6 +184,19 @@ function claudeReport(f, w) {
 
 /* ================= supervision ================= */
 const dayOf = t => L.dayStr(t);
+// every review a supervisor made, optionally between two days (inclusive, Cairo days)
+function memberReviews(mid, from, to) {
+  const ok = x => /^\d{4}-\d{2}-\d{2}$/.test(x || '');
+  let f = ok(from) ? from : null, t = ok(to) ? to : null; if (f && t && f > t) [f, t] = [t, f];
+  const r0 = f ? Date.parse(f + 'T00:00:00Z') - 3 * L.H : 0, r1 = t ? Date.parse(t + 'T00:00:00Z') - 3 * L.H + L.DAY : 9e15;
+  const rv = all('SELECT r.*, d.name, d.subjects, d.status FROM bank_reviews r JOIN bank_doctors d ON d.id=r.doctor_id WHERE r.member_id=? AND r.created_at>=? AND r.created_at<? ORDER BY r.created_at DESC', mid, r0, r1);
+  const per = {}; for (const r of rv) { const d = dayOf(r.created_at); per[d] = (per[d] || 0) + 1; }
+  const total = one('SELECT COUNT(*) n FROM bank_reviews WHERE member_id=?', mid).n;
+  return { from: f, to: t, count: rv.length, total, r1: rv.filter(r => r.round === 1).length, r2: rv.filter(r => r.round === 2).length,
+    avg: rv.length ? Math.round(rv.reduce((s, r) => s + r.final, 0) / rv.length) : null, overrides: rv.filter(r => r.final !== r.suggested).length,
+    per_day: Object.entries(per).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([day, n]) => ({ day, n })),
+    reviews: rv.map(r => ({ id: r.id, doctor_id: r.doctor_id, name: r.name, subjects: J(r.subjects), round: r.round, suggested: r.suggested, final: r.final, note: r.note, at: r.created_at, day: dayOf(r.created_at), status: r.status, status_label: ST[r.status] })) };
+}
 function supervision(from, to) {
   const c = cfg(), T = Date.now(), t0 = L.dayStart(T), r0 = Date.parse(from + 'T00:00:00Z') - 3 * L.H, r1 = Date.parse(to + 'T00:00:00Z') - 3 * L.H + L.DAY;
   const today = { applied: one('SELECT COUNT(*) n FROM bank_doctors WHERE imported=0 AND created_at>=?', t0).n, incomplete: one("SELECT COUNT(*) n FROM bank_doctors WHERE status='inc' AND created_at>=?", t0).n,
@@ -456,4 +469,4 @@ async function backfillChannel() {
 }
 const linkCode = () => 'BK-' + Array.from(crypto.randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
 
-module.exports = { tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };
+module.exports = { memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };

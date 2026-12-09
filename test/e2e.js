@@ -1245,6 +1245,17 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await admin.req('PATCH', '/api/bank/team/' + hm.id, { paused: false });
       // supervision + deduction + risk + urgent
       const sp = await admin.req('GET', '/api/bank/supervision'); ok(sp.sups.length === 2 && sp.today.r1 >= 2, 'supervision summary');
+      { // v2.21 queue views + a supervisor's reviews in any period
+        const qs = await admin.req('GET', '/api/bank/queue?view=sups'); ok(qs.mode === 'sups' && qs.groups.length >= 2 && qs.groups.every(g => Array.isArray(g.list)), 'supervisors queue for the owner');
+        ok((await admin.req('GET', '/api/bank/queue?view=adm')).mode === 'adm', 'admins queue still there');
+        const rated = sp.sups.find(x => x.total > 0), one_ = await admin.req('GET', '/api/bank/queue?view=sup:' + rated.id);
+        ok(one_.mode === 'one' && one_.count === rated.total && one_.reviews.every(r => r.name !== undefined && r.day) && Array.isArray(one_.pending), 'one supervisor: who he rated and who is still waiting');
+        const tdy = new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 10), old = '2020-01-01';
+        ok((await admin.req('GET', `/api/bank/reviews?member_id=${rated.id}&from=${tdy}&to=${tdy}`)).count === rated.total, 'count in a chosen period');
+        ok((await admin.req('GET', `/api/bank/reviews?member_id=${rated.id}&from=${old}&to=2020-01-31`)).count === 0, 'empty in an old period');
+        await sup2.req('GET', '/api/bank/reviews?member_id=' + rated.id).then(() => ok(false), e => ok(e.status === 403, 'supervisors cannot see others reviews'));
+        ok((await sup2.req('GET', '/api/bank/queue?view=sups')).mode === 'sup', 'a supervisor only ever gets his own queue');
+      }
       await sup2.req('GET', '/api/bank/supervision').then(() => ok(false), e => ok(e.status === 403, 'sup no supervision'));
       const rk = await admin.req('GET', '/api/bank/risk'); ok(Array.isArray(rk) && rk.some(x => x.reasons.some(t => /ممتاز/.test(t))), 'subjects at risk with reasons');
       ok(Array.isArray(await admin.req('GET', '/api/bank/risk')), 'risk ok');
