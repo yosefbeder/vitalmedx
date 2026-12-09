@@ -129,7 +129,21 @@ function assignPending() {
   for (const d of all("SELECT id, status FROM bank_doctors d WHERE status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_assign a WHERE a.doctor_id=d.id AND a.round=(CASE d.status WHEN 'q1' THEN 1 ELSE 2 END)) ORDER BY urg DESC, created_at")) {
     assign(d.id, d.status === 'q1' ? 1 : 2); if (one('SELECT 1 FROM bank_assign WHERE doctor_id=? AND round=?', d.id, d.status === 'q1' ? 1 : 2)) n++;
   }
-  return n;
+  return n + balance();
+}
+// keep the waiting lists even: whoever has 2+ more than a colleague hands his newest waiting ones over
+const PEND = "FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND d.status IN ('q1','q2') AND a.round=(CASE d.status WHEN 'q1' THEN 1 ELSE 2 END) AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)";
+function balance() {
+  const sups = all('SELECT * FROM bank_members WHERE active=1 AND paused=0').filter(m => J(m.roles).includes('sup')); if (sups.length < 2) return 0;
+  let moved = 0;
+  for (let guard = 0; guard < 500; guard++) {
+    const ld = sups.map(m => ({ m, n: one('SELECT COUNT(*) n ' + PEND, m.id).n })).sort((a, b) => a.n - b.n || a.m.id - b.m.id);
+    const lo = ld[0], hi = ld[ld.length - 1]; if (hi.n - lo.n <= 1) break;
+    const cand = all('SELECT a.doctor_id, a.round ' + PEND + ' ORDER BY a.at DESC', hi.m.id).find(x => !one('SELECT 1 FROM bank_reviews WHERE doctor_id=? AND member_id=?', x.doctor_id, lo.m.id));
+    if (!cand) { sups.splice(sups.indexOf(lo.m), 1); if (sups.length < 2) break; continue; }
+    run('UPDATE bank_assign SET member_id=?, at=? WHERE doctor_id=? AND round=?', lo.m.id, Date.now(), cand.doctor_id, cand.round); moved++;
+  }
+  return moved;
 }
 function assign(docId, round) {
   if (one('SELECT 1 FROM bank_assign WHERE doctor_id=? AND round=?', docId, round)) return;
@@ -137,7 +151,8 @@ function assign(docId, round) {
   const sups = all('SELECT * FROM bank_members WHERE active=1 AND paused=0').filter(m => J(m.roles).includes('sup') && !done.has(m.id));
   if (!sups.length) return;
   const load = m => one("SELECT COUNT(*) n FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND d.status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", m.id).n;
-  sups.sort((a, b) => load(a) - load(b) || a.id - b.id);
+  const today = m => one('SELECT COUNT(*) n FROM bank_assign WHERE member_id=? AND at>=?', m.id, L.dayStart()).n;
+  sups.sort((a, b) => load(a) - load(b) || today(a) - today(b) || a.id - b.id);
   run('INSERT INTO bank_assign(doctor_id,round,member_id,at) VALUES(?,?,?,?)', docId, round, sups[0].id, Date.now());
 }
 function reassignFrom(memberId) {
@@ -478,4 +493,4 @@ async function backfillChannel() {
 }
 const linkCode = () => 'BK-' + Array.from(crypto.randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
 
-module.exports = { assignPending, memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };
+module.exports = { balance, assignPending, memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };

@@ -1261,6 +1261,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         const anyM = sp.sups[0].id; await admin.req('PATCH', '/api/bank/team/' + anyM, { paused: false });
         const ow = BKa.all('SELECT member_id FROM bank_assign WHERE doctor_id IN (?,?) AND round=1', o1, o2); ok(ow.length === 2 && new Set(ow.map(x => x.member_id)).size === 2, 'two waiting applications split between the two supervisors');
         BKa.run('DELETE FROM bank_assign WHERE doctor_id IN (?,?)', o1, o2); BKa.run('DELETE FROM bank_doctors WHERE id IN (?,?)', o1, o2);
+        { // v2.21.2 queues stay even: 4 piled on one supervisor → 2 / 2 (+ what they already had stays balanced)
+          const ids = [1, 2, 3, 4].map(i => mk('Pile ' + i)), sA = sp.sups[0].id, cnt = m => BKa.one("SELECT COUNT(*) n FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND d.status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", m).n;
+          for (const id of ids) BKa.run('INSERT INTO bank_assign(doctor_id,round,member_id,at) VALUES(?,?,?,?)', id, 1, sA, Date.now());
+          BKa.assignPending(); const act = BKa.all('SELECT * FROM bank_members WHERE active=1 AND paused=0').filter(m => JSON.parse(m.roles).includes('sup')).map(m => cnt(m.id));
+          ok(Math.max(...act) - Math.min(...act) <= 1, 'waiting lists are even between supervisors (' + act.join('/') + ')');
+          BKa.run(`DELETE FROM bank_assign WHERE doctor_id IN (${ids.join(',')})`); BKa.run(`DELETE FROM bank_doctors WHERE id IN (${ids.join(',')})`); }
       }
       await sup2.req('GET', '/api/bank/supervision').then(() => ok(false), e => ok(e.status === 403, 'sup no supervision'));
       const rk = await admin.req('GET', '/api/bank/risk'); ok(Array.isArray(rk) && rk.some(x => x.reasons.some(t => /ممتاز/.test(t))), 'subjects at risk with reasons');
