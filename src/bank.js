@@ -325,7 +325,7 @@ async function finish(chat, d) {
   run("UPDATE bank_doctors SET status=?, step=NULL, submitted_at=?, updated_at=? WHERE id=?", cur.status === 'inc' ? 'q1' : cur.status, n, n, d.id);
   if (cur.status === 'inc') { assign(d.id, 1); audit(d.id, 'خلّص التقديم من البوت'); }
   setState(chat, 'done', {}, d.id);
-  return tgSend(chat, 'شكرًا 🙏 طلبك وصل، وهنتواصل معاك قريب.\nلو عايز تبعت عينة تانية أو رسالة لينا في أي وقت، استخدم الزراير دي:', sampleKb());
+  return tgSend(chat, 'شكرًا 🙏 طلبك وصل.\n⏳ هنرد عليك خلال 3 لـ 4 أيام عمل بالقبول أو بالرفض، والرد مضمون في الحالتين.\n\nلو عايز تبعت عينة تانية أو رسالة لينا في أي وقت، استخدم الزراير دي:', sampleKb());
 }
 // v2.23 samples: sent, forwarded (single or several at once), video notes, animations, or a link anywhere in the text/caption
 const PRIVACY = '🔒 العينة دي مش هتستخدم في أي حاجة غير التقييم بس، ومش هتتنشر ولا هتتبعت لحد برة فريق التقييم.';
@@ -357,7 +357,7 @@ async function onUpdate(u) {
   let st = state(chat), d = st && st.doctor_id ? one('SELECT * FROM bank_doctors WHERE id=?', st.doctor_id) : one('SELECT * FROM bank_doctors WHERE tg_id=? AND imported=0 ORDER BY id DESC', chat);
   if (d && d.ban) return;
   if (/^\/start/.test(text) || !st) {
-    if (d && d.status !== 'inc') { if (/^\/start/.test(text)) return tgSend(chat, 'أهلًا بيك تاني 👋 طلبك عندنا. لو عايز تبعت عينة جديدة دوس الزرار:', sampleKb()); }
+    if (d && d.status !== 'inc') { if (/^\/start/.test(text)) return tgSend(chat, 'أهلًا بيك تاني 👋 طلبك عندنا، والرد بيكون خلال 3 لـ 4 أيام عمل بالقبول أو بالرفض. لو عايز تبعت عينة جديدة دوس الزرار:', sampleKb()); }
     else if (d && d.status === 'inc' && d.step) { const back = Object.entries(STEP_LABEL).find(([, v]) => v === d.step); return ask(chat, back ? back[0] : 'name', d); }
     else { const n = Date.now(); const r = run("INSERT INTO bank_doctors(tg_id,tg_user,status,step,created_at,updated_at) VALUES(?,?,'inc',?,?,?)", chat, m.from && m.from.username ? '@' + m.from.username : null, STEP_LABEL.name, n, n); d = one('SELECT * FROM bank_doctors WHERE id=?', Number(r.lastInsertRowid)); return ask(chat, 'name', d); }
     if (!st) return;
@@ -381,7 +381,7 @@ async function onUpdate(u) {
   if (step === 'obj' && text) { run('UPDATE bank_doctors SET objection=? WHERE id=?', text, d.id); return finish(chat, d); }
   if (step === 'samples' || step === 'extra') return tgSend(chat, step === 'sample_subj' ? 'اختار المادة من الزراير اللي فوق' : 'ابعت فيديو (أو اعمله فوروارد) أو لينك العينة، أو دوس «خلصت»', ik([[{ text: 'خلصت ✅', callback_data: step === 'extra' ? 'bk:exd' : 'bk:smd' }]]));
   if (step === 'msg' || (step === 'done' && (text && !/^\//.test(text) || m.voice || m.document || m.photo || m.video))) return saveMsg(chat, d, m, text);
-  if (step === 'done') return tgSend(chat, 'طلبك عندنا ✓ تقدر تبعت عينة تانية أو رسالة لينا من هنا:', sampleKb());
+  if (step === 'done') return tgSend(chat, 'طلبك عندنا ✓ والرد بيكون خلال 3 لـ 4 أيام عمل بالقبول أو بالرفض.\nتقدر تبعت عينة تانية أو رسالة لينا من هنا:', sampleKb());
   return tgSend(chat, 'اختار من الزراير اللي فوق 👆');
 }
 // one file per doctor: same phone/WhatsApp as an earlier application → join it

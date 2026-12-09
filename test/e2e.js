@@ -1217,7 +1217,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await bm(A1, '٠١٠١٢٣٤٥٦٧٨'); await bc(A1, 'bk:same');
       ok(tgCalls.some(c => /نظام الشغل/.test(c.body.text || '')) && !tgCalls.some(c => /ملف الأسئلة/.test(c.body.text || '')), 'then the work system, no questions file');
       await bc(A1, 'bk:a:note'); await bc(A1, 'bk:o:0'); await bm(A1, 'أقدر أبدأ من 650');
-      ok(tgCalls.some(c => /طلبك وصل/.test(c.body.text || '')), 'application finished');
+      ok(tgCalls.some(c => /طلبك وصل/.test(c.body.text || '') && /3 لـ 4 أيام عمل بالقبول أو بالرفض/.test(c.body.text || '')), 'application finished + reply within 3-4 working days');
       let L1 = await admin.req('GET', '/api/bank/doctors?q=' + encodeURIComponent('أحمد سمير')); const d1 = L1.list[0];
       ok(d1 && d1.status === 'q1' && d1.trt && d1.phone === '01012345678' && d1.agree === 'note' && d1.oc === 'السعر' && d1.samples.length === 5 && d1.daily === 3, 'application stored with flags');
       // first rating by whoever got it
