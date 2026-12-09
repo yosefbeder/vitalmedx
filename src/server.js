@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.16.0';
+const VERSION = '2.17.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -404,7 +404,7 @@ route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
       }
       const c = (v, m) => Math.max(0, Math.min(m, Number(v) || 0));
       run('UPDATE lectures SET r_video=?, r_q=?, r_instr=?, r_comm=? WHERE id=?', c(body.r_video, 40), c(body.r_q, 10), c(body.r_instr, 10), c(body.r_comm, 5), l.id); break; }
-    case 'uploaded': if (!(l.video_ok_at && l.q_ok_at)) fail(400, 'لازم الفيديو والأسئلة يتعتمدوا الأول'); run('UPDATE lectures SET uploaded_at=?, uploaded_by=? WHERE id=?', t, u.id, l.id); break;
+    case 'uploaded': if (!(l.video_ok_at && l.q_ok_at)) fail(400, 'لازم الفيديو والأسئلة يتعتمدوا الأول'); if (body.dash === undefined && body.chan === undefined) body.dash = body.chan = 1; if (!body.dash && !body.chan) fail(400, 'علّم اترفع فين'); run('UPDATE lectures SET uploaded_at=?, uploaded_by=?, up_dash=?, up_chan=? WHERE id=?', t, u.id, body.dash ? 1 : 0, body.chan ? 1 : 0, l.id); break;
     case 'price': {
       if (l.settlement_id) fail(400, 'المحاضرة دي اتحاسبت خلاص');
       const np = real(body.price); if (np == null || np < 0) fail(400, 'السعر غلط');
@@ -716,6 +716,28 @@ function statementData(sid) {
 }
 const statementPdf = sid => PDF.statementPdf(statementData(sid));
 const MON = () => require('./monthly');
+/* v2.17 نقط ماسك الدفعة: the supervisor / admin sees every item and can add or take points on any of them */
+const canPoints = (u, cid) => u.role === 'admin' || (u.role === 'supervisor' && !!one('SELECT 1 FROM batches WHERE coordinator_id=? AND supervisor_id=?', cid, u.id));
+route('GET', '/api/coord-points/:id', async ({ u, p, q }) => {
+  const cid = Number(p.id), c = one("SELECT * FROM users WHERE id=? AND role='coordinator'", cid) || fail(404, 'مش موجود');
+  if (u.id !== cid && !canPoints(u, cid)) fail(403, 'مش مسموح');
+  const month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), st = L.coordinatorStats(cid, L.monthWin(month)), s = st.score, W = L.weights('coordinator');
+  const reasons = Object.fromEntries(all('SELECT item, reason, delta, at, by FROM score_items WHERE user_id=? AND month=?', cid, month).map(r => [r.item, r]));
+  const items = Object.entries(L.COORD_ITEMS).map(([k, label]) => ({ key: k, label, max: W[k], auto: Math.round(((k === 'meet' ? s.meet_auto : (s.auto || {})[k]) ?? 0) * 10) / 10, adj: (reasons[k] || {}).delta || 0, reason: (reasons[k] || {}).reason || '', final: Math.round((s[k] ?? 0) * 10) / 10, given: L.GIVEN.includes(k) }));
+  const c_ = MON().bonusPreview(cid, month);
+  return { name: c.name, month, items, total: s.total, salary: c.salary, bonus: c_ ? c_.amount : null, stats: { replyLate: st.replyLate, uploadLate: st.uploadLate, unrated: st.unrated, wrongFiles: st.wrongFiles }, can_edit: canPoints(u, cid) && u.id !== cid };
+});
+route('PUT', '/api/coord-points/:id', async ({ u, p, body }) => {
+  const cid = Number(p.id); if (!canPoints(u, cid) || u.id === cid) fail(403, 'مش مسموح');
+  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : L.dayStr().slice(0, 7), item = String(body.item || ''); if (!L.COORD_ITEMS[item]) fail(400, 'البند غلط');
+  const W = L.weights('coordinator'), d = Number(L.toEn(body.delta ?? 0)); if (!Number.isFinite(d) || Math.abs(d) > W[item]) fail(400, `من −${W[item]} لـ +${W[item]}`);
+  const reason = str(body.reason, 500); if (d && !reason) fail(400, 'اكتب السبب');
+  if (!d) run('DELETE FROM score_items WHERE user_id=? AND month=? AND item=?', cid, month, item);
+  else run('INSERT INTO score_items(user_id,month,item,delta,reason,by,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,month,item) DO UPDATE SET delta=excluded.delta, reason=excluded.reason, by=excluded.by, at=excluded.at', cid, month, item, d, reason, u.id, Date.now());
+  audit(u.id, 'coord_points', { cid, month, item, d });
+  const c = one('SELECT tg_id FROM users WHERE id=?', cid); if (c && c.tg_id && d) bot.send(c.tg_id, `${d > 0 ? '🌟' : '⚠️'} ${u.name} ${d > 0 ? 'اداك' : 'خصم منك'} ${Math.abs(d)} نقطة في «${L.COORD_ITEMS[item]}» (شهر ${month})\nالسبب: ${reason}`).catch(() => null);
+  return { ok: true };
+});
 route('GET', '/api/monthly-report/:uid', async ({ u, p, q, res }) => {
   const uid = int(p.uid); if (u.role !== 'admin' && uid !== u.id) fail(403, 'مش مسموح');
   const m = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : MON().prevMonth(); const d = MON().reportData(uid, m) || fail(404, 'مش موجود');

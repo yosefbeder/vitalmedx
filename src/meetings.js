@@ -96,7 +96,8 @@ function meetPct(uid, w) {
   const rows = all('SELECT o.*, a.joined_at, a.opened_at FROM meeting_att a JOIN meeting_occ o ON o.id=a.occ_id WHERE a.user_id=? AND o.cancelled=0 AND o.start_at>=? AND o.start_at<? AND o.start_at<=?', uid, w.from, w.to, t);
   const done = rows.filter(r => r.joined_at || t >= r.start_at + LIVE);
   if (!done.length) return null;
-  return done.reduce((s, r) => s + (r.joined_at ? (r.joined_at > r.start_at + grace() ? 0.5 : 1) : 0), 0) / done.length;
+  // v2.17: on time or early = full; after the grace minutes, one point (of 10) per late minute → 10 late minutes after the grace = 0
+  return done.reduce((s, r) => s + (r.joined_at ? Math.max(0, 1 - Math.max(0, Math.ceil((r.joined_at - r.start_at - grace()) / 6e4)) / 10) : 0), 0) / done.length;
 }
 
 /* ---------- actions ---------- */
@@ -145,10 +146,17 @@ function join(u, id) {
   const t = Date.now();
   if (o.cancelled) fail(400, 'الميتنج ده اتلغى');
   if (a.joined_at) return { already: true, status: attStatus(o, a) };
-  if (t < o.start_at) fail(400, `الميتنج لسه مبدأش. يبدأ الساعة ${fmtHM(o.start_at)}، أكّد بعد ما تدخله.`);
+  if (t < o.start_at - 2 * L.H) fail(400, `الميتنج لسه بعيد. يبدأ الساعة ${fmtHM(o.start_at)}، واللينك بيوصلك قبلها بساعة.`); // v2.17 joining early counts as on time
   if (t > o.start_at + LIVE) fail(400, 'الميتنج خلص');
   if (!a.opened_at) fail(400, 'افتح الميتنج الأول من زرار «🔗 افتح الميتنج»، وبعد ما تدخل أكّد.');
   run('UPDATE meeting_att SET joined_at=? WHERE occ_id=? AND user_id=?', t, id, u.id);
+  // tell his supervisor(s) and the admins when he pressed
+  try { const bot = require('./bot'), late = Math.ceil((t - o.start_at) / 6e4), m = one('SELECT title FROM meetings WHERE id=?', o.meeting_id) || {};
+    const txt = `📅 ${u.name} دخل «${m.title || 'الميتنج'}» الساعة ${fmtHM(t)} — ${late <= 0 ? 'في الميعاد ✅' : late * 6e4 <= grace() ? `بعد ${late} دقيقة (في السماح)` : `متأخر ${late} دقيقة ⏰`}`;
+    const ids = new Set([...all("SELECT id FROM users WHERE role='admin' AND active=1").map(x => x.id), ...all('SELECT DISTINCT supervisor_id id FROM batches WHERE (coordinator_id=? OR supervisor_id=?) AND supervisor_id IS NOT NULL', u.id, u.id).map(x => x.id)]); ids.delete(u.id);
+    let sent = false; for (const x of ids) { const p = one('SELECT tg_id FROM users WHERE id=? AND active=1', x); if (p && p.tg_id) { bot.send(p.tg_id, txt).catch(() => null); sent = true; } }
+    if (!sent && bot.sendAdmin) bot.sendAdmin(txt).catch(() => null);
+  } catch (e) { console.error('meet notify', e.message); }
   return { status: attStatus(o, { joined_at: t }) };
 }
 
@@ -185,7 +193,7 @@ async function onCallback(q, user) {
 /* ---------- views ---------- */
 function mine(u, t = Date.now()) {
   return all('SELECT o.*, m.title, m.kind, a.opened_at, a.joined_at FROM meeting_att a JOIN meeting_occ o ON o.id=a.occ_id JOIN meetings m ON m.id=o.meeting_id WHERE a.user_id=? AND o.start_at>? ORDER BY o.start_at', u.id, t - 31 * L.DAY)
-    .map(o => ({ id: o.id, title: o.title, start_at: o.start_at, when: fmtWhen(o.start_at), status: attStatus(o, o), opened: !!o.opened_at, joined_at: o.joined_at, open_url: linkLive(o, t) ? `/m/${D.aid()}/${o.id}/${u.id}/${sig(D.aid(), o.id, u.id)}` : null, can_join: !o.cancelled && !o.joined_at && t >= o.start_at && t <= o.start_at + LIVE }));
+    .map(o => ({ id: o.id, title: o.title, start_at: o.start_at, when: fmtWhen(o.start_at), status: attStatus(o, o), opened: !!o.opened_at, joined_at: o.joined_at, open_url: linkLive(o, t) ? `/m/${D.aid()}/${o.id}/${u.id}/${sig(D.aid(), o.id, u.id)}` : null, can_join: !o.cancelled && !o.joined_at && t >= o.start_at - 2 * L.H && t <= o.start_at + LIVE }));
 }
 function organiser(u, t = Date.now()) {
   if (!canOrganise(u)) return null;

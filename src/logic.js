@@ -97,11 +97,12 @@ function ticketHolder(t) {
   if (t.returned_at) return 'cs'; if (!t.sent_doctor_at) return 'coordinator'; if (!t.reply_at) return 'doctor'; if (!t.returned_at) return 'coordinator'; return 'cs';
 }
 /* ---------- score weights (admin-editable), meetings, manual adjustment ---------- */
-const DEF_W = { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, vol: 10, meet: 0 }, coordinator: { subs: 30, deadlines: 30, problems: 20, checklist: 20, meet: 0 }, supervisor: { subs: 40, delays: 30, problems: 20, reports: 10, meet: 0 }, cs: { ontime: 100, meet: 0 } };
+const DEF_W = { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, vol: 10, meet: 0 }, coordinator: { org: 15, upload: 15, rate: 10, reviews: 15, urge: 15, meet: 10, channels: 10, checklist: 5, subs: 5 }, supervisor: { subs: 40, delays: 30, problems: 20, reports: 10, meet: 0 }, cs: { ontime: 100, meet: 0 } };
 const W_LABELS = { dl: 'الالتزام بالمهلة', video: 'جودة الفيديو', q: 'ملف الأسئلة', instr: 'الالتزام بالتعليمات', comm: 'التواصل', subs: 'الاشتراكات مقابل المتوقع', deadlines: 'المهل', problems: 'المشاكل', checklist: 'مهام اليوم', delays: 'التأخيرات', reports: 'التقرير اليومي', ontime: 'الردود في معادها', vol: 'حجم الشغل (عدد المحاضرات)', meet: 'الالتزام بالميتينج' };
 function weights(role) {
   let w = {}; try { w = JSON.parse(setting('score_weights') || '{}')[role] || {}; } catch {}
   // weights saved before v2.8 have no "vol": make room for it (others scaled to 90)
+  if (role === 'coordinator' && ('deadlines' in w || 'problems' in w)) w = {}; // v2.17 new points system replaces the old split
   if (role === 'doctor' && Object.keys(w).length && w.vol == null) { const k = 0.9; for (const x of Object.keys(w)) w[x] = Math.round(w[x] * k * 10) / 10; w.vol = 10; }
   return { ...DEF_W[role], ...w };
 }
@@ -183,7 +184,49 @@ const defWin = () => ({ from: now() - 30 * DAY, to: now() + 1 });
 const ckDeadline = (day = dayStr()) => { const hm = /^\d{2}:\d{2}$/.test(setting('checklist_deadline') || '') ? setting('checklist_deadline') : '22:00'; return Date.parse(`${day}T${hm}:00${tzOffset(Date.parse(day + 'T12:00:00Z'))}`); };
 const ckDue = (day, t = now()) => day < dayStr(t) || t >= ckDeadline(day);
 const winDays = w => Math.max(1, Math.ceil((Math.min(w.to, now()) - w.from) / DAY));
+/* v2.17 تقييم ماسك الدفعة بالنقط (من 100، الأساسي 60). Automatic parts are strict: full at 98%+, half at 90%, zero at 80% or less. */
+const COORD_ITEMS = { org: 'تنظيم المحاضرات', upload: 'رفع وترتيب الفيديو', rate: 'تقييم المحاضرات', reviews: 'تنظيم المراجعات قبل الامتحانات', urge: 'استعجال الدكاترة والأسئلة والمشاكل', meet: 'الميتنج الأسبوعي', channels: 'القنوات العامة', checklist: 'مهام اليوم', subs: 'الاشتراكات' };
+const GIVEN = ['reviews']; // only from the supervisor / admin
+function strict(r) {
+  if (r == null) return 1; const f = num('strict_full') || 98, h = num('strict_half') || 90, z = num('strict_zero') || 80, p = r * 100;
+  return p >= f ? 1 : p >= h ? 0.5 + 0.5 * (p - h) / (f - h) : p > z ? 0.5 * (p - z) / (h - z) : 0;
+}
+const itemAdj = (id, month) => Object.fromEntries(all('SELECT item, delta FROM score_items WHERE user_id=? AND month=?', id, month).map(r => [r.item, r.delta]));
 function coordinatorStats(id, w = defWin()) {
+  const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id), W = weights('coordinator'), month = scoreMonth(w), adj = itemAdj(id, month);
+  const tk = all(`SELECT * FROM tickets WHERE batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to);
+  const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
+  // تنظيم المحاضرات: files the supervisor reviewed without finding a mistake
+  const fr = ls.filter(l => l.fr_at), frOk = fr.filter(l => l.fr_ok);
+  // رفع وترتيب: approved lectures uploaded in time on BOTH the dashboard and the private channel
+  const appr = ls.filter(l => l.video_ok_at && l.q_ok_at), upOk = appr.filter(l => l.uploaded_at && l.up_dash && l.up_chan && !uploadLate(l));
+  const upDue = appr.filter(l => l.uploaded_at || uploadLate(l));
+  // تقييم المحاضرات: delivered + approved lectures he rated
+  const vOk = ls.filter(l => l.video_ok_at), rated = vOk.filter(l => l.qa_at);
+  // استعجال: doctors on time in his batches + questions/problems handled in time
+  let dDue = 0, dOk = 0; for (const l of ls) for (const at of [l.video_at, l.no_q ? -1 : l.q_at]) { if (at === -1) continue; if (fileState(at, 1, l.sent_at, l.excused) !== 'pending') { dDue++; if (!isLate(at, l.sent_at, l.excused)) dOk++; } }
+  const rep = tk.filter(t => t.reply_at || t.closed_at || qLate(t)), repOk = rep.filter(t => !qLate(t));
+  let days = Math.min(winDays(w), 31); if (w.from <= now() && now() < w.to && !ckDue(dayStr())) days = Math.max(1, days - 1);
+  const ck = (key) => (one(`SELECT COUNT(*) n FROM checklist WHERE user_id=? AND done=1 AND item${key ? '=' : '<>'}? AND period>=? AND period<=? AND period NOT LIKE 'W%'`, id, 'post', dayStr(w.from), dayStr(Math.min(w.to - 1, now()))) || {}).n;
+  const others = Object.keys(DAILY).length - 1;
+  const auto = {
+    org: W.org * strict(fr.length ? frOk.length / fr.length : null),
+    upload: W.upload * strict(upDue.length ? upOk.length / upDue.length : null),
+    rate: W.rate * strict(vOk.length ? rated.length / vOk.length : null),
+    reviews: 0,
+    urge: W.urge * strict(dDue + rep.length ? (dOk + repOk.length) / (dDue + rep.length) : null),
+    channels: (W.channels / 2) * clamp(ck(true) / days, 0, 1),
+    checklist: W.checklist * clamp(ck(false) / (others * days), 0, 1),
+    subs: W.subs * subsRatio(bids, dayStr(Math.min(w.to - 1, now())))
+  };
+  const sc = {}; for (const k of Object.keys(auto)) sc[k] = clamp(auto[k] + (adj[k] || 0), 0, W[k]);
+  sc.auto = auto; sc.adj_items = adj;
+  const s = finishScore(sc, 'coordinator', id, w);
+  s.meet_auto = s.meet; s.meet = clamp(s.meet + (adj.meet || 0), 0, W.meet);
+  s.total = Math.round(clamp(Object.keys(W).reduce((a, k) => a + (s[k] ?? 0), 0) + (s.adj || 0), 0, 100));
+  return { batches: bids.length, replyLate: rep.length - repOk.length, uploadLate: appr.length - upOk.length, openProblems: tk.filter(t => t.kind === 'problem' && !t.closed_at).length, unrated: vOk.length - rated.length, wrongFiles: fr.length - frOk.length, score: s };
+}
+function coordinatorStatsOld(id, w = defWin()) {
   const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id);
   const tk = all(`SELECT * FROM tickets WHERE batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to);
   const lim = num('coord_reply_minutes') * 60e3;
@@ -440,5 +483,5 @@ function docAvail(did, t = now()) {
   return { day, suspended: d.suspended ? { reason: d.suspend_reason } : null, leave, reduced: red, cap, baseCap: d.capacity, today, open: open.length, late: open.filter(x => t - x.sent_at > D).length, full: today >= cap };
 }
 const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} اتبعتله النهارده ${a.today} من ${a.cap}${a.reduced ? ` (مخفّض لـ ${a.cap} بدل ${a.baseCap} لحد ${a.reduced.to_day})` : ''} المتفق عليهم` : null);
-module.exports = { TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+module.exports = { COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

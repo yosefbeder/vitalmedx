@@ -58,6 +58,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
   let pass = 0; const ok = (c, m) => { assert.ok(c, m); pass++; };
   try {
     const admin = new Client(); await admin.login('admin@vitalmedx.app', 'admin-pass-123');
+    const ALLDAY = { coordinator: { start: '00:00', end: '24:00' }, supervisor: { start: '00:00', end: '24:00' } }; await admin.req('PUT', '/api/settings', { timing: ALLDAY }); // tests must not depend on the time of day
     ok((await admin.req('GET', '/api/batches')).length === 19, '19 دفعة');
     // CSRF guard
     await fetch(`http://127.0.0.1:${PORT}/api/logout`, { method: 'POST' }).then(r => ok(r.status === 403, 'csrf'));
@@ -514,7 +515,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const lm = tgCalls.find(c => String(c.body.chat_id) === '6001' && /رابط ميتنج/.test(c.body.text || ''));
       ok(sl.sent >= 1 && lm && /team\.test\/m\/1\//.test(JSON.stringify(lm.body.reply_markup)), 'link sent to everyone on the bot (tracked url)');
       mine = (await cs.req('GET', '/api/meetings')).mine.find(o => o.id === occ.id); ok(mine.open_url && !mine.can_join, 'link shown under the meeting');
-      await cs.req('POST', `/api/meeting-occ/${occ.id}/join`).then(() => ok(false), e => ok(e.status === 400 && /لسه مبدأش/.test(e.message), 'cannot confirm before start'));
+      await cs.req('POST', `/api/meeting-occ/${occ.id}/join`).then(() => ok(false), e => ok(e.status === 400 && /لسه بعيد|افتح الميتنج/.test(e.message), 'cannot confirm long before start / without opening'));
       DBm.run('UPDATE meeting_occ SET start_at=? WHERE id=?', Date.now() - 60e3, occ.id);
       await cs.req('POST', `/api/meeting-occ/${occ.id}/join`).then(() => ok(false), e => ok(e.status === 400 && /افتح الميتنج الأول/.test(e.message), 'must open the link first'));
       const bad = await fetch(H + mine.open_url.replace(/\/[^/]+$/, '/AAAAAAAAAAAAAAAAAAAA'), { redirect: 'manual' }); ok(bad.status === 404, 'forged open link refused');
@@ -529,7 +530,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; await hook({ update_id: upd++, callback_query: { id: 'qm', from: { id: 6002 }, data: 'mj:' + o2.id, message: { message_id: 4, chat: { id: 6002 } } } }); await sleep(150);
       ok(tgCalls.some(c => c.method === 'answerCallbackQuery' && /متأخر/.test(c.body.text || '')), 'late confirm from the bot');
       const rk = (await admin.req('GET', '/api/rankings?month=' + Lm.dayStr().slice(0, 7))).lists;
-      const csId = (await cs.req('GET', '/api/me')).id; ok(rk.cs.find(x => x.id === csId).meet_auto === 1 && rk.coordinator.find(x => x.id === wid).meet_auto === 0.5, 'meeting % computed automatically');
+      const csId = (await cs.req('GET', '/api/me')).id; ok(rk.cs.find(x => x.id === csId).meet_auto === 1 && (m => m >= 0.4 && m <= 0.5)(rk.coordinator.find(x => x.id === wid).meet_auto), 'meeting %: one point per late minute after the grace');
       // reminders: 1 hour before (+ organiser warned when no link), cancel tells everyone
       await admin.req('POST', '/api/meetings', { title: 'ميتنج سريع', kind: 'once', date: Lm.dayStr(Date.now() + 50 * 60e3), hm: Lm.localHM(Date.now() + 50 * 60e3), roles: ['cs'] });
       tgCalls.length = 0; await DBm.withAcademy(1, () => MT.tick()); await sleep(100);
@@ -1001,6 +1002,21 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await admin.req('GET', '/api/batches')).length === 19, 'structure kept');
     ok((await mgr.req('GET', '/api/users')).some(x => x.email === 'coord@drs.app'), 'other academy untouched');
     await walaa.req('GET', '/api/me').then(x => ok(x.email === 'walaa@vitalmedx.app', 'staff still logged in'));
+    /* ---------- v2.17 coordinator points ---------- */
+    {
+      const wid2 = (await walaa.req('GET', '/api/me')).id, cp = await sup.req('GET', '/api/coord-points/' + wid2);
+      ok(cp.items.length === 9 && cp.items.reduce((a, i) => a + i.max, 0) === 100 && cp.items.find(i => i.key === 'reviews').final === 0 && cp.can_edit, 'nine items out of 100, reviews start at 0');
+      await walaa.req('PUT', '/api/coord-points/' + wid2, { item: 'reviews', delta: 15, reason: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'cannot give himself points'));
+      await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'reviews', delta: 12 }).then(() => ok(false), e => ok(e.status === 400, 'points need a reason'));
+      await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'reviews', delta: 20, reason: 'x' }).then(() => ok(false), e => ok(e.status === 400, 'not more than the item max'));
+      tgCalls.length = 0; await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'reviews', delta: 12, reason: 'نظّم مراجعات الموديول كامل' }); await sleep(80);
+      const cp2 = await walaa.req('GET', '/api/coord-points/' + wid2);
+      ok(cp2.items.find(i => i.key === 'reviews').final === 12 && cp2.total >= cp.total + 11 && !cp2.can_edit, 'supervisor points counted, coordinator sees them');
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /12 نقطة/.test(c.body.text || '')), 'coordinator told about the points');
+      ok(cp2.bonus === (Math.floor(cp2.total) - 60) * 100, '60 is the base, 100 per point');
+      await admin.req('PUT', '/api/coord-points/' + wid2, { item: 'org', delta: -5, reason: 'عنوان فيه اسم جامعة' }); ok((await admin.req('GET', '/api/coord-points/' + wid2)).items.find(i => i.key === 'org').adj === -5, 'admin can take points on any item');
+      await admin.req('PUT', '/api/coord-points/' + wid2, { item: 'org', delta: 0 }); await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'reviews', delta: 0 });
+    }
     /* ---------- v2.16 feedback bot ---------- */
     {
       await cs.req('PUT', '/api/fb-settings', { token: '1:x' }).then(() => ok(false), e => ok(e.status === 403, 'only admin sets the feedback bot'));
@@ -1026,7 +1042,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     /* ---------- v2.16 working hours & deadlines ---------- */
     {
       await admin.req('PUT', '/api/settings', { timing: { coordinator: { start: '25:00' } } }).then(() => ok(false), e => ok(e.status === 400, 'bad time refused'));
-      await admin.req('PUT', '/api/settings', { timing: { coordinator: { start: '10:00', end: '24:00', q: 120, file: 30 }, supervisor: { q: 150, review: 120 } }, timing_users: { [String((await walaa.req('GET', '/api/me')).id)]: { q: 90 } } });
+      await admin.req('PUT', '/api/settings', { timing: { coordinator: { start: '10:00', end: '24:00', q: 120, file: 30 }, supervisor: { start: '00:00', end: '24:00', q: 150, review: 120 } }, timing_users: { [String((await walaa.req('GET', '/api/me')).id)]: { q: 90 } } });
       const me = await admin.req('GET', '/api/me'); ok(me.timing.coordinator.q === 120 && me.timing.supervisor.review === 120 && Object.values(me.timing_users)[0].q === 90, 'timing saved');
       const Lg = require('../src/logic'), Dg = require('../src/db');
       Dg.withAcademy(1, () => {
@@ -1035,7 +1051,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         ok(Lg.bizMs('coordinator', day + 2 * H, day + 9 * H) === 0, 'night time not counted');
         ok(Lg.bizMs('cs', day + 2 * H, day + 3 * H) === H, 'CS works all day');
       });
-      await admin.req('PUT', '/api/settings', { timing: {}, timing_users: {} });
+      await admin.req('PUT', '/api/settings', { timing: ALLDAY, timing_users: {} });
     }
     /* ---------- v2.15 بنك الجامعات + Claude ---------- */
     {

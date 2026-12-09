@@ -160,7 +160,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.16.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.17.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -223,8 +223,9 @@ V.home = async () => {
 };
 function myScore(m) {
   const s = m.score; if (typeof s === 'number') return `<div class="panel"><h3>تقييمك: ${s}%</h3><p class="mut">نسبة الردود اللي اتوصلت للطالب في مهلة النص ساعة آخر 30 يوم · اتعاملت مع ${m.handled} تذكرة</p></div>`;
-  const parts = ME.role === 'coordinator' ? [['الاشتراكات', s.subs, 30], ['مهل الأسئلة والرفع', s.deadlines, 30], ['المشاكل والتنظيم', s.problems, 20], ['ليستة المهام', s.checklist, 20]] : [['الاشتراكات', s.subs, 40], ['التقصير والتأخير', s.delays, 30], ['المشاكل المفتوحة', s.problems, 20], ['التقرير اليومي', s.reports, 10]];
-  return `<div class="panel"><div class="row sp"><h3>تقييمك آخر 30 يوم</h3><b style="font-size:28px">${s.total}<span class="mut"> / 100</span></b></div>${parts.map(([l, v, m]) => meter(l, v, m, `${Math.round(v)}/${m}`)).join('')}<div id="pbx"></div></div>`;
+  const CI = { org: 'تنظيم المحاضرات', upload: 'رفع وترتيب الفيديو', rate: 'تقييم المحاضرات', reviews: 'تنظيم المراجعات', urge: 'استعجال الدكاترة والأسئلة', meet: 'الميتنج الأسبوعي', channels: 'القنوات العامة', checklist: 'مهام اليوم', subs: 'الاشتراكات' };
+  const parts = ME.role === 'coordinator' ? Object.entries(CI).map(([k, l]) => [l, s[k] || 0, (s.max || {})[k] || 0]) : [['الاشتراكات', s.subs, 40], ['التقصير والتأخير', s.delays, 30], ['المشاكل المفتوحة', s.problems, 20], ['التقرير اليومي', s.reports, 10]];
+  return `<div class="panel"><div class="row sp"><h3>تقييمك آخر 30 يوم</h3><b style="font-size:28px">${s.total}<span class="mut"> / 100</span></b></div>${parts.map(([l, v, m]) => meter(l, v, m, `${Math.round(v)}/${m}`)).join('')}${ME.role === 'coordinator' ? `<button class="btn g sm" data-cpts="${ME.id}">📊 تفاصيل نقطي والتعديلات</button>` : ''}<div id="pbx"></div></div>`;
 }
 async function selfRevision() {
   const cs = await api('GET', '/api/my-revisions/coordinators');
@@ -387,7 +388,8 @@ async function openLecture(id) {
   if (!staff) return;
   $('#af').onsubmit = e => { e.preventDefault(); const f = new FormData(e.target); act({ action: 'approve', video: !!f.get('video'), q: !!f.get('q') }, 'اتعتمد'); };
   bindQa(); $('#rf').onsubmit = e => { e.preventDefault(); const qa = {}; document.querySelectorAll('#rf [data-qa]').forEach(x => { qa[x.dataset.qa] = x.dataset.set === '1' ? Number(x.value) : null; }); act({ action: 'rate', qa }, 'التقييم اتحفظ'); };
-  if ($('#up')) $('#up').onclick = () => act({ action: 'uploaded' }, 'اتسجل الرفع');
+  if ($('#up')) $('#up').onclick = () => { modal('<b>⬆️ اترفعت فين؟</b>', `<form id="upf"><label style="display:block"><input type="checkbox" name="dash" checked> على الداشبورد (Nerdio) مترتبة</label><label style="display:block"><input type="checkbox" name="chan" checked> على القناة الخاصة</label><p class="mut">لازم الاتنين عشان تاخد نقط «رفع وترتيب الفيديو».</p><button class="btn">تسجيل</button></form>`);
+    $('#upf').onsubmit = async e => { e.preventDefault(); const f = e.target; if (!f.dash.checked && !f.chan.checked) return toast('علّم اترفعت فين'); dlg.close(); act({ action: 'uploaded', dash: f.dash.checked ? 1 : 0, chan: f.chan.checked ? 1 : 0 }, 'اتسجل الرفع'); }; };
   if ($('#exq')) $('#exq').onclick = () => act({ action: 'exempt_q' }, 'اتعفت من ملف الأسئلة');
   if ($('#unexq')) $('#unexq').onclick = () => act({ action: 'unexempt_q' }, 'الإعفاء اتلغى');
   if ($('#fw')) $('#fw').onclick = () => act({ action: 'forward' }, 'الملفات اتبعتتلك على تليجرام');
@@ -579,8 +581,8 @@ async function openDoctor(id) {
 /* ----- team ----- */
 V.team = async () => {
   const t = await api('GET', '/api/team');
-  const cRows = (t.coordinators || []).map(c => `<tr><td><b>${esc(c.name)}</b><div class="mut" dir="ltr">${esc(c.batches.join(' · '))}</div></td><td class="n"><b>${c.stats.score.total}</b></td><td class="n">${Math.round(c.stats.score.subs)}/30</td><td class="n">${Math.round(c.stats.score.deadlines)}/30</td><td class="n">${Math.round(c.stats.score.problems)}/20</td><td class="n">${Math.round(c.stats.score.checklist)}/20</td><td class="n${c.stats.replyLate ? ' red' : ''}">${c.stats.replyLate}</td><td class="n${c.stats.uploadLate ? ' red' : ''}">${c.stats.uploadLate}</td><td class="n">${c.stats.openProblems}</td>${ME.role === 'supervisor' || ME.role === 'admin' ? `<td><button class="btn g sm" data-cl="${c.id}" data-n="${esc(c.name)}">مهام اليوم</button></td>` : ''}</tr>`).join('');
-  let html = `<h2>${ME.role === 'admin' ? 'الفريق' : 'التيم'}</h2><p class="note">التقييمات محسوبة من آخر 30 يوم.</p><section class="panel"><h3>مسؤولين الدفعات</h3><table class="stack"><thead><tr><th>الاسم</th><th class="n">التقييم</th><th class="n">الاشتراكات</th><th class="n">المهل</th><th class="n">المشاكل</th><th class="n">الليستة</th><th class="n">ردود اتأخرت</th><th class="n">رفع اتأخر</th><th class="n">مشاكل مفتوحة</th><th></th></tr></thead><tbody>${cRows}</tbody></table></section>`;
+  const cRows = (t.coordinators || []).map(c => `<tr><td><b>${esc(c.name)}</b><div class="mut" dir="ltr">${esc(c.batches.join(' · '))}</div></td><td class="n"><b>${c.stats.score.total}</b></td><td class="n">${Math.round(c.stats.score.org)}/15</td><td class="n">${Math.round(c.stats.score.upload)}/15</td><td class="n">${Math.round(c.stats.score.rate)}/10</td><td class="n"><button class="btn g sm" data-cpts="${c.id}">📊 النقط</button></td><td class="n${c.stats.replyLate ? ' red' : ''}">${c.stats.replyLate}</td><td class="n${c.stats.uploadLate ? ' red' : ''}">${c.stats.uploadLate}</td><td class="n">${c.stats.openProblems}</td>${ME.role === 'supervisor' || ME.role === 'admin' ? `<td><button class="btn g sm" data-cl="${c.id}" data-n="${esc(c.name)}">مهام اليوم</button></td>` : ''}</tr>`).join('');
+  let html = `<h2>${ME.role === 'admin' ? 'الفريق' : 'التيم'}</h2><p class="note">التقييمات محسوبة من آخر 30 يوم. ماسكين الدفعات بالنقط من 100 والأساسي 60. دوس «📊 النقط» عشان تشوف كل بند وتدي أو تخصم نقط.</p><section class="panel"><h3>مسؤولين الدفعات</h3><table class="stack"><thead><tr><th>الاسم</th><th class="n">التقييم</th><th class="n">التنظيم</th><th class="n">الرفع</th><th class="n">التقييم</th><th class="n">كل البنود</th><th class="n">ردود اتأخرت</th><th class="n">رفع اتأخر</th><th class="n">مشاكل مفتوحة</th><th></th></tr></thead><tbody>${cRows}</tbody></table></section>`;
   if (t.supervisors) html += `<section class="panel"><h3>المشرفين</h3><table class="stack"><thead><tr><th>الاسم</th><th class="n">التقييم</th><th class="n">الاشتراكات</th><th class="n">التقصير والتأخير</th><th class="n">المشاكل</th><th class="n">التقارير</th><th class="n">متأخر الآن</th></tr></thead><tbody>${t.supervisors.map(s => `<tr><td><b>${esc(s.name)}</b><div class="mut">${s.stats.batches} دفعة</div></td><td class="n"><b>${s.stats.score.total}</b></td><td class="n">${Math.round(s.stats.score.subs)}/40</td><td class="n">${Math.round(s.stats.score.delays)}/30</td><td class="n">${Math.round(s.stats.score.problems)}/20</td><td class="n">${Math.round(s.stats.score.reports)}/10</td><td class="n${s.stats.lateNow ? ' red' : ''}">${s.stats.lateNow}</td></tr>`).join('')}</tbody></table></section>
   <section class="panel"><h3>خدمة العملاء</h3><table class="stack"><thead><tr><th>الاسم</th><th class="n">الالتزام بالنص ساعة</th><th class="n">تذاكر</th><th class="n">اتأخرت</th><th class="n">فتحت</th></tr></thead><tbody>${t.cs.map(c => `<tr><td>${esc(c.name)}</td><td class="n"><b>${c.stats.score}%</b></td><td class="n">${c.stats.handled}</td><td class="n${c.stats.late ? ' red' : ''}">${c.stats.late}</td><td class="n">${c.stats.created}</td></tr>`).join('')}</tbody></table></section>`;
   $('#main').innerHTML = html;
@@ -1409,6 +1411,22 @@ V.fb = async () => {
     $('#fbtokb').onclick = async () => { const x = await api('PUT', '/api/fb-settings', { token: $('#fbtok').value.trim() }); toast('اتربط ✓ @' + x.username); V.fb(); };
     if ($('#fbtokx')) $('#fbtokx').onclick = async () => { if (!confirm('تفصل بوت الفيدباك؟')) return; await api('PUT', '/api/fb-settings', { token: '' }); V.fb(); }; }
 };
+
+
+/* ===== v2.17 نقط ماسك الدفعة ===== */
+document.addEventListener('click', e => { const b = e.target.closest('[data-cpts]'); if (b) coordPoints(Number(b.dataset.cpts)); });
+async function coordPoints(cid, month) {
+  const r = await api('GET', `/api/coord-points/${cid}${month ? '?month=' + month : ''}`), m0 = new Date().toLocaleDateString('en-CA').slice(0, 7);
+  const prev = (() => { const [y, m] = r.month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; })();
+  modal(`<b>📊 نقط ${esc(r.name)} · شهر ${r.month}</b>`, `<div class="row sp"><span>${r.month !== prev ? `<button class="btn g sm" data-cpm="${prev}">◀ الشهر اللي فات</button>` : ''} ${r.month !== m0 ? `<button class="btn g sm" data-cpm="${m0}">الشهر ده</button>` : ''}</span><b style="font-size:28px">${r.total}<span class="mut"> / 100</span></b></div>
+   <p class="mut">الأساسي 60. كل نقطة فوقه أو تحته = ${r.bonus != null ? '' : ''}100 جنيه.${r.bonus != null ? ` ده معناه <b style="color:var(--${r.bonus < 0 ? 'bad' : 'ok'})">${r.bonus >= 0 ? '+' : ''}${money(r.bonus)} ج</b> على المرتب.` : ''}</p>
+   <table class="stack"><thead><tr><th>البند</th><th class="n">من</th><th class="n">تلقائي</th>${r.can_edit ? '<th>تعديل المشرف (+/−) والسبب</th>' : '<th class="n">تعديل</th>'}<th class="n">النهائي</th></tr></thead><tbody>${r.items.map(i => `<tr><td><b>${esc(i.label)}</b>${i.given ? '<div class="mut">المشرف بس هو اللي بيديها</div>' : i.key === 'channels' ? '<div class="mut">النص من مهام اليوم، والنص التاني بونص من المشرف</div>' : ''}${i.reason && !r.can_edit ? `<div class="mut">${esc(i.reason)}</div>` : ''}</td><td class="n">${i.max}</td><td class="n">${i.given ? '—' : i.auto}</td>
+     ${r.can_edit ? `<td><div class="row" style="gap:4px"><input type="number" step="0.5" min="-${i.max}" max="${i.max}" data-cpd="${i.key}" value="${i.adj || ''}" placeholder="0" style="width:5em"><input data-cpr="${i.key}" value="${esc(i.reason)}" placeholder="السبب" style="flex:1"></div></td>` : `<td class="n">${i.adj ? (i.adj > 0 ? '+' : '') + i.adj : '—'}</td>`}<td class="n"><b>${i.final}</b></td></tr>`).join('')}</tbody></table>
+   <p class="mut">ردود اتأخرت ${r.stats.replyLate} · رفع ناقص أو متأخر ${r.stats.uploadLate} · محاضرات ما اتقيمتش ${r.stats.unrated} · ملفات فيها غلط ${r.stats.wrongFiles}</p>
+   ${r.can_edit ? '<button class="btn" id="cpsave">حفظ التعديلات</button>' : ''}`);
+  document.querySelectorAll('[data-cpm]').forEach(b => (b.onclick = () => coordPoints(cid, b.dataset.cpm)));
+  if ($('#cpsave')) $('#cpsave').onclick = async () => { for (const i of r.items) { const d = Number($(`[data-cpd="${i.key}"]`).value || 0), rs = $(`[data-cpr="${i.key}"]`).value.trim(); if (d === (i.adj || 0) && rs === i.reason) continue; await api('PUT', `/api/coord-points/${cid}`, { month: r.month, item: i.key, delta: d, reason: rs }); } toast('اتحفظ ✓'); coordPoints(cid, r.month); };
+}
 
 boot();
 setInterval(() => { if (ME && document.visibilityState === 'visible') { refreshThreads(); refreshBell(); } }, 30000);

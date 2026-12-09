@@ -1064,7 +1064,7 @@ async function onFlowCallback(q, from, chat) {
     if (k === 'ap' && a === 'f') { await ans(q); if (l.video_file) await forwardFile(chat, l.video_file, 'video', `#${l.id} ${l.name} · فيديو`); if (l.q_file) await forwardFile(chat, l.q_file, 'doc', `#${l.id} ${l.name} · ملف الأسئلة`); return; }
     if (k === 'ap') { if (l.video_at && !l.video_ok_at) run('UPDATE lectures SET video_ok_at=?, ok_by=? WHERE id=?', n, user.id, l.id); if (l.q_at && !l.q_ok_at) run('UPDATE lectures SET q_ok_at=?, ok_by=? WHERE id=?', n, user.id, l.id); audit(user.id, 'bot_approve', { lecture: l.id }); await ans(q, 'اتعتمد ✓'); return editMsg(q, `اتعتمد ✓ #${l.id} ${l.name}\nارفعه على Nerdio والقناة، وبعدين من /menu ← مستني رفع.`); }
     if (!l.video_ok_at || !l.q_ok_at) return ans(q, 'لسه مااتعتمدش');
-    run('UPDATE lectures SET uploaded_at=COALESCE(uploaded_at,?), uploaded_by=COALESCE(uploaded_by,?) WHERE id=?', n, user.id, l.id); audit(user.id, 'bot_uploaded', { lecture: l.id }); await ans(q, 'تم ✓'); return editMsg(q, `اترفعت ✓ #${l.id} ${l.name}`);
+    run('UPDATE lectures SET uploaded_at=COALESCE(uploaded_at,?), uploaded_by=COALESCE(uploaded_by,?), up_dash=1, up_chan=1 WHERE id=?', n, user.id, l.id); audit(user.id, 'bot_uploaded', { lecture: l.id }); await ans(q, 'تم ✓'); return editMsg(q, `اترفعت ✓ #${l.id} ${l.name}`);
   }
   if (k === 'ck') {
     if (user.role !== 'coordinator') return ans(q, 'مش مسموح'); const weekly = a in L.WEEKLY; if (!(a in L.DAILY) && !weekly) return ans(q);
@@ -1117,7 +1117,7 @@ async function menuAction(a, user, chat, tg) {
       return; }
     case 'upl': { const ls = all(`SELECT * FROM lectures WHERE ${bw} AND video_ok_at IS NOT NULL AND q_ok_at IS NOT NULL AND uploaded_at IS NULL ORDER BY priority DESC, sent_at LIMIT 10`);
       if (!ls.length) return send(chat, 'مفيش حاجة مستنية رفع ✓');
-      for (const l of ls) await send(chat, `#${l.id} ${l.name} · دفعة ${bcode(l.batch_id)}\nاتعتمدت من ${L.fmtDur(Date.now() - Math.max(l.video_ok_at, l.q_ok_at))}`, kb([[{ text: '📥 الملفات', callback_data: `ap:f:${l.id}` }, { text: 'تم الرفع ✓', callback_data: `upl:${l.id}` }]]));
+      for (const l of ls) await send(chat, `#${l.id} ${l.name} · دفعة ${bcode(l.batch_id)}\nاتعتمدت من ${L.fmtDur(Date.now() - Math.max(l.video_ok_at, l.q_ok_at))}`, kb([[{ text: '📥 الملفات', callback_data: `ap:f:${l.id}` }, { text: '✅ اترفعت على الداشبورد والقناة', callback_data: `upl:${l.id}` }]]));
       return; }
     case 'tk': { const ts = all(`SELECT t.*, u.name dn FROM tickets t LEFT JOIN users u ON u.id=t.doctor_id WHERE ${bw.replace('batch_id', 't.batch_id')} AND t.closed_at IS NULL ${user.role === 'coordinator' ? 'AND t.to_sup=0' : ''} ORDER BY t.priority DESC, t.created_at LIMIT 15`);
       if (!ts.length) return send(chat, 'مفيش أسئلة أو مشاكل مفتوحة ✓');
