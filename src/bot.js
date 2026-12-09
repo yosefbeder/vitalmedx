@@ -369,6 +369,10 @@ async function handleUpdate(u) {
     if (!process.env.ANTHROPIC_API_KEY) return send(chat, 'الأسئلة الذكية محتاجة مفتاح Claude API على السيرفر (ANTHROPIC_API_KEY).');
     await send(chat, '🤔 ثانية بشوف البيانات…'); const a = await require('./overseer').ask(qn); return send(chat, a || 'معرفتش أجاوب دلوقتي، جرّب تاني كمان شوية.');
   }
+  { const mo = /^(?:\/reopen|افتح(?:ه)?(?: تاني)?)\s*#?(\d+)$/.exec(text || ''); if (mo) {
+    const t = one('SELECT * FROM tickets WHERE id=?', Number(mo[1])); if (!t) return send(chat, 'مفيش سؤال أو مشكلة بالكود ده');
+    const ok = ['admin', 'cs'].includes(user.role) || (user.role === 'coordinator' && !t.to_sup && one('SELECT 1 FROM batches WHERE id=? AND coordinator_id=?', t.batch_id, user.id)) || (user.role === 'supervisor' && one('SELECT 1 FROM batches WHERE id=? AND supervisor_id=?', t.batch_id, user.id));
+    if (!ok) return send(chat, 'مش مسموح'); return send(chat, (await reopenOpen(t, user)).msg); } }
   if (text === '/now' || text === 'شغلي') {
     const rd = ['cs', 'admin'].includes(user.role) ? all('SELECT id FROM tickets WHERE returned_at IS NOT NULL AND delivered_at IS NULL AND closed_at IS NULL ORDER BY returned_at LIMIT 8') : [];
     return send(chat, require('./digest').textFor(user) || '✨ مفيش حاجة مستنياك دلوقتي. كله تمام!', rd.length ? kb(pairs(rd.map(t => ({ text: `📨 افتح رد #${t.id}`, callback_data: `tho:t${t.id}` })))) : {});
@@ -439,7 +443,7 @@ async function handleUpdate(u) {
 }
 async function onCallback(q) {
   const from = String(q.from.id), chat = q.message && q.message.chat.id;
-  if (/^(k|tb|tl|tto|tps|ts|tg|tga|tq|tpr|tdl|td|tr|tc|tp|tsr):/.test(q.data || '')) return onTicketCallback(q, from, chat);
+  if (/^(k|tb|tl|tto|tps|ts|tg|tga|tq|tpr|tdl|td|tr|tc|tp|tsr|tro):/.test(q.data || '')) return onTicketCallback(q, from, chat);
   if (/^(mn|nf|cm|ap|upl|ck|ex|sb|pa|lx|lxy):/.test(q.data || '')) return onFlowCallback(q, from, chat);
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
   if (/^lvk?:/.test(q.data || '')) return onLeaveCallback(q, from, chat);
@@ -483,7 +487,7 @@ async function onCallback(q) {
   else await send(chat, txt);
 }
 const ans = (q, text) => call('answerCallbackQuery', { callback_query_id: q.id, ...(text ? { text } : {}) });
-const editMsg = (q, text) => (q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).then(() => send(q.message.chat.id, text)) : null);
+const editMsg = (q, text, extra) => (q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).then(() => send(q.message.chat.id, text, extra || {})) : null);
 // ---- customer service: explicit choices ----
 const draftCount = d => (d.body || d.file_id ? 1 : 0) + JSON.parse(d.extra || '[]').length;
 function draftAdd(d, p) {
@@ -596,6 +600,21 @@ async function newThing(chat, user, tg) {
 async function allOpen(chat, user) {
   const its = TH().openFor(user); if (!its.length) return TH().refresh(user, { text: 'مفيش حاجة مفتوحة عندك ✓' });
   return send(chat, `📂 كل المفتوح عندك (${its.length}):`, kb(its.slice(0, 30).map(x => [{ text: x.label.slice(0, 60), callback_data: `tho:${x.key}` }])));
+}
+// v2.22 a closed question/problem opened again as it was (closed by mistake, or auto-closed): question → back to «ابعت للطالب», problem → open again
+const reopenKb = id => kb([[{ text: '🔓 افتحه تاني', callback_data: `tro:${id}` }]]);
+async function reopenOpen(t, user) {
+  if (!t.closed_at) return { ok: false, msg: `#${t.id} مفتوح أصلًا` };
+  run('UPDATE tickets SET closed_at=NULL, closed_by=NULL, delivered_at=NULL, delivered_by=NULL, auto_closed=0, cs_reminded_at=NULL, resolution=NULL, reopen_count=reopen_count+1 WHERE id=?', t.id);
+  if (t.kind === 'problem' && t.reply && /^اتحلت \(/.test(t.reply)) run('UPDATE tickets SET reply=NULL, replied_by=NULL WHERE id=?', t.id);
+  audit(user.id, 'ticket_reopen_open', { id: t.id });
+  const nt = one('SELECT * FROM tickets WHERE id=?', t.id), what = t.kind === 'problem' ? 'المشكلة' : 'السؤال';
+  const who = new Set(all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL").map(x => String(x.tg_id)));
+  if (t.kind === 'problem') { const c = one(`SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.${t.to_sup ? 'supervisor_id' : 'coordinator_id'} WHERE b.id=?`, t.batch_id); if (c && c.tg_id) who.add(String(c.tg_id)); }
+  who.delete(String(user.tg_id || ''));
+  for (const id of who) await send(id, `🔓 ${what} #${t.id}${t.student ? ` (${t.student})` : ''} اتفتح تاني (${user.name}).${t.kind === 'question' && nt.returned_at ? ' الرد جاهز، ابعته للطالب.' : ''}`);
+  try { await TH().touchTicket(t.id); } catch {}
+  return { ok: true, msg: `🔓 ${what} #${t.id} اتفتح تاني ✓${t.kind === 'question' && nt.returned_at ? ' ورجع عند «ابعت للطالب».' : ''}` };
 }
 // the student still doesn't get it (or the problem is still there): back to whoever answered, same code
 async function reopenTicket(t, user, part) {
@@ -776,16 +795,20 @@ async function onTicketCallback(q, from, chat) {
     await notifyCsReturn(one('SELECT * FROM tickets WHERE id=?', t.id));
     await ans(q, 'اترجع ✓'); return editMsg(q, `الرد على #${t.id} اترجع لخدمة العملاء ✓`);
   }
+  if (k === 'tro') {
+    const csOk = ['cs', 'admin'].includes(user.role); if (!(coordOk || csOk)) return ans(q, 'مش مسموح');
+    const r = await reopenOpen(t, user); await ans(q, r.ok ? 'اتفتح ✓' : r.msg); return r.ok ? editMsg(q, r.msg) : null;
+  }
   if (k === 'tc') {
     if (!['cs', 'admin'].includes(user.role)) return ans(q, 'مش مسموح'); if (t.closed_at) return ans(q, 'اتقفلت قبل كده');
     run('UPDATE tickets SET delivered_at=?, delivered_by=?, closed_at=? WHERE id=?', n, user.id, n, t.id); audit(user.id, 'ticket_deliver', { id: t.id }); endFlow(from);
-    await ans(q, 'اتقفلت ✓'); await editMsg(q, `✅ ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} اتقفل واتشال من تحت عند الكل.`); return require('./threads').touchTicket(t.id);
+    await ans(q, 'اتقفلت ✓'); await editMsg(q, `✅ ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} اتقفل واتشال من تحت عند الكل.\nلو قفلته بالغلط أو الطالب رجع، افتحه تاني:`, reopenKb(t.id)); return require('./threads').touchTicket(t.id);
   }
   if (k === 'tp') {
     if (!(coordOk || user.role === 'cs')) return ans(q, 'مش مسموح'); if (t.closed_at) return ans(q, 'اتقفلت قبل كده');
     run('UPDATE tickets SET resolution=?, closed_at=?, closed_by=?, reply=COALESCE(reply,?), replied_by=? WHERE id=?', `اتحلت (${user.name} من البوت)`, n, user.id, `اتحلت (${user.name})`, user.id, t.id); audit(user.id, 'ticket_bot_close', { id: t.id }); endFlow(from);
     for (const c of all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL")) await send(c.tg_id, `✅ المشكلة #${t.id}${t.student ? ` (${t.student})` : ''} اتحلت (${user.name}). بلّغ الطالب.\nلو لسه موجودة دوس الزرار:`, kb([[{ text: '↩️ لسه موجودة', callback_data: `tn:${t.id}` }]]));
-    await ans(q, 'اتقفلت ✓'); await editMsg(q, `✅ المشكلة #${t.id} اتحلت، وخدمة العملاء وصلها.`); return require('./threads').touchTicket(t.id);
+    await ans(q, 'اتقفلت ✓'); await editMsg(q, `✅ المشكلة #${t.id} اتحلت، وخدمة العملاء وصلها.`, reopenKb(t.id)); return require('./threads').touchTicket(t.id);
   }
   return ans(q);
 }
@@ -1148,4 +1171,4 @@ async function menuAction(a, user, chat, tg) {
   return null;
 }
 
-module.exports = { answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };

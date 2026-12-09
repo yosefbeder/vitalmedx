@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.21.2';
+const VERSION = '2.22.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -515,6 +515,11 @@ route('PATCH', '/api/tickets/:id', async ({ u, body, p }) => {
       const me = one('SELECT tg_id FROM users WHERE id=?', u.id); if (!me.tg_id) fail(400, 'اربط حسابك بالبوت الأول من صفحة حسابي');
       if (t.reply_file_id) await bot.call({ voice: 'sendVoice', audio: 'sendAudio', photo: 'sendPhoto', video: 'sendVideo', video_note: 'sendVideoNote' }[t.reply_kind] || 'sendDocument', { chat_id: me.tg_id, [t.reply_kind === 'voice' ? 'voice' : t.reply_kind === 'audio' ? 'audio' : t.reply_kind === 'photo' ? 'photo' : t.reply_kind === 'video' ? 'video' : t.reply_kind === 'video_note' ? 'video_note' : 'document']: t.reply_file_id, ...(t.reply_kind === 'video_note' ? {} : { caption: `رد الدكتور على السؤال #${t.id}` }) });
       else fail(400, 'الرد مفيهوش ملف');
+      break; }
+    case 'reopen': { // v2.22 open a closed question/problem again: as it was, or back to whoever answered with a note
+      if (!(coordOk || csOk)) fail(403, 'مش مسموح'); if (!t.closed_at) fail(400, 'مفتوحة أصلًا');
+      if (body.mode === 'back') { const note = req1(str(body.note, 4000), 'اكتب الطالب محتاج إيه'); const r = await bot.reopenTicket(t, u, { body: note }); if (r && r.ok === false) fail(400, r.msg); }
+      else { const r = await bot.reopenOpen(t, u); if (!r.ok) fail(400, r.msg); }
       break; }
     case 'close': if (t.kind !== 'problem' || !(coordOk || csOk)) fail(400, 'مش مسموح'); run('UPDATE tickets SET resolution=?, closed_at=?, closed_by=? WHERE id=?', str(body.resolution), n, u.id, t.id); break;
     default: fail(400, 'إجراء غير معروف');

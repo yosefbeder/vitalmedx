@@ -124,6 +124,20 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await walaa.req('PATCH', '/api/tickets/' + T.id, { action: 'return' });
     await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'deliver' });
     tk = (await cs.req('GET', '/api/tickets')).find(t => t.id === T.id); ok(tk.stage === 'closed' && !tk.coord_late && !tk.cs_late, 'ticket closed on time');
+    { // v2.22 reopen a closed question: as it was → back to «deliver»; then close again
+      await doc.req('PATCH', '/api/tickets/' + T.id, { action: 'reopen' }).then(() => ok(false), e => ok(e.status === 403, 'doctor cannot reopen'));
+      await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'reopen' }); let r1 = (await cs.req('GET', '/api/tickets')).find(t => t.id === T.id);
+      ok(r1.stage === 'deliver' && r1.reply === 'عشان كذا وكذا', 'reopened question goes back to «send to student» with its reply');
+      await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'reopen' }).then(() => ok(false), e => ok(e.status === 400, 'already open'));
+      await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'deliver' });
+      // student still doesn't get it → back to the doctor, same code
+      await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'deliver' }); tgCalls.length = 0;
+      await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'reopen', mode: 'back', note: 'لسه مش فاهم الجزء التاني' }); await sleep(100);
+      const r2 = (await cs.req('GET', '/api/tickets')).find(t => t.id === T.id); ok(r2.stage !== 'closed' && !r2.reply && tgCalls.some(c => String(c.body.chat_id) === '5551'), 'reopen back to the doctor with a note, same code');
+      await hook(msg(5551, { text: 'شرح تاني', reply_to_message: { message_id: msgId } })); await sleep(100);
+      await walaa.req('PATCH', '/api/tickets/' + T.id, { action: 'return' }).catch(() => {}); await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'deliver' }).catch(() => {});
+      ok((await cs.req('GET', '/api/tickets')).find(t => t.id === T.id).stage === 'closed', 'closed again after the second answer');
+    }
     // voice question + voice reply
     const vfd = new FormData(); vfd.append('kind', 'question'); vfd.append('batch_id', b11.id); vfd.append('lecture_id', L1.id); vfd.append('body', ''); vfd.append('to', 'coord');
     vfd.append('att', new Blob([Buffer.from('VOICEQ')], { type: 'audio/ogg' }), 'q.ogg');
@@ -141,6 +155,14 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await hook(msg(6001, { text: codeOf('cs1@vitalmedx.app') })); await hook(msg(6002, { text: codeOf('walaa@vitalmedx.app') })); await sleep(100);
     const lastKb = () => tgCalls.filter(c => c.body.reply_markup && c.body.reply_markup.inline_keyboard && c.body.reply_markup.inline_keyboard.length).pop();
     const cbq = async (from, data) => { await hook({ update_id: upd++, callback_query: { id: 'c' + upd, from: { id: from }, data, message: { message_id: 77, chat: { id: from } } } }); await sleep(120); };
+    { // v2.22 reopen from the bot
+      // from the bot: «افتح #id» then the button
+      tgCalls.length = 0; await hook(msg(6001, { text: 'افتح #' + T.id })); await sleep(100);
+      ok(tgCalls.some(c => /اتفتح تاني/.test(c.body.text || '')) && (await cs.req('GET', '/api/tickets')).find(t => t.id === T.id).stage === 'deliver', 'reopen from the bot by code');
+      await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'deliver' });
+      tgCalls.length = 0; await hook(cbq(6001, 'tro:' + T.id)); await sleep(100); ok((await cs.req('GET', '/api/tickets')).find(t => t.id === T.id).stage === 'deliver', 'reopen button in the bot');
+      await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'deliver' }); tgCalls.length = 0;
+    }
     tgCalls.length = 0;
     const btn = (k, pre) => k.body.reply_markup.inline_keyboard.flat().find(x => x.callback_data.startsWith(pre)).callback_data;
     const csNew = async () => { let k = lastKb(); ok(k && /cq:new/.test(JSON.stringify(k.body.reply_markup)) && /دي إيه/.test(k.body.text), 'cs is asked what the message is (no guessing)'); await cbq(6001, btn(k, 'cq:new')); k = lastKb(); ok(/✅ خلصت/.test(JSON.stringify(k.body.reply_markup)), 'collecting with a done button'); await cbq(6001, btn(k, 'cq:done')); };
