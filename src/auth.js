@@ -38,6 +38,9 @@ function readSigned(req, name, prefix = '') {
   return null;
 }
 const sessionFromReq = req => readSigned(req, 'sid');
+// generic signed cookie (value without dots)
+function signedCookie(name, value, prefix, maxAge) { const v = `${value}.${Date.now() + maxAge * 1000}`, secure = process.env.COOKIE_SECURE === '0' ? '' : '; Secure'; return `${name}=${v}.${sign(prefix + v)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure}`; }
+function readRaw(req, name, prefix) { const m = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(req.headers.cookie || ''); if (!m) return null; const p = m[1].split('.'); if (p.length !== 3) return null; const v = p[0] + '.' + p[1], a = Buffer.from(p[2]), b = Buffer.from(sign(prefix + v)); if (a.length !== b.length || !crypto.timingSafeEqual(a, b) || Number(p[1]) < Date.now()) return null; return p[0]; }
 // resolve a session to the user row inside the current academy (owners → their admin row here)
 function resolve(s) {
   if (!s) return null;
@@ -50,4 +53,4 @@ function impFromReq(req) { const s = readSigned(req, 'imp', 'imp:'); const a = r
 const userFromReq = req => resolve(sessionFromReq(req));
 const linkCode = () => 'VM-' + Array.from(crypto.randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
 
-module.exports = { hash, verify, makeCookie, clearCookie, userFromReq, linkCode, impCookie, clearImp, impFromReq, sessionFromReq, readSigned, subj };
+module.exports = { signedCookie, readRaw, hash, verify, makeCookie, clearCookie, userFromReq, linkCode, impCookie, clearImp, impFromReq, sessionFromReq, readSigned, subj };

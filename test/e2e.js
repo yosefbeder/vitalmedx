@@ -767,7 +767,19 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     const mu = await mgr.req('GET', '/api/users'); ok(!mu.some(x => x.email === 'walaa@vitalmedx.app') && mu.some(x => x.email === 'mgr@drs.app'), 'users isolated');
     ok((await mgr.req('GET', '/api/lectures')).length === 0 && (await admin.req('GET', '/api/lectures')).length > 0, 'lectures isolated');
     ok((await mgr.req('GET', '/api/universities')).length === 0, 'universities isolated');
-    await mgr.req('POST', '/api/users', { name: 'x', email: 'WALAA@vitalmedx.app', role: 'coordinator', password: 'abcdefgh1' }).then(() => ok(false), e => ok(e.status === 400, 'email unique across academies'));
+    // v2.18 the same person in both academies: same email → one login, pick the academy, switch later
+    await mgr.req('POST', '/api/users', { name: 'x', email: 'mgr@drs.app', role: 'coordinator', password: 'abcdefgh1' }).then(() => ok(false), e => ok(e.status === 400, 'email unique inside one academy'));
+    const wDup = await mgr.req('POST', '/api/users', { name: 'ولاء', email: 'WALAA@vitalmedx.app', role: 'coordinator', password: pw['walaa@vitalmedx.app'] }); ok(wDup.id, 'same email allowed in another academy');
+    { const two = new Client(); const lr = await two.req('POST', '/api/login', { email: 'walaa@vitalmedx.app', pass: pw['walaa@vitalmedx.app'] });
+      ok(lr.choose && lr.choose.length === 2 && lr.choose.some(a => a.aid === 2 && a.role === 'coordinator'), 'login asks which academy');
+      await two.req('GET', '/api/me').then(() => ok(false), e => ok(e.status === 401, 'not inside any academy before picking'));
+      await two.req('POST', '/api/login/academy', { aid: 2 }); const m2 = await two.req('GET', '/api/me'); ok(m2.academy.id === 2 && m2.accounts.length === 2, 'inside DRs, can switch');
+      await two.req('POST', '/api/login/academy', { aid: 1 }); ok((await two.req('GET', '/api/me')).academy.id === 1, 'switched to VitalMedX');
+      await two.req('POST', '/api/login/academy', { aid: 9 }).then(() => ok(false), e => ok(e.status === 403, 'cannot switch to an academy he is not in'));
+      const stranger = new Client(); await stranger.req('POST', '/api/login/academy', { aid: 2 }).then(() => ok(false), e => ok(e.status === 401, 'no switching without logging in'));
+      await mgr.req('PATCH', '/api/users/' + wDup.id, { password: 'other-pass-9' });
+      const one1 = new Client(); const lr2 = await one1.req('POST', '/api/login', { email: 'walaa@vitalmedx.app', pass: pw['walaa@vitalmedx.app'] }); ok(lr2.ok && !lr2.choose, 'different password → only the matching academy');
+      await mgr.req('PATCH', '/api/users/' + wDup.id, { active: 0 }); }
     await mgr.req('POST', '/api/users', { name: 'مدير تاني', email: 'm2@drs.app', role: 'admin', password: 'abcdefgh1' }).then(() => ok(false), e => ok(e.status === 403, 'manager cannot add managers'));
     const dc = await mgr.req('POST', '/api/users', { name: 'منسق DRs', email: 'coord@drs.app', role: 'coordinator', password: 'abcdefgh1' });
     const owners = (await mgr.req('GET', '/api/users')).filter(x => x.role === 'admin');
@@ -1002,20 +1014,48 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     ok((await admin.req('GET', '/api/batches')).length === 19, 'structure kept');
     ok((await mgr.req('GET', '/api/users')).some(x => x.email === 'coord@drs.app'), 'other academy untouched');
     await walaa.req('GET', '/api/me').then(x => ok(x.email === 'walaa@vitalmedx.app', 'staff still logged in'));
+    /* ---------- v2.18 modules + exams ---------- */
+    {
+      const bm = await walaa.req('GET', `/api/batches/${b11.id}/modules`); ok(Array.isArray(bm.list) && !bm.can_edit, 'coordinator sees modules, cannot edit');
+      await walaa.req('POST', '/api/batch-modules', { batch_id: b11.id, name: 'Neuro', track: 'human', term: 'first', ord: 1 }).then(() => ok(false), e => ok(e.status === 403, 'only supervisor/admin add modules'));
+      const Lm = require('../src/logic'), wk = n => require('../src/db').withAcademy(1, () => Lm.dayStr(Date.now() + n * 864e5));
+      const m1 = await admin.req('POST', '/api/batch-modules', { batch_id: b11.id, name: 'Neuro', code: 'NEU', track: 'human', term: 'first', ord: 1, start_date: wk(-30), end_date: wk(20), exams: [{ date: wk(10), title: 'Final' }] });
+      await admin.req('POST', '/api/batch-modules', { batch_id: b11.id, name: 'Renal', track: 'human', term: 'first', ord: 1 }).then(() => ok(false), e => ok(e.status === 400 && /الترتيب 1/.test(e.message), 'same order refused when not parallel'));
+      await admin.req('PATCH', '/api/batch-modules/' + m1.id, { done: false });
+      const pa = await admin.req('POST', '/api/batch-modules', { batch_id: b11.id, name: 'CVS', track: 'human', term: 'first', ord: 2, parallel: true });
+      const pb = await admin.req('POST', '/api/batch-modules', { batch_id: b11.id, name: 'Resp', track: 'human', term: 'first', ord: 2, parallel: 1 }); ok(pa.id && pb.id, 'parallel modules can share an order');
+      const om = await walaa.req('GET', `/api/batches/${b11.id}/open-modules`); ok(om.length === 3, 'open modules for sending');
+      await admin.req('PATCH', '/api/batch-modules/' + pb.id, { done: true }); ok((await walaa.req('GET', `/api/batches/${b11.id}/open-modules`)).length === 2, 'finished module closed for sending');
+      await admin.req('PATCH', '/api/batch-modules/' + pb.id, { done: false }); ok((await walaa.req('GET', `/api/batches/${b11.id}/open-modules`)).length === 3, 'reopened (summer course)');
+      const lm1 = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Brain 1', module_id: m1.id });
+      ok(!('module_name' in (await doc.req('GET', '/api/lectures/' + lm1.id))) && (await walaa.req('GET', '/api/lectures/' + lm1.id)).module_name === 'Neuro', 'module hidden from the doctor by default');
+      tgCalls.length = 0; const lm2 = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Brain 2', module_id: m1.id, show_module: '1' }); await sleep(80);
+      ok((await doc.req('GET', '/api/lectures/' + lm2.id)).module_name === 'Neuro' && tgCalls.some(c => /الموديول: Neuro/.test(c.body.text || c.body.caption || '')), 'shown to the doctor when ticked');
+      await admin.req('DELETE', '/api/batch-modules/' + m1.id).then(() => ok(false), e => ok(e.status === 400, 'module with lectures cannot be deleted'));
+      const ex = (await walaa.req('GET', '/api/exams')).find(x => x.module === 'Neuro'); ok(ex && ex.days === 10, 'exam in the exams list');
+      await sup.req('POST', `/api/exams/${ex.id}/confirm`, { kind: 'sup' }).then(() => ok(false), e => ok(e.status === 400, 'supervisor waits for the coordinator'));
+      tgCalls.length = 0; await walaa.req('POST', `/api/exams/${ex.id}/confirm`, { kind: 'coord' }); await sleep(80);
+      const ex2 = (await sup.req('POST', `/api/exams/${ex.id}/confirm`, { kind: 'sup' })).exam; ok(ex2.sup_ok_at && ex2.frac === 1, 'confirmed 10 days before → full review points');
+      const MODm = require('../src/modules'); ok(MODm.examFrac({ date: wk(3), coord_done_at: Date.now(), sup_ok_at: Date.now() }) < 0.5 && MODm.examFrac({ date: wk(-1) }) === 0, 'later = fewer points, missed = 0');
+      DB.run("UPDATE module_exams SET date=? WHERE id=?", wk(5), ex.id); DB.run("UPDATE module_exams SET coord_done_at=NULL, sup_ok_at=NULL WHERE id=?", ex.id);
+      tgCalls.length = 0; await jobs.tick(); await sleep(100);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /امتحان موديول «Neuro»/.test(c.body.text || '') && /mx:c:/.test(JSON.stringify(c.body.reply_markup || {}))), 'week-before alert to the coordinator with a button');
+      tgCalls.length = 0; await hook(cbq(6002, `mx:c:${ex.id}`)); await sleep(100); ok(DB.one('SELECT coord_done_at FROM module_exams WHERE id=?', ex.id).coord_done_at, 'coordinator confirms from the bot');
+    }
     /* ---------- v2.17 coordinator points ---------- */
     {
       const wid2 = (await walaa.req('GET', '/api/me')).id, cp = await sup.req('GET', '/api/coord-points/' + wid2);
-      ok(cp.items.length === 9 && cp.items.reduce((a, i) => a + i.max, 0) === 100 && cp.items.find(i => i.key === 'reviews').final === 0 && cp.can_edit, 'nine items out of 100, reviews start at 0');
-      await walaa.req('PUT', '/api/coord-points/' + wid2, { item: 'reviews', delta: 15, reason: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'cannot give himself points'));
-      await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'reviews', delta: 12 }).then(() => ok(false), e => ok(e.status === 400, 'points need a reason'));
-      await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'reviews', delta: 20, reason: 'x' }).then(() => ok(false), e => ok(e.status === 400, 'not more than the item max'));
-      tgCalls.length = 0; await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'reviews', delta: 12, reason: 'نظّم مراجعات الموديول كامل' }); await sleep(80);
+      ok(cp.items.length === 9 && cp.items.reduce((a, i) => a + i.max, 0) === 100 && [9, 15].includes(cp.items.find(i => i.key === 'reviews').auto) && cp.can_edit, 'nine items out of 100, reviews from the module exams (60% when none)');
+      await walaa.req('PUT', '/api/coord-points/' + wid2, { item: 'channels', delta: 3, reason: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'cannot give himself points'));
+      await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'channels', delta: 3 }).then(() => ok(false), e => ok(e.status === 400, 'points need a reason'));
+      await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'channels', delta: 20, reason: 'x' }).then(() => ok(false), e => ok(e.status === 400, 'not more than the item max'));
+      tgCalls.length = 0; await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'channels', delta: 3, reason: 'القناة العامة بتاعته ممتازة' }); await sleep(80);
       const cp2 = await walaa.req('GET', '/api/coord-points/' + wid2);
-      ok(cp2.items.find(i => i.key === 'reviews').final === 12 && cp2.total >= cp.total + 11 && !cp2.can_edit, 'supervisor points counted, coordinator sees them');
-      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /12 نقطة/.test(c.body.text || '')), 'coordinator told about the points');
+      const ch1 = cp.items.find(i => i.key === 'channels'), ch2 = cp2.items.find(i => i.key === 'channels'); ok(ch2.adj === 3 && ch2.final === Math.min(10, ch1.auto + 3) && !cp2.can_edit, 'supervisor bonus counted, coordinator sees it');
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /3 نقطة/.test(c.body.text || '')), 'coordinator told about the points');
       ok(cp2.bonus === (Math.floor(cp2.total) - 60) * 100, '60 is the base, 100 per point');
       await admin.req('PUT', '/api/coord-points/' + wid2, { item: 'org', delta: -5, reason: 'عنوان فيه اسم جامعة' }); ok((await admin.req('GET', '/api/coord-points/' + wid2)).items.find(i => i.key === 'org').adj === -5, 'admin can take points on any item');
-      await admin.req('PUT', '/api/coord-points/' + wid2, { item: 'org', delta: 0 }); await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'reviews', delta: 0 });
+      await admin.req('PUT', '/api/coord-points/' + wid2, { item: 'org', delta: 0 }); await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'channels', delta: 0 });
     }
     /* ---------- v2.16 feedback bot ---------- */
     {

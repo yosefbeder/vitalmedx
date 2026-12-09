@@ -92,9 +92,9 @@ new MutationObserver(() => { for (const c of document.querySelectorAll('.stack t
 let ME = null, view = 'home', cache = {};
 const ROLE = { admin: 'مدير الأكاديمية', supervisor: 'مشرف', coordinator: 'مسؤول دفعة', cs: 'خدمة عملاء', doctor: 'دكتور' };
 const NAV = {
-  admin: [['home', 'لوحة التحكم'], ['unis', 'الجامعات'], ['lectures', 'المحاضرات'], ['files', 'الملفات المرسلة'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'الفريق'], ['ranking', 'الترتيب'], ['reports', 'التقارير'], ['penalties', 'العقوبات'], ['finance', 'الحسابات'], ['subs', 'الاشتراكات'], ['audit', 'سجل العمليات'], ['settings', 'الإعدادات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
-  supervisor: [['home', 'لوحة التحكم'], ['unis', 'دفعاتي'], ['lectures', 'المحاضرات'], ['files', 'الملفات المرسلة'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'التيم'], ['reports', 'التقرير اليومي'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
-  coordinator: [['home', 'لوحة التحكم'], ['checklist', 'مهام اليوم'], ['lectures', 'المحاضرات'], ['tickets', 'الأسئلة والمشاكل'], ['unis', 'دفعاتي'], ['doctors', 'الدكاترة'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
+  admin: [['home', 'لوحة التحكم'], ['unis', 'الجامعات'], ['lectures', 'المحاضرات'], ['files', 'الملفات المرسلة'], ['exams', 'الامتحانات'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'الفريق'], ['ranking', 'الترتيب'], ['reports', 'التقارير'], ['penalties', 'العقوبات'], ['finance', 'الحسابات'], ['subs', 'الاشتراكات'], ['audit', 'سجل العمليات'], ['settings', 'الإعدادات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
+  supervisor: [['home', 'لوحة التحكم'], ['unis', 'دفعاتي'], ['lectures', 'المحاضرات'], ['files', 'الملفات المرسلة'], ['exams', 'الامتحانات'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'التيم'], ['reports', 'التقرير اليومي'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
+  coordinator: [['home', 'لوحة التحكم'], ['checklist', 'مهام اليوم'], ['lectures', 'المحاضرات'], ['exams', 'الامتحانات'], ['tickets', 'الأسئلة والمشاكل'], ['unis', 'دفعاتي'], ['doctors', 'الدكاترة'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   cs: [['tickets', 'التذاكر'], ['subs', 'الاشتراكات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   doctor: [['home', 'مهامي'], ['myq', 'الأسئلة'], ['mysubjects', 'موادي'], ['leaves', 'الإجازات'], ['penalties', 'القرارات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
 };
@@ -106,8 +106,8 @@ $('#modebtn').onclick = () => { const d = !isDark(); document.body.classList.tog
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => { let m = null; try { m = localStorage.getItem('vm-mode'); } catch {} if (!m) { document.body.classList.toggle('dark', e.matches); paintMode(); } });
 paintMode();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
-const NAV_EM = { files: '📁', fb: '📣', bank: '🏦', claude: '🤖', unibank: '🎓', meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
-const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'lectures', 'files', 'tickets', 'fb', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'bank', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['claude', 'unibank', 'overseer', 'academies']]];
+const NAV_EM = { exams: '📅', files: '📁', fb: '📣', bank: '🏦', claude: '🤖', unibank: '🎓', meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
+const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'lectures', 'files', 'exams', 'tickets', 'fb', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'bank', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['claude', 'unibank', 'overseer', 'academies']]];
 const navHtml = () => { const items = nav(); return NAV_GR.map(([g, keys]) => { const it = items.filter(([k]) => keys.includes(k)); return it.length ? `<small>${g}</small>` + it.map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">${NAV_EM[k] || '•'}</span><span>${l}</span></a>`).join('') : ''; }).join('') + items.filter(([k]) => !NAV_GR.some(([, ks]) => ks.includes(k))).map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">•</span><span>${l}</span></a>`).join(''); };
 const openNav = () => document.body.classList.add('nav-open'), closeNav = () => document.body.classList.remove('nav-open');
 $('#menubtn').onclick = openNav; $('#backdrop').onclick = closeNav; addEventListener('keydown', e => { if (e.key === 'Escape') closeNav(); });
@@ -130,10 +130,24 @@ function fcell(l, k) {
 }
 
 /* ================= boot ================= */
+// v2.18 one login for someone who works in several academies → pick where to work
+const ROLE_AR = { admin: 'أدمن', supervisor: 'مشرف', coordinator: 'ماسك دفعات', cs: 'خدمة عملاء', doctor: 'دكتور' };
+const PAL = { navy: '#1d3a72', green: '#1a5e4a', sky: '#2a80d4', grape: '#4b38a0', rose: '#8f2a4b' };
+function pickAcademy(list) {
+  const box = $('#lf'); box.hidden = true; let p = $('#lpick'); if (!p) { p = document.createElement('div'); p.id = 'lpick'; box.after(p); }
+  p.innerHTML = `<h3 style="text-align:center">إنت شغال في أكتر من أكاديمية 👋<br><span class="mut" style="font-size:14px">اختار هتشتغل في أنهي واحدة دلوقتي</span></h3>${list.map(a => `<button class="card" data-pa="${a.aid}" style="width:100%;text-align:start;margin-bottom:8px;border-inline-start:6px solid ${PAL[a.theme] || PAL.navy}"><b style="font-size:18px">${esc(a.academy)}</b><div class="mut">${ROLE_AR[a.role] || ''}</div></button>`).join('')}<button class="btn g sm" id="lpback">رجوع</button>`;
+  p.querySelectorAll('[data-pa]').forEach(b => (b.onclick = async () => { await api('POST', '/api/login/academy', { aid: Number(b.dataset.pa) }); p.remove(); box.hidden = false; boot(); }));
+  $('#lpback').onclick = () => { p.remove(); box.hidden = false; };
+}
+async function switchAcademy() {
+  modal('<b>🔄 تبديل الأكاديمية</b>', `${ME.accounts.map(a => `<button class="card" data-sw="${a.aid}" style="width:100%;text-align:start;margin-bottom:6px;border-inline-start:6px solid ${PAL[a.theme] || PAL.navy}" ${a.academy === ME.brand ? 'disabled' : ''}><b>${esc(a.academy)}</b><div class="mut">${ROLE_AR[a.role] || ''}${a.academy === ME.brand ? ' · إنت فيها دلوقتي' : ''}</div></button>`).join('')}`);
+  document.querySelectorAll('[data-sw]').forEach(b => (b.onclick = async () => { await api('POST', '/api/login/academy', { aid: Number(b.dataset.sw) }); location.hash = ''; location.reload(); }));
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-swa]')) switchAcademy(); });
 function showLogin() { ME = null; $('#app').hidden = true; $('#login').hidden = false; }
 $('#lf').addEventListener('submit', async e => {
   e.preventDefault(); const f = new FormData(e.target); $('#lerr').textContent = '';
-  try { await api('POST', '/api/login', { email: f.get('email'), pass: f.get('pass') }); await boot(); } catch (err) { $('#lerr').textContent = err.message; }
+  try { const r = await api('POST', '/api/login', { email: f.get('email'), pass: f.get('pass') }); if (r && r.choose) return pickAcademy(r.choose); await boot(); } catch (err) { $('#lerr').textContent = err.message; }
 });
 $('#forgot').onclick = e => { e.preventDefault(); $('#lf').hidden = true; $('#ff').hidden = false; $('#ff').email.value = $('#lf').email.value; };
 $('#fback').onclick = e => { e.preventDefault(); $('#ff').hidden = true; $('#lf').hidden = false; $('#fstep2').hidden = true; $('#fbtn').textContent = 'ابعتلي الكود'; };
@@ -160,7 +174,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.17.0</small>`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.18.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -253,7 +267,7 @@ function batchTable(bs, compact) {
   const canExam = ['admin', 'coordinator', 'supervisor'].includes(ME.role);
   return `<table class="stack"><thead><tr><th>الدفعة</th>${compact ? '' : '<th>المسؤول</th><th>المشرف</th>'}<th class="n">الاشتراكات</th><th class="n">متأخر</th><th class="n">مشاكل</th><th>أقرب امتحان</th><th class="n">محاضرات</th><th class="n">مراجعات</th><th class="n">ملفات أسئلة</th>${canExam ? '<th></th>' : ''}</tr></thead><tbody>${bs.map(b => {
     const trend = b.subs != null && b.subs_prev != null ? (b.subs > b.subs_prev ? ' <span class="ok">▲</span>' : b.subs < b.subs_prev ? ' <span class="red">▼</span>' : '') : '';
-    return `<tr><td><b dir="ltr">${esc(b.code)}</b><div class="mut">${esc(b.uni)} · ${esc(b.year)}</div></td>${compact ? '' : `<td>${esc(b.coordinator || '—')}</td><td>${esc(b.supervisor || '—')}</td>`}<td class="n">${b.subs ?? '—'}${b.expected_subs ? ` / ${b.expected_subs}` : ''}${trend}</td><td class="n${b.lateNow ? ' red' : ''}">${b.lateNow}</td><td class="n${b.problems ? ' red' : ''}">${b.problems}</td><td>${b.exam_date ? `${esc(b.exam_date)}<div class="mut${b.exam_alert ? ' red' : ''}">${b.exam_days >= 0 ? `بعد ${b.exam_days} يوم` : 'عدّى'}${b.exam_alert ? ' · مفيش مراجعات' : ''}</div>` : '—'}</td><td class="n">${b.lectures}</td><td class="n">${b.revisions}</td><td class="n">${b.qfiles}</td>${canExam ? `<td><button class="btn g sm" data-exam="${b.id}">الامتحان</button></td>` : ''}</tr>`;
+    return `<tr><td><b dir="ltr">${esc(b.code)}</b><div class="mut">${esc(b.uni)} · ${esc(b.year)}</div></td>${compact ? '' : `<td>${esc(b.coordinator || '—')}</td><td>${esc(b.supervisor || '—')}</td>`}<td class="n">${b.subs ?? '—'}${b.expected_subs ? ` / ${b.expected_subs}` : ''}${trend}</td><td class="n${b.lateNow ? ' red' : ''}">${b.lateNow}</td><td class="n${b.problems ? ' red' : ''}">${b.problems}</td><td>${b.exam_date ? `${esc(b.exam_date)}<div class="mut${b.exam_alert ? ' red' : ''}">${b.exam_days >= 0 ? `بعد ${b.exam_days} يوم` : 'عدّى'}${b.exam_alert ? ' · مفيش مراجعات' : ''}</div>` : '—'}</td><td class="n">${b.lectures}</td><td class="n">${b.revisions}</td><td class="n">${b.qfiles}</td>${canExam ? `<td><div class="row" style="gap:4px"><button class="btn g sm" data-mods="${b.id}">📚 الموديولات</button><button class="btn g sm" data-exam="${b.id}">الامتحان</button></div></td>` : ''}</tr>`;
   }).join('')}</tbody></table>`;
 }
 V.unis = async () => {
@@ -334,6 +348,7 @@ function sendLectureForm() {
   <div id="scov" hidden class="panel" style="padding:8px 12px"><b>المراجعة على أنهي محاضرات؟</b><div id="scl" class="mut">اختار الدفعة الأول</div></div>
   <label>اسم المحاضرة<input name="name" required dir="auto" placeholder="Anatomy – Lec 12: Thorax"></label>
   <div class="two"><label>ملف المحاضرة PDF<input type="file" name="lec" accept="application/pdf,.pdf"></label><label>مرجع الأسئلة (اختياري)<input type="file" name="qsrc"></label></div>
+  <div id="smod" hidden><label>📚 الموديول<select name="module_id" id="smodsel"></select></label><label class="chk"><input type="checkbox" name="show_module" value="1"> إظهار اسم الموديول للدكتور</label></div>
   <label class="chk"><input type="checkbox" name="no_q" value="1"> إعفاء ملف الأسئلة (المحاضرة دي مالهاش ملف أسئلة)</label><p class="mut">الدكتور هيشوف اسم المحاضرة ونوعها وسعرها والملفات بس، من غير اسم الجامعة أو الكود.</p><button class="btn a wide">إرسال للدكتور عبر البوت</button></form>`);
   const upd = () => {
     const d = ds.find(x => x.id === Number($('#sd').value)), t = $('#st').value, rep = $('#sk').value === 'repeat';
@@ -345,6 +360,8 @@ function sendLectureForm() {
   const covers = async () => { const rv = $('#st').value === 'revision'; $('#scov').hidden = !rv; if (!rv || !$('#sb').value) return;
     const ls = (await api('GET', '/api/lectures?limit=200&batch=' + $('#sb').value)).filter(l => l.type !== 'revision');
     $('#scl').innerHTML = ls.length ? ls.map(l => `<label class="chk" style="margin:4px 0"><input type="checkbox" data-cov="${l.id}"> ${esc(l.name)} <span class="mut">· ${esc(l.doctor)}</span></label>`).join('') : 'مفيش محاضرات في الدفعة دي لسه'; };
+  const loadMods = async () => { const bid = $('#sb').value; if (!bid) { $('#smod').hidden = true; return; } try { const ms = await api('GET', `/api/batches/${bid}/open-modules`); $('#smod').hidden = !ms.length; $('#smodsel').innerHTML = opts(ms.map(m => [m.id, `${m.name}${m.code ? ' · ' + m.code : ''}`]), '', '— من غير موديول —'); } catch { $('#smod').hidden = true; } };
+  $('#sb').addEventListener('change', loadMods); loadMods();
   $('#sb').onchange = covers; $('#st').addEventListener('change', covers);
   api('GET', '/api/subjects').then(r => {
     const ss = (r.subjects || []).filter(x => x.active); if (!ss.length) return; $('#ssw').hidden = false; $('#ssub').innerHTML = opts(ss.map(x => [x.id, x.name]), '', 'المادة'); $('#ssub').required = true;
@@ -1427,6 +1444,47 @@ async function coordPoints(cid, month) {
   document.querySelectorAll('[data-cpm]').forEach(b => (b.onclick = () => coordPoints(cid, b.dataset.cpm)));
   if ($('#cpsave')) $('#cpsave').onclick = async () => { for (const i of r.items) { const d = Number($(`[data-cpd="${i.key}"]`).value || 0), rs = $(`[data-cpr="${i.key}"]`).value.trim(); if (d === (i.adj || 0) && rs === i.reason) continue; await api('PUT', `/api/coord-points/${cid}`, { month: r.month, item: i.key, delta: d, reason: rs }); } toast('اتحفظ ✓'); coordPoints(cid, r.month); };
 }
+
+
+/* ================= v2.18 الموديولات والامتحانات ================= */
+const TRK = { human: 'بشري', nursing: 'تمريض' }, TRM = { first: 'ترم أول', second: 'ترم تاني', year: 'طول السنة' };
+document.addEventListener('click', e => { const b = e.target.closest('[data-mods]'); if (b) modulesOf(Number(b.dataset.mods)); });
+async function modulesOf(bid) {
+  const r = await api('GET', `/api/batches/${bid}/modules`), b = (cache.batches || []).find(x => x.id === bid) || {};
+  const exStat = x => x.sup_ok_at ? pill('✅ المراجعات اتأكدت', 'ok') : x.coord_done_at ? pill('مستني موافقة المشرف', 'warn') : x.date < new Date().toLocaleDateString('en-CA') ? pill('عدّى من غير مراجعات', 'bad') : pill('المراجعات لسه', 'pd');
+  modal(`<b>📚 موديولات ${esc(b.code || '')} ${esc(b.uni || '')}</b>`, `${r.list.map(m => `<div class="card" style="margin-bottom:8px;${m.status === 'done' ? 'opacity:.65' : ''}"><div class="row sp" style="flex-wrap:wrap"><b>${m.ord}) ${esc(m.name)}${m.code ? ` <span class="mut" dir="ltr">${esc(m.code)}</span>` : ''}</b><span>${pill(m.track_label, 'pd')} ${pill(m.term_label, 'pd')} ${m.parallel ? pill('بالتوازي', 'rv') : ''} ${m.status === 'done' ? pill('انتهى', 'bad') : pill('شغال', 'ok')}</span></div>
+     <div class="mut">${m.start_date ? `من ${esc(m.start_date)}` : ''}${m.end_date ? ` لحد ${esc(m.end_date)}` : ''} · ${m.lectures} محاضرة</div>
+     ${m.exams.length ? `<div style="margin-top:4px">${m.exams.map(x => `<div>📅 ${esc(x.date)}${x.title ? ' · ' + esc(x.title) : ''} ${exStat(x)}</div>`).join('')}</div>` : '<div class="mut">مفيش امتحانات متسجلة</div>'}
+     ${r.can_edit ? `<div class="row" style="gap:4px;margin-top:6px;flex-wrap:wrap"><button class="btn g sm" data-mde="${m.id}">✏️ تعديل</button>${m.status === 'done' ? `<button class="btn g sm" data-mdo="${m.id}" data-v="0">↩️ إعادة فتح</button>` : `<button class="btn g sm" data-mdo="${m.id}" data-v="1">⏹ انتهى</button>`}${m.lectures ? '' : `<button class="btn g sm" data-mdx="${m.id}">حذف</button>`}</div>` : ''}</div>`).join('') || empty('لسه مفيش موديولات للدفعة دي')}
+   ${r.can_edit ? '<button class="btn" id="mdadd">+ إضافة موديول</button>' : '<p class="mut">المشرف بتاع الدفعة هو اللي بيضيف الموديولات.</p>'}`);
+  const form = m => { m = m || { track: 'human', term: 'first', exams: [] };
+    modal(`<b>${m.id ? 'تعديل' : 'إضافة'} موديول</b>`, `<form id="mdf"><div class="two"><label>اسم الموديول<input name="name" required value="${esc(m.name || '')}"></label><label>الكود<input name="code" dir="ltr" value="${esc(m.code || '')}"></label></div>
+      <div class="two"><label>بشري ولا تمريض<select name="track">${opts(Object.entries(TRK), m.track)}</select></label><label>الترم<select name="term">${opts(Object.entries(TRM), m.term)}</select></label></div>
+      <div class="two"><label>ترتيبه<input name="ord" type="number" min="1" required value="${m.ord || ''}"></label><label class="chk" style="align-self:end"><input type="checkbox" name="parallel" ${m.parallel ? 'checked' : ''}> بيمشي بالتوازي مع موديولات تانية</label></div>
+      <p class="mut">لو «لوحده»، محدش تاني في نفس الدفعة ونفس الترم ياخد نفس ترتيبه. لو «بالتوازي»، ممكن أكتر من موديول بالتوازي ياخدوا نفس الترتيب.</p>
+      <div class="two"><label>بداية الموديول<input type="date" name="start_date" value="${esc(m.start_date || '')}"></label><label>نهايته<input type="date" name="end_date" value="${esc(m.end_date || '')}"></label></div>
+      <h4>مواعيد الامتحانات</h4><div id="mdex">${(m.exams.length ? m.exams : [{}]).map(x => `<div class="row" style="gap:6px;margin-bottom:4px" data-exrow><input type="date" data-exd value="${esc(x.date || '')}"><input data-ext placeholder="اسم الامتحان (اختياري): ميدترم، فاينال…" value="${esc(x.title || '')}" style="flex:1"></div>`).join('')}</div>
+      <button type="button" class="btn g sm" id="mdexadd">+ امتحان</button><div style="margin-top:10px"><button class="btn">حفظ</button></div></form>`);
+    $('#mdexadd').onclick = () => $('#mdex').insertAdjacentHTML('beforeend', '<div class="row" style="gap:6px;margin-bottom:4px" data-exrow><input type="date" data-exd><input data-ext placeholder="اسم الامتحان (اختياري)" style="flex:1"></div>');
+    $('#mdf').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target), exams = [...document.querySelectorAll('[data-exrow]')].map(r => ({ date: r.querySelector('[data-exd]').value, title: r.querySelector('[data-ext]').value })).filter(x => x.date);
+      await api('POST', '/api/batch-modules', { id: m.id, batch_id: bid, name: f.get('name'), code: f.get('code'), track: f.get('track'), term: f.get('term'), ord: f.get('ord'), parallel: f.get('parallel') === 'on', start_date: f.get('start_date'), end_date: f.get('end_date'), exams }); toast('اتحفظ ✓'); modulesOf(bid); }; };
+  if ($('#mdadd')) $('#mdadd').onclick = () => form();
+  document.querySelectorAll('[data-mde]').forEach(x => (x.onclick = () => form(r.list.find(m => m.id === Number(x.dataset.mde)))));
+  document.querySelectorAll('[data-mdo]').forEach(x => (x.onclick = async () => { await api('PATCH', '/api/batch-modules/' + x.dataset.mdo, { done: x.dataset.v === '1' }); toast(x.dataset.v === '1' ? 'الموديول انتهى ⏹' : 'اتفتح تاني ↩️'); modulesOf(bid); }));
+  document.querySelectorAll('[data-mdx]').forEach(x => (x.onclick = async () => { if (!confirm('تمسح الموديول ده؟')) return; await api('DELETE', '/api/batch-modules/' + x.dataset.mdx); modulesOf(bid); }));
+}
+V.exams = async () => {
+  const L_ = await api('GET', '/api/exams'), today = new Date().toLocaleDateString('en-CA');
+  const row = x => `<tr><td><b>${esc(x.date)}</b><div class="mut">${x.days > 0 ? `بعد ${x.days} يوم` : x.days === 0 ? 'النهارده' : 'عدّى'}</div></td><td><b>${esc(x.module)}</b>${x.title ? `<div class="mut">${esc(x.title)}</div>` : ''}</td><td>${esc(x.batch)} <span class="mut">${esc(x.uni)}</span></td><td>${esc(x.coordinator || '—')}</td>
+    <td>${x.sup_ok_at ? pill('✅ اتأكدت', 'ok') + `<div class="mut">${x.frac != null ? `نقط المراجعات: ${Math.round(x.frac * 100)}%` : ''}</div>` : x.coord_done_at ? pill('مستني المشرف', 'warn') + `<div class="mut">${esc(x.coord_name || '')} أكد ${fmt(x.coord_done_at)}</div>` : x.date < today ? pill('عدّى من غير مراجعات', 'bad') : pill('لسه', 'pd')}${x.sup_note && !x.coord_done_at ? `<div class="mut red">${esc(x.sup_note)}</div>` : ''}</td>
+    <td><div class="row" style="gap:4px;flex-wrap:wrap">${!x.coord_done_at && (ME.role === 'admin' || ME.id === x.coordinator_id) ? `<button class="btn sm" data-exc="${x.id}">✅ المراجعات خلصت</button>` : ''}${x.coord_done_at && !x.sup_ok_at && (ME.role === 'admin' || ME.id === x.supervisor_id) ? `<button class="btn sm" data-exs="${x.id}">✅ موافق</button><button class="btn g sm" data-exn="${x.id}">↩️ لسه ناقصة</button>` : ''}</div></td></tr>`;
+  $('#main').innerHTML = `<h2>📅 الامتحانات</h2><p class="note">من مواعيد امتحانات الموديولات. قبل كل امتحان بأسبوع بيوصل تنبيه لماسك الدفعة والمشرف. ماسك الدفعة يأكد إن مراجعات الموديول كله خلصت، والمشرف يوافق. لو اتأكدت قبل الامتحان بأسبوع أو أكتر، نقط «تنظيم المراجعات» كاملة، وكل يوم بعد كده بينقص منها، ويوم الامتحان نفسه = صفر.</p>
+  <div class="panel" style="padding:6px 10px">${L_.length ? `<table class="stack"><thead><tr><th>الميعاد</th><th>الموديول</th><th>الدفعة</th><th>ماسك الدفعة</th><th>المراجعات</th><th></th></tr></thead><tbody>${L_.map(row).join('')}</tbody></table>` : empty('مفيش امتحانات متسجلة. المشرف بيضيفها من «📚 الموديولات» في صفحة الدفعات.')}</div>`;
+  const go = async (id, kind, note) => { await api('POST', `/api/exams/${id}/confirm`, { kind, note }); toast('اتسجل ✓'); V.exams(); };
+  document.querySelectorAll('[data-exc]').forEach(b => (b.onclick = () => go(b.dataset.exc, 'coord')));
+  document.querySelectorAll('[data-exs]').forEach(b => (b.onclick = () => go(b.dataset.exs, 'sup')));
+  document.querySelectorAll('[data-exn]').forEach(b => (b.onclick = () => { const n = prompt('إيه الناقص؟') || ''; go(b.dataset.exn, 'reject', n); }));
+};
 
 boot();
 setInterval(() => { if (ME && document.visibilityState === 'visible') { refreshThreads(); refreshBell(); } }, 30000);

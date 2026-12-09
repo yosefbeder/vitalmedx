@@ -186,11 +186,14 @@ const ckDue = (day, t = now()) => day < dayStr(t) || t >= ckDeadline(day);
 const winDays = w => Math.max(1, Math.ceil((Math.min(w.to, now()) - w.from) / DAY));
 /* v2.17 تقييم ماسك الدفعة بالنقط (من 100، الأساسي 60). Automatic parts are strict: full at 98%+, half at 90%, zero at 80% or less. */
 const COORD_ITEMS = { org: 'تنظيم المحاضرات', upload: 'رفع وترتيب الفيديو', rate: 'تقييم المحاضرات', reviews: 'تنظيم المراجعات قبل الامتحانات', urge: 'استعجال الدكاترة والأسئلة والمشاكل', meet: 'الميتنج الأسبوعي', channels: 'القنوات العامة', checklist: 'مهام اليوم', subs: 'الاشتراكات' };
-const GIVEN = ['reviews']; // only from the supervisor / admin
+const GIVEN = [];
 function strict(r) {
-  if (r == null) return 1; const f = num('strict_full') || 98, h = num('strict_half') || 90, z = num('strict_zero') || 80, p = r * 100;
+  if (r == null) return 0.6; // nothing to measure this month → stays at his salary level (60%)
+  const f = num('strict_full') || 98, h = num('strict_half') || 90, z = num('strict_zero') || 80, p = r * 100;
   return p >= f ? 1 : p >= h ? 0.5 + 0.5 * (p - h) / (f - h) : p > z ? 0.5 * (p - z) / (h - z) : 0;
 }
+// المراجعات قبل الامتحانات: filled from module exams (v2.18); no exam in the period → neutral 60%
+function reviewsFrac(bids, w) { try { return require('./modules').reviewsFrac(bids, w); } catch { return 0.6; } }
 const itemAdj = (id, month) => Object.fromEntries(all('SELECT item, delta FROM score_items WHERE user_id=? AND month=?', id, month).map(r => [r.item, r.delta]));
 function coordinatorStats(id, w = defWin()) {
   const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id), W = weights('coordinator'), month = scoreMonth(w), adj = itemAdj(id, month);
@@ -213,7 +216,7 @@ function coordinatorStats(id, w = defWin()) {
     org: W.org * strict(fr.length ? frOk.length / fr.length : null),
     upload: W.upload * strict(upDue.length ? upOk.length / upDue.length : null),
     rate: W.rate * strict(vOk.length ? rated.length / vOk.length : null),
-    reviews: 0,
+    reviews: W.reviews * reviewsFrac(bids, w),
     urge: W.urge * strict(dDue + rep.length ? (dOk + repOk.length) / (dDue + rep.length) : null),
     channels: (W.channels / 2) * clamp(ck(true) / days, 0, 1),
     checklist: W.checklist * clamp(ck(false) / (others * days), 0, 1),
@@ -222,6 +225,7 @@ function coordinatorStats(id, w = defWin()) {
   const sc = {}; for (const k of Object.keys(auto)) sc[k] = clamp(auto[k] + (adj[k] || 0), 0, W[k]);
   sc.auto = auto; sc.adj_items = adj;
   const s = finishScore(sc, 'coordinator', id, w);
+  if (s.meet_pct == null) s.meet = W.meet * 0.6; // no meeting this month → neutral
   s.meet_auto = s.meet; s.meet = clamp(s.meet + (adj.meet || 0), 0, W.meet);
   s.total = Math.round(clamp(Object.keys(W).reduce((a, k) => a + (s[k] ?? 0), 0) + (s.adj || 0), 0, 100));
   return { batches: bids.length, replyLate: rep.length - repOk.length, uploadLate: appr.length - upOk.length, openProblems: tk.filter(t => t.kind === 'problem' && !t.closed_at).length, unrated: vOk.length - rated.length, wrongFiles: fr.length - frOk.length, score: s };

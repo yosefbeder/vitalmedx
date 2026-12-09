@@ -72,7 +72,8 @@ const send = (chat_id, text, extra = {}) => {
 const coversNames = l => { try { const ids = JSON.parse(l.covers || '[]'); return ids.length ? all(`SELECT name FROM lectures WHERE id IN (${ids.map(Number).join(',')}) ORDER BY sent_at`).map(x => x.name) : []; } catch { return []; } };
 function lectureText(l, title) {
   const cv = coversNames(l); title = title || (l.type === 'revision' ? '📚 مراجعة جديدة' : 'محاضرة جديدة');
-  return `${title} #${l.id}\n${l.name}${cv.length ? `\nعلى المحاضرات: ${cv.join('، ')}` : ''}\nالنوع: ${L.typeLabel(l)}\nالسعر: ${money(l.price)}\n${l.no_q ? 'المطلوب: فيديو الشرح بس (مفيش ملف أسئلة)' : 'المطلوب: فيديو الشرح + ملف الأسئلة'}\nآخر موعد: ${fmt(l.sent_at + L.deadline())}`;
+  const md = l.module_id && l.show_module ? (one('SELECT name FROM modules WHERE id=?', l.module_id) || {}).name : null;
+  return `${title} #${l.id}\n${l.name}${md ? `\nالموديول: ${md}` : ''}${cv.length ? `\nعلى المحاضرات: ${cv.join('، ')}` : ''}\nالنوع: ${L.typeLabel(l)}\nالسعر: ${money(l.price)}\n${l.no_q ? 'المطلوب: فيديو الشرح بس (مفيش ملف أسئلة)' : 'المطلوب: فيديو الشرح + ملف الأسئلة'}\nآخر موعد: ${fmt(l.sent_at + L.deadline())}`;
 }
 async function sendLecture(l, files = []) {
   const d = one('SELECT tg_id FROM users WHERE id=?', l.doctor_id);
@@ -442,6 +443,8 @@ async function onCallback(q) {
   if (/^(mn|nf|cm|ap|upl|ck|ex|sb|pa|lx|lxy):/.test(q.data || '')) return onFlowCallback(q, from, chat);
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
   if (/^lvk?:/.test(q.data || '')) return onLeaveCallback(q, from, chat);
+  if (q.data === 'noop') return ans(q);
+  if (/^mx:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./modules').onCallback(q, u); }
   if (/^fr:/.test(q.data || '')) {
     const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from), [, id, v] = q.data.split(':');
     if (!u) return ans(q);
@@ -1145,4 +1148,4 @@ async function menuAction(a, user, chat, tg) {
   return null;
 }
 
-module.exports = { fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };

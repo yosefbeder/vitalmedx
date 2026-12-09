@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.17.0';
+const VERSION = '2.18.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -38,6 +38,8 @@ function dueFrom(body) { // hours (number) or custom hours; '' / 0 = no deadline
 function canBatch(u, bid) { const ids = L.batchIds(u); return u.role !== 'doctor' && (!ids || ids.includes(Number(bid))); }
 function sanitizeLecture(l, u) {
   const d = L.decorate(l);
+  if (l.module_id) { const m = one('SELECT name, code FROM modules WHERE id=?', l.module_id); if (m && (u.role !== 'doctor' || l.show_module)) d.module_name = m.name; }
+  if (u.role === 'doctor') { delete d.module_id; delete d.show_module; }
   if (u.role === 'doctor') { delete d.batch_code; delete d.batch_year; delete d.university; delete d.coordinator; delete d.batch_id; delete d.coordinator_id; delete d.lec_file; delete d.src_q_file; delete d.video_file; delete d.q_file; delete d.priority; delete d.excuse_note; delete d.ok_by_name; delete d.uploaded_by_name; }
   return d;
 }
@@ -64,9 +66,22 @@ route('POST', '/api/login', async ({ body, res }) => {
     res.setHeader('Set-Cookie', [A.makeCookie(`b${m.id}`), A.clearImp()]); return { ok: true, bank: true };
   }
   if (f.owner) { const o = D.owner(f.owner); if (!o.active || !A.verify(body.pass || '', o.pass)) bad(); res.setHeader('Set-Cookie', [A.makeCookie(`o${o.id}`), A.clearImp()]); asLogin(f, u => audit(u.id, 'login')); return { ok: true }; }
-  const ok = asLogin(f, u => { if (!A.verify(body.pass || '', u.pass)) return false; audit(u.id, 'login'); return true; }); if (!ok) bad();
-  res.setHeader('Set-Cookie', [A.makeCookie(`a${f.aid}u${f.uid}`), A.clearImp()]);
-  return { ok: true };
+  // v2.18 every academy account with this email AND this password → one login, then pick the academy
+  const accs = D.emailAccounts(str(body.email) || '').filter(x => asLogin(x, u => A.verify(body.pass || '', u.pass)));
+  if (!accs.length) bad();
+  const list = accs.map(x => `a${x.aid}u${x.uid}`).join('-');
+  if (accs.length === 1) { asLogin(accs[0], u => audit(u.id, 'login')); res.setHeader('Set-Cookie', [A.makeCookie(list), A.clearImp(), A.signedCookie('accts', list, 'accts:', 30 * 86400)]); return { ok: true }; }
+  res.setHeader('Set-Cookie', [A.signedCookie('accts', list, 'accts:', 30 * 86400), A.clearImp()]);
+  return { choose: accountsOf(list) };
+}, { public: true, noAudit: true });
+const accountsOf = list => String(list || '').split('-').map(x => /^a(\d+)u(\d+)$/.exec(x)).filter(Boolean).map(m => { const a = D.academy(Number(m[1])); if (!a || !a.active) return null;
+  return D.withAcademy(a.id, () => { const u = one('SELECT id, name, role FROM users WHERE id=? AND active=1', Number(m[2])); return u ? { aid: a.id, academy: setting('brand') || a.name, theme: setting('theme') || 'navy', role: u.role } : null; }); }).filter(Boolean);
+// pick / switch academy: only among the accounts this browser proved with the password
+route('POST', '/api/login/academy', async ({ req, body, res }) => {
+  const list = A.readRaw(req, 'accts', 'accts:'); if (!list) fail(401, 'سجل دخول تاني');
+  const m = String(list).split('-').map(x => /^a(\d+)u(\d+)$/.exec(x)).filter(Boolean).find(x => Number(x[1]) === Number(body.aid)); if (!m) fail(403, 'مش مسموح');
+  if (!asLogin({ aid: Number(m[1]), uid: Number(m[2]) }, u => { audit(u.id, 'login'); return true; })) fail(403, 'الحساب ده موقوف');
+  res.setHeader('Set-Cookie', [A.makeCookie(`a${m[1]}u${m[2]}`), A.clearImp()]); return { ok: true };
 }, { public: true, noAudit: true });
 route('POST', '/api/forgot', async ({ body }) => {
   const msg = { ok: true, message: 'لو الإيميل ده متسجل وحسابه مربوط بالبوت، الكود وصله على تليجرام. لو حسابك مش مربوط بالبوت كلّم الأدمن يعملك كلمة سر جديدة.' };
@@ -93,7 +108,7 @@ route('POST', '/api/forgot/reset', async ({ body }) => {
   if (r === 'short') fail(400, 'كلمة السر لازم 8 حروف على الأقل'); if (r !== 'ok') bad();
   return { ok: true };
 }, { public: true, noAudit: true });
-route('POST', '/api/logout', async ({ res }) => { res.setHeader('Set-Cookie', [A.clearCookie(), A.clearImp(), 'ac=; Path=/; Max-Age=0']); return { ok: true }; }, { public: true, noAudit: true });
+route('POST', '/api/logout', async ({ res }) => { res.setHeader('Set-Cookie', [A.clearCookie(), A.clearImp(), 'ac=; Path=/; Max-Age=0', 'accts=; HttpOnly; Path=/; Max-Age=0']); return { ok: true }; }, { public: true, noAudit: true });
 route('POST', '/api/impersonate/:id', async ({ u, p, res, req }) => {
   const realAdmin = u.role === 'admin' ? u : A.impFromReq(req); if (!realAdmin) fail(403, 'الأدمن بس');
   const t = one('SELECT id, name, role, active, owner_id FROM users WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
@@ -110,7 +125,7 @@ route('GET', '/api/me', async ({ u, req }) => {
   const imp = x.role !== 'admin' ? A.impFromReq(req) : null;
   const ac = D.academy(D.aid());
   const bu = ac.bot_username || process.env.BOT_USERNAME || null;
-  return { ...x, fb: ['admin', 'supervisor', 'cs'].includes(x.role) || require('./feedback').handlers().includes(x.id), bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
+  return { ...x, accounts: !u.owner_id && req ? (accts => accts.length > 1 ? accts : undefined)(accountsOf(A.readRaw(req, 'accts', 'accts:'))) : undefined, fb: ['admin', 'supervisor', 'cs'].includes(x.role) || require('./feedback').handlers().includes(x.id), bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
     impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), pb: { on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     timing: { coordinator: L.timing('coordinator'), supervisor: L.timing('supervisor'), cs: L.timing('cs') }, timing_users: (() => { try { return JSON.parse(setting('timing_users') || '{}'); } catch { return {}; } })(),
     settings: { deadline_hours: setting('deadline_hours'), upload_minutes: setting('upload_minutes'), coord_reply_minutes: setting('coord_reply_minutes'), cs_reply_minutes: setting('cs_reply_minutes'), sup_grace_minutes: setting('sup_grace_minutes') }, kinds: L.KINDS, today: L.dayStr(), week: L.weekStr() };
@@ -348,6 +363,15 @@ route('PUT', '/api/fb-settings', async ({ u, body }) => {
   if (body.token !== undefined) { try { return await FB.setBot(D.aid(), str(body.token, 200)); } catch (e) { fail(e.status || 400, e.message); } }
   return { ok: true };
 });
+/* v2.18 الموديولات والامتحانات */
+const MOD = require('./modules');
+route('GET', '/api/batches/:id/modules', async ({ u, p }) => { try { return { list: MOD.list(u, int(p.id)), can_edit: u.role === 'admin' || (u.role === 'supervisor' && (one('SELECT supervisor_id FROM batches WHERE id=?', int(p.id)) || {}).supervisor_id === u.id) }; } catch (e) { fail(e.status || 400, e.message); } });
+route('GET', '/api/batches/:id/open-modules', async ({ u, p }) => { if (u.role === 'doctor') fail(403, 'مش مسموح'); return MOD.openFor(int(p.id)); });
+route('POST', '/api/batch-modules', async ({ u, body }) => { try { return MOD.save(u, body); } catch (e) { fail(e.status || 400, e.message); } });
+route('PATCH', '/api/batch-modules/:id', async ({ u, p, body }) => { try { return MOD.setStatus(u, int(p.id), !!body.done); } catch (e) { fail(e.status || 400, e.message); } });
+route('DELETE', '/api/batch-modules/:id', async ({ u, p }) => { try { return MOD.remove(u, int(p.id)); } catch (e) { fail(e.status || 400, e.message); } });
+route('GET', '/api/exams', async ({ u, q }) => { if (u.role === 'doctor') fail(403, 'مش مسموح'); return MOD.exams(u, { all: q.all === '1' }); });
+route('POST', '/api/exams/:id/confirm', async ({ u, p, body }) => { try { return MOD.confirm(u, int(p.id), String(body.kind || ''), str(body.note, 500)); } catch (e) { fail(e.status || 400, e.message); } });
 route('GET', '/api/files', async ({ u, q }) => {
   need(u, 'admin', 'supervisor');
   const day = /^\d{4}-\d{2}-\d{2}$/.test(q.day || '') ? q.day : L.dayStr(), t0 = L.dayStart(Date.parse(day + 'T12:00:00Z')), t1 = t0 + L.DAY;
@@ -888,7 +912,7 @@ route('POST', '/api/users', async ({ u, body }) => {
   need(u, 'admin');
   const role = ['admin', 'supervisor', 'coordinator', 'cs', 'doctor'].includes(body.role) ? body.role : fail(400, 'الصلاحية غلط');
   if (role === 'admin' && !u.owner_id) fail(403, 'مدير الأكاديمية بيضيفه مالك المنصة بس');
-  if (D.emailOwner(str(body.email, 200))) fail(400, 'الإيميل ده مستخدم قبل كده');
+  if (D.emailTaken(str(body.email, 200), D.aid())) fail(400, 'الإيميل ده مستخدم قبل كده في الأكاديمية دي');
   const pass = str(body.password, 100) || fail(400, 'كلمة المرور مطلوبة'); if (pass.length < 8) fail(400, 'كلمة المرور لازم 8 حروف على الأقل');
   const id = tx(() => {
     const r = run('INSERT INTO users(name,email,pass,role,salary,phone,link_code,created_at) VALUES(?,?,?,?,?,?,?,?)', req1(str(body.name, 100), 'الاسم'), req1(str(body.email, 200), 'الإيميل').toLowerCase(), A.hash(pass), role, real(body.salary) || 0, str(body.phone, 30), A.linkCode(), Date.now());
@@ -904,7 +928,7 @@ route('PATCH', '/api/users/:id', async ({ u, body, p }) => {
   const tu = one('SELECT owner_id, role FROM users WHERE id=?', id) || fail(404, 'مش موجود'); if (tu.owner_id) fail(400, 'ده حساب مالك المنصة، بيتعدل من حسابه هو');
   if (tu.role === 'admin' && !u.owner_id && id !== u.id) fail(403, 'مالك المنصة بس اللي يعدّل مدير الأكاديمية');
   if (id === u.id && 'active' in body && !int(body.active)) fail(400, 'مينفعش توقف حسابك إنت');
-  if ('email' in body && D.emailOwner(str(body.email, 200), { aid: D.aid(), uid: id })) fail(400, 'الإيميل ده مستخدم قبل كده');
+  if ('email' in body && D.emailTaken(str(body.email, 200), D.aid(), id)) fail(400, 'الإيميل ده مستخدم قبل كده في الأكاديمية دي');
   for (const [k, f] of [['name', v => str(v, 100)], ['email', v => str(v, 200).toLowerCase()], ['salary', real], ['phone', v => str(v, 30)], ['active', int]]) if (k in body) run(`UPDATE users SET ${k}=? WHERE id=?`, f(body[k]), id);
   if (body.password) { if (String(body.password).length < 8) fail(400, 'كلمة المرور لازم 8 حروف على الأقل'); run('UPDATE users SET pass=? WHERE id=?', A.hash(body.password), id); }
   if (body.new_code) run('UPDATE users SET link_code=?, tg_id=NULL WHERE id=?', A.linkCode(), id);

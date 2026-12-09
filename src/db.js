@@ -223,6 +223,17 @@ function createOwner(name, email, pass) {
   const r = core.prepare('INSERT INTO owners(name,email,pass,bot_aid,created_at) VALUES(?,?,?,1,?)').run(name, email.toLowerCase(), pass, Date.now()); return Number(r.lastInsertRowid);
 }
 // email must be unique across the whole platform (login looks it up everywhere)
+// v2.18 the same person can have an account in several academies with the same email
+function emailAccounts(email) {
+  email = String(email || '').toLowerCase(); const out = [];
+  for (const a of academies()) { const u = open(a.id).prepare('SELECT id FROM users WHERE lower(email)=? AND owner_id IS NULL AND active=1').get(email); if (u) out.push({ aid: a.id, uid: u.id }); }
+  return out;
+}
+// taken = a platform owner, or someone else in the same academy
+function emailTaken(email, aid, skipUid) {
+  email = String(email || '').toLowerCase(); if (core.prepare('SELECT 1 FROM owners WHERE email=?').get(email)) return true;
+  const u = open(aid).prepare('SELECT id FROM users WHERE lower(email)=? AND owner_id IS NULL').get(email); return !!(u && u.id !== skipUid);
+}
 function emailOwner(email, skip = {}) {
   email = String(email || '').toLowerCase();
   const o = core.prepare('SELECT id FROM owners WHERE email=?').get(email); if (o && skip.owner !== o.id) return { owner: o.id };
@@ -231,4 +242,4 @@ function emailOwner(email, skip = {}) {
   return null;
 }
 
-module.exports = { one, all, run, setting, num, audit, tx, DB_PATH, DATA_DIR, DEFAULTS, core, als, ctx, aid, cur, open, academy, academies, withAcademy, enterAcademy, createAcademy, owner, ensureOwner, syncOwner, createOwner, emailOwner, promoteIfNeeded };
+module.exports = { emailAccounts, emailTaken, one, all, run, setting, num, audit, tx, DB_PATH, DATA_DIR, DEFAULTS, core, als, ctx, aid, cur, open, academy, academies, withAcademy, enterAcademy, createAcademy, owner, ensureOwner, syncOwner, createOwner, emailOwner, promoteIfNeeded };

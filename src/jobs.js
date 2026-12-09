@@ -116,6 +116,7 @@ async function tickOne() {
     if (!last('alerts_primed_v17')) { await reminders(true); mark('alerts_primed_v17', String(Date.now())); } // after upgrade: no burst for things already pending
     await reminders();
     try { await require('./feedback').tick(); } catch (e) { console.error('fb tick', e); }
+    try { await require('./modules').tick(); } catch (e) { console.error('modules tick', e); }
     await autoPenalties();
     try { await require('./overseer').tick(); } catch (e) { console.error('overseer', e); }
     try { await require('./digest').tick(); } catch (e) { console.error('digest', e); }

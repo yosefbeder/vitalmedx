@@ -37,6 +37,8 @@ async function createLecture(u, body, files = {}) {
   const noq = body.no_q === true || body.no_q === '1' || body.no_q === 'on', t0 = Date.now(), pr = Math.max(0, Math.min(3, int(body.priority) ?? 1));
   const r = run('INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,q_at,q_ok_at,priority,covers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
     bid, did, coord, type, kind, name, price, t0, noq ? 1 : 0, noq ? t0 : null, noq ? t0 : null, pr, covers.length ? JSON.stringify(covers) : null);
+  const mid = int(body.module_id) || null;
+  if (mid) { require('./modules').ensure(); const m = one("SELECT * FROM modules WHERE id=? AND batch_id=? AND status='open'", mid, bid); if (!m) fail(400, 'الموديول ده مش في الدفعة دي أو اتقفل'); run('UPDATE lectures SET module_id=?, show_module=? WHERE id=?', mid, (body.show_module === true || body.show_module === '1' || body.show_module === 'on' || body.show_module === 1) ? 1 : 0, Number(r.lastInsertRowid)); }
   const l = one('SELECT * FROM lectures WHERE id=?', Number(r.lastInsertRowid));
   run('UPDATE lectures SET created_by=? WHERE id=?', u.id, l.id);
   if (subj || warn) run('UPDATE lectures SET subject_id=?, forced=? WHERE id=?', subj, warn, l.id);
