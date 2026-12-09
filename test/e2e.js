@@ -1206,13 +1206,20 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await bc(A1, 'bk:smd'); ok(tgCalls.some(c => /عينة واحدة على الأقل/.test(c.body.text || '')), 'sample required');
       await bm(A1, null, { video: { file_id: 'VID1' } }); await bc(A1, 'bk:ss:0'); await bm(A1, 'https://youtu.be/x'); await bc(A1, 'bk:ss:1');
       ok(tgCalls.some(c => /يوتيوب/.test(c.body.text || '') && /أنهي مادة/.test(c.body.text || '')), 'sample prompt explains video / YouTube and subject');
+      ok(tgCalls.some(c => /فوروارد/.test(c.body.text || '') && /مش هتستخدم في أي حاجة غير التقييم/.test(c.body.text || '')), 'sample prompt explains forwarding + used for evaluation only');
+      // v2.23 forwarded: two videos at once from a channel → one subject question for both; a forwarded post with a link in the middle
+      const fw = { forward_origin: { type: 'channel', chat: { id: -1001, title: 'قناة د. أحمد', type: 'channel' }, date: 1 } };
+      tgCalls.length = 0; await bm(A1, null, { video: { file_id: 'FWD1' }, media_group_id: 'g1', ...fw }); await bm(A1, null, { video: { file_id: 'FWD2' }, media_group_id: 'g1', ...fw });
+      ok(tgCalls.filter(c => /أنهي مادة/.test(c.body.text || '')).length === 1, 'several forwarded videos → asked the subject once');
+      await bc(A1, 'bk:ss:1'); ok(tgCalls.some(c => /وصلت 2 عينات/.test(c.body.text || '')), 'both forwarded samples saved');
+      await bm(A1, null, { text: 'شرح الدرس الأول هنا https://youtu.be/abc تابعوني', ...fw }); await bc(A1, 'bk:ss:0');
       tgCalls.length = 0; await bc(A1, 'bk:smd'); ok(tgCalls.some(c => /رقم الواتساب/.test(c.body.text || '')) && !tgCalls.some(c => /نظام الشغل/.test(c.body.text || '')), 'contact numbers come after the samples');
       await bm(A1, '٠١٠١٢٣٤٥٦٧٨'); await bc(A1, 'bk:same');
       ok(tgCalls.some(c => /نظام الشغل/.test(c.body.text || '')) && !tgCalls.some(c => /ملف الأسئلة/.test(c.body.text || '')), 'then the work system, no questions file');
       await bc(A1, 'bk:a:note'); await bc(A1, 'bk:o:0'); await bm(A1, 'أقدر أبدأ من 650');
       ok(tgCalls.some(c => /طلبك وصل/.test(c.body.text || '')), 'application finished');
       let L1 = await admin.req('GET', '/api/bank/doctors?q=' + encodeURIComponent('أحمد سمير')); const d1 = L1.list[0];
-      ok(d1 && d1.status === 'q1' && d1.trt && d1.phone === '01012345678' && d1.agree === 'note' && d1.oc === 'السعر' && d1.samples.length === 2 && d1.daily === 3, 'application stored with flags');
+      ok(d1 && d1.status === 'q1' && d1.trt && d1.phone === '01012345678' && d1.agree === 'note' && d1.oc === 'السعر' && d1.samples.length === 5 && d1.daily === 3, 'application stored with flags');
       // first rating by whoever got it
       const sups = { w: walaa, s: sup2 }; const who1 = (await walaa.req('GET', '/api/bank/queue')).list.some(x => x.id === d1.id) ? 'w' : 's', who2 = who1 === 'w' ? 's' : 'w';
       ok((await sups[who1].req('GET', '/api/bank/queue')).list.some(x => x.id === d1.id) && !(await sups[who2].req('GET', '/api/bank/queue')).list.some(x => x.id === d1.id), 'assigned to one sup');
@@ -1235,7 +1242,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       // same phone again → joins the same file
       await bm(7002, '/start'); await bm(7002, 'أحمد'); await bc(7002, 'bk:t:1'); await bc(7002, 'bk:s:1'); await bc(7002, 'bk:sb:0'); await bc(7002, 'bk:sbd'); await bc(7002, 'bk:d:3'); await bm(7002, 'https://youtu.be/new'); await bc(7002, 'bk:ss:0'); await bc(7002, 'bk:smd'); await bm(7002, '01012345678'); await bm(7002, '01012345678');
       ok((await admin.req('GET', '/api/bank/doctors?q=01012345678')).list.length === 1, 'duplicate merged into one file');
-      ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).samples.length === 3, 'samples of the repeat application moved to the old file');
+      ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).samples.length === 6, 'samples of the repeat application moved to the old file');
       // a message from the doctor after applying → dashboard → our reply reaches him
       tgCalls.length = 0; await bc(7002, 'bk:msg'); await bm(7002, 'عايز أسأل عن المواعيد');
       ok(tgCalls.some(c => /وصلت رسالتك/.test(c.body.text || '') && /bk:sample/.test(JSON.stringify(c.body.reply_markup || {}))), 'doctor message saved, menu shown');

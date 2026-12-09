@@ -311,7 +311,7 @@ async function ask(chat, step, d, st = {}) {
     case 'study': return tgSend(chat, 'إيه حالتك الدراسية دلوقتي؟', ik([STUDY.map((s, i) => ({ text: s, callback_data: `bk:s:${i}` }))]));
     case 'subjects': { const sel = new Set(J(d.subjects)); return tgSend(chat, 'اختار المواد اللي بتشرحها (تقدر تختار أكتر من مادة) وبعدين دوس «خلصت»', ik([...pairs(subs.map((s, i) => ({ text: `${sel.has(s) ? '✓ ' : ''}${s}`.slice(0, 30), callback_data: `bk:sb:${i}` }))), [{ text: 'خلصت ✅', callback_data: 'bk:sbd' }]])); }
     case 'daily': return tgSend(chat, 'كام محاضرة تقدر تشرحها في اليوم وتلتزم بيها؟', ik([[1, 2, 3, 4, 5].map(n => ({ text: n === 5 ? '5+' : String(n), callback_data: `bk:d:${n}` }))]));
-    case 'samples': return tgSend(chat, '🎬 ابعت عينات الشرح:\n• فيديو بتشرح فيه (ابعته هنا على طول)\n• أو لينك فيديو معيّن على يوتيوب\n• أو لينك قناتك على يوتيوب\n\nبعد كل عينة هنسألك هي تبع أنهي مادة من المواد اللي اخترتها.\nابعت براحتك، ولما تخلص دوس «خلصت»', ik([[{ text: 'خلصت ✅', callback_data: 'bk:smd' }]]));
+    case 'samples': return tgSend(chat, '🎬 ابعت عينات الشرح:\n• فيديو بتشرح فيه: ابعته هنا، أو اعمله فوروارد من أي قناة أو جروب أو شات (تقدر تعمل فوروارد لكذا فيديو مرة واحدة)\n• أو لينك فيديو على يوتيوب\n• أو لينك قناتك على يوتيوب\n\nلو الفوروارد مش راضي (القناة قافلة الفوروارد)، ابعت اللينك أو نزّل الفيديو وابعته.\n\n'+PRIVACY+'\n\nبعد كل عينة هنسألك هي تبع أنهي مادة من المواد اللي اخترتها.\nابعت براحتك، ولما تخلص دوس «خلصت»', ik([[{ text: 'خلصت ✅', callback_data: 'bk:smd' }]]));
     case 'system': return tgSend(chat, cfg().msgs.system).then(() => ask(chat, 'agree', d));
     case 'agree': return tgSend(chat, 'موافق على نظام الشغل والشروط دي؟', ik([[{ text: 'موافق على كل حاجة', callback_data: 'bk:a:yes' }], [{ text: 'موافق بس عندي ملاحظة', callback_data: 'bk:a:note' }], [{ text: 'مش موافق', callback_data: 'bk:a:no' }]]));
     case 'oc': return tgSend(chat, d.agree === 'no' ? 'مش موافق على إيه؟' : 'الملاحظة على إيه؟', ik(pairs(OC.map((o, i) => ({ text: o, callback_data: `bk:o:${i}` })))));
@@ -327,10 +327,22 @@ async function finish(chat, d) {
   setState(chat, 'done', {}, d.id);
   return tgSend(chat, 'شكرًا 🙏 طلبك وصل، وهنتواصل معاك قريب.\nلو عايز تبعت عينة تانية أو رسالة لينا في أي وقت، استخدم الزراير دي:', sampleKb());
 }
-async function saveSample(chat, d, kind, fileId, url) {
+// v2.23 samples: sent, forwarded (single or several at once), video notes, animations, or a link anywhere in the text/caption
+const PRIVACY = '🔒 العينة دي مش هتستخدم في أي حاجة غير التقييم بس، ومش هتتنشر ولا هتتبعت لحد برة فريق التقييم.';
+function sampleOf(m) {
+  const v = m.video || m.animation || m.video_note;
+  if (v) return { kind: 'video', fileId: v.file_id };
+  if (m.document) return { kind: /^video\//.test(m.document.mime_type || '') ? 'video' : 'file', fileId: m.document.file_id };
+  const t = m.text || m.caption || '', ents = m.entities || m.caption_entities || [];
+  const tl = ents.find(e => e.type === 'text_link' && e.url); if (tl) return { kind: 'link', url: tl.url };
+  const u = /https?:\/\/\S+/i.exec(t) || /(?:^|\s)((?:www\.)?(?:youtube\.com|youtu\.be)\/\S+)/i.exec(t);
+  return u ? { kind: 'link', url: /^https?:/i.test(u[u.length - 1]) ? u[u.length - 1] : 'https://' + u[u.length - 1] } : null;
+}
+const fwdFrom = m => { const o = m.forward_origin || {}, ch = o.chat || o.sender_chat || m.forward_from_chat, us = o.sender_user || m.forward_from; return ch ? (ch.title || ch.username || '') : us ? [us.first_name, us.last_name].filter(Boolean).join(' ') : o.sender_user_name || m.forward_sender_name || (m.forward_date || o.date ? 'مصدر مخفي' : ''); };
+async function saveSample(chat, d, kind, fileId, url, from) {
   const c = cfg(); let chanMsg = null;
-  if (c.channel_id && fileId) { const r = await tg(kind === 'video' ? 'sendVideo' : 'sendDocument', { chat_id: c.channel_id, [kind === 'video' ? 'video' : 'document']: fileId, caption: `#${d.id} ${d.name || ''}` }); if (r) chanMsg = r.message_id; }
-  if (c.channel_id && url) { const r = await tgSend(c.channel_id, `#${d.id} ${d.name || ''}\n${url}`); if (r) chanMsg = r.message_id; }
+  if (c.channel_id && fileId) { const r = await tg(kind === 'video' ? 'sendVideo' : 'sendDocument', { chat_id: c.channel_id, [kind === 'video' ? 'video' : 'document']: fileId, caption: `#${d.id} ${d.name || ''}${from ? `\n↪️ فوروارد من: ${from}` : ''}` }); if (r) chanMsg = r.message_id; }
+  if (c.channel_id && url) { const r = await tgSend(c.channel_id, `#${d.id} ${d.name || ''}${from ? `\n↪️ فوروارد من: ${from}` : ''}\n${url}`); if (r) chanMsg = r.message_id; }
   const r = run('INSERT INTO bank_samples(doctor_id,kind,file_id,chan_msg,url,created_at) VALUES(?,?,?,?,?,?)', d.id, kind, fileId || null, chanMsg, url || null, Date.now());
   return Number(r.lastInsertRowid);
 }
@@ -355,15 +367,19 @@ async function onUpdate(u) {
   if (step === 'name' && text) { run('UPDATE bank_doctors SET name=? WHERE id=?', text.startsWith('د') ? text : `د. ${text}`, d.id); return ask(chat, 'taught', d); }
   if (step === 'wa' && text) { if (digits(text).length < 10) return tgSend(chat, 'الرقم ده شكله ناقص، ابعته تاني'); run('UPDATE bank_doctors SET wa=? WHERE id=?', text, d.id); return ask(chat, 'phone', d); }
   if (step === 'phone' && text) { if (digits(text).length < 10) return tgSend(chat, 'الرقم ده شكله ناقص، ابعته تاني'); run('UPDATE bank_doctors SET phone=? WHERE id=?', text, d.id); return afterContacts(chat, d.id); }
-  if ((step === 'samples' || step === 'extra') && (m.video || m.document || /^https?:\/\//i.test(text))) {
-    const kind = m.video || (m.document && /^video\//.test(m.document.mime_type || '')) ? 'video' : m.document ? 'file' : 'link';
-    const sid = await saveSample(chat, d, kind, m.video ? m.video.file_id : m.document ? m.document.file_id : null, kind === 'link' ? text : null);
+  const smp = sampleOf(m);
+  // several forwarded at once (or another one before picking the subject): keep them all, one subject question covers them
+  if (step === 'sample_subj' && smp) { const sid = await saveSample(chat, d, smp.kind, smp.fileId, smp.url, fwdFrom(m)); setState(chat, 'sample_subj', { ...data, sids: [...(data.sids || [data.sid]), sid] }, d.id); return; }
+  if (step === 'sample_subj') return tgSend(chat, 'اختار المادة من الزراير اللي فوق 👆');
+  if (step === 'done' && smp && smp.kind === 'video') { setState(chat, 'extra', {}, d.id); st = state(chat); return onUpdate(u); }
+  if ((step === 'samples' || step === 'extra') && smp) {
+    const sid = await saveSample(chat, d, smp.kind, smp.fileId, smp.url, fwdFrom(m));
     const subs = J(d.subjects).length ? J(d.subjects) : subjects();
-    setState(chat, 'sample_subj', { sid, back: step });
+    setState(chat, 'sample_subj', { sid, sids: [sid], back: step }, d.id);
     return tgSend(chat, 'العينة دي بتشرح أنهي مادة؟', ik(pairs(subs.slice(0, 40).map((s, i) => ({ text: s.slice(0, 30), callback_data: `bk:ss:${i}` })))));
   }
   if (step === 'obj' && text) { run('UPDATE bank_doctors SET objection=? WHERE id=?', text, d.id); return finish(chat, d); }
-  if (step === 'samples' || step === 'extra') return tgSend(chat, 'ابعت فيديو أو لينك العينة، أو دوس «خلصت»', ik([[{ text: 'خلصت ✅', callback_data: step === 'extra' ? 'bk:exd' : 'bk:smd' }]]));
+  if (step === 'samples' || step === 'extra') return tgSend(chat, step === 'sample_subj' ? 'اختار المادة من الزراير اللي فوق' : 'ابعت فيديو (أو اعمله فوروارد) أو لينك العينة، أو دوس «خلصت»', ik([[{ text: 'خلصت ✅', callback_data: step === 'extra' ? 'bk:exd' : 'bk:smd' }]]));
   if (step === 'msg' || (step === 'done' && (text && !/^\//.test(text) || m.voice || m.document || m.photo || m.video))) return saveMsg(chat, d, m, text);
   if (step === 'done') return tgSend(chat, 'طلبك عندنا ✓ تقدر تبعت عينة تانية أو رسالة لينا من هنا:', sampleKb());
   return tgSend(chat, 'اختار من الزراير اللي فوق 👆');
@@ -402,13 +418,13 @@ async function onCb(q) {
     return q.message ? tg('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: [...pairs(subs.map((x, i) => ({ text: `${sel.has(x) ? '✓ ' : ''}${x}`.slice(0, 30), callback_data: `bk:sb:${i}` }))), [{ text: 'خلصت ✅', callback_data: 'bk:sbd' }]] } }) : null; }
   if (k === 'sbd') { if (!J(d.subjects).length) return tgSend(chat, 'اختار مادة واحدة على الأقل'); return ask(chat, 'daily', d); }
   if (k === 'd') { run('UPDATE bank_doctors SET daily=? WHERE id=?', Number(v) || 1, d.id); return ask(chat, 'samples', d); }
-  if (k === 'ss') { const s = (J(d.subjects).length ? J(d.subjects) : subs)[Number(v)], data = J(st && st.data, {}); if (data.sid) run('UPDATE bank_samples SET subject=? WHERE id=?', s || null, data.sid);
-    if (data.back === 'extra') { run('UPDATE bank_doctors SET new_sample_at=? WHERE id=?', Date.now(), d.id); audit(d.id, `بعت عينة جديدة في ${s}`); notifySample(d, s); setState(chat, 'done', {}, d.id); return tgSend(chat, 'وصلت العينة ✅ شكرًا يا دكتور.', sampleKb()); }
-    setState(chat, 'samples', {}, d.id); return tgSend(chat, 'وصلت العينة ✅ تقدر تبعت كمان أو تدوس خلصت', ik([[{ text: 'خلصت ✅', callback_data: 'bk:smd' }]])); }
+  if (k === 'ss') { const s = (J(d.subjects).length ? J(d.subjects) : subs)[Number(v)], data = J(st && st.data, {}); for (const x of data.sids || (data.sid ? [data.sid] : [])) run('UPDATE bank_samples SET subject=? WHERE id=?', s || null, x); const many = (data.sids || []).length > 1 ? `${data.sids.length} عينات` : 'العينة';
+    if (data.back === 'extra') { run('UPDATE bank_doctors SET new_sample_at=? WHERE id=?', Date.now(), d.id); audit(d.id, `بعت عينة جديدة في ${s}`); notifySample(d, s); setState(chat, 'done', {}, d.id); return tgSend(chat, `وصلت ${many} ✅ شكرًا يا دكتور.\n${PRIVACY}`, sampleKb()); }
+    setState(chat, 'samples', {}, d.id); return tgSend(chat, `وصلت ${many} ✅ تقدر تبعت كمان (أو فوروارد) أو تدوس خلصت`, ik([[{ text: 'خلصت ✅', callback_data: 'bk:smd' }]])); }
   if (k === 'smd') { if (!one('SELECT 1 FROM bank_samples WHERE doctor_id=?', d.id)) return tgSend(chat, 'ابعت عينة واحدة على الأقل (فيديو أو لينك)'); return ask(chat, 'wa', d); }
   if (k === 'a') { run('UPDATE bank_doctors SET agree=? WHERE id=?', ['yes', 'note', 'no'].includes(v) ? v : 'yes', d.id); d = one('SELECT * FROM bank_doctors WHERE id=?', d.id); return v === 'yes' ? finish(chat, d) : ask(chat, 'oc', d); }
   if (k === 'o') { run('UPDATE bank_doctors SET oc=? WHERE id=?', OC[Number(v)] || null, d.id); return ask(chat, 'obj', d); }
-  if (k === 'sample') { if (d.status === 'inc') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); } setState(chat, 'extra', {}, d.id); return tgSend(chat, 'ابعت العينة الجديدة (فيديو أو لينك):'); }
+  if (k === 'sample') { if (d.status === 'inc') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); } setState(chat, 'extra', {}, d.id); return tgSend(chat, `ابعت العينة الجديدة: فيديو، أو فوروارد من أي قناة أو شات، أو لينك يوتيوب.\n\n${PRIVACY}`); }
   if (k === 'msg') { if (d.status === 'inc') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); } setState(chat, 'msg', {}, d.id); return tgSend(chat, '✍️ اكتب رسالتك (أو ابعت فويس/ملف)، وهتوصلنا على طول:'); }
   if (k === 'go') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); }
   if (k === 'no') { run("UPDATE bank_doctors SET status='dec', dec_cat='مش مهتم دلوقتي', dec_text='داس «مش مهتم دلوقتي» من رسالة التفكير', decided_at=?, updated_at=? WHERE id=?", Date.now(), Date.now(), d.id); audit(d.id, 'داس «مش مهتم دلوقتي»'); return tgSend(chat, 'تمام يا دكتور، شكرًا لوقتك 🌷 لو غيّرت رأيك في أي وقت ابعت /start'); }
