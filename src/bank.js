@@ -123,6 +123,14 @@ function importAll() {
   dedupeImported();
 }
 // share applications among supervisors (not paused, never the same person twice for one doctor)
+// v2.21.1 hand out every waiting application that nobody holds (e.g. it came in before any supervisor existed)
+function assignPending() {
+  let n = 0;
+  for (const d of all("SELECT id, status FROM bank_doctors d WHERE status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_assign a WHERE a.doctor_id=d.id AND a.round=(CASE d.status WHEN 'q1' THEN 1 ELSE 2 END)) ORDER BY urg DESC, created_at")) {
+    assign(d.id, d.status === 'q1' ? 1 : 2); if (one('SELECT 1 FROM bank_assign WHERE doctor_id=? AND round=?', d.id, d.status === 'q1' ? 1 : 2)) n++;
+  }
+  return n;
+}
 function assign(docId, round) {
   if (one('SELECT 1 FROM bank_assign WHERE doctor_id=? AND round=?', docId, round)) return;
   const done = new Set(all('SELECT member_id FROM bank_reviews WHERE doctor_id=?', docId).map(r => r.member_id));
@@ -424,6 +432,7 @@ async function viewSampleTo(chat, sid) {
 }
 // one reminder 24h after stopping half way: continue exactly where you stopped / not interested
 async function tick() {
+  try { assignPending(); } catch (e) { console.error('bank assignPending', e.message); }
   if (!botToken()) return;
   const c = cfg();
   for (const d of all("SELECT * FROM bank_doctors WHERE status='inc' AND reminded_at IS NULL AND tg_id IS NOT NULL AND updated_at<?", Date.now() - c.rem * L.H)) {
@@ -469,4 +478,4 @@ async function backfillChannel() {
 }
 const linkCode = () => 'BK-' + Array.from(crypto.randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
 
-module.exports = { memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };
+module.exports = { assignPending, memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };

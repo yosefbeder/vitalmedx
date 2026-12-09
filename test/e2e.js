@@ -1255,6 +1255,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         ok((await admin.req('GET', `/api/bank/reviews?member_id=${rated.id}&from=${old}&to=2020-01-31`)).count === 0, 'empty in an old period');
         await sup2.req('GET', '/api/bank/reviews?member_id=' + rated.id).then(() => ok(false), e => ok(e.status === 403, 'supervisors cannot see others reviews'));
         ok((await sup2.req('GET', '/api/bank/queue?view=sups')).mode === 'sup', 'a supervisor only ever gets his own queue');
+        // v2.21.1 applications that came in before any supervisor existed get handed out
+        const BKa = require('../src/bank'), mk = nm => Number(BKa.run("INSERT INTO bank_doctors(name, subjects, status, created_at, updated_at) VALUES(?, '[\"Anatomy\"]', 'q1', ?, ?)", nm, Date.now(), Date.now()).lastInsertRowid);
+        const o1 = mk('Orphan One'), o2 = mk('Orphan Two'); ok(!BKa.one('SELECT 1 FROM bank_assign WHERE doctor_id IN (?,?)', o1, o2), 'orphans start unassigned');
+        const anyM = sp.sups[0].id; await admin.req('PATCH', '/api/bank/team/' + anyM, { paused: false });
+        const ow = BKa.all('SELECT member_id FROM bank_assign WHERE doctor_id IN (?,?) AND round=1', o1, o2); ok(ow.length === 2 && new Set(ow.map(x => x.member_id)).size === 2, 'two waiting applications split between the two supervisors');
+        BKa.run('DELETE FROM bank_assign WHERE doctor_id IN (?,?)', o1, o2); BKa.run('DELETE FROM bank_doctors WHERE id IN (?,?)', o1, o2);
       }
       await sup2.req('GET', '/api/bank/supervision').then(() => ok(false), e => ok(e.status === 403, 'sup no supervision'));
       const rk = await admin.req('GET', '/api/bank/risk'); ok(Array.isArray(rk) && rk.some(x => x.reasons.some(t => /ممتاز/.test(t))), 'subjects at risk with reasons');

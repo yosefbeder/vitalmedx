@@ -201,15 +201,15 @@ module.exports = function register(route) {
     if (body.aid && body.uid) {
       const u = D.open(Number(body.aid)).prepare('SELECT * FROM users WHERE id=? AND active=1').get(Number(body.uid)) || fail(404, 'الموظف مش موجود'), a = D.academy(Number(body.aid));
       const old = one('SELECT id FROM bank_members WHERE src_aid=? AND src_uid=?', a.id, u.id);
-      if (old) { run('UPDATE bank_members SET roles=?, active=1 WHERE id=?', JSON.stringify(rl), old.id); return { id: old.id }; }
+      if (old) { run('UPDATE bank_members SET roles=?, active=1 WHERE id=?', JSON.stringify(rl), old.id); return { id: old.id, assigned: B.assignPending() }; }
       const r = run('INSERT INTO bank_members(name,phone,roles,src_aid,src_uid,src_label,link_code,created_at) VALUES(?,?,?,?,?,?,?,?)', u.name, u.phone, JSON.stringify(rl), a.id, u.id, `من الموظفين · ${a.name}`, B.linkCode(), n);
-      return { id: Number(r.lastInsertRowid) };
+      return { id: Number(r.lastInsertRowid), assigned: B.assignPending() };
     }
     const name = str(body.name, 100) || fail(400, 'اكتب الاسم'), login = (str(body.login, 200) || fail(400, 'اكتب اسم المستخدم أو الإيميل')).toLowerCase(), pass = str(body.password, 100) || '';
     if (pass.length < 8) fail(400, 'كلمة السر لازم 8 حروف على الأقل');
     if (D.emailOwner(login) || one('SELECT 1 FROM bank_members WHERE login=?', login)) fail(400, 'اسم المستخدم ده مستخدم قبل كده');
     const r = run('INSERT INTO bank_members(name,login,pass,phone,roles,link_code,created_at) VALUES(?,?,?,?,?,?,?)', name, login, A.hash(pass), str(body.phone, 30), JSON.stringify(rl), B.linkCode(), n);
-    return { id: Number(r.lastInsertRowid) };
+    return { id: Number(r.lastInsertRowid), assigned: B.assignPending() };
   });
   R('PATCH', '/api/bank/team/:id', async ({ w, p, body }) => {
     if (!w.owner) fail(403, 'الأدمن الرئيسي بس'); const m = one('SELECT * FROM bank_members WHERE id=?', Number(p.id)) || fail(404, 'مش موجود');
@@ -219,6 +219,7 @@ module.exports = function register(route) {
     if (body.unlink) run('UPDATE bank_members SET tg_id=NULL WHERE id=?', m.id);
     if (body.password) { if (!m.login) fail(400, 'ده حساب من الموظفين، كلمة سره من أكاديميته'); if (String(body.password).length < 8) fail(400, 'كلمة السر لازم 8 حروف على الأقل'); run('UPDATE bank_members SET pass=? WHERE id=?', A.hash(String(body.password)), m.id); }
     if (body.roles != null && !roles(body.roles).includes('sup')) B.reassignFrom(m.id);
+    B.assignPending();
     return memberOut(one('SELECT * FROM bank_members WHERE id=?', m.id));
   });
 
