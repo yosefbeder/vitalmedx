@@ -174,7 +174,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.19.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.20.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -703,6 +703,8 @@ function issueBtns(x) {
   if (k === 'nocoord') return `<button class="btn a sm" data-asg="${id}:coordinator_id">👤 عيّن مسؤول دفعة</button>`;
   if (k === 'nosup') return `<button class="btn a sm" data-asg="${id}:supervisor_id">👤 عيّن مشرف</button>`;
   if (k === 'nobot') return `<button class="btn g sm" data-doc="${id}">عرض الدكتور</button>`;
+  if (k === 'nomod') return `<button class="btn a sm" data-mods="${id}">📚 ضيف الموديولات</button>`;
+  if (k === 'noexam' || k === 'exam') return x.batch_id ? `<button class="btn a sm" data-mods="${x.batch_id}">📚 الموديولات والامتحانات</button>` : '';
   if (k === 'nobotu') return `<a class="btn g sm" href="#team" style="text-decoration:none">عرض الفريق</a>`;
   return x.user_id ? `<button class="btn g sm" data-finu="${x.user_id}">عرض</button>` : '';
 }
@@ -1335,11 +1337,13 @@ async function ubUpload(fd) {
 async function ubMap(aid) {
   const r = await api('GET', `/api/unibank/${aid}/courses`);
   const uo = v => opts(r.universities.map(u => [u.id, u.name]), v, '— اختار الجامعة —');
+  const mo = (bid, v) => { const b = r.batches.find(x => x.id === Number(bid)); return opts((b ? b.modules : []).map(m => [m.id, `${m.name}${m.code ? ' · ' + m.code : ''}`]), v, b && b.modules.length ? '— اختار —' : '—'); };
   const bo = (uid, v) => opts(r.batches.filter(b => !uid || b.university_id === Number(uid)).map(b => [b.id, `${b.code} · ${b.year}`]), v, '— الدفعة (اختياري) —');
   modal('<b>🔗 ربط كورسات نيرديو بالجامعات</b>', `<p class="mut">مرة واحدة بس لكل كورس، والسيستم بيفتكرها. لما تدوس «حفظ الربط» كل الصفوف بتتحفظ زي ما هي، بما فيها الجامعات المقترحة. اللي مش تبع جامعة (تجربة، كورس عام) علّم عليه «تجاهل».</p>
-  <form id="ubmapf" data-keep><table class="stack"><thead><tr><th>الكورس</th><th class="n">اشتراكات</th><th>الجامعة</th><th>الدفعة</th><th>الموديول</th><th>تجاهل</th></tr></thead><tbody>${r.courses.map((c, i) => `<tr data-i="${i}"><td><b dir="ltr">${esc(c.name)}</b><div class="mut">${c.currency || ''}${c.auto && c.university_id ? ' · <span style="color:var(--warn)">جامعة مقترحة، راجعها</span>' : ''}</div></td><td class="n">${c.subs}</td><td><select data-f="university_id">${uo(c.university_id)}</select></td><td><select data-f="batch_id">${bo(c.university_id, c.batch_id)}</select></td><td><input data-f="module" value="${esc(c.module || '')}" style="width:6em" dir="ltr"></td><td><input type="checkbox" data-f="ignore" ${c.ignore ? 'checked' : ''}></td></tr>`).join('')}</tbody></table><button class="btn" style="margin-top:8px">حفظ الربط</button></form>`);
+  <form id="ubmapf" data-keep><table class="stack"><thead><tr><th>الكورس</th><th class="n">اشتراكات</th><th>الجامعة</th><th>الدفعة</th><th>موديول الأكاديمية</th><th>كود</th><th>تجاهل</th></tr></thead><tbody>${r.courses.map((c, i) => `<tr data-i="${i}"><td><b dir="ltr">${esc(c.name)}</b><div class="mut">${c.currency || ''}${c.auto && c.university_id ? ' · <span style="color:var(--warn)">جامعة مقترحة، راجعها</span>' : ''}</div></td><td class="n">${c.subs}</td><td><select data-f="university_id">${uo(c.university_id)}</select></td><td><select data-f="batch_id">${bo(c.university_id, c.batch_id)}</select></td><td><select data-f="module_id">${mo(c.batch_id, c.module_id)}</select></td><td><input data-f="module" value="${esc(c.module || '')}" style="width:6em" dir="ltr"></td><td><input type="checkbox" data-f="ignore" ${c.ignore ? 'checked' : ''}></td></tr>`).join('')}</tbody></table><button class="btn" style="margin-top:8px">حفظ الربط</button></form>`);
   document.querySelectorAll('#ubmapf [data-f="university_id"]').forEach(s => (s.onchange = () => { const tr = s.closest('tr'); tr.querySelector('[data-f="batch_id"]').innerHTML = bo(s.value, ''); }));
-  $('#ubmapf').onsubmit = async e => { e.preventDefault(); const rows = [...document.querySelectorAll('#ubmapf tbody tr')].map(tr => { const c = r.courses[Number(tr.dataset.i)], g = f => tr.querySelector(`[data-f="${f}"]`); return { key: c.key, university_id: g('university_id').value || null, batch_id: g('batch_id').value || null, module: g('module').value, ignore: g('ignore').checked }; });
+  document.querySelectorAll('#ubmapf [data-f="batch_id"]').forEach(s => (s.onchange = () => { s.closest('tr').querySelector('[data-f="module_id"]').innerHTML = mo(s.value, ''); }));
+  $('#ubmapf').onsubmit = async e => { e.preventDefault(); const rows = [...document.querySelectorAll('#ubmapf tbody tr')].map(tr => { const c = r.courses[Number(tr.dataset.i)], g = f => tr.querySelector(`[data-f="${f}"]`); return { key: c.key, university_id: g('university_id').value || null, batch_id: g('batch_id').value || null, module_id: g('module_id').value || (g('batch_id').value && !c.module_id ? undefined : null), module: g('module').value, ignore: g('ignore').checked }; });
     await api('PUT', '/api/unibank/map', { rows }); dlg.close(); toast('اتحفظ الربط ✓'); V.unibank(); };
 }
 /* ----- عدد محاضرات الموديولات (للموظفين) ----- */

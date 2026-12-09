@@ -1041,6 +1041,18 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; await jobs.tick(); await sleep(100);
       ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /امتحان موديول «Neuro»/.test(c.body.text || '') && /mx:c:/.test(JSON.stringify(c.body.reply_markup || {}))), 'week-before alert to the coordinator with a button');
       tgCalls.length = 0; await hook(cbq(6002, `mx:c:${ex.id}`)); await sleep(100); ok(DB.one('SELECT coord_done_at FROM module_exams WHERE id=?', ex.id).coord_done_at, 'coordinator confirms from the bot');
+      // v2.20 reminders: exam coming + module without exam dates → open problem, digest, Claude report
+      { const MODx = require('../src/modules'); DB.run("UPDATE module_exams SET coord_done_at=NULL, sup_ok_at=NULL, date=? WHERE id=?", wk(5), ex.id);
+        const m3 = await admin.req('POST', '/api/batch-modules', { batch_id: b11.id, name: 'Cardio', track: 'human', term: 'second', ord: 9 });
+        const bi = MODx.batchIssues(b11.id); ok(bi.some(x => x.key === 'exam:' + ex.id && /بعد 5 يوم/.test(x.text)) && bi.some(x => x.key === 'noexam:' + m3.id), 'batch issues: exam soon + module with no exam dates');
+        await admin.req('POST', '/api/overseer/run'); const ovx = await admin.req('GET', '/api/overseer'), il = ovx.issues || ovx.list || ovx;
+        ok(JSON.stringify(il).includes('Cardio') && JSON.stringify(il).includes('مواعيد امتحانات'), 'no exam dates is an open overseer problem');
+        { const DGx = require('../src/digest'), ur = id => DB.one('SELECT * FROM users WHERE id=?', id), bb = DB.one('SELECT supervisor_id s, coordinator_id c FROM batches WHERE id=?', b11.id);
+          const tS2 = await DB.withAcademy(1, () => DGx.textFor(ur(bb.s))), tC2 = await DB.withAcademy(1, () => DGx.textFor(ur(bb.c)));
+          ok(/الموديولات والامتحانات/.test(tS2) && /Cardio/.test(tS2) && /امتحانات جاية/.test(tC2) && /Neuro/.test(tC2), 'شغلك دلوقتي: exam coming + missing exam dates'); }
+        const rep2 = await admin.req('GET', '/api/claude/report'); ok(/\[الموديولات والامتحانات\]/.test(rep2.text) && /Neuro/.test(rep2.text) && /Cardio[^\n]*مفيش مواعيد امتحانات/.test(rep2.text), 'Claude report knows modules, position and exams');
+        ok(/تقييم الفيديوهات/.test(rep2.text) && /\[الموظفين\]/.test(rep2.text) && /ماسك دفعات/.test(rep2.text) && !/undefined|NaN/.test(rep2.text), 'Claude report has doctors ratings and staff points, no undefined');
+        await admin.req('DELETE', '/api/batch-modules/' + m3.id); }
     }
     /* ---------- v2.17 coordinator points ---------- */
     {

@@ -20,6 +20,7 @@ function doctor(u, T) {
 }
 function coordinator(u, T) {
   const out = [], bs = all('SELECT id, code FROM batches WHERE coordinator_id=?', u.id); if (!bs.length) return out;
+  { const mx = []; try { const MOD = require('./modules'); for (const b of bs) for (const x of MOD.batchIssues(b.id, T)) if (/^exam:/.test(x.key)) mx.push(`دفعة ${b.code}: ${x.text}`); } catch {} if (mx.length) { out.push(`📅 امتحانات جاية (${mx.length}):`); out.push(...cap(mx, 6, x => `• ${x}`)); out.push(''); } }
   const ids = bs.map(b => b.id).join(','), Dl = L.deadline(), upLim = num('upload_minutes') * 60e3;
   const ls = all(`SELECT l.*, b.code, d.name dname FROM lectures l JOIN batches b ON b.id=l.batch_id JOIN users d ON d.id=l.doctor_id WHERE l.batch_id IN (${ids}) AND (l.uploaded_at IS NULL)`);
   const apr = ls.filter(l => (l.video_at && !l.video_ok_at) || (!l.no_q && l.q_at && !l.q_ok_at));
@@ -38,6 +39,7 @@ function coordinator(u, T) {
 }
 function supervisor(u, T) {
   const out = [], bs = all('SELECT b.id, b.code, c.name cname FROM batches b LEFT JOIN users c ON c.id=b.coordinator_id WHERE b.supervisor_id=?', u.id); if (!bs.length) return out;
+  { const mx = []; try { const MOD = require('./modules'); for (const b of bs) for (const x of MOD.batchIssues(b.id, T)) mx.push(`دفعة ${b.code}: ${x.text}`); } catch {} if (mx.length) { out.push(`📅 الموديولات والامتحانات (${mx.length}):`); out.push(...cap(mx, 8, x => `• ${x}`)); out.push(''); } }
   const ids = bs.map(b => b.id).join(','), Dl = L.deadline(), g = L.supGrace(), upLim = num('upload_minutes') * 60e3, lim = num('coord_reply_minutes') * 60e3;
   const cp = all(`SELECT t.*, b.code FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.batch_id IN (${ids}) AND t.to_sup=1 AND t.closed_at IS NULL`);
   if (cp.length) { out.push(`📣 شكاوى جاتلك ومفتوحة (${cp.length}):`); out.push(...cap(cp, 5, t => `• #${t.id} · دفعة ${t.code} · من ${fmtDur(T - t.created_at)}: ${String(t.body).slice(0, 60)}`)); }

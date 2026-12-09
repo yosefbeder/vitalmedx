@@ -27,19 +27,45 @@ function academyPart(a, w, parts) {
         out.push(`${b.code} | ${b.uni} ${b.year} | ${b.coord || '—'} | ${bl.length} | ${late.filter(l => l.batch_id === b.id).length} | ${pr.filter(p => p.batch_id === b.id).length} | ${s ? s.count : '—'}/${b.expected_subs || '—'} | ${b.exam_date || '—'}`);
       }
     }
+    if (parts.ops || parts.unis) {
+      try { const MOD = require('./modules'), U = require('./unis'); MOD.ensure(); const T = L.dayStr();
+        out.push('[الموديولات والامتحانات] الدفعة | الموديول (الكود) | الترتيب | الترم | البداية → النهاية | فين دلوقتي | محاضرات اتبعتت فيه | الامتحانات (والمراجعات)');
+        for (const b of A('SELECT b.id, b.code, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id WHERE b.active=1 ORDER BY u.name, b.code')) {
+          const ms = A('SELECT * FROM modules WHERE batch_id=? ORDER BY term, ord', b.id);
+          if (!ms.length) { out.push(`${b.code} (${b.uni}) | ⚠️ مفيش موديولات متسجلة`); continue; }
+          for (const m of ms) { const ph = U.modPhase(m, T), ex = A('SELECT * FROM module_exams WHERE module_id=? ORDER BY date', m.id), nl = (q('SELECT COUNT(*) n FROM lectures WHERE module_id=?', m.id) || {}).n;
+            out.push(`${b.code} | ${m.name}${m.code ? ` (${m.code})` : ''} | ${m.ord}${m.parallel ? ' بالتوازي' : ''} | ${({ first: 'ترم أول', second: 'ترم تاني', year: 'طول السنة' })[m.term] || ''} ${({ human: 'بشري', nursing: 'تمريض' })[m.track] || ''} | ${m.start_date || '?'} → ${m.end_date || '?'} | ${ph.phase}${ph.pct != null ? ` ${ph.pct}%` : ''} | ${nl} | ${ex.length ? ex.map(e => `${e.date}${e.title ? ' ' + e.title : ''} ${e.coord_done_at && e.sup_ok_at ? '(المراجعات اتأكدت)' : e.date < T ? '(عدّى من غير تأكيد مراجعات)' : '(المراجعات لسه)'}`).join('، ') : '⚠️ مفيش مواعيد امتحانات'}`); }
+        }
+      } catch (e) { out.push('[الموديولات] مقدرناش نجيبها: ' + e.message); }
+    }
     if (parts.doctors) {
-      out.push('[الدكاترة] الاسم | المواد | محاضرات | اتسلمت | الالتزام بالمواعيد | التقييم | طاقته في اليوم | متأخر دلوقتي');
+      out.push('[الدكاترة] الاسم | المواد (والمستوى) | محاضرات | اتسلمت | الالتزام بالمواعيد | نقطه من 100 (تفاصيل) | تقييم الفيديوهات من ماسكين الدفعات | الريت اليومي | متأخر دلوقتي | أسئلة طلبة رد عليها');
+      const QA = L.QA || [];
       for (const d of A("SELECT u.id, u.name FROM users u WHERE u.role='doctor' AND u.active=1")) {
         const s = L.doctorStats(d.id, w); if (!s.assigned) { out.push(`${d.name} | — | ما اتبعتلوش حاجة في الفترة`); continue; }
-        const subs = A("SELECT s.name FROM doctor_subjects ds JOIN subjects s ON s.id=ds.subject_id WHERE ds.doctor_id=? AND ds.status='approved'", d.id).map(r => r.name).join('، ');
-        out.push(`${d.name} | ${subs || '—'} | ${s.assigned} | ${s.delivered} | ${Math.round(s.compliance * 100)}% | ${s.score ? s.score.total : '—'} | ${s.capacity} | ${s.lateNow}`);
+        const subs = A("SELECT s.name, ds.level FROM doctor_subjects ds JOIN subjects s ON s.id=ds.subject_id WHERE ds.doctor_id=? AND ds.status='approved'", d.id).map(r => `${r.name}${r.level ? ` (${r.level})` : ''}`).join('، ');
+        const ls = A('SELECT qa, r_video, r_q, r_instr, r_comm FROM lectures WHERE doctor_id=? AND sent_at>=? AND sent_at<? AND qa_at IS NOT NULL', d.id, w.from, w.to), agg = {};
+        for (const l of ls) { let qa = {}; try { qa = JSON.parse(l.qa || '{}'); } catch {} for (const [k] of QA) if (qa[k] != null && qa[k] !== '') (agg[k] ||= []).push(Number(qa[k])); }
+        const qaTxt = ls.length ? `${ls.length} محاضرة اتقيّمت: ` + QA.filter(([k]) => agg[k]).map(([k, l]) => `${l} ${(agg[k].reduce((a, b) => a + b, 0) / agg[k].length).toFixed(1)}/10`).join(' · ') : 'محدش قيّم فيديوهاته';
+        const sc = s.score || {}, parts_ = ['dl', 'video', 'q', 'instr', 'comm', 'vol'].filter(k => sc[k] != null).map(k => `${(L.W_LABELS || {})[k] || k} ${Math.round(sc[k])}/${(sc.max || {})[k] ?? ''}`).join('، ');
+        const ans = (q("SELECT COUNT(*) n FROM tickets WHERE sent_doctor_at IS NOT NULL AND reply_at IS NOT NULL AND created_at>=? AND created_at<? AND lecture_id IN (SELECT id FROM lectures WHERE doctor_id=?)", w.from, w.to, d.id) || {}).n;
+        out.push(`${d.name} | ${subs || '—'} | ${s.assigned} | ${s.delivered} | ${Math.round(s.compliance * 100)}% | ${sc.total ?? '—'} (${parts_}) | ${qaTxt} | ${s.capacity} | ${s.lateNow} | ${ans}`);
       }
     }
     if (parts.staff) {
-      out.push('[الموظفين]');
-      for (const u of A("SELECT id, name FROM users WHERE role='supervisor' AND active=1")) { const s = L.supervisorStats(u.id, w); out.push(`مشرف ${u.name}: ${s.batches} دفعة · متأخر عنده دلوقتي ${s.lateNow} · مشاكل مفتوحة ${s.openProblems} · تأخير مشترك ${s.bothLate} · التقييم ${s.score.total}`); }
-      for (const u of A("SELECT id, name FROM users WHERE role='coordinator' AND active=1")) { const s = L.coordinatorStats(u.id, w); out.push(`ماسك دفعات ${u.name}: ${s.batches} دفعة · ردود اتأخرت ${s.replyLate} · رفع اتأخر ${s.uploadLate} · مشاكل مفتوحة ${s.openProblems} · التقييم ${s.score.total}`); }
-      for (const u of A("SELECT id, name FROM users WHERE role='cs' AND active=1")) { const s = L.csStats(u.id, w); out.push(`خدمة عملاء ${u.name}: ${s.handled} تذكرة · اتأخر ${s.late} · سجّل ${s.created} · التقييم ${typeof s.score === 'object' ? s.score.total : s.score}`); }
+      out.push('[الموظفين] (النقط من 100، والأساسي 60 = المرتب)');
+      const mon = L.dayStr(w.to - 1).slice(0, 7), adjTxt = id => { const r = A('SELECT item, delta, reason FROM score_items WHERE user_id=? AND month=?', id, mon); return r.length ? ' | تعديلات المشرف/الأدمن: ' + r.map(x => `${x.item} ${x.delta > 0 ? '+' : ''}${x.delta} (${x.reason || ''})`).join('، ') : ''; };
+      for (const u of A("SELECT id, name FROM users WHERE role='supervisor' AND active=1")) { const s = L.supervisorStats(u.id, w), sc = s.score;
+        out.push(`مشرف ${u.name}: ${sc.total} نقطة — ${Object.entries(L.SUP_ITEMS).map(([k, l]) => `${l} ${Math.round(sc[k] || 0)}/${(sc.max || {})[k]}`).join('، ')} | ${s.batches} دفعة، متوسط نقط تيمه ${s.team_avg}، ملفات اتأخر في مراجعتها ${s.filesLate}، أيام راجع فيها الداشبورد ${s.dashDays}، مشاكل مفتوحة ${s.openProblems}${adjTxt(u.id)}`); }
+      for (const u of A("SELECT id, name FROM users WHERE role='coordinator' AND active=1")) { const s = L.coordinatorStats(u.id, w), sc = s.score;
+        out.push(`ماسك دفعات ${u.name}: ${sc.total} نقطة — ${Object.entries(L.COORD_ITEMS).map(([k, l]) => `${l} ${Math.round(sc[k] || 0)}/${(sc.max || {})[k]}`).join('، ')} | ${s.batches} دفعة، ردود اتأخرت ${s.replyLate}، رفع ناقص/متأخر ${s.uploadLate}، محاضرات ما قيّمهاش ${s.unrated}، ملفات فيها غلط ${s.wrongFiles}، مشاكل مفتوحة ${s.openProblems}${adjTxt(u.id)}`); }
+      for (const u of A("SELECT id, name FROM users WHERE role='cs' AND active=1")) { const s = L.csStats(u.id, w), fb = (q('SELECT COUNT(*) n FROM feedback WHERE by=? AND created_at>=? AND created_at<?', u.id, w.from, w.to) || {}).n;
+        out.push(`خدمة عملاء ${u.name}: التزام ${typeof s.score === 'object' ? s.score.total : s.score}% | ${s.handled} رد وصّلته · اتأخر ${s.late} · سجّلت ${s.created} سؤال/مشكلة · بعتت ${fb} فيدباك`); }
+      try { const fbs = A('SELECT f.category, f.status, f.items, f.resolution, b.code FROM feedback f LEFT JOIN batches b ON b.id=f.batch_id WHERE f.created_at>=? AND f.created_at<?', w.from, w.to), FB = require('./feedback');
+        if (fbs.length) { const c = {}; for (const f of fbs) c[f.category] = (c[f.category] || 0) + 1;
+          out.push('[الفيدباك من الطلبة] ' + Object.entries(FB.CAT).map(([k, l]) => `${l} ${c[k] || 0}`).join(' · '));
+          for (const f of fbs.filter(f => FB.OPEN.includes(f.category)).slice(0, 30)) out.push(`${FB.CAT[f.category]}${f.code ? ` دفعة ${f.code}` : ''} ${f.status === 'closed' ? `(اتحل: ${f.resolution || ''})` : '(لسه مفتوح)'}: ${FB.preview(f).slice(0, 200).replace(/\n/g, ' / ')}`);
+          for (const f of fbs.filter(f => f.category === 'star').slice(0, 10)) out.push(`⭐ يستحق النشر${f.code ? ` دفعة ${f.code}` : ''}: ${FB.preview(f).slice(0, 160).replace(/\n/g, ' / ')}`); } } catch {}
       const pen = A('SELECT u.name, p.amount, p.reason FROM penalties p JOIN users u ON u.id=p.user_id WHERE p.created_at>=? AND p.created_at<?', w.from, w.to).slice(0, 40);
       if (pen.length) out.push('العقوبات والخصومات: ' + pen.map(p => `${p.name} ${p.amount || ''} (${(p.reason || '').slice(0, 60)})`).join(' · '));
     }
@@ -52,6 +78,10 @@ function bankPart() {
     const out = [`[بنك الدكاترة] ${Object.entries(B.ST).map(([k, v]) => `${v} ${m[k] || 0}`).join(' · ')}`];
     for (const r of B.risk().slice(0, 25)) out.push(`مادة فيها خطر: ${r.subject} — ${r.reasons.join(' · ')}`);
     const top = B.all("SELECT * FROM bank_doctors WHERE status IN ('res','adm')").map(d => ({ d, s: B.final(B.reviews(d.id)) })).sort((a, b) => (b.s || 0) - (a.s || 0)).slice(0, 15);
+    const ready = B.all("SELECT * FROM bank_doctors WHERE status IN ('res','adm','q2') AND ban=0").map(d => ({ d, s: B.final(B.reviews(d.id)) })).filter(x => x.s != null);
+    const bySub = {}; for (const x of ready) for (const sb of B.J(x.d.subjects)) (bySub[sb] ||= []).push(x);
+    out.push('مرشحين ممكن تضيفهم (حسب المادة، الأعلى درجة الأول): الاسم درجة% · الحالة · ريته في اليوم · موافق على الشروط؟ · عينات');
+    for (const [sb, L_] of Object.entries(bySub).sort()) out.push(`${sb}: ` + L_.sort((a, b) => b.s - a.s).slice(0, 6).map(x => `${x.d.name} ${x.s}% · ${B.ST[x.d.status]} · ${x.d.daily || '?'}/يوم · ${({ yes: 'موافق', note: 'عنده ملاحظة' + (x.d.oc ? ' على ' + x.d.oc : ''), no: 'مش موافق' + (x.d.oc ? ' على ' + x.d.oc : '') })[x.d.agree] || '—'} · ${(B.one('SELECT COUNT(*) n FROM bank_samples WHERE doctor_id=?', x.d.id) || {}).n} عينة`).join(' | '));
     if (top.length) out.push('أحسن الجاهزين (احتياطي/مستني الأدمنز): ' + top.map(x => `${x.d.name} ${x.s ?? '—'}% (${B.J(x.d.subjects).join('، ')})`).join(' · '));
     out.push(`حد التقييم ${c.t1}% / ${c.t2}% · المطلوب ${c.min_exc} دكاترة ممتاز في كل مادة`);
     return out;
@@ -64,7 +94,7 @@ function buildReport({ from, to, parts } = {}) {
   if (P.unis) L_.push('', require('./unis').reportText(from || null, to || null));
   for (const a of D.academies()) { const part = academyPart(a, w, P); if (part.length) L_.push('', `########## ${a.name} ##########`, ...part); }
   if (P.bank) L_.push('', ...bankPart());
-  L_.push('', 'المطلوب منك يا Claude:', '1. الدنيا رايحة بيا على فين؟ أهم 5 حاجات بالأرقام.', '2. أنهي جامعات أكمّل فيها، وأنهي أوقف فيها أو أغيّر فيها حاجة (السعر، الدكاترة، الموظفين)، وليه؟', '3. أنهي دكاترة أوقف معاهم أو أقلّل شغلهم، وأنهي أزوّدهم؟', '4. أنهي موظفين أوقف معاهم أو أكافئهم؟', '5. المخاطر الجاية (امتحانات، مواد مفيهاش دكاترة كفاية، أقساط متأخرة).', '6. خطة عملية للأسبوعين الجايين.', 'اكتب بالعامية المصرية، ومباشر، وكل رأي وراه رقم من التقرير.');
+  L_.push('', 'المطلوب منك يا Claude:', '1. الدنيا رايحة بيا على فين؟ أهم 5 حاجات بالأرقام.', '2. أنهي جامعات أكمّل فيها، وأنهي أوقف فيها أو أغيّر فيها حاجة (السعر، الدكاترة، الموظفين)، وليه؟', '3. أنهي دكاترة أوقف معاهم أو أقلّل شغلهم، وأنهي أزوّدهم؟', '4. أنهي موظفين شغالين كويس وأنهي محتاجين أوقف معاهم أو أكافئهم؟ (من نقطهم وتفاصيلها وتعديلات المشرفين)', '4ب. مين الدكاترة الأحسن والأضعف (من الالتزام وتقييم الفيديوهات والأسئلة)، ومين من بنك الدكاترة أضيفه الفترة الجاية ولأنهي مادة؟', '5. المخاطر الجاية (امتحانات الموديولات وفين كل دفعة في موديولاتها، مواد مفيهاش دكاترة كفاية، أقساط متأخرة).', 'اربط أرقام الاشتراكات والفلوس بكل موديول (من «موديول الأكاديمية» في بنك الجامعات) وبمكانه دلوقتي (في أوله/نصه/آخره) وبميعاد امتحانه.', '6. خطة عملية للأسبوعين الجايين.', 'اكتب بالعامية المصرية، ومباشر، وكل رأي وراه رقم من التقرير.');
   return L_.join('\n');
 }
 /* ---------------- Claude API ---------------- */

@@ -13,6 +13,24 @@ CREATE TABLE IF NOT EXISTS uni_payments(course_key TEXT NOT NULL, phone TEXT NOT
 CREATE TABLE IF NOT EXISTS uni_map(key TEXT PRIMARY KEY, university_id INTEGER, batch_id INTEGER, module TEXT, ignore INTEGER NOT NULL DEFAULT 0, lectures INTEGER, lectures_by TEXT, auto INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS uni_meta(aid INTEGER NOT NULL, university_id INTEGER NOT NULL, cost REAL, risk_manual INTEGER NOT NULL DEFAULT 0, risk_reason TEXT, note TEXT, PRIMARY KEY(aid, university_id));`);
 const one = (s, ...a) => C.prepare(s).get(...a), all = (s, ...a) => C.prepare(s).all(...a), run = (s, ...a) => C.prepare(s).run(...a);
+try { C.exec('ALTER TABLE uni_map ADD COLUMN module_id INTEGER'); } catch {}
+// v2.20 the academy's own modules (from «بيانات الموديولات») for a batch, and where we are in each one today
+function batchModules(aid, bid) {
+  try { return D.withAcademy(aid, () => { require('./modules').ensure(); return D.all('SELECT * FROM modules WHERE batch_id=? ORDER BY term, ord', bid).map(m => ({ ...m, exams: D.all('SELECT * FROM module_exams WHERE module_id=? ORDER BY date', m.id) })); }); } catch { return []; }
+}
+function modPhase(m, today = L.dayStr()) {
+  if (m.status === 'done') return { phase: 'انتهى', pct: 100 };
+  if (!m.start_date || !m.end_date) return { phase: m.start_date && today < m.start_date ? 'لسه ما بدأش' : 'شغال', pct: null };
+  if (today < m.start_date) return { phase: 'لسه ما بدأش', pct: 0 };
+  if (today > m.end_date) return { phase: 'خلص (بالمواعيد)', pct: 100 };
+  const p = Math.round((Date.parse(today) - Date.parse(m.start_date)) / Math.max(1, Date.parse(m.end_date) - Date.parse(m.start_date)) * 100);
+  return { phase: p < 34 ? 'في أوله' : p < 67 ? 'في نصه' : 'في آخره', pct: p };
+}
+// match a Nerdio course to one of the batch modules: same code in the title, or the module name inside it
+function guessModule(aid, bid, name) {
+  const n = norm(name), ms = batchModules(aid, bid);
+  return (ms.find(m => m.code && n.includes(norm(m.code))) || ms.find(m => m.name && n.includes(norm(m.name))) || {}).id || null;
+}
 const num = v => (typeof v === 'number' ? v : Number(String(v ?? '').replace(/,/g, '')) || 0);
 const phoneKey = p => String(p || '').replace(/[^\d]/g, '');
 const modOf = name => { const m = /(\d)\s*[.\-]\s*(\d)\s*[.\-]\s*(\d)/.exec(String(name)); return m ? `${m[1]}.${m[2]}.${m[3]}` : null; };
@@ -95,7 +113,7 @@ const unmapped = aid => all('SELECT c.key, c.name, c.subs FROM uni_courses c LEF
 // window: local days [from, to] as 'YYYY-MM-DD' (null = all time)
 function courseRows(aid, from, to) {
   const f = from ? `${from} 00:00:00` : '0000', t = to ? `${to} 23:59:59` : '9999';
-  return all(`SELECT c.*, m.university_id, m.batch_id, m.module, m.ignore, m.lectures,
+  return all(`SELECT c.*, m.university_id, m.batch_id, m.module, m.module_id, m.ignore, m.lectures,
       (SELECT COUNT(*) FROM uni_students s WHERE s.course_key=c.key) st_all,
       (SELECT COUNT(*) FROM uni_students s WHERE s.course_key=c.key AND s.first_at>=? AND s.first_at<=?) st_new,
       (SELECT COALESCE(SUM(amount),0) FROM uni_payments p WHERE p.course_key=c.key AND p.at>=? AND p.at<=?) pay_cur,
@@ -128,7 +146,8 @@ function universities(aid, from, to) {
       let prev = null;
       for (const c of list) {
         const ph = phonesOf(c.key), kept = prev && Number(bid) ? [...prev.ph].filter(p => ph.has(p)).length : null;
-        const m = { key: c.key, name: c.name, module: c.module, batch_id: Number(bid) || null, batch: (bs.find(b => b.id === Number(bid)) || {}).code || null, students: c.students, new_in_period: c.st_new, paid_cur: c.pay_cur, net_egp: Math.round(c.net_egp), remain: c.remain_cur, owing: c.owing, lectures: c.lectures, kept_from_prev: kept, prev_students: prev ? prev.n : null, per_lecture: c.lectures ? Math.round(c.net_egp / c.lectures) : null };
+        const am = c.module_id && Number(bid) ? batchModules(aid, Number(bid)).find(x => x.id === c.module_id) : null, aph = am ? modPhase(am) : null, nx = am ? am.exams.find(e => e.date >= L.dayStr()) : null;
+        const m = { module_id: c.module_id || null, academy_module: am ? { name: am.name, code: am.code, ord: am.ord, term: am.term, parallel: !!am.parallel, start: am.start_date, end: am.end_date, status: am.status, phase: aph.phase, pct: aph.pct, next_exam: nx ? nx.date : null, exams: am.exams.map(e => ({ date: e.date, title: e.title, reviews_done: !!(e.coord_done_at && e.sup_ok_at) })) } : null, key: c.key, name: c.name, module: c.module, batch_id: Number(bid) || null, batch: (bs.find(b => b.id === Number(bid)) || {}).code || null, students: c.students, new_in_period: c.st_new, paid_cur: c.pay_cur, net_egp: Math.round(c.net_egp), remain: c.remain_cur, owing: c.owing, lectures: c.lectures, kept_from_prev: kept, prev_students: prev ? prev.n : null, per_lecture: c.lectures ? Math.round(c.net_egp / c.lectures) : null };
         if (Number(bid) && prev && prev.n >= 5 && c.students < prev.n * 0.75) { reasons.push(`${m.batch ? m.batch + ': ' : ''}الموديول اللي فات (${prev.name}) كان ${prev.n} مشترك، و${c.name} بقى ${c.students} (−${Math.round((1 - c.students / prev.n) * 100)}%)`); lvl += 2; }
         mods.push(m); prev = { ph, n: c.students, name: c.name };
       }
@@ -160,9 +179,9 @@ function reportText(from, to) {
     for (const u of a.universities) {
       L_.push(`- ${u.name} (${u.currency}) | طلبة ${u.students} | المدفوع في الفترة ${Math.round(u.paid).toLocaleString('en')} ${u.currency} | الصافي ${u.net_egp.toLocaleString('en')} ج | متبقي على الطلبة ${Math.round(u.remain).toLocaleString('en')} ${u.currency} (${u.owing} طالب)${u.cost != null ? ` | التكلفة التقريبية ${u.cost}/شهر` : ''}${u.profit != null ? ` | الربح ${u.profit.toLocaleString('en')} ج` : ''} | مشاكل مفتوحة ${u.open_problems} | الخطر: ${({ high: 'عالي', mid: 'متوسط', low: 'قليل' })[u.risk.level]}${u.risk.reasons.length ? ' — ' + u.risk.reasons.join(' · ') : ''} | التوصية: ${u.recommendation}`);
       for (const b of u.batches) L_.push(`   دفعة ${b.code} ${b.year}: المتوقع ${b.expected || '—'} · آخر عدد من خدمة العملاء ${b.subs_cs ?? '—'}${b.exam ? ` · امتحان ${b.exam}` : ''} · مشاكل ${b.problems}`);
-      for (const m of u.modules) L_.push(`   موديول ${m.name}${m.batch ? ` [${m.batch}]` : ''}: ${m.students} طالب${m.kept_from_prev != null ? ` (كمّل منهم ${m.kept_from_prev} من ${m.prev_students} في اللي قبله)` : ''} · جديد في الفترة ${m.new_in_period} · صافي ${m.net_egp.toLocaleString('en')} ج${m.lectures ? ` · ${m.lectures} محاضرة (${m.per_lecture} ج للمحاضرة)` : ''}`);
+      for (const m of u.modules) L_.push(`   موديول ${m.name}${m.batch ? ` [${m.batch}]` : ''}${m.academy_module ? ` = «${m.academy_module.name}» (ترتيبه ${m.academy_module.ord}${m.academy_module.parallel ? ' بالتوازي' : ''} · ${({ first: 'ترم أول', second: 'ترم تاني', year: 'طول السنة' })[m.academy_module.term] || ''} · ${m.academy_module.start || '?'} → ${m.academy_module.end || '?'} · ${m.academy_module.phase}${m.academy_module.pct != null ? ` ${m.academy_module.pct}%` : ''}${m.academy_module.exams.length ? ` · امتحانات: ${m.academy_module.exams.map(e => `${e.date}${e.title ? ' ' + e.title : ''}${e.reviews_done ? ' (المراجعات اتأكدت)' : ''}`).join('، ')}` : ''})` : ''}: ${m.students} طالب${m.kept_from_prev != null ? ` (كمّل منهم ${m.kept_from_prev} من ${m.prev_students} في اللي قبله)` : ''} · جديد في الفترة ${m.new_in_period} · صافي ${m.net_egp.toLocaleString('en')} ج${m.lectures ? ` · ${m.lectures} محاضرة (${m.per_lecture} ج للمحاضرة)` : ''}`);
     }
   }
   return L_.join('\n');
 }
-module.exports = { parse, importFile, unmapped, universities, overview, reportText, unisOf, batchesOf, modOf, one, all, run };
+module.exports = { batchModules, modPhase, guessModule, parse, importFile, unmapped, universities, overview, reportText, unisOf, batchesOf, modOf, one, all, run };

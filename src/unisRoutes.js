@@ -21,8 +21,9 @@ module.exports = function register(route, { PDF }) {
   });
   route('GET', '/api/unibank/:aid/courses', async ({ u, p }) => {
     own(u); const a = acad(p.aid);
-    const cs = U.all('SELECT c.key, c.name, c.account, c.currency, c.subs, m.university_id, m.batch_id, m.module, m.ignore, m.lectures, m.auto FROM uni_courses c LEFT JOIN uni_map m ON m.key=c.key WHERE c.aid=? ORDER BY (COALESCE(m.ignore,0)=0 AND (m.university_id IS NULL OR m.auto=1)) DESC, c.subs DESC', a.id);
-    return { courses: cs, universities: U.unisOf(a.id), batches: U.batchesOf(a.id).filter(b => b.active).map(b => ({ id: b.id, code: b.code, year: b.year, university_id: b.university_id })) };
+    const cs = U.all('SELECT c.key, c.name, c.account, c.currency, c.subs, m.university_id, m.batch_id, m.module, m.module_id, m.ignore, m.lectures, m.auto FROM uni_courses c LEFT JOIN uni_map m ON m.key=c.key WHERE c.aid=? ORDER BY (COALESCE(m.ignore,0)=0 AND (m.university_id IS NULL OR m.auto=1)) DESC, c.subs DESC', a.id);
+    const bs = U.batchesOf(a.id).filter(b => b.active);
+    return { courses: cs, universities: U.unisOf(a.id), batches: bs.map(b => ({ id: b.id, code: b.code, year: b.year, university_id: b.university_id, modules: U.batchModules(a.id, b.id).map(m => ({ id: m.id, name: m.name, code: m.code })) })) };
   });
   route('PUT', '/api/unibank/map', async ({ u, body }) => {
     own(u); const rows = Array.isArray(body.rows) ? body.rows : [body]; let n = 0;
@@ -31,8 +32,9 @@ module.exports = function register(route, { PDF }) {
       const uid = r.university_id ? Number(r.university_id) : null, bid = r.batch_id ? Number(r.batch_id) : null;
       if (uid && !U.unisOf(c.aid).some(x => x.id === uid)) fail(400, 'الجامعة مش في الأكاديمية دي');
       if (bid && !U.batchesOf(c.aid).some(b => b.id === bid && (!uid || b.university_id === uid))) fail(400, 'الدفعة مش تبع الجامعة دي');
-      U.run(`INSERT INTO uni_map(key,university_id,batch_id,module,ignore,auto) VALUES(?,?,?,?,?,0) ON CONFLICT(key) DO UPDATE SET university_id=excluded.university_id, batch_id=excluded.batch_id, module=excluded.module, ignore=excluded.ignore, auto=0`,
-        c.key, uid, bid, str(r.module, 30) || U.modOf(c.name), r.ignore ? 1 : 0); n++;
+      let mid = r.module_id ? Number(r.module_id) : null; if (mid && !(bid && U.batchModules(c.aid, bid).some(m => m.id === mid))) fail(400, 'الموديول مش تبع الدفعة دي'); if (!mid && bid && r.module_id === undefined) mid = U.guessModule(c.aid, bid, c.name);
+      U.run(`INSERT INTO uni_map(key,university_id,batch_id,module,module_id,ignore,auto) VALUES(?,?,?,?,?,?,0) ON CONFLICT(key) DO UPDATE SET university_id=excluded.university_id, batch_id=excluded.batch_id, module=excluded.module, module_id=excluded.module_id, ignore=excluded.ignore, auto=0`,
+        c.key, uid, bid, str(r.module, 30) || U.modOf(c.name), mid, r.ignore ? 1 : 0); n++;
     }
     return { ok: true, n };
   });

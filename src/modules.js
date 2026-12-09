@@ -120,4 +120,16 @@ async function onCallback(q, u) {
     return bot.editKeyboard(q, [[{ text: k === 'c' ? '✅ أكدت، مستني المشرف' : k === 's' ? '✅ وافقت' : '↩️ رجعتها لماسك الدفعة', callback_data: 'noop' }]]);
   } catch (e) { return bot.answer(q, e.message); }
 }
-module.exports = { TRACK, TERM, ensure, list, save, setStatus, remove, openFor, exams, confirm, reviewsFrac, tick, onCallback, examFrac };
+// v2.20 open issues for a batch: no modules, open modules without exam dates, exams coming soon without confirmed reviews
+function batchIssues(bid, T = Date.now()) {
+  ensure(); const out = [], today = L.dayStr(T), ms = all("SELECT * FROM modules WHERE batch_id=?", bid), open = ms.filter(m => m.status === 'open');
+  if (!ms.length) out.push({ key: `nomod:${bid}`, text: 'مفيهاش موديولات متسجلة. ضيف موديولات الدفعة ومواعيد امتحاناتها', sev: 2 });
+  for (const m of open) {
+    const ex = all('SELECT * FROM module_exams WHERE module_id=? ORDER BY date', m.id);
+    if (!ex.length) out.push({ key: `noexam:${m.id}`, text: `موديول «${m.name}» لسه ما اتحددلوش مواعيد امتحانات`, sev: 2 });
+    for (const e of ex) { const d = daysTo(e.date); if (d < 0 || d > 14 || (e.coord_done_at && e.sup_ok_at)) continue;
+      out.push({ key: `exam:${e.id}`, text: `امتحان «${m.name}»${e.title ? ` (${e.title})` : ''} ${d === 0 ? 'النهارده' : `بعد ${d} يوم`} (${e.date}) · ${e.coord_done_at ? 'ماسك الدفعة أكد المراجعات، مستني موافقة المشرف' : 'المراجعات لسه ما اتأكدتش'}`, sev: d <= 7 ? 3 : 1 }); }
+  }
+  return out;
+}
+module.exports = { batchIssues, TRACK, TERM, ensure, list, save, setStatus, remove, openFor, exams, confirm, reviewsFrac, tick, onCallback, examFrac };

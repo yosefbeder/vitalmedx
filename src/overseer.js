@@ -56,6 +56,8 @@ function scan(T = Date.now()) {
     if (!b.coordinator_id || !(names[b.coordinator_id] || {}).active) issue(`nocoord:${b.id}`, 'odd', null, b.id, `دفعة ${b.code} مالهاش مسؤول دفعة شغال`, 2);
     if (!b.supervisor_id || !(names[b.supervisor_id] || {}).active) issue(`nosup:${b.id}`, 'odd', null, b.id, `دفعة ${b.code} مالهاش مشرف`, 1);
   }
+  // v2.20 modules / exams per batch → open issues (on the batch supervisor)
+  try { const MOD = require('./modules'); for (const b of Object.values(batches)) for (const x of MOD.batchIssues(b.id, T)) issue(x.key, 'exam', b.supervisor_id, b.id, `دفعة ${b.code}: ${x.text}`, x.sev); } catch (e) { console.error('overseer modules', e.message); }
   // staff not linked to the bot
   for (const u of Object.values(names)) if (u.active && ['coordinator', 'supervisor', 'cs'].includes(u.role) && !u.tg_id) issue(`nobotu:${u.id}`, 'odd', u.id, null, `${ROLE[u.role]} ${u.name} حسابه مش مربوط بالبوت`, 1);
 
