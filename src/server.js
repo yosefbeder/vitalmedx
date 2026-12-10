@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.27.0';
+const VERSION = '2.27.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -394,10 +394,10 @@ route('POST', '/api/lfiles', async ({ u, body, files }) => {
   if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const bid = int(body.batch_id) || fail(400, 'اختار الدفعة'); if (!ldBatchOk(u, bid)) fail(403, 'مش مسموح');
   one('SELECT 1 FROM batches WHERE id=? AND active=1', bid) || fail(404, 'الدفعة مش موجودة'); const title = str(body.title, 200) || fail(400, 'اكتب اسم المحاضرة');
   const type = LD.TYPES[body.type] ? body.type : fail(400, 'اختار نظري ولا عملي ولا مراجعة'), sid = int(body.subject_id) || null, sname = sid ? (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name : str(body.subject_name, 80);
-  const fl = files.file || null; if (fl && fl.buf.length > 50e6) fail(400, 'الملف أكبر من 50 ميجا'); const n = Date.now();
+  const fl = files.file || null; if (fl && fl.buf.length > 50e6) fail(400, 'الملف أكبر من 50 ميجا'); const n = Date.now(), lk = /^https?:\/\/\S+$/i.test(str(body.link, 500) || '') ? str(body.link, 500) : null;
   const id = Number(run("INSERT INTO lfiles(batch_id,module_id,by_user,title,norm,subject_id,subject_name,type,file_name,mime,size,sha1,status,arrived_at,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?)",
     bid, int(body.module_id) || null, u.id, title, LD.tokens(title).join(' '), sid, sname || null, type, fl ? fl.name : null, fl ? fl.mime : null, fl ? fl.buf.length : null, fl ? require('node:crypto').createHash('sha1').update(fl.buf).digest('hex') : null, n, n).lastInsertRowid);
-  if (fl) run('UPDATE lfiles SET path=? WHERE id=?', LD.storeBuf(id, fl.name, fl.buf), id);
+  if (fl) run('UPDATE lfiles SET path=? WHERE id=?', LD.storeBuf(id, fl.name, fl.buf), id); if (lk) run('UPDATE lfiles SET link=? WHERE id=?', lk, id);
   const f = one('SELECT * FROM lfiles WHERE id=?', id); await LD.notifyNew(f).catch(e => console.error('ld notify', e.message)); audit(u.id, 'lfile_add', { id });
   return { id, similar: LD.similar(f, 0.5).slice(0, 5) };
 });

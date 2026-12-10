@@ -1370,7 +1370,14 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await lc('ld:t:0'); ok(said(/«renal tubules» تبع أنهي مادة/), 'file name used as the name');
       await lc('ld:s:' + pathoId); tgCalls.length = 0; await lc('ld:y:practical'); ok(said(/third\.pdf/), 'moves on to the queued file');
       await lm({ text: 'Lec 4 cardiac cycle' }); tgCalls.length = 0; await lm({ text: 'باثو' }); ok(said(/مش لاقي المادة/), 'unknown subject → offer to keep it as typed');
-      await lc('ld:sr'); await lc('ld:y:revision'); tgCalls.length = 0; await lm({ text: 'خلصت' }); ok(said(/وصلنا منك 3 ملف النهارده/), 'done: thanks with today count');
+      await lc('ld:sr'); await lc('ld:y:revision'); tgCalls.length = 0; await lm({ text: 'خلصت' }); ok(said(/وصلنا منك 3 ملفات النهارده/), 'done: thanks with today count');
+      // v2.27.1 a link is a lecture too (Drive / Telegram), name taken from the text with it
+      tgCalls.length = 0; await lm({ text: 'https://drive.google.com/file/d/abc123/view Lec 8 Renal physiology' }); ok(said(/تبع أنهي مادة/), 'link with a name → straight to the subject');
+      await lc('ld:s:' + pathoId); await lc('ld:y:theory'); const LK = (await walaa.req('GET', '/api/lfiles')).rows.find(r => r.title === 'Lec 8 Renal physiology');
+      ok(LK && LK.link === 'https://drive.google.com/file/d/abc123/view' && !LK.has_file, 'link saved on the file');
+      tgCalls.length = 0; await lm({ text: 'drive.google.com/file/d/abc123/view' }); ok(said(/وصل اللينك/), 'bare link → asks the name'); await lm({ text: 'Renal phys 8' }); await lc('ld:s:' + pathoId); tgCalls.length = 0; await lc('ld:y:theory'); await sleep(100);
+      ok(tgCalls.some(c => /نفس الملف ده بالظبط وصل قبل كده/.test(c.body.text || '')), 'same link again → flagged as the same file');
+      ok(LDm.linkOf({ text: 'شوف ده', entities: [{ type: 'text_link', url: 'https://t.me/c/1/2' }] }).url === 'https://t.me/c/1/2' && !LDm.linkOf({ text: 'Lec 5' }), 'hidden text links detected, plain names are not links');
       // team bot buttons + dashboard steps
       await cbq(6002, 'ldf:s:' + F1.id); F1 = (await walaa.req('GET', '/api/lfiles?status=all')).rows.find(r => r.id === F1.id); ok(F1.status === 'sup' && F1.sup_at && !F1.sup_open, 'coordinator: sent to supervisor from the bot');
       await cs.req('POST', `/api/lfiles/${F1.id}/act`, { act: 'doctor' }).then(() => ok(false), e => ok(e.status === 403, 'customer service only looks'));
@@ -1425,6 +1432,19 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       DB.run('UPDATE lectures SET video_at=? WHERE id=?', Date.now(), LR.id); process.env.TG_API = `http://127.0.0.1:${TGP}`; await DB.withAcademy(1, () => LDm.tick());
       ok(DB.one('SELECT status FROM lfiles WHERE id=?', R2.id).status === 'done', 'doctor delivered the video → file becomes «اتشرحت» by itself');
       ok(DB.one('SELECT alert_sup FROM lfiles WHERE id=?', LTF.id).alert_sup, 'late alert sent once');
+      { // v2.27.1 module follows the dates; a manual pick ends when its module ends. End-of-day open files go out once
+        const MODx = require('../src/modules'), td = new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 10), dd = n => new Date(Date.now() + 2 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
+        const mOld = await admin.req('POST', '/api/batch-modules', { batch_id: b11.id, name: 'Old Mod', track: 'human', term: 'second', ord: 21, start_date: dd(-40), end_date: dd(-5) });
+        const mNow = await admin.req('POST', '/api/batch-modules', { batch_id: b11.id, name: 'Now Mod', track: 'human', term: 'second', ord: 22, start_date: dd(-3), end_date: dd(20) });
+        DB.run("UPDATE modules SET start_date=NULL, end_date=NULL WHERE batch_id=? AND id NOT IN (?,?) AND start_date IS NULL", b11.id, mOld.id, mNow.id);
+        const lid = DB.one("SELECT * FROM leaders WHERE name='Ahmed Leader'"); DB.run('UPDATE leaders SET module_id=? WHERE id=?', mOld.id, lid.id);
+        const cm = await DB.withAcademy(1, () => LDm.curModule(DB.one('SELECT * FROM leaders WHERE id=?', lid.id))); const cmm = DB.one('SELECT * FROM modules WHERE id=?', cm); ok(cm !== mOld.id && cmm && cmm.status === 'open' && (!cmm.end_date || cmm.end_date >= td), 'manual module that ended → follows a running module');
+        DB.run('UPDATE leaders SET module_id=? WHERE id=?', mNow.id, lid.id); ok((await DB.withAcademy(1, () => LDm.curModule(DB.one('SELECT * FROM leaders WHERE id=?', lid.id)))) === mNow.id, 'manual pick kept while its module runs');
+        const hm = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hour12: false }).format(Date.now() - 60e3);
+        DB.run("INSERT INTO settings(key,value) VALUES('ld_open_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", hm); await DB.withAcademy(1, () => LDm.tick()); await DB.withAcademy(1, () => LDm.tick());
+        ok(DB.all("SELECT * FROM leader_log WHERE leader_id=0 AND kind='open'").length === 1, 'open-files reminder: once a day');
+        for (const id of [mOld.id, mNow.id]) await admin.req('DELETE', '/api/batch-modules/' + id).catch(() => {});
+      }
       { // speed counts in the points: coordinator org item; supervisor files item when he had to cover and was late too
         const Lg = require('../src/logic'), wid = DB.one("SELECT id FROM users WHERE email='walaa@vitalmedx.app'").id;
         const cs1 = await DB.withAcademy(1, () => Lg.coordinatorStats(wid)); ok(cs1.leaderFiles >= 2 && cs1.leaderFilesLate >= 1, 'leader-file speed is part of the coordinator points');
