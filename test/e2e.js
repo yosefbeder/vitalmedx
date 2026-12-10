@@ -1294,6 +1294,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await admin.req('PATCH', '/api/bank/team/' + hm.id, { paused: false });
       // supervision + deduction + risk + urgent
       const sp = await admin.req('GET', '/api/bank/supervision'); ok(sp.sups.length === 2 && sp.today.r1 >= 2, 'supervision summary');
+      { // v2.26 applications in a period
+        const tdy = new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 10), ap = (await admin.req('GET', `/api/bank/supervision?from=${tdy}&to=${tdy}`)).apps;
+        ok(ap.applied >= 1 && ap.complete <= ap.applied && ap.list.length === ap.applied && ap.list.every(x => x.label && x.day === tdy) && Object.values(ap.now).reduce((a, b) => a + b, 0) === ap.applied, 'who applied today and their status now');
+        ok(ap.r1 >= 1 && Object.keys(ap.moves).length >= 1 && ap.subjects.length >= 1, 'reviews, status changes and subjects in the period');
+        const old = (await admin.req('GET', '/api/bank/supervision?from=2020-01-01&to=2020-01-02')).apps; ok(old.applied === 0 && old.r1 === 0 && !Object.keys(old.moves).length, 'empty for an old period');
+      }
       { // v2.21 queue views + a supervisor's reviews in any period
         const qs = await admin.req('GET', '/api/bank/queue?view=sups'); ok(qs.mode === 'sups' && qs.groups.length >= 2 && qs.groups.every(g => Array.isArray(g.list)), 'supervisors queue for the owner');
         ok((await admin.req('GET', '/api/bank/queue?view=adm')).mode === 'adm', 'admins queue still there');

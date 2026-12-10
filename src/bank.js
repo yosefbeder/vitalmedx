@@ -220,6 +220,18 @@ function memberReviews(mid, from, to) {
     per_day: Object.entries(per).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([day, n]) => ({ day, n })),
     reviews: rv.map(r => ({ id: r.id, doctor_id: r.doctor_id, name: r.name, subjects: J(r.subjects), round: r.round, suggested: r.suggested, final: r.final, note: r.note, at: r.created_at, day: dayOf(r.created_at), status: r.status, status_label: ST[r.status] })) };
 }
+// v2.26 who applied in a period, what happened to them, and every status change that happened in it
+function applications(r0, r1) {
+  const ds = all('SELECT id, name, subjects, status, created_at, submitted_at, history FROM bank_doctors WHERE imported=0 AND created_at>=? AND created_at<? ORDER BY created_at DESC', r0, r1);
+  const now = {}, subj = {}, per = {}; for (const d of ds) { now[d.status] = (now[d.status] || 0) + 1; per[dayOf(d.created_at)] = (per[dayOf(d.created_at)] || 0) + 1; if (d.status !== 'inc') for (const s of J(d.subjects)) subj[s] = (subj[s] || 0) + 1; }
+  const LBL = Object.fromEntries(Object.entries(ST).map(([k, v]) => [v, k])), moves = {}; let again = 0, samples = 0;
+  for (const d of all('SELECT history FROM bank_doctors WHERE updated_at>=?', r0)) for (const h of J(d.history)) { if (h.at < r0 || h.at >= r1) continue;
+    const m = /الحالة بقت «(.+?)»/.exec(h.t); if (m && LBL[m[1]]) moves[LBL[m[1]]] = (moves[LBL[m[1]]] || 0) + 1; if (/قدّم تاني/.test(h.t)) again++; if (/بعت عينة جديدة/.test(h.t)) samples++; }
+  return { applied: ds.length, complete: ds.filter(d => d.status !== 'inc').length, incomplete: now.inc || 0, again, new_samples: samples,
+    r1: one('SELECT COUNT(*) n FROM bank_reviews WHERE round=1 AND created_at>=? AND created_at<?', r0, r1).n, r2: one('SELECT COUNT(*) n FROM bank_reviews WHERE round=2 AND created_at>=? AND created_at<?', r0, r1).n,
+    now, moves, labels: ST, subjects: Object.entries(subj).sort((a, b) => b[1] - a[1]).map(([name, n]) => ({ name, n })), per_day: Object.entries(per).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([day, n]) => ({ day, n })),
+    list: ds.slice(0, 400).map(d => ({ id: d.id, name: d.name, subjects: J(d.subjects), status: d.status, label: ST[d.status], at: d.created_at, day: dayOf(d.created_at) })) };
+}
 function supervision(from, to) {
   const c = cfg(), T = Date.now(), t0 = L.dayStart(T), r0 = Date.parse(from + 'T00:00:00Z') - 3 * L.H, r1 = Date.parse(to + 'T00:00:00Z') - 3 * L.H + L.DAY;
   const today = { applied: one('SELECT COUNT(*) n FROM bank_doctors WHERE imported=0 AND created_at>=?', t0).n, incomplete: one("SELECT COUNT(*) n FROM bank_doctors WHERE status='inc' AND created_at>=?", t0).n,
@@ -240,7 +252,7 @@ function supervision(from, to) {
   for (const s of sups) s.high = mean != null && s.avg != null && s.avg - mean >= 10;
   const stale = all("SELECT d.id, d.name, a.member_id, a.at, m.name sup FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id LEFT JOIN bank_members m ON m.id=a.member_id WHERE d.status IN ('q1','q2') AND a.at<? AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", T - c.stale * L.H);
   const unassigned = one("SELECT COUNT(*) n FROM bank_doctors d WHERE status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_assign a WHERE a.doctor_id=d.id AND a.round=(CASE d.status WHEN 'q1' THEN 1 ELSE 2 END))").n;
-  return { today, sups, stale, unassigned, quota: c.quota, ded: c.ded, days };
+  return { today, sups, stale, unassigned, quota: c.quota, ded: c.ded, days, apps: applications(r0, r1) };
 }
 
 
