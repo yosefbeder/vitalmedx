@@ -935,10 +935,21 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     let cand = await walaa.req('GET', `/api/subjects/${sP.id}/candidates`); ok(cand.doctors.length === 0, 'pending doctor not suggested');
     tgCalls.length = 0; await sup.req('PUT', `/api/subjects/${sP.id}/doctors/${d.id}`, { status: 'approved' }); await sleep(50);
     ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /اتوافق على مادة Pathology/.test(c.body.text || '')), 'doctor told about approval');
+    { // v2.25 the team's own (hidden) rating
+      await sup.req('PATCH', `/api/subjects/${sP.id}/doctors/${d.id}`, { staff_level: 'good' });
+      const mine = (await doc.req('GET', '/api/subjects')).subjects.find(x => x.id === sP.id).mine;
+      ok(mine.level === 'excellent' && mine.status === 'approved' && !('staff_level' in mine) && !JSON.stringify(mine).includes('"good"'), 'doctor still sees only what he said, not our rating');
+      const st = (await admin.req('GET', '/api/subjects')).subjects.find(x => x.id === sP.id).doctors.find(x => x.doctor_id === d.id);
+      ok(st.level === 'excellent' && st.staff_level === 'good' && st.eff === 'good', 'team sees his claim and our rating');
+      await doc.req('PATCH', `/api/subjects/${sP.id}/doctors/${d.id}`, { staff_level: 'excellent' }).then(() => ok(false), e => ok(e.status === 403, 'doctor cannot set our rating'));
+      await doc.req('POST', '/api/my-subjects', { subject_id: sP.id, level: 'very_good' });
+      const st2 = (await admin.req('GET', '/api/subjects')).subjects.find(x => x.id === sP.id).doctors.find(x => x.doctor_id === d.id);
+      ok(st2.status === 'approved' && st2.level === 'very_good' && st2.staff_level === 'good', 'doctor changing his claim keeps approval and our rating');
+    }
     const d2 = await admin.req('POST', '/api/users', { name: 'د. تاني', email: 'dr2@test.com', role: 'doctor', password: 'doctor-pass-2', price_theory: 100, price_practical: 100, price_revision: 100, capacity: 3 });
     await admin.req('PUT', `/api/subjects/${sP.id}/doctors/${d2.id}`, { status: 'approved', level: 'very_good' });
     await sup.req('PATCH', `/api/subjects/${sP.id}`, { order: [d2.id, d.id] });
-    cand = await walaa.req('GET', `/api/subjects/${sP.id}/candidates`); ok(cand.doctors[0].id === d2.id && cand.doctors[1].id === d.id && cand.suggested === d2.id, 'ranked by our priority, top free doctor suggested');
+    cand = await walaa.req('GET', `/api/subjects/${sP.id}/candidates`); ok(cand.doctors[0].id === d2.id && cand.doctors[1].id === d.id && cand.suggested === d2.id, 'ranked by our priority, top free doctor suggested'); ok(cand.doctors.find(x => x.id === d.id).level === 'good' && cand.doctors.find(x => x.id === d2.id).level === 'very_good', 'suggestions use our rating');
     // ===== v2.6 leave / fewer lectures =====
     const today6 = Lg.dayStr(), tom6 = Lg.dayStr(Date.now() + 86400e3);
     await doc.req('POST', '/api/leaves', { kind: 'leave', from_day: '2020-01-01' }).then(() => ok(false), e => ok(e.status === 400, 'past dates rejected'));

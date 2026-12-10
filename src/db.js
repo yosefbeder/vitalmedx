@@ -141,6 +141,8 @@ CREATE TABLE IF NOT EXISTS doctor_subjects(doctor_id INTEGER NOT NULL, subject_i
 CREATE TABLE IF NOT EXISTS leave_requests(id INTEGER PRIMARY KEY, doctor_id INTEGER NOT NULL, kind TEXT NOT NULL, from_day TEXT NOT NULL, to_day TEXT NOT NULL, cap INTEGER, reason TEXT, status TEXT NOT NULL DEFAULT 'pending', note TEXT, orig TEXT, decided_by INTEGER, decided_at INTEGER, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS leave_msgs(req_id INTEGER NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS lecture_msgs(lecture_id INTEGER NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL);`);
+// v2.25 doctor_subjects: level = what the doctor says about himself; staff_level = the team's own rating (never shown to the doctor)
+for (const [c, d] of [['staff_level', 'TEXT'], ['by_staff', 'INTEGER NOT NULL DEFAULT 0']]) if (!db.prepare("SELECT 1 FROM pragma_table_info('doctor_subjects') WHERE name=?").get(c)) db.exec(`ALTER TABLE doctor_subjects ADD COLUMN ${c} ${d}`);
 addCol('lectures', 'created_by', 'INTEGER'); addCol('bot_drafts', 'hold', 'TEXT');
 // v2.12 open threads
 db.exec(`CREATE TABLE IF NOT EXISTS thread_seen(user_id INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(user_id, key));

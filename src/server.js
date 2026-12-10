@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.24.0';
+const VERSION = '2.25.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1097,8 +1097,8 @@ const STAFF = u => ['admin', 'supervisor'].includes(u.role);
 const LV = v => (v in L.LEVELS ? v : fail(400, 'المستوى غلط'));
 route('GET', '/api/subjects', async ({ u }) => {
   const subs = all('SELECT * FROM subjects ORDER BY active DESC, name');
-  if (u.role === 'doctor') { const mine = Object.fromEntries(all('SELECT * FROM doctor_subjects WHERE doctor_id=?', u.id).map(x => [x.subject_id, x])); return { levels: L.LEVELS, subjects: subs.filter(x => x.active).map(x => ({ id: x.id, name: x.name, mine: mine[x.id] || null })) }; }
-  const ds = all("SELECT ds.*, u.name FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE u.active=1 ORDER BY ds.status='approved' DESC, COALESCE(ds.rank, 999), u.name");
+  if (u.role === 'doctor') { const mine = Object.fromEntries(all('SELECT subject_id, level, status, by_staff FROM doctor_subjects WHERE doctor_id=?', u.id).map(x => [x.subject_id, { subject_id: x.subject_id, status: x.status, level: x.by_staff ? null : x.level }])); return { levels: L.LEVELS, subjects: subs.filter(x => x.active).map(x => ({ id: x.id, name: x.name, mine: mine[x.id] || null })) }; }
+  const ds = all("SELECT ds.*, COALESCE(ds.staff_level, ds.level) eff, u.name FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE u.active=1 ORDER BY ds.status='approved' DESC, COALESCE(ds.rank, 999), u.name");
   return { levels: L.LEVELS, can_edit: STAFF(u), subjects: subs.map(x => ({ ...x, doctors: ds.filter(d => d.subject_id === x.id) })) };
 });
 route('POST', '/api/subjects', async ({ u, body }) => { if (!STAFF(u)) fail(403, 'مش مسموح'); const n = str(body.name, 80) || fail(400, 'اكتب اسم المادة'); if (one('SELECT 1 FROM subjects WHERE name=? COLLATE NOCASE', n)) fail(400, 'المادة موجودة'); return { id: Number(run('INSERT INTO subjects(name,created_at) VALUES(?,?)', n, Date.now()).lastInsertRowid) }; });
@@ -1115,26 +1115,36 @@ route('PUT', '/api/subjects/:id/doctors/:did', async ({ u, p, body }) => {
   one("SELECT 1 FROM users WHERE id=? AND role='doctor'", did) || fail(404, 'الدكتور مش موجود'); one('SELECT 1 FROM subjects WHERE id=?', sid) || fail(404, 'المادة مش موجودة');
   const st = ['approved', 'rejected', 'removed'].includes(body.status) ? body.status : 'approved', n = Date.now();
   if (st === 'removed') { run('DELETE FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', did, sid); return { ok: true }; }
-  const ex = one('SELECT * FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', did, sid), lvl = body.level ? LV(body.level) : ex ? ex.level : 'good';
+  const ex = one('SELECT * FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', did, sid), slv = body.level ? LV(body.level) : ex ? ex.staff_level : null;
   const rank = st === 'approved' ? (ex && ex.rank) || (one("SELECT COALESCE(MAX(rank),0)+1 r FROM doctor_subjects WHERE subject_id=? AND status='approved'", sid).r) : null;
-  run('INSERT INTO doctor_subjects(doctor_id,subject_id,level,status,rank,created_at,decided_by,decided_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(doctor_id,subject_id) DO UPDATE SET level=excluded.level, status=excluded.status, rank=excluded.rank, decided_by=excluded.decided_by, decided_at=excluded.decided_at', did, sid, lvl, st, rank, n, u.id, n);
+  // the team's level goes to staff_level only; the doctor's own claim (level) is never overwritten
+  run('INSERT INTO doctor_subjects(doctor_id,subject_id,level,staff_level,by_staff,status,rank,created_at,decided_by,decided_at) VALUES(?,?,?,?,1,?,?,?,?,?) ON CONFLICT(doctor_id,subject_id) DO UPDATE SET staff_level=excluded.staff_level, status=excluded.status, rank=excluded.rank, decided_by=excluded.decided_by, decided_at=excluded.decided_at', did, sid, slv || 'good', slv, st, rank, n, u.id, n);
   const d = one('SELECT tg_id FROM users WHERE id=?', did), sn = one('SELECT name FROM subjects WHERE id=?', sid).name;
-  if (d && d.tg_id && (!ex || ex.status !== st)) bot.send(d.tg_id, st === 'approved' ? `✅ اتوافق على مادة ${sn} ليك (${L.LEVELS[lvl]}).` : `❌ مادة ${sn} ماتوافقش عليها دلوقتي.`).catch(() => {});
+  if (d && d.tg_id && (!ex || ex.status !== st)) bot.send(d.tg_id, st === 'approved' ? `✅ اتوافق على مادة ${sn} ليك.` : `❌ مادة ${sn} ماتوافقش عليها دلوقتي.`).catch(() => {});
+  return { ok: true };
+});
+// v2.25 the team's own rating of a doctor in a subject (hidden from the doctor); empty = go by what he said
+route('PATCH', '/api/subjects/:id/doctors/:did', async ({ u, p, body }) => {
+  if (!STAFF(u)) fail(403, 'مش مسموح'); const sid = int(p.id), did = int(p.did);
+  one('SELECT 1 FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', did, sid) || fail(404, 'الدكتور مش في المادة دي');
+  const v = body.staff_level ? LV(body.staff_level) : null;
+  run('UPDATE doctor_subjects SET staff_level=? WHERE doctor_id=? AND subject_id=?', v, did, sid); audit(u.id, 'subject_staff_level', { sid, did, v });
   return { ok: true };
 });
 // doctor: the subjects I teach (from the list only)
 route('POST', '/api/my-subjects', async ({ u, body }) => {
   need(u, 'doctor'); const sid = int(body.subject_id); one('SELECT 1 FROM subjects WHERE id=? AND active=1', sid) || fail(400, 'اختار مادة من القايمة');
   const lvl = LV(body.level), ex = one('SELECT * FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', u.id, sid);
-  if (ex && ex.level === lvl && ex.status !== 'rejected') return { ok: true };
-  run("INSERT INTO doctor_subjects(doctor_id,subject_id,level,status,created_at) VALUES(?,?,?,'pending',?) ON CONFLICT(doctor_id,subject_id) DO UPDATE SET level=excluded.level, status='pending', rank=NULL", u.id, sid, lvl, Date.now());
+  if (ex && ex.level === lvl && !ex.by_staff && ex.status !== 'rejected') return { ok: true };
+  if (ex && ex.status === 'approved') { run('UPDATE doctor_subjects SET level=?, by_staff=0 WHERE doctor_id=? AND subject_id=?', lvl, u.id, sid); return { ok: true }; } // already approved: just his own claim changes
+  run("INSERT INTO doctor_subjects(doctor_id,subject_id,level,status,created_at) VALUES(?,?,?,'pending',?) ON CONFLICT(doctor_id,subject_id) DO UPDATE SET level=excluded.level, by_staff=0, status='pending', rank=NULL", u.id, sid, lvl, Date.now());
   return { ok: true, pending: true };
 });
 route('DELETE', '/api/my-subjects/:sid', async ({ u, p }) => { need(u, 'doctor'); run('DELETE FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', u.id, int(p.sid)); return { ok: true }; });
 // who should take a lecture of this subject: ranked + availability
 route('GET', '/api/subjects/:id/candidates', async ({ u, p }) => {
   if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح');
-  const rows = all("SELECT ds.doctor_id id, ds.level, ds.rank, u.name, u.tg_id FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.subject_id=? AND ds.status='approved' AND u.active=1 ORDER BY COALESCE(ds.rank, 999), u.name", int(p.id));
+  const rows = all("SELECT ds.doctor_id id, COALESCE(ds.staff_level, ds.level) level, ds.rank, u.name, u.tg_id FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.subject_id=? AND ds.status='approved' AND u.active=1 ORDER BY COALESCE(ds.rank, 999), u.name", int(p.id));
   const out = rows.map(r => { const a = L.docAvail(r.id); return { id: r.id, name: r.name, level: r.level, rank: r.rank, linked: !!r.tg_id, suspended: !!a.suspended, today: a.today, left: Math.max(0, a.cap - a.today), ...(u.owner_id ? { cap: a.cap } : {}), late: a.late, open: a.open, leave: a.leave ? { to: a.leave.to_day, reason: a.leave.reason } : null, reduced: a.reduced ? { to: a.reduced.to_day, ...(u.owner_id ? { cap: a.cap } : {}) } : null, free: !a.leave && !a.full && !a.suspended }; });
   const best = out.find(x => x.free && !x.late) || out.find(x => x.free) || null;
   return { doctors: out, suggested: best && best.id };

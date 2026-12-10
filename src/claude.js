@@ -43,7 +43,7 @@ function academyPart(a, w, parts) {
       const QA = L.QA || [];
       for (const d of A("SELECT u.id, u.name FROM users u WHERE u.role='doctor' AND u.active=1")) {
         const s = L.doctorStats(d.id, w); if (!s.assigned) { out.push(`${d.name} | — | ما اتبعتلوش حاجة في الفترة`); continue; }
-        const subs = A("SELECT s.name, ds.level FROM doctor_subjects ds JOIN subjects s ON s.id=ds.subject_id WHERE ds.doctor_id=? AND ds.status='approved'", d.id).map(r => `${r.name}${r.level ? ` (${r.level})` : ''}`).join('، ');
+        const subs = A("SELECT s.name, COALESCE(ds.staff_level, ds.level) level FROM doctor_subjects ds JOIN subjects s ON s.id=ds.subject_id WHERE ds.doctor_id=? AND ds.status='approved'", d.id).map(r => `${r.name}${r.level ? ` (${r.level})` : ''}`).join('، ');
         const ls = A('SELECT qa, r_video, r_q, r_instr, r_comm FROM lectures WHERE doctor_id=? AND sent_at>=? AND sent_at<? AND qa_at IS NOT NULL', d.id, w.from, w.to), agg = {};
         for (const l of ls) { let qa = {}; try { qa = JSON.parse(l.qa || '{}'); } catch {} for (const [k] of QA) if (qa[k] != null && qa[k] !== '') (agg[k] ||= []).push(Number(qa[k])); }
         const qaTxt = ls.length ? `${ls.length} محاضرة اتقيّمت: ` + QA.filter(([k]) => agg[k]).map(([k, l]) => `${l} ${(agg[k].reduce((a, b) => a + b, 0) / agg[k].length).toFixed(1)}/10`).join(' · ') : 'محدش قيّم فيديوهاته';

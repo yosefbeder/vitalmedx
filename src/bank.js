@@ -255,7 +255,7 @@ function risk() {
     const dl = D.withAcademy(a.id, () => L.deadline());
     const caps = Object.fromEntries(db.prepare("SELECT u.id, COALESCE(d.capacity,3) cap FROM users u JOIN doctors d ON d.user_id=u.id WHERE u.role='doctor' AND u.active=1").all().map(r => [r.id, r.cap]));
     const week = Object.fromEntries(db.prepare('SELECT doctor_id, COUNT(*) n FROM lectures WHERE sent_at>=? GROUP BY doctor_id').all(w0).map(r => [r.doctor_id, r.n]));
-    for (const r of db.prepare("SELECT ds.doctor_id, ds.level, s.name FROM doctor_subjects ds JOIN subjects s ON s.id=ds.subject_id WHERE ds.status='approved' AND s.active=1").all()) {
+    for (const r of db.prepare("SELECT ds.doctor_id, COALESCE(ds.staff_level, ds.level) level, s.name FROM doctor_subjects ds JOIN subjects s ON s.id=ds.subject_id WHERE ds.status='approved' AND s.active=1").all()) {
       if (!(r.doctor_id in caps)) continue;
       const cap = caps[r.doctor_id] * 6, used = week[r.doctor_id] || 0; // capacity per day × 6 working days
       get(r.name).doctors.set(`${a.id}:${r.doctor_id}`, { load: cap ? used / cap : 0 });
