@@ -108,12 +108,67 @@ function dailySummaryText() {
 async function backup() {
   const tag = D.aid() === 1 ? '' : `a${D.aid()}-`, file = path.join(DATA_DIR, `backup-${tag}${L.dayStr()}.db`);
   try { fs.rmSync(file, { force: true }); D.cur().exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`); } catch (e) { console.error('backup', e.message); return null; }
-  const chat = process.env.BACKUP_CHAT_ID;
-  if (chat) await bot.sendFile('sendDocument', 'document', chat, fs.readFileSync(file), path.basename(file), `نسخة احتياطية ${setting('brand')} ${L.dayStr()}`);
-  if (D.aid() === 1) try { fs.copyFileSync(path.join(DATA_DIR, 'core.db'), path.join(DATA_DIR, `backup-core-${L.dayStr()}.db`)); } catch {}
+  let coreFile = null;
+  if (D.aid() === 1) try { coreFile = path.join(DATA_DIR, `backup-core-${L.dayStr()}.db`); fs.rmSync(coreFile, { force: true }); D.core.exec(`VACUUM INTO '${coreFile.replace(/'/g, "''")}'`); } catch { try { fs.copyFileSync(path.join(DATA_DIR, 'core.db'), coreFile); } catch { coreFile = null; } }
+  try { await offsite(file, coreFile); } catch (e) { console.error('offsite backup', e.message); }
   const re = D.aid() === 1 ? /^backup-(core-)?\d{4}-.*\.db$/ : new RegExp(`^backup-${tag}\\d{4}-.*\\.db$`);
   for (const f of fs.readdirSync(DATA_DIR).filter(f => re.test(f)).sort().slice(0, D.aid() === 1 ? -14 : -7)) fs.rmSync(path.join(DATA_DIR, f), { force: true });
   return file;
+}
+// v2.31 a copy outside the server: compressed and sent on Telegram every day — to BACKUP_CHAT_ID if set, otherwise privately to the platform owner(s).
+// If the server dies, the latest copy is safe in Telegram. core (accounts of the owners) goes only to the owners.
+async function offsite(file, coreFile) {
+  const zlib = require('node:zlib'), LIMIT = 48 * 1024 * 1024, day = L.dayStr(), brand = setting('brand') || '';
+  const env = process.env.BACKUP_CHAT_ID;
+  const owners = all("SELECT DISTINCT tg_id FROM users WHERE role='admin' AND owner_id IS NOT NULL AND active=1 AND tg_id IS NOT NULL").map(x => String(x.tg_id));
+  const to = env ? [String(env)] : owners;
+  const status = { at: Date.now(), to: to.length, ok: 0, size: 0, err: null };
+  if (!to.length) { status.err = 'مفيش مالك رابط البوت'; run("INSERT INTO settings(key,value) VALUES('offsite_backup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(status)); return status; }
+  const parts = [[file, `backup-${D.aid() === 1 ? '' : `a${D.aid()}-`}${day}.db.gz`, `💾 نسخة احتياطية ${brand} ${day}\nلو احتجت ترجعها: فك الضغط وحط الملف مكان قاعدة البيانات.`]];
+  if (coreFile) parts.push([coreFile, `backup-core-${day}.db.gz`, `💾 الحسابات الأساسية للمنصة ${day}`]);
+  for (const [f, name, cap] of parts) {
+    const gz = zlib.gzipSync(fs.readFileSync(f), { level: 9 }); status.size += gz.length;
+    for (const chat of to) {
+      if (gz.length > LIMIT) { await bot.send(chat, `⚠️ النسخة الاحتياطية ${name} حجمها ${(gz.length / 1048576).toFixed(0)} ميجا، أكبر من حد تليجرام (50). محفوظة على السيرفر بس.`); continue; }
+      if (await bot.sendFile('sendDocument', 'document', chat, gz, name, cap, 'application/gzip')) status.ok++;
+    }
+  }
+  run("INSERT INTO settings(key,value) VALUES('offsite_backup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(status));
+  return status;
+}
+// v2.31 every Friday: a short weekly summary for the admins on the bot (best/worst doctor, late batches, idle leaders, supervisors who skipped their daily tasks…)
+function weeklySummaryText(T = Date.now()) {
+  const w = { from: L.dayStart(T) - 7 * L.DAY, to: L.dayStart(T) }, pc = (a, b) => (b ? Math.round(a / b * 100) + '%' : '—'), Dl = L.deadline();
+  const ls = all('SELECT * FROM lectures WHERE sent_at>=? AND sent_at<?', w.from, w.to);
+  const late = ls.filter(l => !l.excused && !l.deferred && ((l.video_at || T) - l.sent_at > Dl || (!l.no_q && (l.q_at || T) - l.sent_at > Dl)));
+  const out = [`📆 ملخص الأسبوع · ${setting('brand') || ''}`, `من ${L.dayStr(w.from)} لـ ${L.dayStr(w.to - 1)}`, '', `🎬 محاضرات اتبعتت ${ls.length} · اتسلمت ${ls.filter(l => l.video_at && (l.no_q || l.q_at)).length} · اتأخرت ${late.length} (${pc(late.length, ls.length)})`];
+  const docs = all("SELECT id, name FROM users WHERE role='doctor' AND active=1").map(d => { const s = L.doctorStats(d.id, w); return { name: d.name, n: s.assigned, comp: s.compliance, late: s.lateNow, score: s.score && s.score.total }; }).filter(d => d.n);
+  if (docs.length) { const by = [...docs].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+    out.push(`🥇 أحسن دكتور: ${by[0].name} (${by[0].score ?? '—'}، التزام ${Math.round(by[0].comp * 100)}%)`);
+    if (by.length > 1) out.push(`⚠️ أضعف دكتور: ${by[by.length - 1].name} (${by[by.length - 1].score ?? '—'}، التزام ${Math.round(by[by.length - 1].comp * 100)}%، متأخر دلوقتي ${by[by.length - 1].late})`); }
+  const lb = {}; for (const l of late) lb[l.batch_id] = (lb[l.batch_id] || 0) + 1;
+  const lbs = Object.entries(lb).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([b, n]) => `${(one('SELECT code FROM batches WHERE id=?', Number(b)) || {}).code} (${n})`);
+  if (lbs.length) out.push(`🐢 أكتر دفعات فيها تأخير: ${lbs.join('، ')}`);
+  const tk = all('SELECT * FROM tickets WHERE created_at>=? AND created_at<?', w.from, w.to), openP = one("SELECT COUNT(*) n FROM tickets WHERE kind='problem' AND closed_at IS NULL").n, openQ = one("SELECT COUNT(*) n FROM tickets WHERE kind='question' AND closed_at IS NULL").n;
+  out.push(`❓ أسئلة ${tk.filter(t => t.kind === 'question').length} · مشاكل ${tk.filter(t => t.kind === 'problem').length} · لسه مفتوح دلوقتي: ${openQ} سؤال و ${openP} مشكلة`);
+  try { const LD = require('./leaders'), A = LD.assess(), idle = [], need = [];
+    for (const a of Object.values(A)) { for (const x of a.leaders) if (['none', 'low'].includes(x.k)) idle.push(`${x.name} (${a.code})`); if (a.needs) need.push(a.code); }
+    if (idle.length) out.push(`📥 ليدرز وقفوا أو بيبعتوا قليل: ${idle.slice(0, 8).join('، ')}${idle.length > 8 ? ` و ${idle.length - 8} كمان` : ''}`);
+    if (need.length) out.push(`📥 دفعات محتاجة ليدرز جداد: ${need.join('، ')}`); } catch {}
+  try { const sups = all("SELECT id, name FROM users WHERE role='supervisor' AND active=1"), miss = [];
+    for (const u of sups) { let skip = 0; for (let d = w.from; d < w.to; d += L.DAY) { const day = L.dayStr(d + 12 * L.H), done = one('SELECT COUNT(*) n FROM checklist WHERE user_id=? AND period=? AND done=1', u.id, day).n; if (done < Object.keys(L.SUP_DAILY).length) skip++; } if (skip) miss.push(`${u.name} (${skip} يوم)`); }
+    if (miss.length) out.push(`📝 مشرفين ماكملوش مهام اليوم: ${miss.join('، ')}`); } catch {}
+  try { require('./overseer').ensureTables(); const n = one('SELECT COUNT(*) n FROM ov_issues WHERE resolved_at IS NULL').n, hi = one('SELECT COUNT(*) n FROM ov_issues WHERE resolved_at IS NULL AND sev>=3').n; if (n) out.push(`🔎 المشرف العام: ${n} مشكلة مفتوحة${hi ? ` (منهم ${hi} خطيرة)` : ''}`); } catch {}
+  const unpaid = all('SELECT net FROM settlements WHERE paid_at IS NULL'); if (unpaid.length) out.push(`💰 حسابات متقفلة ومادفعتش: ${unpaid.length} (${unpaid.reduce((s, x) => s + (x.net || 0), 0).toLocaleString('en-US')})`);
+  const pen = all("SELECT COUNT(*) n FROM penalties WHERE status='proposed'")[0].n; if (pen) out.push(`⚖️ قرارات مستنية اعتمادك: ${pen}`);
+  out.push('', 'التفاصيل كلها: Claude ← «انسخ التقرير الكامل».');
+  return out.join('\n');
+}
+async function weeklySummary(force) {
+  const T = Date.now(), wk = L.weekStr ? L.weekStr(T) : L.dayStr(T);
+  const fri = new Intl.DateTimeFormat('en-US', { timeZone: L.TZ, weekday: 'short' }).format(T) === 'Fri';
+  if (!force && (!fri || L.localHM() < (setting('weekly_time') || '13:00') || last('weekly_sum') === wk)) return null;
+  mark('weekly_sum', wk); const t = weeklySummaryText(T); await bot.sendAdmin(t); return t;
 }
 async function autoPenalties() {
   const AP = require('./autopen');
@@ -129,6 +184,7 @@ async function tickOne() {
     try { await require('./leaders').tick(); } catch (e) { console.error('leaders tick', e); }
     try { L.updateDeferrals(); } catch (e) { console.error('deferrals', e); }
     try { await supChecklistReminder(); } catch (e) { console.error('sup checklist reminder', e); }
+    try { await weeklySummary(); } catch (e) { console.error('weekly summary', e); }
     await autoPenalties();
     try { await require('./overseer').tick(); } catch (e) { console.error('overseer', e); }
     try { await require('./digest').tick(); } catch (e) { console.error('digest', e); }
@@ -142,4 +198,4 @@ async function tickOne() {
   } catch (e) { console.error('tick', e); }
 }
 function start() { setTimeout(tick, 5000); return setInterval(tick, 60e3); }
-module.exports = { start, tick, backup, reminders, dailySummaryText, autoPenalties, supChecklistReminder };
+module.exports = { weeklySummary, weeklySummaryText, start, tick, backup, offsite, reminders, dailySummaryText, autoPenalties, supChecklistReminder };

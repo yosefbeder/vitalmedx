@@ -1,4 +1,5 @@
 'use strict';
+require('./tgretry'); // v2.31 Telegram 429 retry for every bot
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.30.0';
+const VERSION = '2.31.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -58,17 +59,48 @@ function asLogin(f, fn) {
 }
 const ownerOk = (o, id) => { const a = id && D.academy(id); return a && a.active ? a.id : null; };
 function pickAcademy(o, want) { return ownerOk(o, want) || ownerOk(o, o.bot_aid) || (D.academies()[0] || { id: 1 }).id; }
+// v2.31 brute-force guard: 5 wrong passwords → the account is locked until the password is reset with the Telegram code (or the admin unlocks it)
+D.core.exec('CREATE TABLE IF NOT EXISTS login_fails(email TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0, last INTEGER)');
+const LOCK_N = 5;
+const lockKey = e => String(e || '').trim().toLowerCase().slice(0, 200);
+const lockRow = e => D.core.prepare('SELECT * FROM login_fails WHERE email=?').get(lockKey(e));
+const clearFails = e => D.core.prepare('DELETE FROM login_fails WHERE email=?').run(lockKey(e));
+async function sendResetCode(f, lockedNow) {
+  return asLogin(f, async u => {
+    if (!u.tg_id) return false;
+    const old = one('SELECT sent_at FROM reset_codes WHERE user_id=?', u.id); if (!lockedNow && old && Date.now() - old.sent_at < 60e3) return true;
+    const code = String(require('node:crypto').randomInt(0, 1e6)).padStart(6, '0');
+    run('INSERT INTO reset_codes(user_id,code,exp,tries,sent_at) VALUES(?,?,?,0,?) ON CONFLICT(user_id) DO UPDATE SET code=excluded.code, exp=excluded.exp, tries=0, sent_at=excluded.sent_at', u.id, A.hash(code), Date.now() + 30 * 60e3, Date.now());
+    await bot.send(u.tg_id, lockedNow
+      ? `🔒 حد كتب كلمة سر غلط ${LOCK_N} مرات على حسابك، فالحساب اتقفل للأمان.\nعشان تفتحه: من صفحة الدخول اضغط «نسيت كلمة السر» واكتب الكود ده وكلمة سر جديدة:\n\n${code}\n\nالكود صالح 30 دقيقة. لو مش انت اللي بتحاول، غيّر كلمة السر برضه.`
+      : `🔐 كود تغيير كلمة السر: ${code}\nصالح 30 دقيقة.\nلو مش انت اللي طلبته، تجاهل الرسالة دي.`);
+    audit(u.id, lockedNow ? 'login_locked' : 'reset_request'); return true;
+  });
+}
+async function loginFailed(email) {
+  const k = lockKey(email); if (!k) return;
+  D.core.prepare('INSERT INTO login_fails(email,n,last) VALUES(?,1,?) ON CONFLICT(email) DO UPDATE SET n=n+1, last=excluded.last').run(k, Date.now());
+  const r = lockRow(k);
+  if (r.n >= LOCK_N && !r.locked) {
+    D.core.prepare('UPDATE login_fails SET locked=? WHERE email=?').run(Date.now(), k);
+    const f = findLogin(k); if (f) { try { await sendResetCode(f, true); } catch (e) { console.error('lock code', e.message); } }
+  }
+}
+const LOCK_MSG = 'الحساب ده اتقفل بعد 5 محاولات غلط. اضغط «نسيت كلمة السر» وهيوصلك كود على تليجرام تغيّر بيه كلمة السر ويتفتح الحساب. لو حسابك مش مربوط بالبوت كلّم الأدمن.';
 route('POST', '/api/login', async ({ body, res }) => {
-  const f = findLogin(str(body.email) || ''), bad = () => fail(401, 'الإيميل أو كلمة المرور غلط');
+  const em = str(body.email) || '';
+  if (lockRow(em)?.locked) fail(423, LOCK_MSG);
+  const f = findLogin(em), bad = async () => { await loginFailed(em); const r = lockRow(em); if (r?.locked) fail(423, LOCK_MSG); fail(401, `الإيميل أو كلمة المرور غلط${r && r.n >= LOCK_N - 2 ? ` · فاضل ${LOCK_N - r.n} ${LOCK_N - r.n === 1 ? 'محاولة' : 'محاولات'} وبعدها الحساب هيتقفل` : ''}`); };
   if (!f) { // بنك الدكاترة: external team accounts
     const m = BANK.one('SELECT * FROM bank_members WHERE login=? AND active=1', (str(body.email) || '').toLowerCase());
-    if (!m || !m.pass || !A.verify(body.pass || '', m.pass)) bad();
-    res.setHeader('Set-Cookie', [A.makeCookie(`b${m.id}`), A.clearImp()]); return { ok: true, bank: true };
+    if (!m || !m.pass || !A.verify(body.pass || '', m.pass)) await bad();
+    clearFails(em); res.setHeader('Set-Cookie', [A.makeCookie(`b${m.id}`), A.clearImp()]); return { ok: true, bank: true };
   }
-  if (f.owner) { const o = D.owner(f.owner); if (!o.active || !A.verify(body.pass || '', o.pass)) bad(); res.setHeader('Set-Cookie', [A.makeCookie(`o${o.id}`), A.clearImp()]); asLogin(f, u => audit(u.id, 'login')); return { ok: true }; }
+  if (f.owner) { const o = D.owner(f.owner); if (!o.active || !A.verify(body.pass || '', o.pass)) await bad(); clearFails(em); res.setHeader('Set-Cookie', [A.makeCookie(`o${o.id}`), A.clearImp()]); asLogin(f, u => audit(u.id, 'login')); return { ok: true }; }
   // v2.18 every academy account with this email AND this password → one login, then pick the academy
   const accs = D.emailAccounts(str(body.email) || '').filter(x => asLogin(x, u => A.verify(body.pass || '', u.pass)));
-  if (!accs.length) bad();
+  if (!accs.length) await bad();
+  clearFails(em);
   const list = accs.map(x => `a${x.aid}u${x.uid}`).join('-');
   if (accs.length === 1) { asLogin(accs[0], u => audit(u.id, 'login')); res.setHeader('Set-Cookie', [A.makeCookie(list), A.clearImp(), A.signedCookie('accts', list, 'accts:', 30 * 86400)]); return { ok: true }; }
   res.setHeader('Set-Cookie', [A.signedCookie('accts', list, 'accts:', 30 * 86400), A.clearImp()]);
@@ -86,13 +118,7 @@ route('POST', '/api/login/academy', async ({ req, body, res }) => {
 route('POST', '/api/forgot', async ({ body }) => {
   const msg = { ok: true, message: 'لو الإيميل ده متسجل وحسابه مربوط بالبوت، الكود وصله على تليجرام. لو حسابك مش مربوط بالبوت كلّم الأدمن يعملك كلمة سر جديدة.' };
   const f = findLogin(str(body.email, 200) || ''); if (!f) return msg;
-  await asLogin(f, async u => {
-    if (!u.tg_id) return;
-    const old = one('SELECT sent_at FROM reset_codes WHERE user_id=?', u.id); if (old && Date.now() - old.sent_at < 60e3) return;
-    const code = String(require('node:crypto').randomInt(0, 1e6)).padStart(6, '0');
-    run('INSERT INTO reset_codes(user_id,code,exp,tries,sent_at) VALUES(?,?,?,0,?) ON CONFLICT(user_id) DO UPDATE SET code=excluded.code, exp=excluded.exp, tries=0, sent_at=excluded.sent_at', u.id, A.hash(code), Date.now() + 15 * 60e3, Date.now());
-    await bot.send(u.tg_id, `🔐 كود تغيير كلمة السر: ${code}\nصالح 15 دقيقة.\nلو مش انت اللي طلبته، تجاهل الرسالة دي.`); audit(u.id, 'reset_request');
-  });
+  await sendResetCode(f, false);
   return msg;
 }, { public: true, noAudit: true });
 route('POST', '/api/forgot/reset', async ({ body }) => {
@@ -103,7 +129,7 @@ route('POST', '/api/forgot/reset', async ({ body }) => {
     if (!A.verify(String(body.code || '').trim(), rc.code)) { run('UPDATE reset_codes SET tries=tries+1 WHERE user_id=?', u.id); return 'bad'; }
     if (pass.length < 8) return 'short';
     const h = A.hash(pass); if (u.owner_id) D.syncOwner(u.owner_id, { pass: h }); else run('UPDATE users SET pass=? WHERE id=?', h, u.id);
-    run('DELETE FROM reset_codes WHERE user_id=?', u.id); audit(u.id, 'password_reset'); return 'ok';
+    run('DELETE FROM reset_codes WHERE user_id=?', u.id); audit(u.id, 'password_reset'); clearFails(body.email); return 'ok';
   });
   if (r === 'short') fail(400, 'كلمة السر لازم 8 حروف على الأقل'); if (r !== 'ok') bad();
   return { ok: true };
@@ -549,7 +575,7 @@ route('GET', '/api/tickets', async ({ u, q }) => {
   ts.sort((a, b) => (!!a.closed_at - !!b.closed_at) || (a.closed_at ? b.created_at - a.created_at : (b.priority - a.priority) || ((a.due_at || 9e15) - (b.due_at || 9e15)) || b.created_at - a.created_at));
   return ts.map(({ att_path, reply_path, ...t }) => ({ ...t, has_att: !!(att_path || t.att_file_id), has_reply_file: !!(reply_path || t.reply_file_id), parts_count: (one('SELECT COUNT(*) n FROM ticket_parts WHERE ticket_id=?', t.id) || {}).n || 0, holder: L.ticketHolder(t), due_late: !!(t.due_at && !t.closed_at && n > t.due_at),
     by: { sent: nm[t.sent_by], returned: nm[t.returned_by], closed: nm[t.closed_by] }, both_late: L.returnLate(t, true), stage: t.closed_at ? 'closed' : t.kind === 'problem' ? 'problem' : t.returned_at ? 'deliver' : !t.sent_doctor_at ? 'new' : !t.reply_at ? 'doctor' : !t.returned_at ? 'return' : 'deliver',
-    coord_late: !t.closed_at || t.reply_at ? L.qLate(t) : false, cs_late: !!(t.returned_at && (t.delivered_at || n) - t.returned_at > cl) }));
+    coord_late: !t.closed_at || t.reply_at ? L.qLate(t) : false, cs_late: !!(t.returned_at && (t.delivered_at || t.closed_at || n) - t.returned_at > cl) }));
 });
 route('POST', '/api/tickets', async ({ u, body, files }) => {
   need(u, 'admin', 'cs', 'coordinator', 'supervisor');
@@ -604,7 +630,7 @@ route('PATCH', '/api/tickets/:id', async ({ u, body, p }) => {
       if (body.mode === 'back') { const note = req1(str(body.note, 4000), 'اكتب الطالب محتاج إيه'); const r = await bot.reopenTicket(t, u, { body: note }); if (r && r.ok === false) fail(400, r.msg); }
       else { const r = await bot.reopenOpen(t, u); if (!r.ok) fail(400, r.msg); }
       break; }
-    case 'close': if (t.kind !== 'problem' || !(coordOk || csOk)) fail(400, 'مش مسموح'); run('UPDATE tickets SET resolution=?, closed_at=?, closed_by=? WHERE id=?', str(body.resolution), n, u.id, t.id); break;
+    case 'close': if (!(coordOk || csOk)) fail(403, 'مش مسموح'); if (t.closed_at) fail(400, 'اتقفلت قبل كده'); run(`UPDATE tickets SET resolution=?, closed_at=?, closed_by=?${t.returned_at && !t.delivered_at && csOk ? ', delivered_at=?, delivered_by=?' : ''} WHERE id=?`, str(body.resolution) || `اتقفلت (${u.name})`, n, u.id, ...(t.returned_at && !t.delivered_at && csOk ? [n, u.id] : []), t.id); setImmediate(() => { try { require('./threads').touchTicket(t.id); } catch {} }); break;
     default: fail(400, 'إجراء غير معروف');
   }
   return { ok: true };
@@ -999,6 +1025,7 @@ function jointRankings(month, role) {
 const jointShift = role => { const s = pget('joint_shift', {})[role] || {}; return { shift: Math.max(0, Number(s.shift) || 0), extra: s.extra, total: Math.max(0, Number(s.total) || 0) }; };
 // v2.29 fake entries are ADDED to the real count, so the total grows when someone joins (an old fixed «total» still works: extra = total - real)
 const fakeExtra = (s, n) => (s && s.extra != null && s.extra !== '' ? Math.max(0, Math.min(5000, Number(s.extra) || 0)) : Math.max(0, (Number(s && s.total) || 0) - n));
+try { require('./claude').hooks.rankings = rankings; } catch {}
 route('GET', '/api/rankings', async ({ u, q }) => {
   need(u, 'admin'); const m = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), lists = rankings(m), J = jointRoles(), joint = {};
   for (const role of Object.keys(RANK_ROLES)) if (J[role]) {
@@ -1025,7 +1052,7 @@ route('PUT', '/api/rankings', async ({ u, body }) => {
 });
 
 /* users & settings (admin) */
-route('GET', '/api/users', async ({ u }) => { need(u, 'admin'); return all('SELECT u.id,u.name,u.email,u.role,u.active,u.salary,u.phone,u.link_code,(u.tg_id IS NOT NULL) linked, d.price_theory,d.price_practical,d.price_revision,d.capacity FROM users u LEFT JOIN doctors d ON d.user_id=u.id WHERE u.owner_id IS NULL ORDER BY u.role,u.name'); });
+route('GET', '/api/users', async ({ u }) => { need(u, 'admin'); return all('SELECT u.id,u.name,u.email,u.role,u.active,u.salary,u.phone,u.link_code,(u.tg_id IS NOT NULL) linked, d.price_theory,d.price_practical,d.price_revision,d.capacity FROM users u LEFT JOIN doctors d ON d.user_id=u.id WHERE u.owner_id IS NULL ORDER BY u.role,u.name').map(x => ({ ...x, locked: x.email && lockRow(x.email)?.locked ? 1 : 0 })); });
 route('POST', '/api/users', async ({ u, body }) => {
   need(u, 'admin');
   const role = ['admin', 'supervisor', 'coordinator', 'cs', 'doctor'].includes(body.role) ? body.role : fail(400, 'الصلاحية غلط');
@@ -1049,6 +1076,7 @@ route('PATCH', '/api/users/:id', async ({ u, body, p }) => {
   if ('email' in body && D.emailTaken(str(body.email, 200), D.aid(), id)) fail(400, 'الإيميل ده مستخدم قبل كده في الأكاديمية دي');
   for (const [k, f] of [['name', v => str(v, 100)], ['email', v => str(v, 200).toLowerCase()], ['salary', real], ['phone', v => str(v, 30)], ['active', int]]) if (k in body) run(`UPDATE users SET ${k}=? WHERE id=?`, f(body[k]), id);
   if (body.password) { if (String(body.password).length < 8) fail(400, 'كلمة المرور لازم 8 حروف على الأقل'); run('UPDATE users SET pass=? WHERE id=?', A.hash(body.password), id); }
+  if (body.password || body.unlock) { const em = one('SELECT email FROM users WHERE id=?', id)?.email; if (em) clearFails(em); }
   if (body.new_code) run('UPDATE users SET link_code=?, tg_id=NULL WHERE id=?', A.linkCode(), id);
   return { ok: true };
 });
@@ -1339,7 +1367,38 @@ route('POST', '/api/academies/:id/switch', async ({ u, p, res }) => {
   D.withAcademy(a.id, () => D.ensureOwner(u.owner_id));
   res.setHeader('Set-Cookie', [`ac=${a.id}; SameSite=Lax; Path=/; Max-Age=${365 * 86400}`, A.clearImp()]); return { ok: true };
 }, { noAudit: true });
-route('POST', '/api/backup', async ({ u }) => { need(u, 'admin'); const f = await jobs.backup(); return { ok: !!f }; });
+// v2.31 quick search (top bar): doctors, lectures, questions/problems, batches, leaders, team — only what this person can already see
+const normAr = x => String(x || '').toLowerCase().replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[ًٌٍَُِّْـ]/g, '').replace(/\s+/g, ' ').trim();
+route('GET', '/api/search', async ({ u, q }) => {
+  if (u.role === 'doctor') fail(403, 'مش مسموح');
+  const raw = str(q.q, 80) || '', n = normAr(raw); if (n.length < 2 && !/^#?\d+$/.test(raw)) return [];
+  const id = /^#?(\d+)$/.exec(raw) ? Number(RegExp.$1) : null, hit = t => normAr(t).includes(n), out = [];
+  const ids = L.batchIds(u), inB = ids ? `batch_id IN (${L.inList(ids.length ? ids : [0])})` : '1=1';
+  const bcode = Object.fromEntries(all('SELECT id, code FROM batches').map(b => [b.id, b.code])), uname = Object.fromEntries(all('SELECT id, name FROM users').map(x => [x.id, x.name]));
+  if (['admin', 'supervisor', 'coordinator'].includes(u.role)) for (const d of all("SELECT id, name FROM users WHERE role='doctor' AND active=1")) if (hit(d.name) && out.length < 40) out.push({ kind: 'doc', id: d.id, icon: '🩺', title: d.name, sub: 'دكتور' });
+  for (const l of all(`SELECT id, name, batch_id, doctor_id, sent_at FROM lectures WHERE ${inB} ORDER BY sent_at DESC LIMIT 4000`)) if ((id && l.id === id) || (n.length >= 2 && hit(l.name))) { out.push({ kind: 'lec', id: l.id, icon: '🎬', title: l.name, sub: `محاضرة #${l.id} · ${bcode[l.batch_id] || ''} · ${uname[l.doctor_id] || ''}` }); if (out.filter(x => x.kind === 'lec').length >= 15) break; }
+  const tkw = `${inB}${u.role === 'coordinator' ? ' AND to_sup=0' : ''}`;
+  for (const t of all(`SELECT id, kind, body, student, batch_id, closed_at FROM tickets WHERE ${tkw} ORDER BY id DESC LIMIT 4000`)) if ((id && t.id === id) || (n.length >= 2 && (hit(t.body) || hit(t.student)))) { out.push({ kind: 'tk', id: t.id, icon: t.kind === 'question' ? '❓' : '⚠️', title: String(t.body || '').slice(0, 70), sub: `${t.kind === 'question' ? 'سؤال' : 'مشكلة'} #${t.id} · ${bcode[t.batch_id] || ''}${t.closed_at ? ' · مقفول' : ' · مفتوح'}` }); if (out.filter(x => x.kind === 'tk').length >= 12) break; }
+  if (u.role !== 'cs') for (const b of all(`SELECT b.id, b.code, b.year, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.active=1 AND ${ids ? `b.id IN (${L.inList(ids.length ? ids : [0])})` : '1=1'}`)) if (hit(b.code) || hit(b.uni)) out.push({ kind: 'go', go: 'batches', icon: '🎓', title: b.code, sub: `دفعة · ${b.uni} ${b.year}` });
+  try { if (ldSee(u)) { LD.ensure(); for (const x of all(`SELECT id, name, batch_id FROM leaders WHERE active=1 AND ${inB}`)) if (hit(x.name)) out.push({ kind: 'go', go: 'leaders', icon: '📥', title: x.name, sub: `ليدر · ${bcode[x.batch_id] || ''}` }); } } catch {}
+  if (u.role === 'admin') for (const x of all("SELECT id, name, role FROM users WHERE active=1 AND owner_id IS NULL AND role<>'doctor'")) if (hit(x.name)) out.push({ kind: 'go', go: 'settings', icon: '👤', title: x.name, sub: 'الفريق' });
+  return out.slice(0, 40);
+});
+// v2.31 phone notifications (web push)
+const WP = require('./webpush');
+route('GET', '/api/push/key', async () => ({ key: WP.publicKey() }));
+route('POST', '/api/push/subscribe', async ({ u, body, req }) => { if (u.role === 'bankonly' || !u.id) fail(400, 'مش متاح'); try { WP.subscribe(u.id, body.sub, req.headers['user-agent']); } catch (e) { fail(e.status || 400, e.message); } return { ok: true, devices: WP.count(u.id) }; });
+route('POST', '/api/push/unsubscribe', async ({ u, body }) => { WP.unsubscribe(u.id, body.endpoint); return { ok: true }; });
+route('POST', '/api/push/test', async ({ u }) => ({ sent: await WP.toUser(u.id, `🔔 الإشعارات شغالة ✓\nكده أي رسالة من البوت هتوصلك هنا كمان.`) }));
+// v2.31 any table on the dashboard → Excel (the browser sends the rows it already shows)
+route('POST', '/api/export/xlsx', async ({ u, body, res }) => {
+  const rows = Array.isArray(body.rows) ? body.rows.slice(0, 20000).map(r => (Array.isArray(r) ? r.slice(0, 100).map(v => (v == null ? '' : typeof v === 'number' ? v : String(v).slice(0, 2000))) : [])) : fail(400, 'مفيش بيانات');
+  const name = (str(body.name, 60) || 'جدول').replace(/[\\/:*?"<>|\n\r]/g, ' ').trim() || 'جدول', buf = require('./xlsx').write(rows, name);
+  res.writeHead(200, { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'content-disposition': `attachment; filename="export.xlsx"; filename*=UTF-8''${encodeURIComponent(name + ' ' + L.dayStr() + '.xlsx')}`, 'cache-control': 'no-store' }); res.end(buf);
+});
+route('POST', '/api/backup', async ({ u }) => { need(u, 'admin'); const f = await jobs.backup(); let st = {}; try { st = JSON.parse(setting('offsite_backup') || '{}'); } catch {} return { ok: !!f, offsite: st }; });
+route('GET', '/api/backup/status', async ({ u }) => { need(u, 'admin'); let st = null; try { st = JSON.parse(setting('offsite_backup') || 'null'); } catch {} return { offsite: st, env: !!process.env.BACKUP_CHAT_ID }; });
+route('POST', '/api/weekly-summary', async ({ u }) => { need(u, 'admin'); return { text: await jobs.weeklySummary(true) }; });
 
 /* ---------------- http plumbing ---------------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };

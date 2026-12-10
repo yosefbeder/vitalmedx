@@ -83,10 +83,10 @@ function bizMs(role, a, b, uid) {
 const batchPeople = bid => one('SELECT coordinator_id, supervisor_id FROM batches WHERE id=?', bid) || {};
 // the coordinator's own time on a question/problem: until it reaches the doctor + from the doctor's reply until it is back with CS (doctor time not counted)
 function holdMs(t, role, uid) {
-  const N = now();
+  const N = t.closed_at ? Math.min(t.closed_at, now()) : now(); // v2.31 closed = the clock stops (closed from the bot / auto-closed without "returned" used to stay late forever)
   if (t.kind === 'problem') return role === 'coordinator' && t.to_sup ? 0 : bizMs(role, t.created_at, t.reply_at || t.closed_at || N, uid);
-  let u = 0; if (!t.direct) u += bizMs(role, t.created_at, t.sent_doctor_at || t.reply_at || N, uid);
-  if (t.reply_at) u += bizMs(role, t.reply_at, t.returned_at || N, uid);
+  let u = 0; if (!t.direct) u += bizMs(role, t.created_at, Math.min(t.sent_doctor_at || t.reply_at || N, N), uid);
+  if (t.reply_at && t.reply_at < N) u += bizMs(role, t.reply_at, Math.min(t.returned_at || N, N), uid);
   return u;
 }
 const qLate = (t, sup = false) => { const bp = batchPeople(t.batch_id), role = sup ? 'supervisor' : 'coordinator', uid = sup ? bp.supervisor_id : bp.coordinator_id; return holdMs(t, role, uid) > timing(role, uid).q * 6e4; };
@@ -341,7 +341,7 @@ function summaryList(u, key, t = now()) {
     sent: () => ls.filter(l => inDay(l.sent_at)).map(lec), videos: () => ls.filter(l => inDay(l.video_at)).map(lec), qfiles: () => ls.filter(l => inDay(l.q_at) && !l.no_q).map(lec),
     uploaded: () => ls.filter(l => inDay(l.uploaded_at)).map(lec), lateNow: () => ls.filter(l => lectureState(l) === 'late').map(lec).sort((a, b) => b.late_ms - a.late_ms),
     toUpload: () => ls.filter(l => lectureState(l) === 'upload').map(lec), questions: () => tk.filter(x => x.kind === 'question' && inDay(x.created_at)).map(tkt),
-    ticketsLate: () => tk.filter(x => (x.reply_at && (x.returned_at || T) - x.reply_at > lim) || (x.returned_at && (x.delivered_at || T) - x.returned_at > csLim)).filter(x => inDay(x.created_at) || !x.closed_at).map(tkt),
+    ticketsLate: () => tk.filter(x => (x.reply_at && (x.returned_at || x.closed_at || T) - x.reply_at > lim) || (x.returned_at && (x.delivered_at || x.closed_at || T) - x.returned_at > csLim)).filter(x => inDay(x.created_at) || !x.closed_at).map(tkt),
     problemsOpen: () => tk.filter(x => x.kind === 'problem' && !x.closed_at).map(tkt).sort((a, b) => b.age_ms - a.age_ms),
   };
   return (M[key] || (() => []))();
@@ -356,7 +356,7 @@ function daySummary(u, t = now()) {
     uploaded: ls.filter(l => inDay(l.uploaded_at)).length, lateNow: ls.filter(l => lectureState(l) === 'late').length,
     progress: ls.filter(l => lectureState(l) === 'progress').length, toUpload: ls.filter(l => lectureState(l) === 'upload').length,
     questions: tk.filter(x => x.kind === 'question' && inDay(x.created_at)).length,
-    ticketsLate: tk.filter(x => (x.reply_at && (x.returned_at || now()) - x.reply_at > lim) || (x.returned_at && (x.delivered_at || now()) - x.returned_at > csLim)).filter(x => inDay(x.created_at) || !x.closed_at).length,
+    ticketsLate: tk.filter(x => (x.reply_at && (x.returned_at || x.closed_at || now()) - x.reply_at > lim) || (x.returned_at && (x.delivered_at || x.closed_at || now()) - x.returned_at > csLim)).filter(x => inDay(x.created_at) || !x.closed_at).length,
     problemsNew: tk.filter(x => x.kind === 'problem' && inDay(x.created_at)).length, problemsClosed: tk.filter(x => x.kind === 'problem' && inDay(x.closed_at)).length,
     problemsOpen: tk.filter(x => x.kind === 'problem' && !x.closed_at).length,
   };

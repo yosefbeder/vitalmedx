@@ -8,7 +8,9 @@ CREATE TABLE IF NOT EXISTS claude_msgs(id INTEGER PRIMARY KEY, thread_id INTEGER
 CREATE TABLE IF NOT EXISTS platform_settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS claude_briefs(day TEXT PRIMARY KEY, text TEXT NOT NULL, ai INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);`);
 const one = (s, ...a) => C.prepare(s).get(...a), all = (s, ...a) => C.prepare(s).all(...a), run = (s, ...a) => C.prepare(s).run(...a);
-const PARTS = { unis: '🎓 الجامعات والفلوس', ops: '🎬 المحاضرات والأسئلة والمشاكل', doctors: '🩺 الدكاترة', staff: '👥 الموظفين', bank: '🏦 بنك الدكاترة' };
+const PARTS = { dash: '🏠 لوحة التحكم والمشرف العام', unis: '🎓 الجامعات وبنك الجامعات والفلوس', ops: '📊 ملخص التشغيل والدفعات والموديولات', lectures: '🎬 كل المحاضرات بالتفصيل', tickets: '❓ الأسئلة والمشاكل بالتفصيل', leaders: '📥 الليدرز وملفاتهم', exams: '📅 الامتحانات', feedback: '💬 الفيدباك', doctors: '🩺 الدكاترة', subjects: '📚 المواد والإجازات', staff: '👥 نقط الموظفين', team: '📝 الفريق: مهام اليوم والتقارير', ranking: '🏆 الترتيب', finance: '💰 الحسابات والعقوبات', subs: '📈 الاشتراكات', meetings: '🎥 الميتنجات', bank: '🏦 بنك الدكاترة', settings: '⚙️ الإعدادات', audit: '🕓 سجل النشاط' };
+const FR = require('./fullreport');
+const hooks = {}; // server.js gives rankings()
 const pct = (a, b) => (b ? Math.round(a / b * 100) + '%' : '—');
 const winOf = (from, to) => { const f = from ? Date.parse(from + 'T00:00:00' + L.tzOffset(Date.parse(from + 'T12:00:00Z'))) : 0, t = (to ? Date.parse(to + 'T00:00:00' + L.tzOffset(Date.parse(to + 'T12:00:00Z'))) : L.dayStart()) + L.DAY; return { from: f, to: t }; };
 
@@ -27,7 +29,7 @@ function academyPart(a, w, parts) {
         out.push(`${b.code} | ${b.uni} ${b.year} | ${b.coord || '—'} | ${bl.length} | ${late.filter(l => l.batch_id === b.id).length} | ${pr.filter(p => p.batch_id === b.id).length} | ${s ? s.count : '—'}/${b.expected_subs || '—'} | ${b.exam_date || '—'}`);
       }
     }
-    if (parts.ops || parts.unis) {
+    if (parts.ops || parts.unis || parts.exams) {
       try { const MOD = require('./modules'), U = require('./unis'); MOD.ensure(); const T = L.dayStr();
         out.push('[الموديولات والامتحانات] الدفعة | الموديول (الكود) | الترتيب | الترم | البداية → النهاية | فين دلوقتي | محاضرات اتبعتت فيه | الامتحانات (والمراجعات)');
         for (const b of A('SELECT b.id, b.code, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id WHERE b.active=1 ORDER BY u.name, b.code')) {
@@ -38,7 +40,7 @@ function academyPart(a, w, parts) {
         }
       } catch (e) { out.push('[الموديولات] مقدرناش نجيبها: ' + e.message); }
     }
-    if (parts.ops) { try { const t = require('./leaders').reportText(w.from, w.to); if (t) out.push(t); } catch {} }
+    if (parts.ops && !parts.leaders) { try { const t = require('./leaders').reportText(w.from, w.to); if (t) out.push(t); } catch {} }
     if (parts.doctors) {
       out.push('[الدكاترة] الاسم | المواد (والمستوى) | محاضرات | اتسلمت | الالتزام بالمواعيد | نقطه من 100 (تفاصيل) | تقييم الفيديوهات من ماسكين الدفعات | الريت اليومي | متأخر دلوقتي | أسئلة طلبة رد عليها');
       const QA = L.QA || [];
@@ -62,7 +64,7 @@ function academyPart(a, w, parts) {
         out.push(`ماسك دفعات ${u.name}: ${sc.total} نقطة — ${Object.entries(L.COORD_ITEMS).map(([k, l]) => `${l} ${Math.round(sc[k] || 0)}/${(sc.max || {})[k]}`).join('، ')} | ${s.batches} دفعة، ردود اتأخرت ${s.replyLate}، رفع ناقص/متأخر ${s.uploadLate}، محاضرات ما قيّمهاش ${s.unrated}، ملفات فيها غلط ${s.wrongFiles}، مشاكل مفتوحة ${s.openProblems}${adjTxt(u.id)}`); }
       for (const u of A("SELECT id, name FROM users WHERE role='cs' AND active=1")) { const s = L.csStats(u.id, w), fb = (() => { try { require('./feedback').ensure(); return (q('SELECT COUNT(*) n FROM feedback WHERE by=? AND created_at>=? AND created_at<?', u.id, w.from, w.to) || {}).n; } catch { return 0; } })();
         out.push(`خدمة عملاء ${u.name}: التزام ${typeof s.score === 'object' ? s.score.total : s.score}% | ${s.handled} رد وصّلته · اتأخر ${s.late} · سجّلت ${s.created} سؤال/مشكلة · بعتت ${fb} فيدباك`); }
-      try { const fbs = A('SELECT f.category, f.status, f.items, f.resolution, b.code FROM feedback f LEFT JOIN batches b ON b.id=f.batch_id WHERE f.created_at>=? AND f.created_at<?', w.from, w.to), FB = require('./feedback');
+      if (!parts.feedback) try { const fbs = A('SELECT f.category, f.status, f.items, f.resolution, b.code FROM feedback f LEFT JOIN batches b ON b.id=f.batch_id WHERE f.created_at>=? AND f.created_at<?', w.from, w.to), FB = require('./feedback');
         if (fbs.length) { const c = {}; for (const f of fbs) c[f.category] = (c[f.category] || 0) + 1;
           out.push('[الفيدباك من الطلبة] ' + Object.entries(FB.CAT).map(([k, l]) => `${l} ${c[k] || 0}`).join(' · '));
           for (const f of fbs.filter(f => FB.OPEN.includes(f.category)).slice(0, 30)) out.push(`${FB.CAT[f.category]}${f.code ? ` دفعة ${f.code}` : ''} ${f.status === 'closed' ? `(اتحل: ${f.resolution || ''})` : '(لسه مفتوح)'}: ${FB.preview(f).slice(0, 200).replace(/\n/g, ' / ')}`);
@@ -71,6 +73,7 @@ function academyPart(a, w, parts) {
       if (pen.length) out.push('العقوبات والخصومات: ' + pen.map(p => `${p.name} ${p.amount || ''} (${(p.reason || '').slice(0, 60)})`).join(' · '));
     }
   });
+  try { out.push(...FR.sections(a, w, parts, hooks)); } catch (e) { out.push('[تفاصيل] حصل خطأ: ' + e.message); }
   return out;
 }
 function bankPart() {
@@ -96,7 +99,7 @@ function buildReport({ from, to, parts } = {}) {
   for (const a of D.academies()) { const part = academyPart(a, w, P); if (part.length) L_.push('', `########## ${a.name} ##########`, ...part); }
   if (P.bank) L_.push('', ...bankPart());
   L_.push('', 'المطلوب منك يا Claude:', '1. الدنيا رايحة بيا على فين؟ أهم 5 حاجات بالأرقام.', '2. أنهي جامعات أكمّل فيها، وأنهي أوقف فيها أو أغيّر فيها حاجة (السعر، الدكاترة، الموظفين)، وليه؟', '3. أنهي دكاترة أوقف معاهم أو أقلّل شغلهم، وأنهي أزوّدهم؟', '4. أنهي موظفين شغالين كويس وأنهي محتاجين أوقف معاهم أو أكافئهم؟ (من نقطهم وتفاصيلها وتعديلات المشرفين)', '4ج. الليدرز: مين يكمل ومين يتبدل، وأنهي دفعات محتاجة ليدرز جداد (من تقييم الليدرز وتغطيتهم والمحاضرات اللي جت من خدمة العملاء)؟', '4ب. مين الدكاترة الأحسن والأضعف (من الالتزام وتقييم الفيديوهات والأسئلة)، ومين من بنك الدكاترة أضيفه الفترة الجاية ولأنهي مادة؟', '5. المخاطر الجاية (امتحانات الموديولات وفين كل دفعة في موديولاتها، مواد مفيهاش دكاترة كفاية، أقساط متأخرة).', 'اربط أرقام الاشتراكات والفلوس بكل موديول (من «موديول الأكاديمية» في بنك الجامعات) وبمكانه دلوقتي (في أوله/نصه/آخره) وبميعاد امتحانه.', '6. خطة عملية للأسبوعين الجايين.', 'اكتب بالعامية المصرية، ومباشر، وكل رأي وراه رقم من التقرير.');
-  return L_.join('\n');
+  return FR.noPhones(L_.join('\n'));
 }
 /* ---------------- Claude API ---------------- */
 async function ask(system, messages, maxTokens = 3000) {
@@ -134,4 +137,4 @@ async function dailyBrief(force) {
   return text;
 }
 async function tick() { const hm = L.localHM ? L.localHM() : ''; const at = (D.core.prepare("SELECT value FROM platform_settings WHERE key='brief_time'").get() || {}).value; const t = at ? JSON.parse(at) : '23:00'; if (t && hm >= t) await dailyBrief(false); }
-module.exports = { ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };
+module.exports = { hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };

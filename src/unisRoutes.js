@@ -69,6 +69,7 @@ module.exports = function register(route, { PDF }) {
   const parts = q => String(q.parts || '').split(',').filter(k => k in CL.PARTS);
   route('GET', '/api/claude/meta', async ({ u }) => { own(u); return { parts: CL.PARTS, ai: CL.enabled(), threads: CL.all('SELECT id, title, from_day, to_day, created_at, updated_at FROM claude_threads WHERE owner_id=? ORDER BY updated_at DESC LIMIT 50', u.owner_id), briefs: CL.all('SELECT day, text, ai FROM claude_briefs ORDER BY day DESC LIMIT 30') }; });
   route('GET', '/api/claude/report', async ({ u, q }) => { own(u); return { text: CL.buildReport({ from: day(q.from), to: day(q.to), parts: parts(q) }) }; });
+  route('GET', '/api/claude/report.txt', async ({ u, q, res }) => { own(u); const t = CL.buildReport({ from: day(q.from), to: day(q.to), parts: parts(q) }); res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': `attachment; filename="claude-report-${day(q.to) || 'all'}.txt"` }); res.end('\ufeff' + t); });
   route('GET', '/api/claude/report.pdf', async ({ u, q, res }) => {
     own(u); const f = day(q.from), t = day(q.to), buf = PDF.textPdf(`تقرير شامل · ${f || 'من الأول'} → ${t || L.dayStr()}`, CL.buildReport({ from: f, to: t, parts: parts(q) }));
     res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': `attachment; filename="report-${f || 'all'}-${t || L.dayStr()}.pdf"`, 'cache-control': 'no-store' }); res.end(buf);

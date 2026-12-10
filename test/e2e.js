@@ -1547,6 +1547,57 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         ok(sa.ok && sa.total === withS.n && sa.sent >= 1 && tgCalls.some(c => /📂 عينات د\./.test(c.body.text || '')), `all samples sent with a header (${sa.sent}/${sa.total})`);
       }
     }
+    /* ---------- v2.31 ---------- */
+    {
+      const Lg = require('../src/logic');
+      // a question closed from the bot (or auto-closed) is never late after it closes
+      const Q = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, body: 'سؤال اتقفل من البوت', student: 'طالب ق', to: 'coord' });
+      const old = Date.now() - 3 * 86400e3; DB.run('UPDATE tickets SET created_at=? WHERE id=?', old, Q.id);
+      await cbq(6001, `tc:${Q.id}`); DB.run('UPDATE tickets SET closed_at=? WHERE id=?', old + 10 * 60e3, Q.id);
+      const qt = (await admin.req('GET', '/api/tickets')).find(t => t.id === Q.id);
+      ok(qt && qt.closed_at && !qt.coord_late && !qt.cs_late && !qt.both_late, 'question closed by customer service is not late anymore');
+      const hm = DB.withAcademy(1, () => Lg.holdMs(DB.one('SELECT * FROM tickets WHERE id=?', Q.id), 'coordinator')); ok(hm <= 10 * 60e3 + 1000, `the clock stopped when it closed (${Math.round(hm / 6e4)} min)`);
+      const Q2 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, body: 'سؤال مكرر', student: 'طالب ر', to: 'coord' });
+      await cs.req('PATCH', '/api/tickets/' + Q2.id, { action: 'close', resolution: 'مكرر' }); ok(DB.one('SELECT closed_at FROM tickets WHERE id=?', Q2.id).closed_at, 'customer service can close a question from the dashboard');
+      // full Claude report: every section of the dashboard
+      const meta = await admin.req('GET', '/api/claude/meta'); ok(Object.keys(meta.parts).length >= 18, `the full report has ${Object.keys(meta.parts).length} sections`);
+      const full = (await admin.req('GET', `/api/claude/report?from=${Lg.dayStr(Date.now() - 30 * 86400e3)}&to=${Lg.dayStr()}&parts=${Object.keys(meta.parts).join(',')}`)).text;
+      for (const tag of ['[لوحة التحكم النهارده]', '[المشرف العام', '[كل المحاضرات', '[الأسئلة والمشاكل]', '[الليدرز]', '[الامتحانات]', '[الفيدباك', '[المواد]', '[الإجازات', '[الفريق]', '[مهام اليوم', '[الحسابات', '[العقوبات', '[الاشتراكات]', '[الميتنجات', '[الإعدادات المهمة]', '[سجل النشاط', '[الترتيب', '[بنك الدكاترة]', '[بنك الجامعات]']) ok(full.includes(tag), 'full report has ' + tag);
+      ok(full.includes('سؤال اتقفل من البوت'), 'each question is in the report');
+      ok(!/01[0125]\d{8}|05\d{8}/.test(full), 'no phone numbers in the report');
+      const txt = await fetch(`http://127.0.0.1:${PORT}/api/claude/report.txt?parts=dash`, { headers: { cookie: admin.cookie } }); ok(txt.ok && /attachment/.test(txt.headers.get('content-disposition')), 'report downloads as a file');
+      // quick search
+      const sr = await admin.req('GET', '/api/search?q=' + encodeURIComponent('اتقفل من البوت')); ok(sr.some(x => x.kind === 'tk' && x.id === Q.id), 'search finds a question');
+      const sr2 = await admin.req('GET', '/api/search?q=%23' + Q.id); ok(sr2.some(x => x.kind === 'tk' && x.id === Q.id), 'search by #number');
+      const dn = DB.one("SELECT name FROM users WHERE id=?", d.id).name; ok((await walaa.req('GET', '/api/search?q=' + encodeURIComponent(dn.split(' ').pop()))).some(x => x.kind === 'doc'), 'search finds a doctor');
+      await doc.req('GET', '/api/search?q=ab').then(() => ok(false), e => ok(e.status === 403, 'doctors have no search (no university names)'));
+      // Excel export
+      const xr = await fetch(`http://127.0.0.1:${PORT}/api/export/xlsx`, { method: 'POST', headers: { cookie: walaa.cookie, 'content-type': 'application/json', 'x-requested-with': 'vm' }, body: JSON.stringify({ name: 'المحاضرات', rows: [['الاسم', 'العدد'], ['تجربة', '5']] }) });
+      const xb = Buffer.from(await xr.arrayBuffer()); ok(xr.ok && xb.readUInt32LE(0) === 0x04034b50, 'table exported as xlsx');
+      ok(JSON.stringify(require('../src/xlsx').read(xb)[0].rows) === JSON.stringify([['الاسم', 'العدد'], ['تجربة', 5]]), 'xlsx opens with the same rows');
+      // weekly summary + offsite backup
+      tgCalls.length = 0; const ws = await admin.req('POST', '/api/weekly-summary'); ok(/ملخص الأسبوع/.test(ws.text) && tgCalls.some(c => /ملخص الأسبوع/.test(c.body.text || '')), 'weekly summary sent to the admin');
+      tgCalls.length = 0; const bk = await admin.req('POST', '/api/backup'); ok(bk.ok && bk.offsite.ok >= 1 && tgCalls.some(c => c.method === 'sendDocument' && /\.db\.gz/.test(c.body.text || '')), 'compressed backup sent outside the server');
+      // Telegram 429: wait and send again
+      ok(typeof require('../src/tgretry').stats === 'object', 'retry module loads');
+      // phone notifications
+      const pk = await walaa.req('GET', '/api/push/key'); ok(/^[A-Za-z0-9_-]{87}$/.test(pk.key), 'push public key');
+      const pr = await walaa.req('POST', '/api/push/subscribe', { sub: { endpoint: `http://127.0.0.1:${TGP}/push/abc`.replace('http:', 'https:'), keys: { p256dh: Buffer.from(require('node:crypto').createECDH('prime256v1').generateKeys()).toString('base64url'), auth: Buffer.alloc(16, 1).toString('base64url') } } });
+      ok(pr.ok && pr.devices === 1, 'push subscription saved');
+      await walaa.req('POST', '/api/push/subscribe', { sub: { endpoint: 'http://bad' } }).then(() => ok(false), e => ok(e.status === 400, 'bad subscription refused'));
+      // login lockout: 5 wrong passwords → locked, code on Telegram, reset unlocks
+      const L5 = new Client(); let st = 0;
+      for (let i = 0; i < 5; i++) await L5.login('walaa@vitalmedx.app', 'wrong-pass-' + i).catch(e => { st = e.status; if (i === 3) ok(/فاضل 1 محاولة/.test(e.message), 'warns before locking'); });
+      ok(st === 423, 'locked after 5 wrong passwords');
+      await sleep(200); const codeMsg = tgCalls.filter(c => String(c.body.chat_id) === '6002' && /اتقفل للأمان/.test(c.body.text || '')).pop(); ok(codeMsg, 'reset code sent on Telegram');
+      await L5.login('walaa@vitalmedx.app', pw['walaa@vitalmedx.app']).then(() => ok(false), e => ok(e.status === 423, 'even the right password waits for the reset'));
+      ok((await admin.req('GET', '/api/users')).find(x => x.email === 'walaa@vitalmedx.app').locked === 1, 'admin sees the account is locked');
+      const code = /\n(\d{6})\n/.exec(codeMsg.body.text)[1];
+      await L5.req('POST', '/api/forgot/reset', { email: 'walaa@vitalmedx.app', code, pass: 'new-walaa-pass-1' }); await L5.login('walaa@vitalmedx.app', 'new-walaa-pass-1'); ok(true, 'reset with the code unlocks the account');
+      for (let i = 0; i < 5; i++) await new Client().login('walaa@vitalmedx.app', 'x' + i).catch(() => {});
+      const wid = (await admin.req('GET', '/api/users')).find(x => x.email === 'walaa@vitalmedx.app').id; await admin.req('PATCH', '/api/users/' + wid, { unlock: 1 });
+      await new Client().login('walaa@vitalmedx.app', 'new-walaa-pass-1'); ok(true, 'admin can unlock it');
+    }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');
     console.log(`\n✓ ${pass} اختبار نجحوا`);

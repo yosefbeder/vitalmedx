@@ -66,6 +66,7 @@ const send = (chat_id, text, extra = {}) => {
   if (!chat_id) return null;
   const { _kb, ...ex } = extra;
   if (!ex.reply_markup && !_kb && Number(chat_id) > 0) { try { const mk = require('./threads').markupFor(chat_id); if (mk) ex.reply_markup = mk; } catch {} }
+  try { require('./webpush').mirror(chat_id, text); } catch {} // v2.31 same message as a phone notification
   return call('sendMessage', { chat_id, text: tagAcademy(chat_id, text), ...ex });
 };
 
