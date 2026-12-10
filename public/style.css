@@ -215,3 +215,20 @@ body.dark img{filter:brightness(.92)}
 }
 @media(max-width:380px){.bar-r .btn.g.sm{padding:6px 8px}}
 label>input[type=checkbox],td>input[type=checkbox]{width:18px;height:18px;min-height:0;padding:0;margin:0 0 0 6px;vertical-align:middle;flex:none}
+
+/* v2.28 iPhone home-screen app: keep everything clear of the clock/battery bar and the home indicator (and the notch in landscape) */
+:root{--sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);--sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px)}
+body{padding-left:var(--sal);padding-right:var(--sar)}
+.tbar{padding-top:calc(24px + var(--sat))}
+.side{padding-top:calc(22px + var(--sat));padding-bottom:calc(14px + var(--sab));height:100vh;height:100dvh}
+.login{padding-top:calc(20px + var(--sat));padding-bottom:calc(20px + var(--sab));min-height:100dvh}
+.toast{bottom:calc(18px + var(--sab))}
+.dhikr{bottom:calc(20px + var(--sab))}
+dialog{max-height:calc(100dvh - var(--sat) - var(--sab) - 16px)}
+@media(max-width:900px){
+  .tbar{padding-top:calc(12px + var(--sat))}
+  .side{padding-top:calc(18px + var(--sat))}
+  main{padding-bottom:calc(40px + var(--sab))}
+  .dhikr{bottom:calc(16px + var(--sab))}
+  .menu-btn{min-height:40px;min-width:44px}
+}

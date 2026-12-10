@@ -174,7 +174,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.27.1</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.28.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -231,7 +231,7 @@ V.home = async () => {
   if (ME.role === 'coordinator') setTimeout(async () => { const b = await api('GET', '/api/perf-bonus').catch(() => null); if (b && !b.none && $('#pbx')) $('#pbx').innerHTML = `<p style="margin-top:10px">💰 لو الشهر خلص دلوقتي: تقييمك الشهر ده ${b.score}% ← ${b.amount > 0 ? `<b class="ok">بونص +${money(b.amount)}</b>` : b.amount < 0 ? `<b class="red">خصم ${money(-b.amount)}</b>` : 'مفيش بونص'} <span class="mut">(الأساسي عند ${b.cfg.base}%، وكل ${b.cfg.step}% = ${money(b.cfg.amount)})</span></p>`; }, 0);
   html += `<div class="grid2"><section class="panel"><h3>تنبيهات تحتاج متابعة</h3>${alertRows(h.alerts.slice(0, 15))}</section>`;
   if (h.days) { const mx = Math.max(1, ...h.days.map(d => d.sent));
-    html += `<section class="panel"><h3>المحاضرات المرسلة آخر 14 يوم</h3><div class="bars">${h.days.map(d => `<div class="bar" title="${d.day}: ${d.sent}"><i class="a" style="height:${d.ontime / mx * 100}%"></i><i class="b" style="height:${d.late / mx * 100}%"></i><i class="c" style="height:${Math.max(0, d.sent - d.ontime - d.late) / mx * 100}%"></i></div>`).join('')}</div><div class="blab">${h.days.map((d, i) => `<span>${i % 2 ? '' : d.day.slice(8)}</span>`).join('')}</div><div class="legend"><span><i style="background:var(--accent)"></i>في الموعد</span><span><i style="background:var(--red)"></i>فيها تأخير</span><span><i style="background:var(--line)"></i>جارية</span></div></section>`;
+    html += `<section class="panel"><h3>المحاضرات المرسلة آخر 14 يوم</h3><div class="bars">${h.days.map(d => `<div class="bar" title="${d.day}: ${d.sent}"><i class="a" style="height:${d.ontime / mx * 100}%"></i><i class="b" style="height:${d.late / mx * 100}%"></i><i class="c" style="height:${Math.max(0, d.sent - d.ontime - d.late) / mx * 100}%"></i></div>`).join('')}</div><div class="blab">${h.days.map((d, i) => `<span>${(h.days.length - 1 - i) % 2 ? '' : d.day.slice(8)}</span>`).join('')}</div><div class="legend"><span><i style="background:var(--accent)"></i>في الموعد</span><span><i style="background:var(--red)"></i>فيها تأخير</span><span><i style="background:var(--line)"></i>جارية</span></div></section>`;
   } else html += `<section class="panel"><h3>دفعاتي</h3>${batchTable(h.batches, true)}</section>`;
   html += '</div>';
   $('#main').innerHTML = html;
@@ -1485,17 +1485,18 @@ function ldNote(id) {
   $('#ldnf').onsubmit = async e => { e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)); await api('POST', `/api/lfiles/${id}/act`, { act: e.submitter.value, ...fd }); toast('اتحفظت ✓'); dlg.close(); V.leaders(); };
 }
 V.leaders = async () => {
+  const my = LDS.seq = (LDS.seq || 0) + 1, stale = () => my !== LDS.seq || view !== 'leaders'; // a newer click wins
   const me = ME.role, staff = ['admin', 'supervisor', 'coordinator'].includes(me); LDS.tab ||= me === 'cs' ? 'search' : 'files';
   const tabs = [['files', '📥 الملفات'], ['search', '🔎 دوّر على محاضرة'], ...(staff || me === 'cs' ? [['leaders', '👥 الليدرز']] : []), ...(['admin', 'supervisor'].includes(me) ? [['msgs', '✉️ الرسايل والفيدباك']] : []), ...(me === 'admin' ? [['set', '⚙️ الإعداد']] : [])];
   $('#main').innerHTML = `<div class="tabs row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${LDS.tab === k ? '' : 'g'} sm" data-ldt="${k}">${l}</button>`).join('')}</div><div id="ldv"></div>`;
   document.querySelectorAll('[data-ldt]').forEach(b => (b.onclick = () => { LDS.tab = b.dataset.ldt; V.leaders(); }));
-  const el = $('#ldv'), lv = await api('GET', '/api/leaders'), bopts = lv.batches.map(b => [b.id, `${b.code} · ${b.uni || ''}`]);
+  const lv = await api('GET', '/api/leaders'); if (stale()) return; const el = $('#ldv'), bopts = lv.batches.map(b => [b.id, `${b.code} · ${b.uni || ''}`]);
   const bind = () => {
     el.querySelectorAll('[data-lfa]').forEach(b => (b.onclick = async () => { const [a, id] = b.dataset.lfa.split(':'); if (a === 'undo' && !confirm('ترجع الخطوة الأخيرة؟')) return; await api('POST', `/api/lfiles/${id}/act`, { act: a }); toast('اتسجل ✓'); V.leaders(); }));
     el.querySelectorAll('[data-lfc]').forEach(b => (b.onclick = () => ldCompare(b.dataset.lfc, !!b.dataset.dup))); el.querySelectorAll('[data-lfn]').forEach(b => (b.onclick = () => ldNote(b.dataset.lfn)));
   };
   if (LDS.tab === 'files') {
-    const qs = new URLSearchParams({ status: LDS.st === 'all' ? '' : LDS.st, batch_id: LDS.bid, q: LDS.q }), r = await api('GET', '/api/lfiles?' + qs), st = staff && me !== 'coordinator' ? await api('GET', '/api/lfiles/stats').catch(() => []) : [];
+    const qs = new URLSearchParams({ status: LDS.st === 'all' ? '' : LDS.st, batch_id: LDS.bid, q: LDS.q }), r = await api('GET', '/api/lfiles?' + qs), st = staff && me !== 'coordinator' ? await api('GET', '/api/lfiles/stats').catch(() => []) : []; if (stale()) return;
     el.innerHTML = `${!lv.bot ? `<div class="panel" style="border:1px solid var(--warn)">⚠️ بوت الليدرز لسه مش متربط.${me === 'admin' ? ' اربطه من «⚙️ الإعداد».' : ' كلّم الأدمن يربطه.'}</div>` : ''}
     <p class="note">كل ملف الليدر بيبعته بيوصل لماسك الدفعة على البوت ومعاه الزراير. المفروض يتبعت للمشرف خلال ${r.cfg.sla_sup} دقيقة وللدكتور خلال ${r.cfg.sla_doc} دقيقة من وصوله (في مواعيد الشغل)، ولو ماسك الدفعة ما لحقش بتروح للمشرف يعملها خلال ${r.cfg.sla_esc} دقيقة زيادة. السرعة دي داخلة في النقط. ولما المحاضرة تتبعت للدكتور من المنصة باسم شبهه، بتتربط لوحدها، ولما الدكتور يسلّم الفيديو بتبقى «اتشرحت» لوحدها.</p>
     ${st.length ? `<div class="panel"><b>ماسكين الدفعات: آخر 30 يوم</b><table class="stack"><thead><tr><th>الاسم</th><th class="n">ملفات</th><th class="n">مستنية</th><th class="n">متوسط للمشرف</th><th class="n">متوسط للدكتور</th><th class="n">اتأخر للمشرف</th><th class="n">اتأخر للدكتور</th></tr></thead><tbody>${st.map(x => `<tr><td><b>${esc(x.name)}</b></td><td class="n">${x.files}</td><td class="n">${x.open}</td><td class="n">${x.sup_avg ?? '—'} د</td><td class="n">${x.doc_avg ?? '—'} د</td><td class="n ${x.sup_late ? 'red' : ''}">${x.sup_late}</td><td class="n ${x.doc_late ? 'red' : ''}">${x.doc_late}</td></tr>`).join('')}</tbody></table></div>` : ''}
@@ -1507,7 +1508,7 @@ V.leaders = async () => {
     $('#ldb').onchange = () => { LDS.bid = $('#ldb').value; V.leaders(); }; $('#ldq').onchange = () => { LDS.q = $('#ldq').value.trim(); V.leaders(); }; bind(); return;
   }
   if (LDS.tab === 'search') {
-    const b = lv.batches.find(x => String(x.id) === String(LDS.sb)), subs = await api('GET', '/api/subjects').catch(() => ({ subjects: [] }));
+    const b = lv.batches.find(x => String(x.id) === String(LDS.sb)), subs = await api('GET', '/api/subjects').catch(() => ({ subjects: [] })); if (stale()) return;
     el.innerHTML = `<p class="note">طالب بيسأل على محاضرة؟ اختار دفعته ومديوله واكتب اسم المحاضرة بأي شكل (الاسم مش لازم يبقى مظبوط). هتلاقي كل الملفات اللي الليدرز بعتوها والمحاضرات اللي اتبعتت للدكاترة، وكل واحدة فين دلوقتي.</p>
     <form id="lsf" class="panel row" style="flex-wrap:wrap;gap:6px"><select id="lsb" required style="width:auto">${opts(bopts, LDS.sb, 'اختار الدفعة…')}</select><select id="lsm" style="width:auto">${opts((b ? b.modules : []).map(m => [m.id, m.name]), LDS.sm, 'كل الموديولات')}</select>
      <input id="lsq" value="${esc(LDS.sq)}" placeholder="اسم المحاضرة" dir="auto" style="flex:1;min-width:180px"><button class="btn">🔎 دوّر</button><button type="button" class="btn a" id="lsai">🤖 بحث ذكي</button></form><div id="lsr"></div>
@@ -1546,7 +1547,7 @@ V.leaders = async () => {
     el.querySelectorAll('[data-ldel]').forEach(b => (b.onclick = async () => { if (!confirm('تمسح الليدر؟')) return; await api('DELETE', '/api/leaders/' + b.dataset.ldel); V.leaders(); })); return;
   }
   if (LDS.tab === 'msgs') {
-    const ms = await api('GET', '/api/leader-msgs');
+    const ms = await api('GET', '/api/leader-msgs'); if (stale()) return;
     el.innerHTML = ms.map(m => `<div class="card" style="margin-bottom:8px;${m.read_at ? '' : 'border:1px solid var(--warn)'}"><div class="row sp"><b>${m.kind === 'fb' ? '💬 فيدباك' : '✉️ رسالة'} من ${esc(m.name)} <span class="mut">· دفعة ${esc(m.batch || '')}</span></b><span class="mut">${fmt(m.at)}</span></div>
       <div style="white-space:pre-wrap;margin:6px 0">${esc(m.text || '')}${m.media ? ' <span class="mut">[فيه مرفق على البوت]</span>' : ''}</div>${m.reply ? `<div class="mut">↩️ ${esc(m.reply_by_name || '')}: ${esc(m.reply)}</div>` : ''}
       <form class="row" data-lrep="${m.id}" style="gap:6px"><input name="text" placeholder="${m.kind === 'fb' ? 'رد عليه (اختياري)' : 'اكتب الرد، هيوصله على البوت'}" style="flex:1"><button class="btn sm">رد</button>${m.read_at ? '' : `<button type="button" class="btn g sm" data-lread="${m.id}">اتقرت</button>`}</form></div>`).join('') || '<p class="mut">مفيش رسايل لسه.</p>';
@@ -1554,7 +1555,7 @@ V.leaders = async () => {
     el.querySelectorAll('[data-lread]').forEach(b => (b.onclick = async () => { await api('POST', `/api/leader-msgs/${b.dataset.lread}/read`); V.leaders(); })); return;
   }
   if (LDS.tab === 'set') {
-    const c = await api('GET', '/api/ld-settings');
+    const c = await api('GET', '/api/ld-settings'); if (stale()) return;
     el.innerHTML = `<form id="lsetf" class="panel"><h3>بوت الليدرز</h3><p class="mut">اعمل بوت جديد من @BotFather (غير بوت الفريق وبوت الفيدباك) وحط التوكن هنا.${c.bot ? ` البوت الحالي: <b>@${esc(c.bot)}</b>` : ''}</p><label>التوكن<input name="token" placeholder="${c.bot ? 'سيبه فاضي لو مش هتغيره' : '123456:ABC…'}" dir="ltr"></label>
       <div class="two"><label>يتبعت للمشرف خلال (دقيقة)<input type="number" name="sla_sup" value="${c.sla_sup}" min="5"></label><label>يتبعت للدكتور خلال (دقيقة)<input type="number" name="sla_doc" value="${c.sla_doc}" min="5"></label></div><label>لو ماسك الدفعة ما لحقش، المشرف يعملها خلال (دقيقة زيادة)<input type="number" name="sla_esc" value="${c.sla_esc}" min="5"></label><p class="mut">سرعة ملفات الليدرز داخلة في نقط ماسك الدفعة (بند «تنظيم المحاضرات وسرعة ملفات الليدرز»). ولو المشرف اضطر يعملها مكانه بتتحسب على ماسك الدفعة، ولو المشرف كمان اتأخر بتتحسب عليه في بند «مراجعة الملفات».</p>
       <div class="two"><label>تذكير الليدرز كل يوم الساعة (فاضي = مفيش)<input name="remind" value="${c.remind === 'off' ? '' : esc(c.remind)}" placeholder="12:30"></label><label class="row" style="gap:6px;align-items:center"><input type="checkbox" name="friday" ${c.friday ? 'checked' : ''} style="width:auto"> رسالة الجمعة وطلب الفيدباك الأسبوعي</label></div>

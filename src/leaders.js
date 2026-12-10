@@ -178,13 +178,14 @@ async function onUpdate(aid, u) {
     }
     if (/^(خلصت|خلاص|تم|done|\/done)$/i.test(text)) return finish(chat, ld);
     const d = one("SELECT * FROM lfiles WHERE leader_id=? AND status='draft' ORDER BY id LIMIT 1", ld.id);
+    if (d && text && st.step === 'newsubj' && d.step === 'subject') return addSubject(chat, ld, d, text);
     if (d && text) {
       if (d.step === 'title') { run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
       if (d.step === 'subject') { // typed subject: match it against the academy's list
         const hits = rank(text, subjectsAll(), s => s.name, 0.3).slice(0, 5); const exact = hits.find(h => normText(h.name) === normText(text));
         if (exact) return pickSubject(chat, d, exact.id);
         setState(chat, 'idle', { raw: text.slice(0, 80) });
-        return say(chat, hits.length ? `تقصد أنهي مادة؟` : 'مش لاقي المادة دي في القايمة. أكتبها زي ما هي؟', ik([...hits.map(h => [{ text: h.name, callback_data: `ld:s:${h.id}` }]), [{ text: `✍️ اكتبها كده: ${text.slice(0, 30)}`, callback_data: 'ld:sr' }]]));
+        return say(chat, hits.length ? `تقصد أنهي مادة؟` : 'مش لاقي المادة دي في القايمة.', ik([...hits.map(h => [{ text: h.name, callback_data: `ld:s:${h.id}` }]), [{ text: `➕ ضيف «${text.slice(0, 30)}» مادة جديدة`, callback_data: 'ld:sa' }]]));
       }
       if (d.step === 'type') { const t = /عملي|prac/i.test(text) ? 'practical' : /مراجع|rev/i.test(text) ? 'revision' : /نظري|theo/i.test(text) ? 'theory' : null; if (t) return pickType(chat, d, t); return prompt(chat, d); }
     }
@@ -194,9 +195,21 @@ async function onUpdate(aid, u) {
 async function prompt(chat, d) {
   if (d.step === 'title') return d.link ? say(chat, `🔗 وصل اللينك.\nاكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle):`) : say(chat, `📄 «${d.file_name}»\nاكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle):`, ik([[{ text: '📎 استخدم اسم الملف', callback_data: `ld:t:${d.id}` }]]));
   if (d.step === 'subject') { let ss = batchSubjects(d.batch_id); if (ss.length < 2) { const all_ = subjectsAll(); ss = [...ss, ...all_.filter(x => !ss.some(y => y.id === x.id))].slice(0, all_.length <= 12 ? 12 : 8); } const rows = []; for (let i = 0; i < ss.length; i += 2) rows.push(ss.slice(i, i + 2).map(s => ({ text: s.name.slice(0, 30), callback_data: `ld:s:${s.id}` })));
-    rows.push([{ text: '🔎 مادة تانية (اكتب اسمها)', callback_data: 'ld:so' }]); return say(chat, `📚 «${d.title}» تبع أنهي مادة؟${ss.length ? '' : '\nاكتب اسم المادة:'}`, ik(rows)); }
+    rows.push([{ text: '🔎 مادة تانية (اكتب اسمها)', callback_data: 'ld:so' }], [{ text: '➕ ضيف مادة جديدة مش موجودة', callback_data: 'ld:sn' }]); return say(chat, `📚 «${d.title}» تبع أنهي مادة؟${ss.length ? '' : '\nاكتب اسم المادة:'}`, ik(rows)); }
   if (d.step === 'type') return say(chat, `«${d.title}» · ${subjLabel(d)}\nنوعها إيه؟`, ik([[{ text: '📘 نظري', callback_data: 'ld:y:theory' }, { text: '🔬 عملي', callback_data: 'ld:y:practical' }, { text: '🔁 مراجعة', callback_data: 'ld:y:revision' }]]));
   return null;
+}
+// v2.28 the leader adds a subject that isn't in the list yet: checked against the list first, then added for everyone
+async function addSubject(chat, ld, d, name, force) {
+  name = L.toEn(String(name || '')).replace(/\s+/g, ' ').trim().slice(0, 60); if (name.length < 2) return say(chat, 'اكتب اسم المادة (حرفين على الأقل):');
+  const same = one('SELECT * FROM subjects WHERE name=? COLLATE NOCASE', name) || subjectsAll().find(x => normText(x.name) === normText(name));
+  if (same) { setState(chat, 'idle'); if (!same.active) run('UPDATE subjects SET active=1 WHERE id=?', same.id); return pickSubject(chat, d, same.id); }
+  const close = rank(name, subjectsAll(), x => x.name, 0.55).slice(0, 3);
+  if (close.length && !force) { setState(chat, 'idle', { raw: name }); return say(chat, `فيه مادة شبهها. هي واحدة من دول؟`, ik([...close.map(h => [{ text: h.name, callback_data: `ld:s:${h.id}` }]), [{ text: `لأ، ضيف «${name.slice(0, 30)}» جديدة`, callback_data: 'ld:sf' }]])); }
+  const sid = Number(run('INSERT INTO subjects(name,active,created_at) VALUES(?,1,?)', name, Date.now()).lastInsertRowid); setState(chat, 'idle');
+  const bot = require('./bot'), b = batchOf(ld.batch_id), txt = `📚 مادة جديدة اتضافت من الليدر ${ld.name} (دفعة ${b.code}): «${name}»\nلو اسمها غلط أو مكررة عدّلها من «المواد».`;
+  let sent = false; for (const u of all("SELECT tg_id FROM users WHERE active=1 AND tg_id IS NOT NULL AND (role='admin' OR id=?)", b.supervisor_id || 0)) { await bot.send(u.tg_id, txt).catch(() => null); sent = true; } if (!sent && bot.sendAdmin) await bot.sendAdmin(txt).catch(() => null);
+  await say(chat, `اتضافت ✅ «${name}»`); return pickSubject(chat, d, sid);
 }
 function pickSubject(chat, d, sid, raw) { run("UPDATE lfiles SET subject_id=?, subject_name=?, step='type' WHERE id=?", sid || null, raw || (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name || null, d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
 async function pickType(chat, d, t) {
@@ -220,6 +233,9 @@ async function onCb(q) {
   if (k === 't' && d.step === 'title') { run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", String(d.file_name || 'file').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
   if (k === 's' && d.step === 'subject') return pickSubject(chat, d, Number(v));
   if (k === 'so' && d.step === 'subject') return say(chat, 'اكتب اسم المادة:');
+  if (k === 'sn' && d.step === 'subject') { setState(chat, 'newsubj'); return say(chat, 'اكتب اسم المادة الجديدة (زي: Pharmacology):'); }
+  if (k === 'sa' && d.step === 'subject') { const raw = state(chat).data.raw; if (!raw) { setState(chat, 'newsubj'); return say(chat, 'اكتب اسم المادة الجديدة:'); } return addSubject(chat, ld, d, raw, true); }
+  if (k === 'sf' && d.step === 'subject') { const raw = state(chat).data.raw; if (!raw) return prompt(chat, d); return addSubject(chat, ld, d, raw, true); }
   if (k === 'sr' && d.step === 'subject') { const raw = state(chat).data.raw; if (!raw) return say(chat, 'اكتب اسم المادة:'); setState(chat, 'idle'); return pickSubject(chat, d, null, raw); }
   if (k === 'y' && d.step === 'type' && TYPES[v]) return pickType(chat, d, v);
   return prompt(chat, d);
@@ -319,7 +335,7 @@ function list(u, q = {}) {
   const days = Number(q.days) || 60; w.push('received_at>?'); a.push(Date.now() - days * L.DAY);
   let rows = all(`SELECT * FROM lfiles WHERE ${w.join(' AND ')} ORDER BY received_at DESC LIMIT 1500`, ...a).map(f => row(f, c));
   if (q.status === 'open') rows = rows.filter(r => ['new', 'sup', 'doctor'].includes(r.status)); else if (q.status === 'late') rows = rows.filter(r => (r.sup_open && r.sup_late) || (r.doc_open && r.doc_late)); else if (q.status && q.status !== 'all') rows = rows.filter(r => r.status === q.status);
-  if (q.q) { const sc = Object.fromEntries(rank(q.q, rows, r => `${r.title} ${r.file_name || ''}`, 0.25).map(r => [r.id, r.score])); rows = rows.filter(r => sc[r.id]).sort((x, y) => sc[y.id] - sc[x.id]).map(r => ({ ...r, score: sc[r.id] })); }
+  if (q.q) { const sc = Object.fromEntries(rows.map(r => [r.id, Math.max(similarity(q.q, r.title), r.link ? 0 : similarity(q.q, r.file_name || ''))]).filter(([, v]) => v >= 0.25)); rows = rows.filter(r => sc[r.id]).sort((x, y) => sc[y.id] - sc[x.id]).map(r => ({ ...r, score: sc[r.id] })); }
   return rows;
 }
 // customer service: search a batch (and module) for a lecture by meaning; files + lectures, each with where it stands

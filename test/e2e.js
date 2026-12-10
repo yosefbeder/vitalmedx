@@ -1378,6 +1378,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; await lm({ text: 'drive.google.com/file/d/abc123/view' }); ok(said(/وصل اللينك/), 'bare link → asks the name'); await lm({ text: 'Renal phys 8' }); await lc('ld:s:' + pathoId); tgCalls.length = 0; await lc('ld:y:theory'); await sleep(100);
       ok(tgCalls.some(c => /نفس الملف ده بالظبط وصل قبل كده/.test(c.body.text || '')), 'same link again → flagged as the same file');
       ok(LDm.linkOf({ text: 'شوف ده', entities: [{ type: 'text_link', url: 'https://t.me/c/1/2' }] }).url === 'https://t.me/c/1/2' && !LDm.linkOf({ text: 'Lec 5' }), 'hidden text links detected, plain names are not links');
+      // v2.28 the leader adds a subject that isn't on the list
+      tgCalls.length = 0; await lm({ document: { file_id: 'LDP', file_name: 'pk.pdf' }, caption: 'Lec 1 Pharmacokinetics' }); ok(tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes('ld:sn')), 'subject step offers «add a new subject»');
+      await lc('ld:sn'); tgCalls.length = 0; await lm({ text: 'Pathologi' }); ok(said(/فيه مادة شبهها/) && tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes('ld:s:' + pathoId)), 'close name → suggests the existing subject first');
+      tgCalls.length = 0; await lc('ld:sn'); await lm({ text: 'Pharmacology' }); ok(said(/اتضافت ✅ «Pharmacology»/) && said(/نوعها إيه/), 'new subject added and picked');
+      ok((await admin.req('GET', '/api/subjects')).subjects.some(x => x.name === 'Pharmacology' && x.active), 'subject now on the academy list'); await lc('ld:y:theory');
+      tgCalls.length = 0; await lm({ document: { file_id: 'LDQ', file_name: 'pk2.pdf' }, caption: 'Lec 2 Pharmacokinetics' }); await lc('ld:sn'); await lm({ text: 'pharmacology' }); ok(said(/نوعها إيه/) && (await admin.req('GET', '/api/subjects')).subjects.filter(x => /^pharmacology$/i.test(x.name)).length === 1, 'same name again → no duplicate subject'); await lc('ld:y:theory');
       // team bot buttons + dashboard steps
       await cbq(6002, 'ldf:s:' + F1.id); F1 = (await walaa.req('GET', '/api/lfiles?status=all')).rows.find(r => r.id === F1.id); ok(F1.status === 'sup' && F1.sup_at && !F1.sup_open, 'coordinator: sent to supervisor from the bot');
       await cs.req('POST', `/api/lfiles/${F1.id}/act`, { act: 'doctor' }).then(() => ok(false), e => ok(e.status === 403, 'customer service only looks'));

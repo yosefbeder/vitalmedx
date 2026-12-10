@@ -77,7 +77,7 @@ const TITLE = { doctor: '📋 شغلك دلوقتي', coordinator: '📋 شغل 
 function textFor(u, T = Date.now()) {
   const b = BUILD[u.role]; if (!b) return null;
   const lines = b(u, T); if (!lines.filter(Boolean).length) return null;
-  return [`${TITLE[u.role]} · ${greet(u, T)}`, '', ...lines, '', 'كل التفاصيل في /menu أو اللوحة.'].join('\n').slice(0, 4000);
+  return [`${TITLE[u.role]} · ${greet(u, T)}`, '', ...lines, '', 'كل التفاصيل في /menu أو اللوحة.'].join('\n').replace(/\n{3,}/g, '\n\n').slice(0, 4000);
 }
 async function run_(slot, silent) {
   const bot = require('./bot'), roles = new Set(String(setting('dg_roles') ?? 'doctor,coordinator,supervisor,cs,admin').split(',')), T = Date.now();
