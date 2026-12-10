@@ -9,6 +9,15 @@ const bot = require('./bot');
 const mark = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, v);
 const last = k => (one('SELECT value FROM settings WHERE key=?', k) || {}).value;
 
+// v2.30 an hour before the task-list deadline: remind each supervisor of the items still without a note (once a day)
+async function supChecklistReminder(T = Date.now()) {
+  const dl = L.ckDeadline(L.dayStr(T)); if (T < dl - 3600e3 || T > dl) return;
+  for (const u of all("SELECT * FROM users WHERE role='supervisor' AND active=1 AND tg_id IS NOT NULL AND owner_id IS NULL")) {
+    const r = L.supervisorChecklist(u.id, L.dayStr(T)), miss = r.items.filter(i => !(i.done && i.note.trim().length >= r.note_min));
+    if (!miss.length || !once(`supck:${u.id}:${L.dayStr(T)}`)) continue;
+    await bot.send(u.tg_id, `📋 فاضل ساعة على تقرير اليوم.\nلسه ${miss.length} مهمة من ${r.items.length} ما اتكتبش تحتها بيان:\n${miss.map(i => '• ' + i.label).join('\n')}\n\nاكتب عملت إيه في كل واحدة من «مهام اليوم» في الداشبورد. المهمة من غير بيان ما بتتحسبش.`).catch(() => null);
+  }
+}
 const once = key => run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', key, Date.now()).changes > 0;
 // fire the latest threshold reached that wasn't sent yet (thresholds already passed are marked together → one message)
 function stepHit(prefix, elapsed, list, unit) {
@@ -119,6 +128,7 @@ async function tickOne() {
     try { await require('./modules').tick(); } catch (e) { console.error('modules tick', e); }
     try { await require('./leaders').tick(); } catch (e) { console.error('leaders tick', e); }
     try { L.updateDeferrals(); } catch (e) { console.error('deferrals', e); }
+    try { await supChecklistReminder(); } catch (e) { console.error('sup checklist reminder', e); }
     await autoPenalties();
     try { await require('./overseer').tick(); } catch (e) { console.error('overseer', e); }
     try { await require('./digest').tick(); } catch (e) { console.error('digest', e); }
@@ -132,4 +142,4 @@ async function tickOne() {
   } catch (e) { console.error('tick', e); }
 }
 function start() { setTimeout(tick, 5000); return setInterval(tick, 60e3); }
-module.exports = { start, tick, backup, reminders, dailySummaryText, autoPenalties };
+module.exports = { start, tick, backup, reminders, dailySummaryText, autoPenalties, supChecklistReminder };

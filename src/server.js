@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.29.0';
+const VERSION = '2.30.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -375,6 +375,11 @@ route('PUT', '/api/fb-settings', async ({ u, body }) => {
   if (body.token !== undefined) { try { return await FB.setBot(D.aid(), str(body.token, 200)); } catch (e) { fail(e.status || 400, e.message); } }
   return { ok: true };
 });
+/* v2.30 bulk messages: leaders (admin/supervisor) and team (admin) */
+const BC = require('./broadcast');
+const bcOk = (u, kind) => (kind === 'leaders' ? ['admin', 'supervisor'].includes(u.role) : kind === 'team' ? u.role === 'admin' : false);
+route('GET', '/api/broadcast/:kind', async ({ u, p }) => { if (!bcOk(u, p.kind)) fail(403, 'مش مسموح'); return { segments: BC.segments(p.kind, u), log: BC.log(p.kind) }; });
+route('POST', '/api/broadcast/:kind', async ({ u, p, body }) => { if (!bcOk(u, p.kind)) fail(403, 'مش مسموح'); try { const r = await BC.send(p.kind, u, String(body.seg || ''), body.text); audit(u.id, 'broadcast_' + p.kind, { seg: body.seg, total: r.total }); return { id: r.id, total: r.total }; } catch (e) { fail(e.status || 400, e.message); } });
 /* v2.27 الليدرز والملفات */
 const LD = require('./leaders');
 const ldSee = u => ['admin', 'supervisor', 'coordinator', 'cs'].includes(u.role);

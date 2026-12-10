@@ -69,6 +69,17 @@ module.exports = function register(route) {
     const r = await B.viewSampleTo(w.tg_id, s.id); if (!r) fail(400, 'مقدرناش نبعت العينة. اتأكد إنك داسس Start في بوت متابعة الدكاترة');
     return { ok: true };
   });
+  // v2.30 all of a doctor's samples to my Telegram at once (with a header: who, status, score)
+  R('POST', '/api/bank/doctors/:id/samples/all', async ({ w, p }) => {
+    const c = B.cfg(), d = doc(p.id);
+    if (!B.can(w, 'search', c) && !one('SELECT 1 FROM bank_assign WHERE doctor_id=? AND member_id=?', d.id, w.id)) fail(403, 'مش مسموح');
+    const ss = all('SELECT id FROM bank_samples WHERE doctor_id=? ORDER BY id', d.id); if (!ss.length) fail(400, 'الدكتور ده مبعتش عينات');
+    if (!w.tg_id) return { need_link: true, bot: c.bot_username || null, link_code: w.link_code };
+    const sc = B.final(B.reviews(d.id)), head = `📂 عينات د. ${d.name || ''} (${ss.length})\nحالته: ${B.ST[d.status] || d.status}${sc != null ? ` · تقييمه ${sc}%` : ''}\nالمواد: ${B.J(d.subjects).join('، ') || '—'}`;
+    if (!(await B.tgRaw('sendMessage', { chat_id: w.tg_id, text: head }))) fail(400, 'مقدرناش نبعتلك. اتأكد إنك داسس Start في بوت متابعة الدكاترة');
+    let n = 0; for (const s of ss) { if (await B.viewSampleTo(w.tg_id, s.id)) n++; await new Promise(z => setTimeout(z, 120)); }
+    return { ok: true, sent: n, total: ss.length };
+  });
   // send to an academy: makes a doctor account there with the bank data
   R('POST', '/api/bank/doctors/:id/send', async ({ w, p, body }) => {
     // v2.19 only the main owner decides where a doctor works: one academy or several (same email + password → one login, pick the academy)

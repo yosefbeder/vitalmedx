@@ -19,7 +19,7 @@ const money = n => (Math.round((n || 0) * 100) / 100).toLocaleString('en-US');
 const pct = x => Math.round((x || 0) * 100) + '%';
 const confetti = () => { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return; const cs = getComputedStyle(document.body), c = ['--p', '--hi', '--side1', '--hero3', '--ok'].map(v => cs.getPropertyValue(v).trim() || '#d4a537');
   for (let i = 0; i < 40; i++) { const e = document.createElement('i'); e.className = 'confetti'; e.style.left = Math.random() * 100 + 'vw'; e.style.background = c[i % c.length]; e.style.animationDelay = Math.random() * .5 + 's'; document.body.appendChild(e); setTimeout(() => e.remove(), 2600); } };
-const myWork = async () => { if (ME.owner) return ''; try { const r = await api('GET', '/api/my-work'); return `<details class="panel" ${r.text ? 'open' : ''}><summary><b>📋 شغلك دلوقتي</b>${r.text ? '' : ' <span class="mut">· مفيش حاجة مستنياك ✨</span>'}</summary>${r.text ? `<div style="white-space:pre-wrap;line-height:1.9;margin-top:8px">${esc(r.text.split('\n').slice(2, -2).join('\n'))}</div>` : ''}</details>`; } catch { return ''; } };
+const myWork = async () => { if (ME.owner) return ''; try { const r = await api('GET', '/api/my-work'); return `<details class="panel" ${r.text ? 'open' : ''}><summary><b>📋 شغلك دلوقتي</b>${r.text ? '' : ' <span class="mut">· مفيش حاجة مستنياك ✨</span>'}</summary>${r.text ? `<div style="line-height:1.85;margin-top:8px">${r.text.split('\n').slice(2, -2).map(l => l.trim() ? `<div style="white-space:pre-wrap">${esc(l)}</div>` : '<div style="height:8px"></div>').join('')}</div>` : ''}</details>`; } catch { return ''; } };
 const hello = (sub = '', ring = null) => { const h = new Date().getHours(), [g, em] = h < 12 ? ['صباح الخير', '☀️'] : h < 18 ? ['يومك سعيد', '🌤️'] : ['مساء الخير', '🌙'];
   const C = 163.4, v = ring == null ? null : Math.max(0, Math.min(100, Math.round(ring.v)));
   const rg = v == null ? `<span class="em">${em}</span>` : `<div class="ringw" title="${esc(ring.l)}"><svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="26" class="rbg"/><circle cx="32" cy="32" r="26" class="ring${v < 70 ? ' low' : ''}" stroke-dasharray="${C}" stroke-dashoffset="${CALM() ? C * (1 - v / 100) : C}" data-to="${C * (1 - v / 100)}" transform="rotate(-90 32 32)"/></svg><b class="ringn">${v}%</b></div>`;
@@ -174,7 +174,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.29.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.30.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -222,7 +222,7 @@ V.home = async () => {
   if (ME.role === 'doctor') return await doctorHome(h);
   const s = h.summary, late = s.lateNow;
   const dd = h.days || [], on = dd.reduce((a, d) => a + d.ontime, 0), lt = dd.reduce((a, d) => a + d.late, 0);
-  const ring = on + lt ? { v: on / (on + lt) * 100, l: 'نسبة المحاضرات اللي اتسلمت في معادها آخر 14 يوم' } : h.mine && typeof h.mine.score === 'object' ? { v: h.mine.score.total, l: 'تقييمك آخر 30 يوم' } : h.mine && typeof h.mine.score === 'number' ? { v: h.mine.score, l: 'تقييمك آخر 30 يوم' } : null;
+  const ring = on + lt ? { v: on / (on + lt) * 100, l: 'نسبة المحاضرات اللي اتسلمت في معادها آخر 14 يوم' } : h.mine && typeof h.mine.score === 'object' ? { v: h.mine.score.total, l: 'تقييمك الشهر ده' } : h.mine && typeof h.mine.score === 'number' ? { v: h.mine.score, l: 'تقييمك الشهر ده' } : null;
   const mw = await myWork();
   let html = `${hello(late ? 'فيه حاجات محتاجة متابعة، يلا بينا 💪' : 'كله ماشي تمام النهارده 🎉', ring)}<h2>${late ? `${late} محاضرة متأخرة دلوقتي محتاجة متابعة` : 'كل المحاضرات ماشية في مواعيدها'}</h2><p class="note">أرقام النهارده · ${esc(ME.today)}</p>
   ${mw}<div class="kpis">${kpi(s.sent, 'اتبعتت النهارده', 0, 'sent')}${kpi(s.videos, 'فيديوهات اتسلمت', 0, 'videos')}${kpi(s.qfiles, 'ملفات أسئلة اتسلمت', 0, 'qfiles')}${kpi(s.uploaded, 'اترفعت', 0, 'uploaded')}${kpi(late, 'متأخرة الآن', late, 'lateNow')}${kpi(s.toUpload, 'مستنية رفع', s.toUpload, 'toUpload')}${kpi(s.questions, 'أسئلة جديدة', 0, 'questions')}${kpi(s.ticketsLate, 'تذاكر عدّت المهلة', s.ticketsLate, 'ticketsLate')}${kpi(s.problemsOpen, 'مشاكل مفتوحة', s.problemsOpen, 'problemsOpen')}</div>`;
@@ -257,7 +257,7 @@ async function doctorHome(h) {
   $('#selfrev').onclick = selfRevision;
   api('GET', '/api/lectures?limit=60').then(ls => {
     const open = ls.filter(l => !(l.video_at && l.q_at)).sort((a, b) => (a.queue_pos ?? 1e9) - (b.queue_pos ?? 1e9) || a.sent_at - b.sent_at);
-    $('#dl').innerHTML = open.length ? `<table class="stack"><thead><tr><th>المحاضرة</th><th>الفيديو</th><th>الأسئلة</th></tr></thead><tbody>${open.map((l, i) => `<tr><td><b>${i + 1})</b> #${l.id} ${esc(l.name)}<div class="mut">${l.follower ? `👤 متابع الدفعة: ${esc(l.follower)} · ` : ''}${TY()[l.type]} · ${money(l.price)}</div></td><td>${fcell(l, 'v')}</td><td>${fcell(l, 'q')}</td></tr>`).join('')}</tbody></table>` : empty('مفيش محاضرات مفتوحة ✓');
+    $('#dl').innerHTML = open.length ? `<table class="stack"><thead><tr><th>المحاضرة</th><th>الفيديو</th><th>الأسئلة</th></tr></thead><tbody>${open.map((l, i) => `<tr><td><b>${i + 1})</b> #${l.id} ${esc(l.name)}${l.deferred ? ` ${pill('⏸ مستنية محاضرات أهم · مش متحسبة تأخير', 'pd')}` : ''}<div class="mut">${l.follower ? `👤 متابع الدفعة: ${esc(l.follower)} · ` : ''}${TY()[l.type]} · ${money(l.price)}</div></td><td>${fcell(l, 'v')}</td><td>${fcell(l, 'q')}</td></tr>`).join('')}</tbody></table>` : empty('مفيش محاضرات مفتوحة ✓');
     $('#dall').innerHTML = `<table class="stack"><thead><tr><th>المحاضرة</th><th>النوع</th><th class="n">السعر</th><th>الحالة</th><th>اتبعتت</th></tr></thead><tbody>${ls.map(l => `<tr><td>#${l.id} ${esc(l.name)}</td><td>${TY()[l.type]}</td><td class="n">${money(l.price)}</td><td>${pill(...LS[l.state])}</td><td>${fmt(l.sent_at)}</td></tr>`).join('')}</tbody></table>`;
   });
 }
@@ -663,6 +663,7 @@ V.team = async () => {
   if (t.supervisors) html += `<section class="panel"><h3>المشرفين</h3><table class="stack"><thead><tr><th>الاسم</th><th class="n">النقط</th><th class="n">متوسط التيم</th><th class="n">ملفات اتأخر في مراجعتها</th><th class="n">أيام راجع الداشبورد</th><th class="n">مشاكل مفتوحة</th><th></th></tr></thead><tbody>${t.supervisors.map(s => `<tr><td><b>${esc(s.name)}</b><div class="mut">${s.stats.batches} دفعة · ${s.stats.coordinators} ماسك دفعات</div></td><td class="n"><b>${s.stats.score.total}</b></td><td class="n">${s.stats.team_avg}</td><td class="n${s.stats.filesLate ? ' red' : ''}">${s.stats.filesLate}</td><td class="n">${s.stats.dashDays}</td><td class="n">${s.stats.openProblems}</td><td><button class="btn g sm" data-cpts="${s.id}">📊 النقط</button></td></tr>`).join('')}</tbody></table></section>`;
   $('#main').innerHTML = html;
   document.querySelectorAll('[data-cl]').forEach(b => (b.onclick = async () => { const r = await api('GET', '/api/checklist?user=' + b.dataset.cl); modal(`<b>${esc(b.dataset.n)} · ${esc(r.day)}</b>`, r.items.map(i => `<p>${i.done ? '✓' : '✗'} ${esc(i.label)}${i.note ? `<br><span class="mut">${esc(i.note)}</span>` : ''}</p>`).join('')); }));
+  if (ME.role === 'admin') { const el = document.createElement('div'); el.id = 'tbcw'; $('#main').appendChild(el); bcPanel('team', el).catch(() => el.remove()); }
 };
 
 /* ----- penalties ----- */
@@ -1187,7 +1188,7 @@ async function bkDoctor(id) {
   ${d.agree ? `<div class="card" style="border-color:${d.agree === 'yes' ? 'var(--ok)' : d.agree === 'no' ? 'var(--bad)' : 'var(--warn)'}"><div class="mut">الموافقة على الشروط</div><b>${esc(me.AG[d.agree])}</b>${d.oc ? ` · الاعتراض على: <b>${esc(d.oc)}</b>` : ''}${d.objection ? `<br>${esc(d.objection)}` : ''}</div>` : ''}
   ${d.dec_cat ? `<div class="card" style="border-color:var(--bad);margin-top:8px"><div class="mut">سبب رفض الدكتور</div><b>${esc(d.dec_cat)}</b> · ${esc(d.dec_text || '')}</div>` : ''}
   ${d.new_sample && adm ? `<div class="panel row sp" style="border:1px solid var(--warn)"><span>🔔 بعت عينة جديدة</span><button class="btn g sm" id="bdis">تجاهل</button></div>` : ''}
-  <h4>العينات</h4><div class="row" style="flex-wrap:wrap;gap:6px">${d.samples.map((s, i) => `<button class="btn sm" data-bsmp="${s.id}">▶️ عينة ${i + 1} · ${s.kind === 'link' ? 'لينك' : s.kind === 'video' ? 'فيديو' : 'ملف'}${s.subject ? ' · ' + esc(s.subject) : ''}</button>`).join('') || '<span class="mut">مبعتش عينات</span>'}</div>
+  <h4>العينات</h4><div class="row" style="flex-wrap:wrap;gap:6px">${d.samples.map((s, i) => `<button class="btn sm" data-bsmp="${s.id}">▶️ عينة ${i + 1} · ${s.kind === 'link' ? 'لينك' : s.kind === 'video' ? 'فيديو' : 'ملف'}${s.subject ? ' · ' + esc(s.subject) : ''}</button>`).join('') || '<span class="mut">مبعتش عينات</span>'}${d.samples.length ? `<button class="btn a sm" data-bsall="${id}">📤 ابعتلي كل العينات على تليجرام</button>` : ''}</div>
   <h4>التقييمات</h4><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px">${(d.reviews || []).map(r => bkCrit(r, r.round === 1 ? 'التقييم الأول' : 'التقييم التاني')).join('') || '<span class="mut">لسه</span>'}</div>
   ${adm ? `<h4>قرار الأدمن</h4><div class="row" style="flex-wrap:wrap;gap:6px"><select id="bnst">${opts(Object.entries(me.ST), d.status)}</select><button class="btn sm" id="bsave">حفظ الحالة</button></div>
    <div id="bdecb" class="card" style="margin-top:6px;${d.status === 'dec' ? '' : 'display:none'}"><div class="mut">الدكتور رفض ليه؟ (مطلوب)</div><div class="row"><select id="bdecc">${opts(me.OC.map(o => [o, o]), d.dec_cat)}</select><input id="bdect" placeholder="اكتب السبب بالتفصيل" value="${esc(d.dec_text || '')}" style="flex:1"></div></div>
@@ -1198,6 +1199,7 @@ async function bkDoctor(id) {
   ${d.history && d.history.length ? `<details style="margin-top:10px"><summary class="mut">السجل</summary>${d.history.map(h => `<div class="mut">${fmt(h.at)} · ${esc(h.t)}</div>`).join('')}</details>` : ''}`);
   const again = () => bkDoctor(id);
   document.querySelectorAll('[data-bsmp]').forEach(b => (b.onclick = () => bkSample(id, Number(b.dataset.bsmp))));
+  document.querySelectorAll('[data-bsall]').forEach(b => (b.onclick = () => bkSamplesAll(Number(b.dataset.bsall), b)));
   if (!adm && !cs) return;
   if ($('#bnst')) {
     $('#bnst').onchange = e => ($('#bdecb').style.display = e.target.value === 'dec' ? '' : 'none');
@@ -1213,6 +1215,12 @@ async function bkDoctor(id) {
 }
 let bkAcs = null;
 async function bkAcademies() { if (bkAcs) return bkAcs; try { const m = await api('GET', '/api/me'); bkAcs = m.academies || [m.academy]; } catch { bkAcs = []; } return bkAcs; }
+async function bkSamplesAll(did, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ بيتبعت…'; }
+  try { const r = await api('POST', `/api/bank/doctors/${did}/samples/all`);
+    if (r.need_link) { const dl = r.bot ? `https://t.me/${r.bot}?start=${r.link_code}` : null; modal('<b>⚠️ إنت مش رابط التليجرام ببوت متابعة الدكاترة</b>', `<p>اربط الأول عشان العينات توصلك.</p>${dl ? `<a class="btn" href="${dl}" target="_blank" rel="noopener">اربط دلوقتي</a>` : ''}`); return; }
+    toast(`وصلك ${r.sent} من ${r.total} عينة على التليجرام ✓`); } finally { if (btn) { btn.disabled = false; btn.textContent = '📤 ابعتلي كل العينات على تليجرام'; } }
+}
 async function bkSample(did, sid) {
   const r = await api('POST', `/api/bank/doctors/${did}/sample/${sid}`);
   if (r.url) { window.open(r.url, '_blank', 'noopener'); return; }
@@ -1290,13 +1298,14 @@ BKV.review = async () => {
   el.querySelectorAll('[data-bc]').forEach(i => (i.oninput = () => { BK.sc[i.dataset.bc] = Number(i.value); $('#bv_' + i.dataset.bc).textContent = i.value + '/10'; upd(); }));
   $('#bovr').oninput = upd; upd();
   el.querySelectorAll('[data-bsmp]').forEach(b => (b.onclick = () => bkSample(d.id, Number(b.dataset.bsmp))));
+  el.querySelectorAll('[data-bsall]').forEach(b => (b.onclick = () => bkSamplesAll(Number(b.dataset.bsall), b)));
   $('#bsubm').onclick = async () => { const o = $('#bovr').value.trim(), p = calc(); if (o !== '' && Number(o) !== p && !$('#bnote').value.trim()) { toast('اكتب سبب تعديل الدرجة الأول'); $('#bnote').focus(); return; }
     const x = await api('POST', `/api/bank/doctors/${d.id}/review`, { scores: BK.sc, final: o, note: $('#bnote').value });
     toast(x.status === 'q2' ? `${x.final}% · اتحوّل لمشرف تاني يقيّمه` : x.status === 'adm' ? `النهائي ${x.final}% · طلع للأدمنز` : `${x.final}% · اترفض واتحفظ في البنك، وهتتبعتله رسالة الاعتذار`); BK.sc = null; BKV.review(); };
 };
 function bkRateForm(d) {
   const me = BK.me; BK.sc ||= Object.fromEntries(me.CRIT.map(([k]) => [k, 7]));
-  return `<div class="panel"><div class="row sp" style="flex-wrap:wrap"><b style="font-size:18px">${esc(d.name || '')}</b><div class="row" style="gap:4px;flex-wrap:wrap">${d.samples.map((s, i) => `<button class="btn g sm" data-bsmp="${s.id}">▶️ عينة ${i + 1}${s.subject ? ' · ' + esc(s.subject) : ''}</button>`).join('')}</div></div>
+  return `<div class="panel"><div class="row sp" style="flex-wrap:wrap"><b style="font-size:18px">${esc(d.name || '')}</b><div class="row" style="gap:4px;flex-wrap:wrap">${d.samples.length ? `<button class="btn a sm" data-bsall="${d.id}">📤 كل العينات على تليجرام</button>` : ''}${d.samples.map((s, i) => `<button class="btn g sm" data-bsmp="${s.id}">▶️ عينة ${i + 1}${s.subject ? ' · ' + esc(s.subject) : ''}</button>`).join('')}</div></div>
   ${me.CRIT.map(([k, l]) => `<label style="display:block;margin:10px 0"><div class="row sp"><span>${l} <span class="mut">(${me.w[k]}%)</span></span><b id="bv_${k}">${BK.sc[k]}/10</b></div><input type="range" min="1" max="10" value="${BK.sc[k]}" data-bc="${k}" style="width:100%"></label>`).join('')}
   <div class="row sp"><span>الريت اليومي <span class="mut">(${me.w.rate}%) · بيتحسب لوحده</span></span><b>${d.daily || 1} محاضرات</b></div>
   <div class="row" style="gap:12px;margin-top:10px;flex-wrap:wrap"><div><div class="mut">الدرجة المقترحة</div><b id="blive" style="font-size:36px"></b></div><label style="flex:1"><div class="mut">درجتك النهائية (عدّلها لو حابب)</div><input id="bovr" type="number" min="0" max="100" style="font-size:20px;font-weight:700;width:100%"></label></div>
@@ -1522,6 +1531,17 @@ V.claude = async () => {
 
 /* ================= v2.16 الملفات المرسلة ================= */
 const FR = { day: null };
+// v2.30 bulk message panel (leaders bot / team bot)
+async function bcPanel(kind, el) {
+  const r = await api('GET', '/api/broadcast/' + kind), any = r.segments.some(x => x.n);
+  const who = kind === 'leaders' ? 'الليدرز على بوت الليدرز' : 'الفريق على بوت الفريق';
+  el.innerHTML = `<form id="bcf2" class="panel"><h3>📣 رسالة جماعية لـ${who}</h3><p class="mut">اختار المجموعة واكتب الرسالة. اكتب {الاسم} وهيتغير لاسم كل واحد. الرسايل بتتبعت واحدة واحدة بهدوء عشان تليجرام ما يوقفش البوت.</p>
+    ${any ? '' : '<p class="mut">مفيش حد مربوط بالبوت لسه.</p>'}<label>المجموعة<select name="seg">${r.segments.map(x => `<option value="${esc(x.key)}" ${x.n ? '' : 'disabled'}>${esc(x.label)} (${x.n})</option>`).join('')}</select></label>
+    <label>الرسالة<textarea name="text" rows="5" required placeholder="${kind === 'leaders' ? 'أهلًا يا {الاسم} 👋 …' : 'فريقنا الجميل…'}"></textarea></label><button class="btn" ${any ? '' : 'disabled'}>ابعت للمجموعة</button></form>
+    <section class="panel"><h3>اللي اتبعت قبل كده</h3>${r.log.length ? `<table class="stack"><thead><tr><th>إمتى</th><th>المجموعة</th><th>الرسالة</th><th class="n">وصلت</th></tr></thead><tbody>${r.log.map(x => `<tr><td>${fmt(x.at)}<div class="mut">${esc(x.by_name || '')}</div></td><td>${esc(x.label)}</td><td style="white-space:pre-wrap">${esc(String(x.text).slice(0, 160))}</td><td class="n">${x.sent}/${x.total}${x.failed ? ` <span class="red">(${x.failed} ما وصلتش)</span>` : ''}${x.done_at ? '' : ' ⏳'}</td></tr>`).join('')}</tbody></table>` : '<p class="mut">مفيش رسايل جماعية لسه.</p>'}</section>`;
+  $('#bcf2').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target), opt = e.target.seg.selectedOptions[0]; if (!confirm(`هتتبعت لـ ${opt ? opt.textContent : ''}. متأكد؟`)) return;
+    const x = await api('POST', '/api/broadcast/' + kind, { seg: f.get('seg'), text: f.get('text') }); toast(`بدأ الإرسال لـ ${x.total} ✓`); setTimeout(() => bcPanel(kind, el), 1500); };
+}
 /* v2.27 الليدرز والملفات */
 const LDS = { tab: '', st: 'open', bid: '', q: '', sb: '', sm: '', sq: '' };
 const ldAgo = t => { if (!t) return ''; const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? 'دلوقتي' : m < 60 ? `من ${m} دقيقة` : m < 1440 ? `من ${Math.floor(m / 60)} ساعة` : `من ${Math.floor(m / 1440)} يوم`; };
@@ -1560,7 +1580,7 @@ function ldNote(id) {
 V.leaders = async () => {
   const my = LDS.seq = (LDS.seq || 0) + 1, stale = () => my !== LDS.seq || view !== 'leaders'; // a newer click wins
   const me = ME.role, staff = ['admin', 'supervisor', 'coordinator'].includes(me); LDS.tab ||= me === 'cs' ? 'search' : 'files';
-  const tabs = [['files', '📥 الملفات'], ['search', '🔎 دوّر على محاضرة'], ...(staff || me === 'cs' ? [['leaders', '👥 الليدرز']] : []), ...(['admin', 'supervisor'].includes(me) ? [['msgs', '✉️ الرسايل والفيدباك']] : []), ...(me === 'admin' ? [['set', '⚙️ الإعداد']] : [])];
+  const tabs = [['files', '📥 الملفات'], ['search', '🔎 دوّر على محاضرة'], ...(staff || me === 'cs' ? [['leaders', '👥 الليدرز']] : []), ...(['admin', 'supervisor'].includes(me) ? [['msgs', '✉️ الرسايل والفيدباك'], ['bc', '📣 رسالة جماعية']] : []), ...(me === 'admin' ? [['set', '⚙️ الإعداد']] : [])];
   $('#main').innerHTML = `<div class="tabs row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${LDS.tab === k ? '' : 'g'} sm" data-ldt="${k}">${l}</button>`).join('')}</div><div id="ldv"></div>`;
   document.querySelectorAll('[data-ldt]').forEach(b => (b.onclick = () => { LDS.tab = b.dataset.ldt; V.leaders(); }));
   const lv = await api('GET', '/api/leaders'); if (stale()) return; const el = $('#ldv'), bopts = lv.batches.map(b => [b.id, `${b.code} · ${b.uni || ''}`]);
@@ -1627,6 +1647,7 @@ V.leaders = async () => {
     el.querySelectorAll('[data-lrep]').forEach(f => (f.onsubmit = async e => { e.preventDefault(); await api('POST', `/api/leader-msgs/${f.dataset.lrep}/reply`, Object.fromEntries(new FormData(f))); toast('الرد وصله ✓'); V.leaders(); }));
     el.querySelectorAll('[data-lread]').forEach(b => (b.onclick = async () => { await api('POST', `/api/leader-msgs/${b.dataset.lread}/read`); V.leaders(); })); return;
   }
+  if (LDS.tab === 'bc') return bcPanel('leaders', el);
   if (LDS.tab === 'set') {
     const c = await api('GET', '/api/ld-settings'); if (stale()) return;
     el.innerHTML = `<form id="lsetf" class="panel"><h3>بوت الليدرز</h3><p class="mut">اعمل بوت جديد من @BotFather (غير بوت الفريق وبوت الفيدباك) وحط التوكن هنا.${c.bot ? ` البوت الحالي: <b>@${esc(c.bot)}</b>` : ''}</p><label>التوكن<input name="token" placeholder="${c.bot ? 'سيبه فاضي لو مش هتغيره' : '123456:ABC…'}" dir="ltr"></label>

@@ -232,3 +232,84 @@ dialog{max-height:calc(100dvh - var(--sat) - var(--sab) - 16px)}
   .dhikr{bottom:calc(16px + var(--sab))}
   .menu-btn{min-height:40px;min-width:44px}
 }
+
+/* =====================================================================
+   v2.30 «هادي واحترافي»: نفس الهيكل والألوان بتاعة كل أكاديمية، بس
+   خطوط أنضف، ظلال خفيفة بدل الظل التقيل اللي تحت، زوايا موحّدة، ومسافات مريحة.
+   ===================================================================== */
+:root{--f:'IBM Plex Sans Arabic',system-ui,-apple-system,'Segoe UI',Tahoma,Arial,sans-serif;--r:14px;--r-sm:10px;
+  --elev1:0 1px 2px rgba(16,24,40,.04),0 1px 3px rgba(16,24,40,.06);--elev2:0 4px 12px rgba(16,24,40,.07),0 1px 3px rgba(16,24,40,.05);--ease:cubic-bezier(.2,.7,.2,1)}
+body:not(.dark)[data-theme],body:not(.dark){--bg:color-mix(in srgb,var(--p) 2.5%,#f7f8fa);--line:color-mix(in srgb,var(--p) 6%,#e6e8ee);--th:color-mix(in srgb,var(--p) 3%,#f8f9fb);--muted:color-mix(in srgb,var(--ink) 58%,#8a93a3)}
+body.dark{--elev1:none;--elev2:0 6px 18px rgba(0,0,0,.35)}
+body{font-size:15px;line-height:1.65;letter-spacing:0;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;font-feature-settings:"tnum" 1}
+h2{font-size:clamp(19px,2.4vw,23px);font-weight:700;letter-spacing:-.005em}h3{font-size:16px;font-weight:600}h4{font-size:14px;font-weight:600;margin:14px 0 8px}
+.mut,.note{color:var(--muted)}.note{font-size:13.5px;line-height:1.7}
+:focus-visible{outline:2px solid color-mix(in srgb,var(--p) 55%,transparent);outline-offset:2px}
+
+/* الهيكل */
+.side{border-radius:0;padding-inline:12px;box-shadow:inset -1px 0 0 #ffffff10}
+.brand b{font-size:18px;font-weight:700}.brand .logo,.brand>i{box-shadow:none!important}
+.nav{gap:2px}.nav small{font-weight:600;font-size:11.5px;letter-spacing:.02em;opacity:.85;margin:16px 12px 4px}
+.nav a{font-weight:500;border-radius:var(--r-sm);padding:8px 12px;min-height:40px;transition:background .15s var(--ease),color .15s var(--ease);position:relative}
+.nav a:hover{background:#ffffff12}
+.nav a.on{background:#ffffff1c;color:#fff;box-shadow:none;font-weight:600}
+.nav a.on::before{content:'';position:absolute;inset-inline-start:0;top:9px;bottom:9px;width:3px;border-radius:3px;background:var(--hi)}
+.nav a.on .cnt{background:var(--hi);color:var(--hi-ink)}
+.nav .cnt{font-weight:600;font-size:11.5px}
+.threads button{font-size:13px}
+.tbar{padding-top:calc(22px + var(--sat,0px));padding-bottom:12px}
+.h1{font-size:24px;font-weight:700;letter-spacing:-.01em}.eyebrow{font-size:12.5px}
+.userpill,.bell{box-shadow:var(--elev1);border-width:1px;border-radius:999px}
+.bell{border-radius:12px}.bell:active{transform:none;box-shadow:var(--elev1)}
+
+/* الزراير: مسطحة، هادية، والفرق في اللون بس */
+.btn{border-radius:var(--r-sm);box-shadow:none;font-weight:600;min-height:40px;padding:9px 16px;transition:background .15s var(--ease),border-color .15s var(--ease),box-shadow .15s var(--ease),color .15s var(--ease)}
+.btn:hover{background:color-mix(in srgb,var(--p) 88%,#000)}
+.btn:active,.btn.sm:active{transform:none;box-shadow:none;filter:brightness(.97)}
+.btn.g{border-width:1px;box-shadow:var(--elev1)}.btn.g:hover{background:var(--th);border-color:color-mix(in srgb,var(--p) 18%,var(--line))}.btn.g:active{box-shadow:var(--elev1)}
+.btn.a{background:color-mix(in srgb,var(--hi) 92%,#fff);box-shadow:none}.btn.a:hover{background:var(--hi)}.btn.a:active{box-shadow:none}
+.btn.r{border-width:1px;box-shadow:none}.btn.r:hover{background:color-mix(in srgb,var(--rbg) 60%,var(--rline))}.btn.r:active{box-shadow:none}
+.btn.sm,.btn.g.sm,.btn.a.sm,.btn.r.sm{box-shadow:none;border-radius:8px;min-height:32px;padding:5px 11px;font-size:13px}
+.btn.g.sm{box-shadow:var(--elev1)}
+
+/* الكروت */
+.panel,.card,.kpi{border-width:1px;border-radius:var(--r);box-shadow:var(--elev1);padding:18px 20px}
+.card:hover,.kpi:hover{transform:none;box-shadow:var(--elev2)}
+.card,.kpi{transition:box-shadow .2s var(--ease),border-color .2s var(--ease)}
+.kpis{gap:12px}
+.kpi span{font-size:12.5px;font-weight:500}.kpi b{font-size:clamp(18px,1.7vw,23px);font-weight:700}
+.kic{opacity:.35;stroke-width:1.6}
+.kpi.bad{background:color-mix(in srgb,var(--rbg2) 70%,var(--panel))}
+.hello{border-radius:var(--r);border:1px solid var(--line);box-shadow:var(--elev1);background:linear-gradient(120deg,color-mix(in srgb,var(--hero1) 70%,var(--panel)) 0%,var(--panel) 60%,color-mix(in srgb,var(--hero3) 55%,var(--panel)) 100%)}
+.hello b{font-size:20px;font-weight:700}.hello .em{font-size:30px}
+details.panel>summary{cursor:pointer;list-style-position:inside}
+
+/* الجداول */
+table{font-size:13.5px}
+th{font-weight:600;font-size:12px;letter-spacing:.01em;padding:9px 12px}
+td{padding:10px 12px}
+tbody tr:hover td{background:color-mix(in srgb,var(--p2) 30%,var(--panel))}
+
+/* الشارات */
+.p{font-weight:600;font-size:11.5px;padding:2px 9px;border-width:1px}
+.p.pd{border-color:transparent}
+
+/* الفورم */
+label{font-weight:500;font-size:13px}
+input,select,textarea{border-width:1px;border-radius:var(--r-sm);min-height:40px;font-size:15px;transition:border-color .15s var(--ease),box-shadow .15s var(--ease)}
+input:focus,select:focus,textarea:focus{outline:none;border-color:color-mix(in srgb,var(--p) 60%,var(--line));box-shadow:0 0 0 3px color-mix(in srgb,var(--p) 14%,transparent)}
+input::placeholder,textarea::placeholder{color:color-mix(in srgb,var(--muted) 75%,transparent)}
+input[type=checkbox],input[type=radio]{accent-color:var(--p);min-height:0;width:auto}
+
+/* النوافذ والتنبيهات */
+dialog{border-radius:16px;box-shadow:0 24px 48px rgba(16,24,40,.18),0 2px 6px rgba(16,24,40,.06)}
+dialog::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(2px)}
+.dh{padding:14px 20px 12px;border-bottom-width:1px}
+.toast{border-radius:12px;box-shadow:0 10px 24px rgba(16,24,40,.22);font-weight:500}
+.dhikr{border-radius:14px;border-width:1px;box-shadow:var(--elev2)}
+.lcard{border-radius:18px;border-width:1px;box-shadow:var(--elev2)}
+.meter div{border-radius:99px}
+@media(max-width:600px){.panel,.card,.kpi{padding:14px 15px}.h1{font-size:21px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.mark{box-shadow:none;border-radius:10px;font-weight:700}
+@media(max-width:900px){.tbar{align-items:flex-start;row-gap:8px}.tbar .ttl{order:2;flex-basis:100%}.tbar .h1{font-size:20px;line-height:1.3}.bar-r{gap:6px}.bar-r .btn,.bar-r .bell{min-height:36px}}

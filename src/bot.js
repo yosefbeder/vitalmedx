@@ -922,7 +922,7 @@ const ORDER_NOTE = u => { const c = (one('SELECT capacity FROM doctors WHERE use
 function tasksText(u) {
   const ls = L.queueSort(all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL)', u.id));
   if (!ls.length) return 'مفيش محاضرات مفتوحة دلوقتي ✓';
-  return 'المحاضرات بالترتيب اللي المشرف محدده حسب الأهمية، ابدأ بالأولى:\n\n' + ls.map((l, i) => `${i + 1}) #${l.id} ${l.name} (${L.typeLabel(l)})${L.followerName(l) ? ` · 👤 ${L.followerName(l)}` : ''}${coversNames(l).length ? `\n   على: ${coversNames(l).join('، ')}` : ''}\nناقص: ${[!l.video_at && 'فيديو', !l.q_at && 'أسئلة'].filter(Boolean).join(' و')} · آخر موعد ${fmt(l.sent_at + L.deadline())}${L.isLate(null, l.sent_at, l.excused || l.deferred) ? ' ⚠️ متأخرة' : ''}`).join('\n\n') + `\n\n${ORDER_NOTE(u)}`;
+  return 'المحاضرات بالترتيب اللي المشرف محدده حسب الأهمية، ابدأ بالأولى:\n\n' + ls.map((l, i) => `${i + 1}) #${l.id} ${l.name} (${L.typeLabel(l)})${l.deferred ? '\n   ⏸ مستنية محاضرات أهم، مش متحسبة عليك تأخير' : ''}${L.followerName(l) ? ` · 👤 ${L.followerName(l)}` : ''}${coversNames(l).length ? `\n   على: ${coversNames(l).join('، ')}` : ''}\nناقص: ${[!l.video_at && 'فيديو', !l.q_at && 'أسئلة'].filter(Boolean).join(' و')} · آخر موعد ${fmt(l.sent_at + L.deadline())}${L.isLate(null, l.sent_at, l.excused || l.deferred) ? ' ⚠️ متأخرة' : ''}`).join('\n\n') + `\n\n${ORDER_NOTE(u)}`;
 }
 async function newFlowStart(chat, user, tg) {
   const bs = L.batchRows(user); if (!bs.length) return send(chat, 'مفيش دفعات عندك.');

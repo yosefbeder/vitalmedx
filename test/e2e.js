@@ -1517,6 +1517,36 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       ok((await admin.req('GET', '/api/bank/broadcast')).log[0].total === bc.total, 'bulk message logged');
       await walaa.req('POST', '/api/bank/broadcast', { seg: 'all', text: 'xxxxx' }).then(() => ok(false), e => ok(e.status >= 400, 'only the owner / bank admins can send bulk messages'));
     }
+    /* ---------- v2.30 ---------- */
+    {
+      const Lg = require('../src/logic');
+      // the doctor sees that a waiting lecture is not counted late
+      const f = new FormData(); f.append('batch_id', b11.id); f.append('doctor_id', d.id); f.append('type', 'theory'); f.append('name', 'Waiting one'); f.append('price', ''); f.append('force', '1'); const wl = await walaa.req('POST', '/api/lectures', f);
+      DB.run('UPDATE lectures SET deferred=1 WHERE id=?', wl.id); tgCalls.length = 0; await hook(msg(5551, { text: '/tasks' })); await sleep(120);
+      const dl = (await doc.req('GET', '/api/lectures')).find(l => l.id === wl.id); ok(dl && dl.deferred === 1, 'doctor dashboard gets the waiting flag');
+      ok(/مستنية محاضرات أهم، مش متحسبة عليك تأخير/.test(await DB.withAcademy(1, () => require('../src/bot').tasksText(DB.one('SELECT * FROM users WHERE id=?', d.id)))), 'doctor task list says it is not counted late');
+      DB.run('UPDATE lectures SET video_at=?, q_at=?, deferred=0 WHERE id=?', Date.now(), Date.now(), wl.id);
+      // supervisor reminder an hour before the deadline, once a day
+      const J = require('../src/jobs'), dl0 = Lg.ckDeadline(Lg.dayStr()); await DB.withAcademy(1, () => J.supChecklistReminder(dl0 - 30 * 60e3)); await DB.withAcademy(1, () => J.supChecklistReminder(dl0 - 20 * 60e3));
+      const supId = DB.one("SELECT id FROM users WHERE email='mohamed.saleh@vitalmedx.app'").id, linked = !!DB.one('SELECT tg_id FROM users WHERE id=?', supId).tg_id;
+      ok(!linked || DB.all("SELECT * FROM alert_log WHERE key=?", `supck:${supId}:${Lg.dayStr()}`).length === 1, 'supervisor reminder once a day');
+      // bulk messages: team (admin only) and leaders (admin/supervisor)
+      await walaa.req('GET', '/api/broadcast/team').then(() => ok(false), e => ok(e.status === 403, 'team bulk message is admin-only'));
+      const tb = await admin.req('GET', '/api/broadcast/team'); ok(tb.segments.find(x => x.key === 'role:doctor').n >= 1, 'team groups with counts');
+      tgCalls.length = 0; const ts = await admin.req('POST', '/api/broadcast/team', { seg: 'role:doctor', text: 'أهلًا يا {الاسم}، ميتنج بكرة الساعة 8' }); await sleep(150 * ts.total + 300);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /ميتنج بكرة/.test(c.body.text || '') && !/\{الاسم\}/.test(c.body.text || '')), 'team bulk message reached the doctors with their names');
+      ok((await admin.req('GET', '/api/broadcast/team')).log[0].sent === ts.total, 'logged with how many arrived');
+      const lb = await sup.req('GET', '/api/broadcast/leaders'); ok(lb.segments.some(x => x.key === 'all' && x.n >= 1), 'leaders groups for the supervisor');
+      tgCalls.length = 0; const ls_ = await sup.req('POST', '/api/broadcast/leaders', { seg: 'all', text: 'يا {الاسم} فيه محاضرات جديدة؟' }); await sleep(150 * ls_.total + 300);
+      ok(tgCalls.some(c => /فيه محاضرات جديدة/.test(c.body.text || '')), 'leaders bulk message sent on the leaders bot');
+      await cs.req('POST', '/api/broadcast/leaders', { seg: 'all', text: 'xxxxxx' }).then(() => ok(false), e => ok(e.status === 403, 'customer service cannot send bulk messages'));
+      { // Doctor Bank: all samples of a doctor to my Telegram in one go
+        const Bk = require('../src/bank'), withS = Bk.all('SELECT doctor_id, COUNT(*) n FROM bank_samples GROUP BY doctor_id ORDER BY n DESC')[0];
+        const me = await admin.req('GET', '/api/bank/me'); if (!DB.core.prepare('SELECT 1 FROM bank_members WHERE id=? AND tg_id IS NOT NULL').get(me.id)) Bk.run("UPDATE bank_members SET tg_id='9911' WHERE id=?", me.id);
+        tgCalls.length = 0; const sa = await admin.req('POST', `/api/bank/doctors/${withS.doctor_id}/samples/all`);
+        ok(sa.ok && sa.total === withS.n && sa.sent >= 1 && tgCalls.some(c => /📂 عينات د\./.test(c.body.text || '')), `all samples sent with a header (${sa.sent}/${sa.total})`);
+      }
+    }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');
     console.log(`\n✓ ${pass} اختبار نجحوا`);
