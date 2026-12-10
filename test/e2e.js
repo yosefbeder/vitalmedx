@@ -1338,6 +1338,102 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await dl2.req('POST', '/api/login/academy', { aid: 2 }); ok((await dl2.req('GET', '/api/me')).role === 'doctor', 'new doctor can log in');
       ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).status === 'work', 'now working');
     }
+    /* ---------- v2.27 leaders & files ---------- */
+    {
+      const LDm = require('../src/leaders');
+      ok(LDm.similarity('Lec 3 Cardiac cycle', 'cardiac cycle lecture 3') > 0.8 && LDm.similarity('Lec 3 Cardiac cycle', 'Lec 4 cardiac cycle') < 0.5 && LDm.similarity('GIT physiology 1', 'Gastrointestinal phys lec1') > 0.8 && LDm.similarity('Renal tubules', 'Cardiac output') < 0.2, 'smart name matching');
+      await walaa.req('PUT', '/api/ld-settings', { token: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'only admin sets the leaders bot'));
+      await admin.req('PUT', '/api/ld-settings', { token: '555111:' + 'L'.repeat(35) }); await admin.req('PUT', '/api/ld-settings', { sla_sup: 30, sla_doc: 60, remind: '12:30', friday: true });
+      const ldb = DB.core.prepare('SELECT * FROM ld_bots WHERE aid=1').get(); ok(ldb && ldb.secret, 'leaders bot linked');
+      const lh = u => fetch(`http://127.0.0.1:${PORT}/tg/ld/1/${ldb.secret}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': ldb.secret }, body: JSON.stringify(u) }).then(() => sleep(160));
+      ok((await fetch(`http://127.0.0.1:${PORT}/tg/ld/1/${ldb.secret}`, { method: 'POST', body: '{}' })).status === 404, 'leaders webhook needs the secret header');
+      let lv = await walaa.req('GET', '/api/leaders'); ok(lv.batches.find(b => b.id === b11.id).short && lv.bot, 'batch with no leaders flagged short');
+      await cs.req('POST', '/api/leaders', { batch_id: b11.id, name: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'customer service cannot add leaders'));
+      const ld1 = await walaa.req('POST', '/api/leaders', { batch_id: b11.id, name: 'Ahmed Leader', phone: '0100' }); ok(/^\d{6}$/.test(ld1.code), 'leader gets a 6-digit code');
+      const LT = 7001; let lu = 50000; const lm = o => lh({ update_id: ++lu, message: { message_id: ++lu, chat: { id: LT, type: 'private' }, from: { id: LT }, date: 1, ...o } }), lc = data => lh({ update_id: ++lu, callback_query: { id: 'q' + lu, from: { id: LT }, message: { message_id: 1, chat: { id: LT } }, data } });
+      const said = re => tgCalls.some(c => re.test((c.body && c.body.text) || ''));
+      tgCalls.length = 0; await lm({ text: '/start' }); ok(said(/اكتب الكود/), 'asks for the code');
+      await lm({ text: '000000' }); ok(said(/الكود ده مش صح/), 'wrong code refused');
+      tgCalls.length = 0; await lm({ text: ld1.code }); ok(tgCalls.some(c => /اتربط/.test(c.body.text || '') && c.body.reply_markup && c.body.reply_markup.keyboard), 'linked, with the 3-button menu');
+      const pathoId = (await admin.req('GET', '/api/subjects')).subjects.find(x => x.name === 'Pathology').id;
+      tgCalls.length = 0; await lm({ document: { file_id: 'LD1', file_name: 'cardio.pdf', mime_type: 'application/pdf' }, caption: 'Lec 3 Cardiac cycle' });
+      ok(said(/تبع أنهي مادة/) && !said(/اكتب اسم المحاضرة/), 'caption used as the name → asks the subject');
+      await lm({ text: 'pathology' }); ok(said(/نوعها إيه/), 'typed subject matched → asks the type');
+      tgCalls.length = 0; await lc('ld:y:theory'); await sleep(150);
+      ok(said(/وصلت ✅ «Lec 3 Cardiac cycle» · Pathology · نظري/), 'leader told it arrived');
+      ok(tgCalls.some(c => c.method === 'sendDocument' && /6002/.test(c.body.text || '') && /ldf:s:/.test(c.body.text || '')), 'coordinator gets the file with buttons on the team bot');
+      let rs = (await walaa.req('GET', '/api/lfiles')).rows, F1 = rs.find(r => r.title === 'Lec 3 Cardiac cycle');
+      ok(F1 && F1.status === 'new' && F1.subject === 'Pathology' && F1.leader === 'Ahmed Leader' && F1.sup_open && !F1.sup_late && F1.has_file, 'file in the dashboard, timer running');
+      // several files: the second waits for the first
+      tgCalls.length = 0; await lm({ document: { file_id: 'LD2', file_name: 'renal_tubules.pdf' } }); ok(said(/اكتب اسم المحاضرة/), 'no caption → asks the name');
+      await lm({ document: { file_id: 'LD3', file_name: 'third.pdf' } }); ok(said(/بعد الملف اللي قبله/), 'next file queued');
+      await lc('ld:t:0'); ok(said(/«renal tubules» تبع أنهي مادة/), 'file name used as the name');
+      await lc('ld:s:' + pathoId); tgCalls.length = 0; await lc('ld:y:practical'); ok(said(/third\.pdf/), 'moves on to the queued file');
+      await lm({ text: 'Lec 4 cardiac cycle' }); tgCalls.length = 0; await lm({ text: 'باثو' }); ok(said(/مش لاقي المادة/), 'unknown subject → offer to keep it as typed');
+      await lc('ld:sr'); await lc('ld:y:revision'); tgCalls.length = 0; await lm({ text: 'خلصت' }); ok(said(/وصلنا منك 3 ملف النهارده/), 'done: thanks with today count');
+      // team bot buttons + dashboard steps
+      await cbq(6002, 'ldf:s:' + F1.id); F1 = (await walaa.req('GET', '/api/lfiles?status=all')).rows.find(r => r.id === F1.id); ok(F1.status === 'sup' && F1.sup_at && !F1.sup_open, 'coordinator: sent to supervisor from the bot');
+      await cs.req('POST', `/api/lfiles/${F1.id}/act`, { act: 'doctor' }).then(() => ok(false), e => ok(e.status === 403, 'customer service only looks'));
+      F1 = await walaa.req('POST', `/api/lfiles/${F1.id}/act`, { act: 'doctor' }); ok(F1.status === 'doctor' && F1.doc_at, 'sent to doctor');
+      F1 = await walaa.req('POST', `/api/lfiles/${F1.id}/act`, { act: 'done' }); ok(F1.status === 'done', 'explained');
+      F1 = await walaa.req('POST', `/api/lfiles/${F1.id}/act`, { act: 'undo' }); ok(F1.status === 'doctor' && !F1.done_at, 'undo one step');
+      // customer service search by meaning
+      const sr = await cs.req('GET', `/api/lfiles/search?batch_id=${b11.id}&q=${encodeURIComponent('cardiac cycle lecture 3')}`);
+      ok(sr[0] && sr[0].title === 'Lec 3 Cardiac cycle' && sr[0].status_label === 'اتبعتت للدكتور' && (!sr[1] || sr[1].score < sr[0].score), 'customer service finds it by meaning, with where it stands');
+      const F4 = (await walaa.req('GET', '/api/lfiles')).rows.find(r => r.title === 'Lec 4 cardiac cycle'), sim = await walaa.req('GET', `/api/lfiles/${F4.id}/similar`);
+      ok(sim.file.id === F4.id && sim.similar.some(x => x.key === 'f' + F1.id), 'compare lists the look-alikes');
+      await cs.req('POST', '/api/lfiles/ai-search', { batch_id: b11.id, q: 'x' }).then(r => ok(Array.isArray(r), 'ai search'), e => ok(e.status === 400 && /كلود/.test(e.message), 'AI search says plainly when Claude is off'));
+      process.env.ANTHROPIC_API_KEY = 'k-test'; process.env.ANTHROPIC_API_URL = `http://127.0.0.1:${TGP}`;
+      const aiR = await DB.withAcademy(1, () => LDm.aiSearch({ role: 'admin' }, { batch_id: b11.id, q: 'الدورة القلبية' })); delete process.env.ANTHROPIC_API_KEY;
+      ok(Array.isArray(aiR) && claudeCalls.some(c => /الدورة القلبية/.test(c.messages[0].content) && /Lec 3 Cardiac cycle/.test(c.messages[0].content)), 'AI search sends Claude the candidates');
+      const dp = await walaa.req('POST', `/api/lfiles/${F4.id}/act`, { act: 'dup', dup_of: F1.id }); ok(dp.status === 'dup' && dp.dup_of === F1.id, 'marked: sent before');
+      // a lecture created with a close name links itself to the waiting file
+      const R2 = (await walaa.req('GET', '/api/lfiles')).rows.find(r => r.title === 'renal tubules');
+      const fdL = new FormData(); fdL.append('batch_id', b11.id); fdL.append('doctor_id', d.id); fdL.append('type', 'practical'); fdL.append('name', 'Renal Tubules lec'); fdL.append('price', ''); fdL.append('force', '1'); const LR = await walaa.req('POST', '/api/lectures', fdL);
+      const R2b = (await walaa.req('GET', '/api/lfiles?status=all')).rows.find(r => r.id === R2.id); ok(R2b.status === 'doctor' && R2b.lecture_id === LR.id, 'lecture sent on the platform auto-links the leader file');
+      // customer service adds a missing lecture → coordinator + supervisor; supervisor notes it back
+      const fdC = new FormData(); fdC.append('batch_id', b11.id); fdC.append('title', 'Lec 9 Renal clearance'); fdC.append('type', 'theory'); fdC.append('file', new Blob([Buffer.from('%PDF cs')], { type: 'application/pdf' }), 'clear.pdf');
+      tgCalls.length = 0; const CF = await cs.req('POST', '/api/lfiles', fdC); await sleep(120); ok(CF.id && tgCalls.filter(c => c.method === 'sendDocument').length >= 1, 'customer service file goes to the batch team');
+      const cfr = (await walaa.req('GET', '/api/lfiles')).rows.find(r => r.id === CF.id); ok(cfr.by_cs && !cfr.leader, 'marked as from customer service');
+      tgCalls.length = 0; await walaa.req('POST', `/api/lfiles/${CF.id}/act`, { act: 'cancel', note_kind: 'not_ours', note: 'مش في المنهج بتاعهم' }); await sleep(80);
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && /مش علينا نشرحها/.test(c.body.text || '')), 'the note reaches customer service');
+      // lateness
+      await lm({ document: { file_id: 'LD7', file_name: 'n.pdf' }, caption: 'Lec 7 Nephron' }); await lm({ text: 'pathology' }); await lc('ld:y:theory');
+      DB.run('UPDATE lfiles SET received_at=? WHERE id=?', Date.now() - 2 * 3600e3, R2.id); const LTF = (await walaa.req('GET', '/api/lfiles')).rows.find(r => r.title === 'Lec 7 Nephron');
+      DB.run('UPDATE lfiles SET received_at=? WHERE id=?', Date.now() - 45 * 60e3, LTF.id);
+      const lt = (await walaa.req('GET', '/api/lfiles?status=late')).rows; ok(lt.some(r => r.id === LTF.id && r.sup_late && !r.doc_late) && !lt.some(r => r.id === R2.id && r.doc_open), 'late to supervisor flagged; doctor step done in time not late');
+      await admin.req('POST', '/api/overseer/run'); const ovx = JSON.stringify(await admin.req('GET', '/api/overseer')); ok(ovx.includes('ما اتبعتش للمشرف') && ovx.includes('ليدر بس'), 'overseer: late leader file + batch short of leaders');
+      const st = await admin.req('GET', '/api/lfiles/stats'); ok(st.length && st[0].files >= 4, 'per-coordinator timing stats');
+      // the leader's message reaches the admin; the reply reaches him
+      tgCalls.length = 0; await lm({ text: '✉️ رسالة للإدارة' }); await lm({ text: 'الدكتور اتأخر في محاضرة امبارح' }); ok(said(/رسالتك وصلت للإدارة/) && said(/رسالة من الليدر Ahmed Leader/), 'message to admin (falls back to the main admin chat)');
+      const msgs = await admin.req('GET', '/api/leader-msgs'); tgCalls.length = 0; await admin.req('POST', `/api/leader-msgs/${msgs[0].id}/reply`, { text: 'هنتابع حالًا' }); ok(tgCalls.some(c => String(c.body.chat_id) === String(LT) && /هنتابع حالًا/.test(c.body.text || '')), 'reply reaches the leader');
+      await lm({ text: '💬 فيدباك' }); await lm({ text: 'المتابعة حلوة' }); ok((await admin.req('GET', '/api/leader-msgs')).some(m => m.kind === 'fb'), 'feedback saved');
+      // digest + Claude report know about it
+      ok(/ملفات الليدرز مستنياك/.test(await DB.withAcademy(1, () => require('../src/digest').textFor(DB.one('SELECT * FROM users WHERE tg_id=?', '6002')))), 'coordinator «شغلك دلوقتي» lists waiting leader files');
+      ok(/\[ملفات الليدرز\]/.test((await admin.req('GET', '/api/claude/report')).text), 'Claude report has leader files');
+      // second leader → no longer short; reminders + auto «اتشرحت» from the tick
+      await walaa.req('POST', '/api/leaders', { batch_id: b11.id, name: 'Sara Leader' }); ok(!(await walaa.req('GET', '/api/leaders')).batches.find(b => b.id === b11.id).short, 'two leaders: no shortage');
+      { // v2.27 rating: each leader against his batch-mates; the batch «needs leaders»
+        DB.run("UPDATE leaders SET created_at=?, tg_id='7002' WHERE name='Sara Leader'", Date.now() - 20 * 86400e3);
+        const lv2 = await walaa.req('GET', '/api/leaders'), A = lv2.leaders.find(l => l.name === 'Ahmed Leader'), S = lv2.leaders.find(l => l.name === 'Sara Leader'), bh = lv2.batches.find(b => b.id === b11.id).health;
+        ok(A.rating.k === 'star' && S.rating.k === 'none' && S.rating.replace, 'active leader rated «مهتم», silent one «مش بيبعت» and suggested for replacement');
+        ok(bh.needs && bh.working === 1 && bh.reasons.some(r => /ليدر بس شغال/.test(r)), 'batch with one working leader → needs leaders');
+        const csv = await cs.req('GET', '/api/leaders'); ok(!csv.leaders[0].rating && !csv.batches[0].health, 'customer service does not see ratings');
+        await admin.req('POST', '/api/overseer/run'); const ov2 = JSON.stringify(await admin.req('GET', '/api/overseer')); ok(ov2.includes('محتاجة ليدرز جداد') && ov2.includes('فكّر تستبدله'), 'overseer raises «needs leaders» and «replace this leader»');
+        const rep = (await admin.req('GET', '/api/claude/report')).text; ok(/\[تقييم الليدرز/.test(rep) && /Sara Leader \| ❌ مش بيبعت/.test(rep) && /مرشح يتبدل/.test(rep), 'Claude report rates every leader');
+      }
+      DB.run('UPDATE lectures SET video_at=? WHERE id=?', Date.now(), LR.id); process.env.TG_API = `http://127.0.0.1:${TGP}`; await DB.withAcademy(1, () => LDm.tick());
+      ok(DB.one('SELECT status FROM lfiles WHERE id=?', R2.id).status === 'done', 'doctor delivered the video → file becomes «اتشرحت» by itself');
+      ok(DB.one('SELECT alert_sup FROM lfiles WHERE id=?', LTF.id).alert_sup, 'late alert sent once');
+      { // speed counts in the points: coordinator org item; supervisor files item when he had to cover and was late too
+        const Lg = require('../src/logic'), wid = DB.one("SELECT id FROM users WHERE email='walaa@vitalmedx.app'").id;
+        const cs1 = await DB.withAcademy(1, () => Lg.coordinatorStats(wid)); ok(cs1.leaderFiles >= 2 && cs1.leaderFilesLate >= 1, 'leader-file speed is part of the coordinator points');
+        DB.run('UPDATE lfiles SET received_at=?, alert_doc=NULL, alert_esc=NULL WHERE id=?', Date.now() - 3 * 3600e3, LTF.id); const lt2 = (await walaa.req('GET', '/api/lfiles')).rows.find(r => r.id === LTF.id);
+        ok(lt2.doc_late && lt2.esc_late, 'past the coordinator and the supervisor time'); const sid = DB.one('SELECT supervisor_id s FROM batches WHERE id=?', b11.id).s;
+        const ss = await DB.withAcademy(1, () => Lg.supervisorStats(sid)); ok(ss.score && typeof ss.score.files === 'number', 'supervisor files item includes late leader files');
+        ok(Lg.COORD_ITEMS.org.includes('ملفات الليدرز'), 'item label says so');
+      }
+    }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');
     console.log(`\n✓ ${pass} اختبار نجحوا`);

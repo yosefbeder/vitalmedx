@@ -56,6 +56,16 @@ function scan(T = Date.now()) {
     if (!b.coordinator_id || !(names[b.coordinator_id] || {}).active) issue(`nocoord:${b.id}`, 'odd', null, b.id, `دفعة ${b.code} مالهاش مسؤول دفعة شغال`, 2);
     if (!b.supervisor_id || !(names[b.supervisor_id] || {}).active) issue(`nosup:${b.id}`, 'odd', null, b.id, `دفعة ${b.code} مالهاش مشرف`, 1);
   }
+  // v2.27 leader files: late to the supervisor / doctor (on the coordinator); a batch with fewer than 2 leaders (on the supervisor)
+  try { const LD = require('./leaders'); LD.ensure(); const c = LD.cfg();
+    for (const f of all("SELECT * FROM lfiles WHERE status IN ('new','sup') AND received_at>?", T - 14 * DAY)) { const b = batches[f.batch_id] || {}, lt = LD.lateOf(f, c, T);
+      if (lt.doc_late) issue(`lfdoc:${f.id}`, 'lfile', b.coordinator_id || b.supervisor_id, f.batch_id, `ملف الليدر «${f.title}» (دفعة ${b.code}) عدّى عليه ${lt.doc_min} دقيقة ولسه ما اتبعتش للدكتور (المفروض ${c.sla_doc})`, 3);
+      else if (f.status === 'new' && lt.sup_late) issue(`lfsup:${f.id}`, 'lfile', b.coordinator_id || b.supervisor_id, f.batch_id, `ملف الليدر «${f.title}» (دفعة ${b.code}) عدّى عليه ${lt.sup_min} دقيقة ولسه ما اتبعتش للمشرف (المفروض ${c.sla_sup})`, 2); }
+    if (LD.botOf(require('./db').aid()).token) for (const a of Object.values(LD.assess())) {
+      if (a.needs) issue(`needleaders:${a.batch_id}`, 'leaders', a.supervisor_id, a.batch_id, `دفعة ${a.code} محتاجة ليدرز جداد: ${a.reasons.join('؛ ')}`, 2);
+      for (const x of a.leaders.filter(x => x.replace)) issue(`leaderidle:${x.id}`, 'leaders', a.supervisor_id, a.batch_id, `الليدر ${x.name} (دفعة ${a.code}): ${x.label}. ${x.why.join('، ')}. فكّر تستبدله`, 1); }
+    for (const b of LD.shortBatches()) issue(`noleaders:${b.id}`, 'leaders', b.supervisor_id, b.id, `دفعة ${b.code} فيها ${b.n} ليدر بس، والمفروض 2 على الأقل. ضيف ليدر من «الليدرز والملفات»`, 2);
+  } catch (e) { console.error('overseer leaders', e.message); }
   // v2.20 modules / exams per batch → open issues (on the batch supervisor)
   try { const MOD = require('./modules'); for (const b of Object.values(batches)) for (const x of MOD.batchIssues(b.id, T)) issue(x.key, 'exam', b.supervisor_id, b.id, `دفعة ${b.code}: ${x.text}`, x.sev); } catch (e) { console.error('overseer modules', e.message); }
   // staff not linked to the bot

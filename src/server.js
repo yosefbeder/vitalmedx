@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.26.0';
+const VERSION = '2.27.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -369,6 +369,75 @@ route('PUT', '/api/fb-settings', async ({ u, body }) => {
   if (body.handlers) { const ids = (Array.isArray(body.handlers) ? body.handlers : []).map(Number).filter(id => one('SELECT 1 FROM users WHERE id=? AND active=1', id)); run("INSERT INTO settings(key,value) VALUES('fb_handlers',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(ids)); }
   if (body.remind_hours != null) { const n = Number(body.remind_hours); if (!(n >= 0.5 && n <= 72)) fail(400, 'من نص ساعة لـ 72 ساعة'); run("INSERT INTO settings(key,value) VALUES('fb_remind_hours',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   if (body.token !== undefined) { try { return await FB.setBot(D.aid(), str(body.token, 200)); } catch (e) { fail(e.status || 400, e.message); } }
+  return { ok: true };
+});
+/* v2.27 الليدرز والملفات */
+const LD = require('./leaders');
+const ldSee = u => ['admin', 'supervisor', 'coordinator', 'cs'].includes(u.role);
+const ldErr = async fn => { try { return await fn(); } catch (e) { if (e.status) fail(e.status, e.message); throw e; } };
+const ldBatchOk = (u, bid) => { const ids = L.batchIds(u); return !ids || ids.includes(Number(bid)); };
+route('GET', '/api/lfiles', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return { rows: LD.list(u, q), cfg: LD.cfg(), types: LD.TYPES, notes: LD.NOTE_KINDS, can_act: ['admin', 'supervisor', 'coordinator'].includes(u.role) }; });
+route('GET', '/api/lfiles/stats', async ({ u, q }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return LD.stats(u, Number(q.days) || 30); });
+route('GET', '/api/lfiles/search', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return LD.search(u, q); });
+route('POST', '/api/lfiles/ai-search', async ({ u, body }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return ldErr(() => LD.aiSearch(u, body)); });
+route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return { file: LD.row(f), similar: LD.similar(f, 0.25).slice(0, 12) }; });
+route('POST', '/api/lfiles/:id/ai-compare', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return ldErr(() => LD.aiCompare(u, f)); });
+route('POST', '/api/lfiles/:id/act', async ({ u, p, body }) => { LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
+  return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind }))); });
+route('GET', '/api/lfiles/:id/file', async ({ u, p, res }) => {
+  if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح');
+  const buf = await LD.fileBuf(f); if (!buf) fail(404, 'الملف مش متاح');
+  res.writeHead(200, { 'content-type': f.mime || 'application/octet-stream', 'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(f.file_name || 'file')}`, 'cache-control': 'private, max-age=86400' }); res.end(buf);
+});
+// customer service (or anyone on the team) adds a lecture nobody sent yet: it goes to the coordinator and the supervisor
+route('POST', '/api/lfiles', async ({ u, body, files }) => {
+  if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const bid = int(body.batch_id) || fail(400, 'اختار الدفعة'); if (!ldBatchOk(u, bid)) fail(403, 'مش مسموح');
+  one('SELECT 1 FROM batches WHERE id=? AND active=1', bid) || fail(404, 'الدفعة مش موجودة'); const title = str(body.title, 200) || fail(400, 'اكتب اسم المحاضرة');
+  const type = LD.TYPES[body.type] ? body.type : fail(400, 'اختار نظري ولا عملي ولا مراجعة'), sid = int(body.subject_id) || null, sname = sid ? (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name : str(body.subject_name, 80);
+  const fl = files.file || null; if (fl && fl.buf.length > 50e6) fail(400, 'الملف أكبر من 50 ميجا'); const n = Date.now();
+  const id = Number(run("INSERT INTO lfiles(batch_id,module_id,by_user,title,norm,subject_id,subject_name,type,file_name,mime,size,sha1,status,arrived_at,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?)",
+    bid, int(body.module_id) || null, u.id, title, LD.tokens(title).join(' '), sid, sname || null, type, fl ? fl.name : null, fl ? fl.mime : null, fl ? fl.buf.length : null, fl ? require('node:crypto').createHash('sha1').update(fl.buf).digest('hex') : null, n, n).lastInsertRowid);
+  if (fl) run('UPDATE lfiles SET path=? WHERE id=?', LD.storeBuf(id, fl.name, fl.buf), id);
+  const f = one('SELECT * FROM lfiles WHERE id=?', id); await LD.notifyNew(f).catch(e => console.error('ld notify', e.message)); audit(u.id, 'lfile_add', { id });
+  return { id, similar: LD.similar(f, 0.5).slice(0, 5) };
+});
+// leaders
+route('GET', '/api/leaders', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return LD.leadersView(u, q.batch_id); });
+const ldStaff = u => ['admin', 'supervisor', 'coordinator'].includes(u.role);
+route('POST', '/api/leaders', async ({ u, body }) => {
+  if (!ldStaff(u)) fail(403, 'مش مسموح'); LD.ensure(); const bid = int(body.batch_id) || fail(400, 'اختار الدفعة'); if (!ldBatchOk(u, bid)) fail(403, 'مش مسموح');
+  one('SELECT 1 FROM batches WHERE id=?', bid) || fail(404, 'الدفعة مش موجودة'); const name = str(body.name, 80) || fail(400, 'اكتب اسم الليدر'), code = LD.newCode();
+  const id = Number(run('INSERT INTO leaders(batch_id,name,phone,module_id,code,active,created_at,created_by) VALUES(?,?,?,?,?,1,?,?)', bid, name, str(body.phone, 30) || null, int(body.module_id) || null, code, Date.now(), u.id).lastInsertRowid);
+  audit(u.id, 'leader_add', { id, bid }); return { id, code, bot: LD.botOf(D.aid()).username || null };
+});
+route('PATCH', '/api/leaders/:id', async ({ u, p, body }) => {
+  if (!ldStaff(u)) fail(403, 'مش مسموح'); LD.ensure(); const l = one('SELECT * FROM leaders WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, l.batch_id)) fail(403, 'مش مسموح');
+  if (str(body.name, 80)) run('UPDATE leaders SET name=? WHERE id=?', str(body.name, 80), l.id); if ('phone' in body) run('UPDATE leaders SET phone=? WHERE id=?', str(body.phone, 30) || null, l.id);
+  if ('module_id' in body) run('UPDATE leaders SET module_id=? WHERE id=?', int(body.module_id) || null, l.id); if ('active' in body) run('UPDATE leaders SET active=? WHERE id=?', int(body.active) ? 1 : 0, l.id);
+  if (body.new_code) run('UPDATE leaders SET code=?, tg_id=NULL, linked_at=NULL WHERE id=?', LD.newCode(), l.id);
+  return { ok: true, code: one('SELECT code FROM leaders WHERE id=?', l.id).code };
+});
+route('DELETE', '/api/leaders/:id', async ({ u, p }) => { if (!ldStaff(u)) fail(403, 'مش مسموح'); LD.ensure(); const l = one('SELECT * FROM leaders WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, l.batch_id)) fail(403, 'مش مسموح');
+  if (one('SELECT 1 FROM lfiles WHERE leader_id=? LIMIT 1', l.id)) run('UPDATE leaders SET active=0, tg_id=NULL WHERE id=?', l.id); else run('DELETE FROM leaders WHERE id=?', l.id); return { ok: true }; });
+// the batch moved to another module: every leader of it follows
+route('PUT', '/api/leaders/module', async ({ u, body }) => { if (!ldStaff(u)) fail(403, 'مش مسموح'); LD.ensure(); const bid = int(body.batch_id) || fail(400, 'اختار الدفعة'); if (!ldBatchOk(u, bid)) fail(403, 'مش مسموح');
+  run('UPDATE leaders SET module_id=? WHERE batch_id=?', int(body.module_id) || null, bid); return { ok: true }; });
+route('GET', '/api/leader-msgs', async ({ u }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); LD.ensure(); const ids = L.batchIds(u);
+  return all('SELECT m.*, l.name, l.batch_id, b.code batch FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id LEFT JOIN batches b ON b.id=l.batch_id ORDER BY m.id DESC LIMIT 300').filter(m => !ids || ids.includes(m.batch_id)).map(m => ({ ...m, reply_by_name: m.reply_by ? (one('SELECT name FROM users WHERE id=?', m.reply_by) || {}).name : null })); });
+route('POST', '/api/leader-msgs/:id/reply', async ({ u, p, body }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); LD.ensure();
+  const m = one('SELECT m.*, l.tg_id, l.batch_id FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.id=?', int(p.id)) || fail(404, 'مش موجودة'); if (!ldBatchOk(u, m.batch_id)) fail(403, 'مش مسموح');
+  const t = str(body.text, 3000) || fail(400, 'اكتب الرد'); if (!m.tg_id) fail(400, 'الليدر مش مربوط بالبوت دلوقتي');
+  await D.withAcademy(D.aid(), () => LD.say(m.tg_id, `📩 رد الإدارة:\n${t}`, LD.menuKb())); run('UPDATE leader_msgs SET reply=?, reply_by=?, reply_at=?, read_at=COALESCE(read_at,?) WHERE id=?', t, u.id, Date.now(), Date.now(), m.id); return { ok: true }; });
+route('POST', '/api/leader-msgs/:id/read', async ({ u, p }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); LD.ensure(); run('UPDATE leader_msgs SET read_at=COALESCE(read_at,?) WHERE id=?', Date.now(), int(p.id)); return { ok: true }; });
+route('GET', '/api/ld-settings', async ({ u }) => { need(u, 'admin'); LD.ensure(); return { bot: LD.botOf(D.aid()).username || null, ...LD.cfg() }; });
+route('PUT', '/api/ld-settings', async ({ u, body }) => {
+  need(u, 'admin'); const S = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v));
+  if (body.sla_sup != null) { const n = Number(body.sla_sup); if (!(n >= 5 && n <= 1440)) fail(400, 'الوقت من 5 دقايق لـ 24 ساعة'); S('ld_sla_sup', n); }
+  if (body.sla_doc != null) { const n = Number(body.sla_doc); if (!(n >= 5 && n <= 2880)) fail(400, 'الوقت من 5 دقايق لـ 48 ساعة'); S('ld_sla_doc', n); }
+  if (body.sla_esc != null) { const n = Number(body.sla_esc); if (!(n >= 5 && n <= 1440)) fail(400, 'الوقت من 5 دقايق لـ 24 ساعة'); S('ld_sla_esc', n); }
+  if (body.remind != null) { const v = String(body.remind).trim(); if (v && !/^\d{1,2}:\d{2}$/.test(v)) fail(400, 'اكتب الوقت كده 12:30'); S('ld_remind', v || 'off'); }
+  if (body.friday != null) S('ld_friday', body.friday ? '1' : '0');
+  if (body.token !== undefined) { try { return await LD.setBot(D.aid(), str(body.token, 200)); } catch (e) { fail(e.status || 400, e.message); } }
   return { ok: true };
 });
 /* v2.18 الموديولات والامتحانات */
@@ -1314,6 +1383,13 @@ const server = http.createServer(async (req, res) => {
       if (!b.token || fbm[2] !== b.secret || req.headers['x-telegram-bot-api-secret-token'] !== b.secret) return send(res, 404, 'not found');
       const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}'); send(res, 200, { ok: true });
       return FB.onUpdate(Number(fbm[1]), upd).catch(e => console.error('fb update', e));
+    }
+    const ldm = /^\/tg\/ld\/(\d+)\/([A-Za-z0-9_-]{16,})$/.exec(pathname);
+    if (ldm) {
+      const LD = require('./leaders'), b = LD.botOf(Number(ldm[1]));
+      if (!b.token || ldm[2] !== b.secret || req.headers['x-telegram-bot-api-secret-token'] !== b.secret) return send(res, 404, 'not found');
+      const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}'); send(res, 200, { ok: true });
+      return LD.onUpdate(Number(ldm[1]), upd).catch(e => console.error('ld update', e));
     }
     const ab = /^\/tg\/a(\d+)\/([A-Za-z0-9_-]{16,})$/.exec(pathname);
     if (ab) {

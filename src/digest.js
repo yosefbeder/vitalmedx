@@ -20,6 +20,8 @@ function doctor(u, T) {
 }
 function coordinator(u, T) {
   const out = [], bs = all('SELECT id, code FROM batches WHERE coordinator_id=?', u.id); if (!bs.length) return out;
+  try { const LD = require('./leaders'); LD.ensure(); const c = LD.cfg(), fs_ = all(`SELECT * FROM lfiles WHERE status IN ('new','sup') AND batch_id IN (${bs.map(b => b.id).join(',')}) ORDER BY received_at`);
+    if (fs_.length) { out.push(`📥 ملفات الليدرز مستنياك (${fs_.length}):`); out.push(...cap(fs_, 8, f => { const lt = LD.lateOf(f, c, T); return `• «${f.title}» دفعة ${(bs.find(b => b.id === f.batch_id) || {}).code}: ${f.status === 'new' ? `ابعتها للمشرف${lt.sup_late ? ` ⏰ متأخرة ${lt.sup_min} دقيقة` : ''}` : `ابعتها للدكتور${lt.doc_late ? ` ⏰ متأخرة ${lt.doc_min} دقيقة` : ''}`}`; })); out.push(''); } } catch {}
   { const mx = []; try { const MOD = require('./modules'); for (const b of bs) for (const x of MOD.batchIssues(b.id, T)) if (/^exam:/.test(x.key)) mx.push(`دفعة ${b.code}: ${x.text}`); } catch {} if (mx.length) { out.push(`📅 امتحانات جاية (${mx.length}):`); out.push(...cap(mx, 6, x => `• ${x}`)); out.push(''); } }
   const ids = bs.map(b => b.id).join(','), Dl = L.deadline(), upLim = num('upload_minutes') * 60e3;
   const ls = all(`SELECT l.*, b.code, d.name dname FROM lectures l JOIN batches b ON b.id=l.batch_id JOIN users d ON d.id=l.doctor_id WHERE l.batch_id IN (${ids}) AND (l.uploaded_at IS NULL)`);

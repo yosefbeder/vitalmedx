@@ -117,6 +117,7 @@ async function tickOne() {
     await reminders();
     try { await require('./feedback').tick(); } catch (e) { console.error('fb tick', e); }
     try { await require('./modules').tick(); } catch (e) { console.error('modules tick', e); }
+    try { await require('./leaders').tick(); } catch (e) { console.error('leaders tick', e); }
     await autoPenalties();
     try { await require('./overseer').tick(); } catch (e) { console.error('overseer', e); }
     try { await require('./digest').tick(); } catch (e) { console.error('digest', e); }

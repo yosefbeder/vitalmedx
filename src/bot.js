@@ -449,6 +449,7 @@ async function onCallback(q) {
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
   if (/^lvk?:/.test(q.data || '')) return onLeaveCallback(q, from, chat);
   if (q.data === 'noop') return ans(q);
+  if (/^ldf:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./leaders').onTeamCb(q, u); }
   if (/^mx:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./modules').onCallback(q, u); }
   if (/^fr:/.test(q.data || '')) {
     const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from), [, id, v] = q.data.split(':');

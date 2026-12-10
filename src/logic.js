@@ -188,7 +188,7 @@ const ckDeadline = (day = dayStr()) => { const hm = /^\d{2}:\d{2}$/.test(setting
 const ckDue = (day, t = now()) => day < dayStr(t) || t >= ckDeadline(day);
 const winDays = w => Math.max(1, Math.ceil((Math.min(w.to, now()) - w.from) / DAY));
 /* v2.17 تقييم ماسك الدفعة بالنقط (من 100، الأساسي 60). Automatic parts are strict: full at 98%+, half at 90%, zero at 80% or less. */
-const COORD_ITEMS = { org: 'تنظيم المحاضرات', upload: 'رفع وترتيب الفيديو', rate: 'تقييم المحاضرات', reviews: 'تنظيم المراجعات قبل الامتحانات', urge: 'استعجال الدكاترة والأسئلة والمشاكل', meet: 'الميتنج الأسبوعي', channels: 'القنوات العامة', checklist: 'مهام اليوم', subs: 'الاشتراكات' };
+const COORD_ITEMS = { org: 'تنظيم المحاضرات وسرعة ملفات الليدرز', upload: 'رفع وترتيب الفيديو', rate: 'تقييم المحاضرات', reviews: 'تنظيم المراجعات قبل الامتحانات', urge: 'استعجال الدكاترة والأسئلة والمشاكل', meet: 'الميتنج الأسبوعي', channels: 'القنوات العامة', checklist: 'مهام اليوم', subs: 'الاشتراكات' };
 const GIVEN = [];
 function strict(r) {
   if (r == null) return 0.6; // nothing to measure this month → stays at his salary level (60%)
@@ -204,6 +204,9 @@ function coordinatorStats(id, w = defWin()) {
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
   // تنظيم المحاضرات: files the supervisor reviewed without finding a mistake
   const fr = ls.filter(l => l.fr_at), frOk = fr.filter(l => l.fr_ok);
+  // v2.27 + speed on leader files: sent to the supervisor and to the doctor in time, by him (if the supervisor had to do it, it's not his)
+  let lfDue = 0, lfOk = 0; try { const LD = require('./leaders'); LD.ensure(); const c = LD.cfg();
+    for (const f of all(`SELECT * FROM lfiles WHERE batch_id IN (${inList(bids)}) AND status NOT IN ('draft','cancel') AND received_at>=? AND received_at<?`, w.from, w.to)) { const lt = LD.lateOf(f, c); if (lt.doc_open && !lt.doc_late) continue; lfDue++; if (!lt.sup_late && !lt.doc_late && !lt.by_sup) lfOk++; } } catch {}
   // رفع وترتيب: approved lectures uploaded in time on BOTH the dashboard and the private channel
   const appr = ls.filter(l => l.video_ok_at && l.q_ok_at), upOk = appr.filter(l => l.uploaded_at && l.up_dash && l.up_chan && !uploadLate(l));
   const upDue = appr.filter(l => l.uploaded_at || uploadLate(l));
@@ -216,7 +219,7 @@ function coordinatorStats(id, w = defWin()) {
   const ck = (key) => (one(`SELECT COUNT(*) n FROM checklist WHERE user_id=? AND done=1 AND item${key ? '=' : '<>'}? AND period>=? AND period<=? AND period NOT LIKE 'W%'`, id, 'post', dayStr(w.from), dayStr(Math.min(w.to - 1, now()))) || {}).n;
   const others = Object.keys(DAILY).length - 1;
   const auto = {
-    org: W.org * strict(fr.length ? frOk.length / fr.length : null),
+    org: W.org * strict(fr.length + lfDue ? (frOk.length + lfOk) / (fr.length + lfDue) : null),
     upload: W.upload * strict(upDue.length ? upOk.length / upDue.length : null),
     rate: W.rate * strict(vOk.length ? rated.length / vOk.length : null),
     reviews: W.reviews * reviewsFrac(bids, w),
@@ -231,7 +234,7 @@ function coordinatorStats(id, w = defWin()) {
   if (s.meet_pct == null) s.meet = W.meet * 0.6; // no meeting this month → neutral
   s.meet_auto = s.meet; s.meet = clamp(s.meet + (adj.meet || 0), 0, W.meet);
   s.total = Math.round(clamp(Object.keys(W).reduce((a, k) => a + (s[k] ?? 0), 0) + (s.adj || 0), 0, 100));
-  return { batches: bids.length, replyLate: rep.length - repOk.length, uploadLate: appr.length - upOk.length, openProblems: tk.filter(t => t.kind === 'problem' && !t.closed_at).length, unrated: vOk.length - rated.length, wrongFiles: fr.length - frOk.length, score: s };
+  return { batches: bids.length, replyLate: rep.length - repOk.length, uploadLate: appr.length - upOk.length, openProblems: tk.filter(t => t.kind === 'problem' && !t.closed_at).length, unrated: vOk.length - rated.length, wrongFiles: fr.length - frOk.length, leaderFiles: lfDue, leaderFilesLate: lfDue - lfOk, score: s };
 }
 function coordinatorStatsOld(id, w = defWin()) {
   const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id);
@@ -248,19 +251,22 @@ function coordinatorStatsOld(id, w = defWin()) {
   return { batches: bids.length, replyLate: rep.length - repOk.length, uploadLate: ls.length - upOk.length, openProblems: probs.length - probsClosed.length, score: s };
 }
 /* v2.19 تقييم المشرف بالنقط: أداء التيم 35 · مراجعة الملفات 15 · مراجعة الداشبورد 15 · المشاكل المفتوحة 15 · التقرير اليومي 10 · الميتنج 10 */
-const SUP_ITEMS = { team: 'أداء التيم (متوسط نقط ماسكين الدفعات)', files: 'مراجعة الملفات المرسلة', dash: 'مراجعة الداشبورد', problems: 'المشاكل المفتوحة', reports: 'التقرير اليومي', meet: 'الميتنج الأسبوعي' };
+const SUP_ITEMS = { team: 'أداء التيم (متوسط نقط ماسكين الدفعات)', files: 'مراجعة الملفات المرسلة وملفات الليدرز المتأخرة', dash: 'مراجعة الداشبورد', problems: 'المشاكل المفتوحة', reports: 'التقرير اليومي', meet: 'الميتنج الأسبوعي' };
 function supervisorStats(id, w = defWin()) {
   const bids = all('SELECT id FROM batches WHERE supervisor_id=?', id).map(r => r.id), W = weights('supervisor'), month = scoreMonth(w), adj = itemAdj(id, month);
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
   const coords = all(`SELECT DISTINCT coordinator_id id FROM batches WHERE supervisor_id=? AND coordinator_id IS NOT NULL`, id).map(r => r.id).filter(c => one("SELECT 1 FROM users WHERE id=? AND active=1 AND role='coordinator'", c));
   const team = coords.length ? coords.reduce((s, c) => s + coordinatorStats(c, w).score.total, 0) / coords.length / 100 : 0.6;
   const fr = ls.filter(l => l.fr_sent_at), frOk = fr.filter(l => bizMs('supervisor', l.fr_sent_at, l.fr_at || now(), id) <= timing('supervisor', id).review * 6e4);
+  // v2.27 leader files the coordinator missed: the supervisor had sla_esc more minutes to send them to the doctor
+  let escDue = 0, escOk = 0; try { const LD = require('./leaders'); LD.ensure(); const c = LD.cfg();
+    for (const f of all(`SELECT * FROM lfiles WHERE batch_id IN (${inList(bids)}) AND status NOT IN ('draft','cancel') AND received_at>=? AND received_at<?`, w.from, w.to)) { const lt = LD.lateOf(f, c); if (!lt.doc_late || (lt.doc_open && !lt.esc_late)) continue; escDue++; if (!lt.esc_late) escOk++; } } catch {}
   const probs = all(`SELECT * FROM tickets WHERE kind='problem' AND batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to), sla = (num('issue_sla_hours') || 24) * H;
   const pOk = probs.filter(p => (p.closed_at || now()) - p.created_at <= sla);
   let days = Math.min(winDays(w), 31); if (w.from <= now() && now() < w.to && !ckDue(dayStr())) days = Math.max(1, days - 1);
   const d0 = dayStr(w.from), d1 = dayStr(Math.min(w.to - 1, now()));
   const reps = (one('SELECT COUNT(*) n FROM reports WHERE user_id=? AND day>=? AND day<=?', id, d0, d1) || {}).n, dash = (one("SELECT COUNT(*) n FROM sup_checks WHERE user_id=? AND kind='dash' AND day>=? AND day<=?", id, d0, d1) || {}).n;
-  const auto = { team: W.team * clamp(team, 0, 1), files: W.files * strict(fr.length ? frOk.length / fr.length : null), dash: W.dash * clamp(dash / days, 0, 1), problems: W.problems * strict(probs.length ? pOk.length / probs.length : null), reports: W.reports * clamp(reps / days, 0, 1) };
+  const auto = { team: W.team * clamp(team, 0, 1), files: W.files * strict(fr.length + escDue ? (frOk.length + escOk) / (fr.length + escDue) : null), dash: W.dash * clamp(dash / days, 0, 1), problems: W.problems * strict(probs.length ? pOk.length / probs.length : null), reports: W.reports * clamp(reps / days, 0, 1) };
   const sc = {}; for (const k of Object.keys(auto)) sc[k] = clamp(auto[k] + (adj[k] || 0), 0, W[k]);
   sc.auto = auto;
   const s = finishScore(sc, 'supervisor', id, w);

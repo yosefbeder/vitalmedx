@@ -53,6 +53,7 @@ async function createLecture(u, body, files = {}) {
   const sent = await bot.sendLecture(l, fl);
   if (files.lec) await bot.fileToSupervisor(one('SELECT * FROM lectures WHERE id=?', l.id), u).catch(e => console.error('file review', e.message));
   const today = all('SELECT COUNT(*) n FROM lectures WHERE doctor_id=? AND sent_at>=?', did, L.dayStart())[0].n;
+  try { require('./leaders').onLecture(one('SELECT * FROM lectures WHERE id=?', l.id)); } catch (e) { console.error('leaders link', e.message); }
   return { id: l.id, delivered_to_bot: sent, over_capacity: today > doc.capacity, left: Math.max(0, doc.capacity - today), doctor: doc.name };
 }
 
