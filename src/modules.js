@@ -11,6 +11,13 @@ function ensure() {
       start_date TEXT, end_date TEXT, status TEXT NOT NULL DEFAULT 'open', done_at INTEGER, created_by INTEGER, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS module_exams(id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL, date TEXT NOT NULL, title TEXT, coord_done_at INTEGER, coord_by INTEGER, sup_ok_at INTEGER, sup_by INTEGER, sup_note TEXT, notified_at INTEGER, created_at INTEGER NOT NULL);`);
   for (const [c, d] of [['module_id', 'INTEGER'], ['show_module', 'INTEGER NOT NULL DEFAULT 0']]) { try { D.cur().exec(`ALTER TABLE lectures ADD COLUMN ${c} ${d}`); } catch {} }
+  D.cur().exec('CREATE TABLE IF NOT EXISTS module_subjects(module_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, PRIMARY KEY(module_id, subject_id))'); // v2.29 the subjects of each module (leaders pick from them)
+}
+const modSubjects = mid => all('SELECT s.id, s.name FROM module_subjects ms JOIN subjects s ON s.id=ms.subject_id WHERE ms.module_id=? ORDER BY s.name', mid);
+function setSubjects(mid, ids, names) {
+  const want = new Set((ids || []).map(Number).filter(Boolean));
+  for (const n of (names || []).map(x => String(x || '').replace(/\s+/g, ' ').trim().slice(0, 60)).filter(x => x.length >= 2)) { const ex = one('SELECT id, active FROM subjects WHERE name=? COLLATE NOCASE', n); if (ex) { if (!ex.active) run('UPDATE subjects SET active=1 WHERE id=?', ex.id); want.add(ex.id); } else want.add(Number(run('INSERT INTO subjects(name,active,created_at) VALUES(?,1,?)', n, Date.now()).lastInsertRowid)); }
+  run('DELETE FROM module_subjects WHERE module_id=?', mid); for (const sid of want) run('INSERT OR IGNORE INTO module_subjects(module_id,subject_id) VALUES(?,?)', mid, sid);
 }
 const fail = (s, m) => { throw Object.assign(new Error(m), { status: s }); };
 const batchOf = id => one('SELECT * FROM batches WHERE id=?', id);
@@ -21,7 +28,7 @@ const daysTo = d => Math.round((Date.parse(d + 'T12:00:00Z') - Date.parse(L.dayS
 
 function list(u, bid) {
   ensure(); if (!canSee(u, bid)) fail(403, 'مش مسموح');
-  return all('SELECT * FROM modules WHERE batch_id=? ORDER BY term, ord, id', bid).map(m => ({ ...m, track_label: TRACK[m.track] || '', term_label: TERM[m.term] || '', exams: all('SELECT * FROM module_exams WHERE module_id=? ORDER BY date', m.id), lectures: (one('SELECT COUNT(*) n FROM lectures WHERE module_id=?', m.id) || {}).n }));
+  return all('SELECT * FROM modules WHERE batch_id=? ORDER BY term, ord, id', bid).map(m => ({ ...m, track_label: TRACK[m.track] || '', term_label: TERM[m.term] || '', exams: all('SELECT * FROM module_exams WHERE module_id=? ORDER BY date', m.id), subjects: modSubjects(m.id), lectures: (one('SELECT COUNT(*) n FROM lectures WHERE module_id=?', m.id) || {}).n }));
 }
 function save(u, b) {
   ensure(); const bid = Number(b.batch_id), id = Number(b.id) || null; if (!batchOf(bid)) fail(400, 'الدفعة مش موجودة'); if (!canManage(u, bid)) fail(403, 'المشرف بتاع الدفعة أو الأدمن بس');
@@ -43,6 +50,7 @@ function save(u, b) {
       const ex = one('SELECT * FROM module_exams WHERE module_id=? AND date=?', mid, d); if (ex) { run('UPDATE module_exams SET title=? WHERE id=?', t, ex.id); keep.add(ex.id); } else keep.add(Number(run('INSERT INTO module_exams(module_id,date,title,created_at) VALUES(?,?,?,?)', mid, d, t, Date.now()).lastInsertRowid)); }
     for (const ex of all('SELECT id FROM module_exams WHERE module_id=?', mid)) if (!keep.has(ex.id)) run('DELETE FROM module_exams WHERE id=?', ex.id);
   }
+  if (b.subject_ids !== undefined || b.new_subjects !== undefined) setSubjects(mid, b.subject_ids, b.new_subjects);
   D.audit(u.id, id ? 'module_edit' : 'module_add', { id: mid, batch: bid });
   return { ok: true, id: mid };
 }
@@ -132,4 +140,4 @@ function batchIssues(bid, T = Date.now()) {
   }
   return out;
 }
-module.exports = { batchIssues, TRACK, TERM, ensure, list, save, setStatus, remove, openFor, exams, confirm, reviewsFrac, tick, onCallback, examFrac };
+module.exports = { modSubjects, setSubjects, batchIssues, TRACK, TERM, ensure, list, save, setStatus, remove, openFor, exams, confirm, reviewsFrac, tick, onCallback, examFrac };

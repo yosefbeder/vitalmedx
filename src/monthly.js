@@ -101,7 +101,7 @@ function weekly(T = Date.now()) {
   const nm = id => (names[id] || {}).name || '—';
   const lec = (a, b) => all('SELECT l.*, b.code, s.name subject FROM lectures l JOIN batches b ON b.id=l.batch_id LEFT JOIN subjects s ON s.id=l.subject_id WHERE l.sent_at>=? AND l.sent_at<?', a, b);
   const W = lec(from, T), P = lec(pFrom, from);
-  const lateOf = l => !l.excused && ((l.video_at || T) - l.sent_at > Dl || (!l.no_q && (l.q_at || T) - l.sent_at > Dl));
+  const lateOf = l => !l.excused && !l.deferred && ((l.video_at || T) - l.sent_at > Dl || (!l.no_q && (l.q_at || T) - l.sent_at > Dl));
   const done = ls => ls.filter(l => l.video_at && (l.no_q || l.q_at)).length, lateN = ls => ls.filter(lateOf).length;
   const cmp = (a, b) => (b ? ` (الأسبوع اللي فات ${b}${a > b ? ' ⬆️' : a < b ? ' ⬇️' : ''})` : '');
   const md = [`# التقرير الأسبوعي الشامل · ${brand}`, `الفترة: ${L.dayStr(from)} ← ${L.dayStr(T - 1)}`, ''];

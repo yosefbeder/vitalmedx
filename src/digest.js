@@ -12,7 +12,7 @@ const left = (due, T) => (due > T ? `فاضل ${fmtDur(due - T)}` : `متأخر�
 
 function doctor(u, T) {
   const Dl = L.deadline(), out = [];
-  const ls = all('SELECT l.*, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.doctor_id=? AND l.excused=0 AND (l.video_at IS NULL OR (l.no_q=0 AND l.q_at IS NULL)) ORDER BY COALESCE(l.queue_pos, 1e9), l.sent_at', u.id);
+  const ls = all('SELECT l.*, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.doctor_id=? AND l.excused=0 AND (l.video_at IS NULL OR (l.no_q=0 AND l.q_at IS NULL))', u.id); L.queueSort(ls).forEach((x, i) => (ls[i] = x));
   if (ls.length) { out.push(`🎬 محاضراتك المفتوحة (${ls.length}) بالترتيب:`); out.push(...cap(ls, 10, (l, i) => `${i + 1}) ${l.name}${L.followerName(l) ? ` · 👤 ${L.followerName(l)}` : ''}\n   ${left(l.sent_at + Dl, T)} · ناقص ${[!l.video_at && 'الفيديو', !l.no_q && !l.q_at && 'ملف الأسئلة'].filter(Boolean).join(' و')}`)); }
   const qs = all("SELECT t.*, b.code FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.doctor_id=? AND t.sent_doctor_at IS NOT NULL AND t.reply_at IS NULL AND t.closed_at IS NULL ORDER BY t.priority DESC, t.sent_doctor_at", u.id);
   if (qs.length) { out.push('', `💬 أسئلة طلاب مستنية ردك (${qs.length}):`); out.push(...cap(qs, 8, t => `• #${t.id}${t.priority >= 3 ? ' مستعجل 🔴' : ''} · من ${fmtDur(T - t.sent_doctor_at)}: ${String(t.body).slice(0, 60)}`)); out.push('رد بـ Reply على رسالة السؤال.'); }
@@ -27,7 +27,7 @@ function coordinator(u, T) {
   const ls = all(`SELECT l.*, b.code, d.name dname FROM lectures l JOIN batches b ON b.id=l.batch_id JOIN users d ON d.id=l.doctor_id WHERE l.batch_id IN (${ids}) AND (l.uploaded_at IS NULL)`);
   const apr = ls.filter(l => (l.video_at && !l.video_ok_at) || (!l.no_q && l.q_at && !l.q_ok_at));
   const upl = ls.filter(l => l.video_ok_at && (l.no_q || l.q_ok_at));
-  const late = ls.filter(l => !l.excused && (!l.video_at || (!l.no_q && !l.q_at)) && T > l.sent_at + Dl);
+  const late = ls.filter(l => !l.excused && !l.deferred && (!l.video_at || (!l.no_q && !l.q_at)) && T > l.sent_at + Dl);
   if (apr.length) { out.push(`✅ مستنية تعتمدها (${apr.length}):`); out.push(...cap(apr, 6, l => `• ${l.name} · دفعة ${l.code} · ${l.dname}`)); }
   if (upl.length) { out.push('', `⬆️ معتمدة ومستنية ترفعها (${upl.length}):`); out.push(...cap(upl, 6, l => { const ok = Math.max(l.video_ok_at, l.q_ok_at || 0); return `• ${l.name} · دفعة ${l.code}${T - ok > upLim ? ` · متأخرة ${fmtDur(T - ok - upLim)} ⚠️` : ''}`; })); }
   const fwd = all(`SELECT t.*, b.code FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.batch_id IN (${ids}) AND t.kind='question' AND t.direct=0 AND t.lecture_id IS NULL AND t.sent_doctor_at IS NULL AND t.reply_at IS NULL AND t.closed_at IS NULL`);
@@ -50,7 +50,7 @@ function supervisor(u, T) {
   for (const l of all(`SELECT l.*, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.batch_id IN (${ids}) AND l.uploaded_at IS NULL AND l.video_ok_at IS NOT NULL`)) { const ok = Math.max(l.video_ok_at, l.q_ok_at || 0); if ((l.no_q || l.q_ok_at) && T - ok > upLim + g) step.push(`رفع ${l.name} · دفعة ${l.code} · متأخر ${fmtDur(T - ok - upLim)}`); }
   for (const t of all(`SELECT t.*, b.code FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.batch_id IN (${ids}) AND t.kind='question' AND t.direct=0 AND t.lecture_id IS NULL AND t.sent_doctor_at IS NULL AND t.reply_at IS NULL AND t.closed_at IS NULL`)) if (T - t.created_at > lim + g) step.push(`سؤال #${t.id} · دفعة ${t.code} ماتبعتش للدكتور من ${fmtDur(T - t.created_at)}`);
   if (step.length) { out.push('', `🙋 المسؤول اتأخر وعدّت مهلتك، محتاج تتدخل (${step.length}):`); out.push(...cap(step, 6, x => `• ${x}`)); }
-  const late = all(`SELECT l.*, b.code, d.name dname FROM lectures l JOIN batches b ON b.id=l.batch_id JOIN users d ON d.id=l.doctor_id WHERE l.batch_id IN (${ids}) AND l.excused=0 AND (l.video_at IS NULL OR (l.no_q=0 AND l.q_at IS NULL)) AND l.sent_at<?`, T - Dl);
+  const late = all(`SELECT l.*, b.code, d.name dname FROM lectures l JOIN batches b ON b.id=l.batch_id JOIN users d ON d.id=l.doctor_id WHERE l.batch_id IN (${ids}) AND l.excused=0 AND l.deferred=0 AND (l.video_at IS NULL OR (l.no_q=0 AND l.q_at IS NULL)) AND l.sent_at<?`, T - Dl);
   if (late.length) { out.push('', `⏰ محاضرات متأخرة في دفعاتك (${late.length}):`); out.push(...cap(late, 8, l => `• ${l.dname} · ${l.name} · دفعة ${l.code} · ${fmtDur(T - l.sent_at - Dl)}`)); }
   const pr = all(`SELECT t.*, b.code FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.batch_id IN (${ids}) AND t.kind='problem' AND t.to_sup=0 AND t.closed_at IS NULL AND t.created_at<?`, T - DAY);
   if (pr.length) { out.push('', `❗ مشاكل مفتوحة من أكتر من يوم (${pr.length}):`); out.push(...cap(pr, 5, t => `• #${t.id} · دفعة ${t.code} · من ${fmtDur(T - t.created_at)}`)); }

@@ -19,6 +19,7 @@ module.exports = function register(route) {
     if (w.owner || w.roles.includes('admin')) tabs.push('sup', 'risk');
     if (perms.search) tabs.push('bank');
     if (w.owner || w.roles.includes('admin') || w.roles.includes('cs')) tabs.push('msgs');
+    if (w.owner || w.roles.includes('admin')) tabs.push('bc');
     if (w.owner || w.roles.some(r => ['sup', 'admin'].includes(r))) tabs.push('review');
     if (w.owner) tabs.push('team');
     tabs.push('link');
@@ -231,12 +232,17 @@ module.exports = function register(route) {
   });
 
   /* ---------- settings (main owner) ---------- */
+  // v2.29 bulk message to a group of doctors on the recruitment bot
+  R('GET', '/api/bank/broadcast', async ({ w }) => { if (!(w.owner || w.roles.includes('admin'))) fail(403, 'مش مسموح'); return { segments: B.bcSegments(), log: B.bcLog(), has_bot: !!B.cfg().bot_token }; });
+  R('POST', '/api/bank/broadcast', async ({ w, body }) => { if (!(w.owner || w.roles.includes('admin'))) fail(403, 'مش مسموح');
+    const text = String(body.text || '').trim().slice(0, 3500); if (text.length < 5) fail(400, 'اكتب الرسالة'); if (!B.cfg().bot_token) fail(400, 'بوت التقديم مش متربط');
+    try { const r = await B.broadcast(w, String(body.seg || ''), text, body.btn !== false); return { id: r.id, total: r.total }; } catch (e) { fail(e.status || 400, e.message); } });
   R('GET', '/api/bank/settings', async ({ w }) => { if (!w.owner) fail(403, 'الأدمن الرئيسي بس'); const c = B.cfg(); return { ...c, bot_token: undefined, bot_secret: undefined, has_bot: !!c.bot_token }; });
   R('PUT', '/api/bank/settings', async ({ w, body }) => {
     if (!w.owner) fail(403, 'الأدمن الرئيسي بس');
     if (body.w) { const ww = {}; let t = 0; for (const k of ['exp', 'del', 'pre', 'snd', 'rate']) { ww[k] = Math.max(0, Number(body.w[k]) || 0); t += ww[k]; } if (t !== 100) fail(400, `مجموع الأوزان لازم يبقى 100% (دلوقتي ${t}%)`); B.setCfg('w', ww); }
     for (const k of ['t1', 't2', 'gap', 'quota', 'ded', 'reap', 'rem', 'stale', 'min_exc', 'exc']) if (body[k] != null && body[k] !== '') { const v = Number(body[k]); if (!(v >= 0)) fail(400, 'رقم غلط'); B.setCfg(k, v); }
-    if (body.msgs) { const m = {}; for (const k of ['ok', 'wait', 'rej', 'system']) if (body.msgs[k] != null) m[k] = String(body.msgs[k]).slice(0, 3000); B.setCfg('msgs', m); }
+    if (body.msgs) { const m = {}; for (const k of ['intro', 'ok', 'wait', 'rej', 'system']) if (body.msgs[k] != null) m[k] = String(body.msgs[k]).slice(0, 3000); B.setCfg('msgs', m); }
     if (body.perm) { const pr = {}; for (const r of ['sup', 'cs', 'admin']) if (body.perm[r]) pr[r] = Object.fromEntries(['own', 'other', 'admin', 'status', 'search', 'phones'].map(k => [k, body.perm[r][k] ? 1 : 0])); B.setCfg('perm', pr); }
     if (body.channel_id !== undefined) { try { B.setCfg('channel_id', B.normChannel(body.channel_id)); } catch (e) { fail(400, e.message); } }
     return { ok: true };

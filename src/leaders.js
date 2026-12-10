@@ -10,7 +10,7 @@ const D = require('./db');
 const L = require('./logic');
 
 const TYPES = { theory: 'نظري', practical: 'عملي', revision: 'مراجعة' };
-const ST = { draft: 'لسه الليدر بيكمّل بياناته', new: 'وصل · مستني تعديل', sup: 'اتعدلت واتبعتت للمشرف', doctor: 'اتبعتت للدكتور', done: 'اتشرحت ✅', dup: 'اتبعتت قبل كده', cancel: 'ملغية' };
+const ST = { draft: 'لسه الليدر بيكمّل بياناته', new: 'وصل · مستني تعديل', sup: 'اتعدلت واتبعتت للمشرف', doctor: 'اتبعتت للدكتور', done: 'اتشرحت ✅', dup: 'اتبعتت قبل كده', cancel: 'ملغية', reused: 'مش متغيرة عن السنة اللي فاتت · اترفعت ✅' };
 const NOTE_KINDS = { cancelled: 'المحاضرة اتلغت', not_ours: 'مش علينا نشرحها', done_before: 'اتشرحت قبل كده', other: 'ملاحظة' };
 
 D.core.exec('CREATE TABLE IF NOT EXISTS ld_bots(aid INTEGER PRIMARY KEY, token TEXT, username TEXT, secret TEXT)');
@@ -194,7 +194,7 @@ async function onUpdate(aid, u) {
 }
 async function prompt(chat, d) {
   if (d.step === 'title') return d.link ? say(chat, `🔗 وصل اللينك.\nاكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle):`) : say(chat, `📄 «${d.file_name}»\nاكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle):`, ik([[{ text: '📎 استخدم اسم الملف', callback_data: `ld:t:${d.id}` }]]));
-  if (d.step === 'subject') { let ss = batchSubjects(d.batch_id); if (ss.length < 2) { const all_ = subjectsAll(); ss = [...ss, ...all_.filter(x => !ss.some(y => y.id === x.id))].slice(0, all_.length <= 12 ? 12 : 8); } const rows = []; for (let i = 0; i < ss.length; i += 2) rows.push(ss.slice(i, i + 2).map(s => ({ text: s.name.slice(0, 30), callback_data: `ld:s:${s.id}` })));
+  if (d.step === 'subject') { let ms_ = []; try { if (d.module_id) ms_ = require('./modules').modSubjects(d.module_id); } catch {} let ss = [...ms_, ...batchSubjects(d.batch_id).filter(x => !ms_.some(y => y.id === x.id))].slice(0, Math.max(8, ms_.length)); if (ss.length < 2) { const all_ = subjectsAll(); ss = [...ss, ...all_.filter(x => !ss.some(y => y.id === x.id))].slice(0, all_.length <= 12 ? 12 : 8); } const rows = []; for (let i = 0; i < ss.length; i += 2) rows.push(ss.slice(i, i + 2).map(s => ({ text: s.name.slice(0, 30), callback_data: `ld:s:${s.id}` })));
     rows.push([{ text: '🔎 مادة تانية (اكتب اسمها)', callback_data: 'ld:so' }], [{ text: '➕ ضيف مادة جديدة مش موجودة', callback_data: 'ld:sn' }]); return say(chat, `📚 «${d.title}» تبع أنهي مادة؟${ss.length ? '' : '\nاكتب اسم المادة:'}`, ik(rows)); }
   if (d.step === 'type') return say(chat, `«${d.title}» · ${subjLabel(d)}\nنوعها إيه؟`, ik([[{ text: '📘 نظري', callback_data: 'ld:y:theory' }, { text: '🔬 عملي', callback_data: 'ld:y:practical' }, { text: '🔁 مراجعة', callback_data: 'ld:y:revision' }]]));
   return null;
@@ -209,9 +209,12 @@ async function addSubject(chat, ld, d, name, force) {
   const sid = Number(run('INSERT INTO subjects(name,active,created_at) VALUES(?,1,?)', name, Date.now()).lastInsertRowid); setState(chat, 'idle');
   const bot = require('./bot'), b = batchOf(ld.batch_id), txt = `📚 مادة جديدة اتضافت من الليدر ${ld.name} (دفعة ${b.code}): «${name}»\nلو اسمها غلط أو مكررة عدّلها من «المواد».`;
   let sent = false; for (const u of all("SELECT tg_id FROM users WHERE active=1 AND tg_id IS NOT NULL AND (role='admin' OR id=?)", b.supervisor_id || 0)) { await bot.send(u.tg_id, txt).catch(() => null); sent = true; } if (!sent && bot.sendAdmin) await bot.sendAdmin(txt).catch(() => null);
+  try { if (d.module_id) run('INSERT OR IGNORE INTO module_subjects(module_id,subject_id) VALUES(?,?)', d.module_id, sid); } catch {}
   await say(chat, `اتضافت ✅ «${name}»`); return pickSubject(chat, d, sid);
 }
-function pickSubject(chat, d, sid, raw) { run("UPDATE lfiles SET subject_id=?, subject_name=?, step='type' WHERE id=?", sid || null, raw || (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name || null, d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
+function pickSubject(chat, d, sid, raw) {
+  if (sid && d.module_id) { try { require('./modules').ensure(); run('INSERT OR IGNORE INTO module_subjects(module_id,subject_id) VALUES(?,?)', d.module_id, sid); } catch {} } // the module learns its subjects
+  run("UPDATE lfiles SET subject_id=?, subject_name=?, step='type' WHERE id=?", sid || null, raw || (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name || null, d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
 async function pickType(chat, d, t) {
   const n = Date.now(); run("UPDATE lfiles SET type=?, status='new', step=NULL, received_at=?, norm=? WHERE id=?", t, n, tokens(d.title).join(' '), d.id);
   const f = one('SELECT * FROM lfiles WHERE id=?', d.id); await notifyNew(f);
@@ -242,7 +245,7 @@ async function onCb(q) {
 }
 
 /* ---------------- notifications on the team bot ---------------- */
-const teamBtns = f => ({ inline_keyboard: [[{ text: '✏️ اتعدلت واتبعتت للمشرف', callback_data: `ldf:s:${f.id}` }], [{ text: '👨‍⚕️ اتبعتت للدكتور', callback_data: `ldf:d:${f.id}` }, { text: '✅ اتشرحت', callback_data: `ldf:x:${f.id}` }], [{ text: '🔁 اتبعتت قبل كده', callback_data: `ldf:p:${f.id}` }]] });
+const teamBtns = f => ({ inline_keyboard: [[{ text: '✏️ اتعدلت واتبعتت للمشرف', callback_data: `ldf:s:${f.id}` }], [{ text: '♻️ قارنتها: مش متغيرة عن السنة اللي فاتت (اترفعت)', callback_data: `ldf:r:${f.id}` }], [{ text: '👨‍⚕️ اتبعتت للدكتور', callback_data: `ldf:d:${f.id}` }, { text: '✅ اتشرحت', callback_data: `ldf:x:${f.id}` }], [{ text: '🔁 اتبعتت قبل كده', callback_data: `ldf:p:${f.id}` }]] });
 function hints(f) {
   const out = [], same = (f.sha1 && one("SELECT * FROM lfiles WHERE sha1=? AND id<>? AND batch_id=? AND status NOT IN ('draft','cancel') ORDER BY id LIMIT 1", f.sha1, f.id, f.batch_id)) || (f.link && one("SELECT * FROM lfiles WHERE link=? AND id<>? AND batch_id=? AND status NOT IN ('draft','cancel') ORDER BY id LIMIT 1", f.link, f.id, f.batch_id));
   if (same) out.push(`⚠️ نفس الملف ده بالظبط وصل قبل كده: #${same.id} «${same.title}» (${ST[same.status]})`);
@@ -274,12 +277,14 @@ function act(u, f, a, x = {}) {
   if (a === 'sup') run("UPDATE lfiles SET status=CASE WHEN status='new' THEN 'sup' ELSE status END, sup_at=COALESCE(sup_at,?), sup_by=COALESCE(sup_by,?) WHERE id=?", n, u.id, f.id);
   else if (a === 'doctor') run("UPDATE lfiles SET status='doctor', doc_at=COALESCE(doc_at,?), doc_by=COALESCE(doc_by,?), lecture_id=COALESCE(?, lecture_id) WHERE id=?", n, u.id, x.lecture_id || null, f.id);
   else if (a === 'done') run("UPDATE lfiles SET status='done', doc_at=COALESCE(doc_at,?), done_at=COALESCE(done_at,?), done_by=COALESCE(done_by,?) WHERE id=?", n, n, u.id, f.id);
+  else if (a === 'reused') { if (!['new', 'sup'].includes(f.status)) throw Object.assign(new Error('الملف ده اتقفل أو اتبعت للدكتور خلاص'), { status: 400 });
+    run("UPDATE lfiles SET status='reused', closed_at=?, closed_by=? WHERE id=?", n, u.id, f.id); }
   else if (a === 'dup') { if (!x.dup_of && !x.dup_lecture) throw Object.assign(new Error('اختار المحاضرة اللي اتبعتت قبل كده'), { status: 400 });
     run("UPDATE lfiles SET status='dup', dup_of=?, dup_lecture=?, closed_at=?, closed_by=? WHERE id=?", x.dup_of || null, x.dup_lecture || null, n, u.id, f.id); }
   else if (a === 'cancel' || a === 'note') { const note = String(x.note || '').trim().slice(0, 1000), kind = NOTE_KINDS[x.note_kind] ? x.note_kind : 'other'; if (!note && kind === 'other') throw Object.assign(new Error('اكتب الملاحظة'), { status: 400 });
     run(`UPDATE lfiles SET note=?, note_kind=?, note_by=?, note_at=?${a === 'cancel' ? ", status='cancel', closed_at=?, closed_by=?" : ''} WHERE id=?`, note || null, kind, u.id, n, ...(a === 'cancel' ? [n, u.id] : []), f.id);
     if (f.by_user && f.by_user !== u.id) { const cs = one('SELECT tg_id FROM users WHERE id=?', f.by_user); if (cs && cs.tg_id) require('./bot').send(cs.tg_id, `📝 ملاحظة على المحاضرة اللي بعتّها «${f.title}» (دفعة ${batchOf(f.batch_id).code}):\n${NOTE_KINDS[kind]}${note ? `: ${note}` : ''}${a === 'cancel' ? '\n(اتقفلت ومش هتتشرح)' : ''}\n— ${u.name}`).catch(() => null); } }
-  else if (a === 'undo') { const back = { done: ['doctor', 'done_at=NULL, done_by=NULL'], doctor: [f.sup_at ? 'sup' : 'new', 'doc_at=NULL, doc_by=NULL, lecture_id=NULL'], sup: ['new', 'sup_at=NULL, sup_by=NULL'], dup: ['new', 'dup_of=NULL, dup_lecture=NULL, closed_at=NULL, closed_by=NULL'], cancel: ['new', 'closed_at=NULL, closed_by=NULL'] }[f.status];
+  else if (a === 'undo') { const back = { done: ['doctor', 'done_at=NULL, done_by=NULL'], doctor: [f.sup_at ? 'sup' : 'new', 'doc_at=NULL, doc_by=NULL, lecture_id=NULL'], sup: ['new', 'sup_at=NULL, sup_by=NULL'], dup: ['new', 'dup_of=NULL, dup_lecture=NULL, closed_at=NULL, closed_by=NULL'], cancel: ['new', 'closed_at=NULL, closed_by=NULL'], reused: ['new', 'closed_at=NULL, closed_by=NULL'] }[f.status];
     if (!back) throw Object.assign(new Error('مفيش خطوة ترجعها'), { status: 400 }); run(`UPDATE lfiles SET status=?, ${back[1]} WHERE id=?`, back[0], f.id); }
   else throw Object.assign(new Error('إجراء غير معروف'), { status: 400 });
   D.audit && D.audit(u.id, 'lfile_' + a, { id: f.id });
@@ -292,7 +297,7 @@ async function onTeamCb(q, u) {
   try {
     if (k === 'p') { const cand = similar(f, 0.3).slice(0, 6); if (!cand.length) return bot.answer(q, 'مش لاقي محاضرة شبهها. اختارها من الداشبورد ← الليدرز والملفات');
       await bot.answer(q); return bot.send(q.message.chat.id, `«${f.title}» اتبعتت قبل كده؟ اختار هي نفس أنهي واحدة:`, { reply_markup: { inline_keyboard: cand.map(c => [{ text: `${c.title.slice(0, 40)} · ${c.status_label} · ${Math.round(c.score * 100)}%`, callback_data: `ldf:pd:${f.id}:${c.key}` }]) } }); }
-    const a = { s: 'sup', d: 'doctor', x: 'done', pd: 'dup' }[k]; if (!a) return bot.answer(q);
+    const a = { s: 'sup', d: 'doctor', x: 'done', pd: 'dup', r: 'reused' }[k]; if (!a) return bot.answer(q);
     const x = k === 'pd' ? (other[0] === 'f' ? { dup_of: Number(other.slice(1)) } : { dup_lecture: Number(other.slice(1)) }) : {};
     const nf = act(u, f, a, x); await bot.answer(q, 'اتسجل ✓');
     return bot.send(q.message.chat.id, `✓ «${nf.title}»: ${ST[nf.status]}${nf.status === 'sup' ? '\nلما تبعتها للدكتور دوس «اتبعتت للدكتور».' : ''}`, nf.status === 'sup' || nf.status === 'doctor' ? { reply_markup: { inline_keyboard: [[...(nf.status === 'sup' ? [{ text: '👨‍⚕️ اتبعتت للدكتور', callback_data: `ldf:d:${nf.id}` }] : []), { text: '✅ اتشرحت', callback_data: `ldf:x:${nf.id}` }]] } } : {});
@@ -326,7 +331,7 @@ function row(f, c = cfg()) {
   const ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, b = batchOf(f.batch_id);
   return { id: f.id, batch_id: f.batch_id, batch: b.code, uni: b.uni, module_id: f.module_id, module: modName(f.module_id), title: f.title, subject: subjLabel(f), type: f.type, type_label: TYPES[f.type] || '', file_name: f.file_name, has_file: !!(f.path || f.file_id), link: f.link || null, size: f.size,
     leader: ld && ld.name, by_cs: f.by_user ? userName(f.by_user) : null, status: f.status, status_label: ST[f.status], received_at: f.received_at, sup_at: f.sup_at, doc_at: f.doc_at, done_at: f.done_at, closed_at: f.closed_at,
-    sup_by: userName(f.sup_by), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, ...lateOf(f, c) };
+    sup_by: userName(f.sup_by), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? true : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, ...lateOf(f, c) };
 }
 function list(u, q = {}) {
   ensure(); const ids = L.batchIds(u), c = cfg(), w = [], a = [];

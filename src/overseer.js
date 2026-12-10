@@ -35,7 +35,7 @@ function scan(T = Date.now()) {
   // ---- lectures
   for (const l of all('SELECT * FROM lectures WHERE sent_at>=? OR video_at IS NULL OR q_at IS NULL OR uploaded_at IS NULL', T - 30 * DAY)) {
     const b = batches[l.batch_id] || {}, due = l.sent_at + Dl, tag = `#${l.id} ${l.name} (دفعة ${b.code || '?'})`;
-    if (!l.excused) {
+    if (!l.excused && !l.deferred) {
       const vMiss = !l.video_at, qMiss = !l.no_q && !l.q_at;
       if ((vMiss || qMiss) && T > due) issue(`late:${l.id}`, 'late', l.doctor_id, l.batch_id, `${tag}: ${dr(nm(l.doctor_id))} متأخر ${fmtDur(T - due)} في ${[vMiss && 'الفيديو', qMiss && 'ملف الأسئلة'].filter(Boolean).join(' و')}`, T - due > DAY ? 3 : 2);
       for (const [at, what] of [[l.video_at, 'الفيديو'], [l.no_q ? null : l.q_at, 'ملف الأسئلة']]) if (at && at - l.sent_at > Dl) ev(l.doctor_id, 'doctor', at, `${what} ${tag} اتأخر ${fmtDur(at - due)}`, at - due, `l${l.id}`);
@@ -50,7 +50,7 @@ function scan(T = Date.now()) {
     if (names[l.doctor_id] && !names[l.doctor_id].active && !l.video_at) issue(`inact:${l.id}`, 'odd', l.coordinator_id, l.batch_id, `${tag}: مبعوتة لدكتور حسابه متوقف`, 2);
   }
   // doctors with open work and no bot
-  for (const d of all("SELECT DISTINCT l.doctor_id id, MIN(l.batch_id) bid FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE (l.video_at IS NULL OR l.q_at IS NULL) AND l.excused=0 AND (u.tg_id IS NULL OR u.tg_id='') AND u.active=1 GROUP BY l.doctor_id"))
+  for (const d of all("SELECT DISTINCT l.doctor_id id, MIN(l.batch_id) bid FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE (l.video_at IS NULL OR l.q_at IS NULL) AND l.deferred=0 AND l.excused=0 AND (u.tg_id IS NULL OR u.tg_id='') AND u.active=1 GROUP BY l.doctor_id"))
     issue(`nobot:${d.id}`, 'odd', d.id, d.bid, `${dr(nm(d.id))} عنده محاضرات مفتوحة وحسابه مش مربوط بالبوت، يعني مش بيوصله حاجة`, 2);
   for (const b of Object.values(batches)) {
     if (!b.coordinator_id || !(names[b.coordinator_id] || {}).active) issue(`nocoord:${b.id}`, 'odd', null, b.id, `دفعة ${b.code} مالهاش مسؤول دفعة شغال`, 2);

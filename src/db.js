@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, user_id INTEGER, action
 `);
 
 if (!db.prepare("SELECT 1 FROM pragma_table_info('lectures') WHERE name='no_q'").get()) db.exec('ALTER TABLE lectures ADD COLUMN no_q INTEGER NOT NULL DEFAULT 0');
-for (const [c, d] of [['priority', 'INTEGER NOT NULL DEFAULT 1'], ['queue_pos', 'INTEGER'], ['excused', 'INTEGER NOT NULL DEFAULT 0'], ['excuse_note', 'TEXT']]) if (!db.prepare("SELECT 1 FROM pragma_table_info('lectures') WHERE name=?").get(c)) db.exec(`ALTER TABLE lectures ADD COLUMN ${c} ${d}`);
+for (const [c, d] of [['priority', 'INTEGER NOT NULL DEFAULT 1'], ['queue_pos', 'INTEGER'], ['excused', 'INTEGER NOT NULL DEFAULT 0'], ['excuse_note', 'TEXT'], ['deferred', 'INTEGER NOT NULL DEFAULT 0']]) if (!db.prepare("SELECT 1 FROM pragma_table_info('lectures') WHERE name=?").get(c)) db.exec(`ALTER TABLE lectures ADD COLUMN ${c} ${d}`);
 for (const [c, d] of [['att_path', 'TEXT'], ['att_name', 'TEXT'], ['att_mime', 'TEXT'], ['att_file_id', 'TEXT'], ['att_msg_id', 'INTEGER'], ['reply_file_id', 'TEXT'], ['reply_kind', 'TEXT']]) if (!db.prepare("SELECT 1 FROM pragma_table_info('tickets') WHERE name=?").get(c)) db.exec(`ALTER TABLE tickets ADD COLUMN ${c} ${d}`);
 for (const [c, d] of [['tg_username', 'TEXT'], ['whatsapp', 'TEXT']]) if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name=?").get(c)) db.exec(`ALTER TABLE users ADD COLUMN ${c} ${d}`);
 db.exec('CREATE TABLE IF NOT EXISTS transfer_msgs(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, note TEXT, file_path TEXT, file_name TEXT, mime TEXT, by INTEGER, delivered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)');

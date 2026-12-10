@@ -276,12 +276,12 @@ const adminChat = () => process.env.ADMIN_CHAT_ID;
 async function sendAdmin(text) { const sent = new Set(); if (adminChat()) { sent.add(String(adminChat())); await send(adminChat(), text); } for (const a of all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL")) if (!sent.has(String(a.tg_id))) { sent.add(String(a.tg_id)); await send(a.tg_id, text); } }
 
 function openLectures(docId, field) {
-  return all(`SELECT * FROM lectures WHERE doctor_id=? AND ${field} IS NULL ORDER BY queue_pos IS NULL, queue_pos, sent_at LIMIT 20`, docId);
+  return L.queueSort(all(`SELECT * FROM lectures WHERE doctor_id=? AND ${field} IS NULL`, docId)).slice(0, 20);
 }
 function pickKeyboard(docId, kind, pendingId) {
   const field = kind === 'video' ? 'video_at' : 'q_at';
   const ls = openLectures(docId, field);
-  return { ls, kb: { inline_keyboard: ls.map(l => [{ text: `#${l.id} ${l.name} · ${L.typeLabel(l)}${L.isLate(null, l.sent_at, l.excused) ? ' · متأخر' : ''}`.slice(0, 60), callback_data: `p:${pendingId}:${l.id}` }]) } };
+  return { ls, kb: { inline_keyboard: ls.map(l => [{ text: `#${l.id} ${l.name} · ${L.typeLabel(l)}${L.isLate(null, l.sent_at, l.excused || l.deferred) ? ' · متأخر' : ''}`.slice(0, 60), callback_data: `p:${pendingId}:${l.id}` }]) } };
 }
 
 const queues = new Map(); // one update at a time per chat (forwarded batches arrive together)
@@ -918,10 +918,11 @@ function menuRows0(u) {
   return [[b('📊 التقرير اليومي', 'rep'), b('⚖️ قرارات مستنية', 'pen')], [b('💰 ملخص الحسابات', 'fin'), b('💬 ابعت رسالة', 'msg')], ...staff, ...(u.owner_id ? [[b('🧭 تقرير المشرف العام', 'ovr')]] : []), ...(u.owner_id && !(D.academy(D.aid()) || {}).bot_token && shared().length > 1 ? [[b(`🏫 الأكاديمية: ${setting('brand')}`.slice(0, 40), 'acad')]] : [])];
 }
 const showMenu = (chat, u, title) => send(chat, title || 'اختار:', kb(menuRows(u)));
+const ORDER_NOTE = u => { const c = (one('SELECT capacity FROM doctors WHERE user_id=?', u.id) || {}).capacity || 3; return `ℹ️ الترتيب ده المشرف محدده حسب أهمية المحاضرات. اشرح بالترتيب، وأي محاضرة اتأخرت عشان قبلها محاضرات أهم مش هيتحسب عليك فيها تأخير، طول ما إنت ماشي على الريت اليومي بتاعك (${c} في اليوم).`; };
 function tasksText(u) {
-  const ls = all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) ORDER BY queue_pos IS NULL, queue_pos, sent_at', u.id);
+  const ls = L.queueSort(all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL)', u.id));
   if (!ls.length) return 'مفيش محاضرات مفتوحة دلوقتي ✓';
-  return 'المحاضرات بالترتيب اللي المفروض تبدأ بيه:\n\n' + ls.map((l, i) => `${i + 1}) #${l.id} ${l.name} (${L.typeLabel(l)})${L.followerName(l) ? ` · 👤 ${L.followerName(l)}` : ''}${coversNames(l).length ? `\n   على: ${coversNames(l).join('، ')}` : ''}\nناقص: ${[!l.video_at && 'فيديو', !l.q_at && 'أسئلة'].filter(Boolean).join(' و')} · آخر موعد ${fmt(l.sent_at + L.deadline())}${L.isLate(null, l.sent_at, l.excused) ? ' ⚠️ متأخرة' : ''}`).join('\n\n');
+  return 'المحاضرات بالترتيب اللي المشرف محدده حسب الأهمية، ابدأ بالأولى:\n\n' + ls.map((l, i) => `${i + 1}) #${l.id} ${l.name} (${L.typeLabel(l)})${L.followerName(l) ? ` · 👤 ${L.followerName(l)}` : ''}${coversNames(l).length ? `\n   على: ${coversNames(l).join('، ')}` : ''}\nناقص: ${[!l.video_at && 'فيديو', !l.q_at && 'أسئلة'].filter(Boolean).join(' و')} · آخر موعد ${fmt(l.sent_at + L.deadline())}${L.isLate(null, l.sent_at, l.excused || l.deferred) ? ' ⚠️ متأخرة' : ''}`).join('\n\n') + `\n\n${ORDER_NOTE(u)}`;
 }
 async function newFlowStart(chat, user, tg) {
   const bs = L.batchRows(user); if (!bs.length) return send(chat, 'مفيش دفعات عندك.');
@@ -1129,7 +1130,7 @@ async function menuAction(a, user, chat, tg) {
     case 'acad': return user.owner_id ? send(chat, 'تشتغل على أنهي أكاديمية في البوت؟', kb(shared().map(x => [{ text: `${x.id === D.aid() ? '✅ ' : ''}${x.name}`, callback_data: `acad:${x.id}` }]))) : null;
     case 'msg': return chatPicker(chat, user);
     case 'rev': return revStart(chat, user, tg, null);
-    case 'tasks': { const ls = all('SELECT id, name FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) AND (lec_file IS NOT NULL OR lec_path IS NOT NULL) ORDER BY queue_pos IS NULL, queue_pos, sent_at LIMIT 10', user.id);
+    case 'tasks': { const ls = L.queueSort(all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) AND (lec_file IS NOT NULL OR lec_path IS NOT NULL)', user.id)).slice(0, 10);
       return send(chat, tasksText(user), ls.length ? kb(ls.map(l => [{ text: `📎 ابعتلي ملف #${l.id} ${l.name}`.slice(0, 60), callback_data: `lf:${l.id}` }])) : {}); }
     case 'myq': { const ts = all('SELECT * FROM tickets WHERE doctor_id=? AND sent_doctor_at IS NOT NULL AND reply_at IS NULL ORDER BY priority DESC, sent_doctor_at', user.id);
       if (!ts.length) return send(chat, 'مفيش أسئلة مستنية ردك ✓');

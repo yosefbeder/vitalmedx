@@ -18,7 +18,7 @@ function academyPart(a, w, parts) {
     const q = (s, ...x) => D.one(s, ...x), A = (s, ...x) => D.all(s, ...x), Dl = L.deadline();
     if (parts.ops) {
       const ls = A('SELECT * FROM lectures WHERE sent_at>=? AND sent_at<?', w.from, w.to), done = ls.filter(l => l.video_at && (l.no_q || l.q_at));
-      const late = ls.filter(l => !l.excused && ((l.video_at || Date.now()) - l.sent_at > Dl || (!l.no_q && (l.q_at || Date.now()) - l.sent_at > Dl)));
+      const late = ls.filter(l => !l.excused && !l.deferred && ((l.video_at || Date.now()) - l.sent_at > Dl || (!l.no_q && (l.q_at || Date.now()) - l.sent_at > Dl)));
       const tk = A('SELECT * FROM tickets WHERE created_at>=? AND created_at<?', w.from, w.to), pr = tk.filter(t => t.kind === 'problem');
       out.push(`[التشغيل] محاضرات اتبعتت ${ls.length} · اتسلمت كاملة ${done.length} · اتأخرت ${late.length} (${pct(late.length, ls.length)}) · أسئلة طلبة ${tk.length - pr.length} · مشاكل ${pr.length} (لسه مفتوحة ${pr.filter(p => !p.closed_at).length})`);
       out.push('الدفعات: الكود | الجامعة | ماسك الدفعة | محاضرات | متأخر | مشاكل | اشتراكات (آخر قراءة/المتوقع) | امتحان');

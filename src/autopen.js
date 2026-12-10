@@ -45,7 +45,7 @@ function apply() {
   };
   if (R.video.length || R.qfile.length) for (const l of all('SELECT * FROM lectures WHERE sent_at>=?', since)) {
     cancelAuto('lecture_id=? AND user_id!=?', l.id, l.doctor_id); // اتنقلت لدكتور تاني
-    if (l.excused) { cancelAuto('lecture_id=?', l.id); continue; }
+    if (l.excused || l.deferred) { cancelAuto('lecture_id=?', l.id); continue; }
     for (const [kind, at] of [['video', l.video_at], ['qfile', l.no_q ? -1 : l.q_at]]) {
       if (at === -1) continue;
       const el = (at || now) - l.sent_at, tier = tierFor(R[kind], el); if (!tier) continue;

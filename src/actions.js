@@ -54,7 +54,12 @@ async function createLecture(u, body, files = {}) {
   if (files.lec) await bot.fileToSupervisor(one('SELECT * FROM lectures WHERE id=?', l.id), u).catch(e => console.error('file review', e.message));
   const today = all('SELECT COUNT(*) n FROM lectures WHERE doctor_id=? AND sent_at>=?', did, L.dayStart())[0].n;
   try { require('./leaders').onLecture(one('SELECT * FROM lectures WHERE id=?', l.id)); } catch (e) { console.error('leaders link', e.message); }
-  return { id: l.id, delivered_to_bot: sent, over_capacity: today > doc.capacity, left: Math.max(0, doc.capacity - today), doctor: doc.name };
+  // v2.29 a more important lecture jumped ahead of older ones: tell the doctor the new order and that waiting ones won't count as late
+  let jumped = 0; try { const q = L.queueSort(all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR (no_q=0 AND q_at IS NULL))', did)), pos = q.findIndex(x => x.id === l.id);
+    jumped = q.slice(pos + 1).filter(x => x.sent_at < l.sent_at).length;
+    const du = one('SELECT tg_id FROM users WHERE id=?', did);
+    if (jumped && du && du.tg_id) await bot.send(du.tg_id, `🔝 المحاضرة الجديدة #${l.id} أهم، فجت قبل ${jumped === 1 ? 'محاضرة' : jumped + ' محاضرات'} كانت عندك.\nالترتيب الجديد (من المشرف):\n${q.slice(0, 8).map((x, i) => `${i + 1}) #${x.id} ${x.name}`).join('\n')}\n\nاشرح بالترتيب ده. المحاضرات اللي اتأخرت عشان قبلها محاضرات أهم مش هيتحسب عليك فيها تأخير، طول ما إنت ماشي على الريت اليومي بتاعك (${doc.capacity} في اليوم).`).catch(() => null); } catch (e) { console.error('queue notice', e.message); }
+  return { id: l.id, jumped, delivered_to_bot: sent, over_capacity: today > doc.capacity, left: Math.max(0, doc.capacity - today), doctor: doc.name };
 }
 
 // delete a lecture: the manager any time; whoever sent it (coordinator/supervisor) only before the doctor delivers anything

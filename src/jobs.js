@@ -32,7 +32,7 @@ async function remindersInner() {
   for (const l of all('SELECT * FROM lectures WHERE (video_at IS NULL OR q_at IS NULL)')) {
     const left = l.sent_at + D - now;
     if (left > 0) { const hit = before.filter(h => left <= h * L.H); let fresh = false; for (const h of hit) if (once(`rb:${l.id}:${h}`)) fresh = true; if (fresh && !SILENT) await bot.remind(l, false); }
-    else if (!l.excused) { const day = Math.floor(-left / L.DAY) + 1; if (once(`late:${l.id}:${day}`)) { run('UPDATE lectures SET overdue_notified=1, late_alerted=1 WHERE id=?', l.id); if (!SILENT) await bot.lateAlert(l, day); } }
+    else if (!l.excused && !l.deferred) { const day = Math.floor(-left / L.DAY) + 1; if (once(`late:${l.id}:${day}`)) { run('UPDATE lectures SET overdue_notified=1, late_alerted=1 WHERE id=?', l.id); if (!SILENT) await bot.lateAlert(l, day); } }
   }
   const bInfo = bid => one('SELECT b.code, b.coordinator_id, b.supervisor_id, c.name cn FROM batches b LEFT JOIN users c ON c.id=b.coordinator_id WHERE b.id=?', bid) || {};
   // coordinator: files approved but not uploaded
@@ -118,6 +118,7 @@ async function tickOne() {
     try { await require('./feedback').tick(); } catch (e) { console.error('fb tick', e); }
     try { await require('./modules').tick(); } catch (e) { console.error('modules tick', e); }
     try { await require('./leaders').tick(); } catch (e) { console.error('leaders tick', e); }
+    try { L.updateDeferrals(); } catch (e) { console.error('deferrals', e); }
     await autoPenalties();
     try { await require('./overseer').tick(); } catch (e) { console.error('overseer', e); }
     try { await require('./digest').tick(); } catch (e) { console.error('digest', e); }

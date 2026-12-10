@@ -524,9 +524,9 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tk = DB.one('SELECT * FROM tickets WHERE id=?', rq2.id); ok(tk.closed_at && tk.auto_closed === 1, 'closed by itself after 24 hours'); }
     // v2.12 shown rank: pushed down N places with a bigger field; the real ranking stays for the manager
     { const r0 = await doc.req('GET', '/api/myrank');
-      await admin.req('PUT', '/api/settings', { rank_shift: { doctor: { shift: 4, total: 50 } } });
-      const r1 = await doc.req('GET', '/api/myrank'); ok(r1.of === 50 && (r0.rank == null || r1.rank === Math.min(r0.rank + 4, 50)), 'doctor sees shifted rank of 50');
-      await admin.req('PUT', '/api/settings', { rank_shift: { doctor: { shift: 0, total: 0 } } }); ok((await doc.req('GET', '/api/myrank')).of === r0.of, 'back to real'); }
+      await admin.req('PUT', '/api/settings', { rank_shift: { doctor: { shift: 4, extra: 30 } } });
+      const r1 = await doc.req('GET', '/api/myrank'); ok(r1.of === r0.of + 30 && (r0.rank == null || r1.rank === Math.min(r0.rank + 4, r0.of + 30)), 'doctor sees shifted rank, total = real + 30 fake');
+      await admin.req('PUT', '/api/settings', { rank_shift: { doctor: { shift: 0, extra: 0 } } }); ok((await doc.req('GET', '/api/myrank')).of === r0.of, 'back to real'); }
     // v2.12 dashboard numbers open their list; yesterday's report has outcomes; fuzzy subject search
     { const hs = (await admin.req('GET', '/api/home')).summary, ll = await admin.req('GET', '/api/home/list?k=lateNow'), pr = await admin.req('GET', '/api/home/list?k=problemsOpen');
       ok(ll.length === hs.lateNow && pr.length === hs.problemsOpen && (!ll[0] || ll[0].type === 'lecture'), 'KPI number = its list');
@@ -1190,8 +1190,8 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const mr = await mgr.req('GET', '/api/rankings'); ok(mr.lists.coordinator.every(x => x.joint_of === N) && mr.lists.coordinator[0].joint_rank >= 1 && mr.joint === undefined, 'manager sees only X of N');
       const ar = await admin.req('GET', '/api/rankings'); ok(ar.joint.coordinator.length === N && new Set(ar.joint.coordinator.map(x => x.academy)).size === 2, 'owner sees full joint table');
       ok(!(await doc.req('GET', '/api/myrank')).joint, 'doctors stay per academy');
-      await admin.req('PUT', '/api/rankings/joint', { on: { coordinator: true }, shift: { coordinator: { shift: 2, total: 20 } } });
-      const js = await walaa.req('GET', '/api/myrank'); ok(js.of === 20 && js.rank === Math.min(jr.rank + 2, 20), 'joint shift applied');
+      await admin.req('PUT', '/api/rankings/joint', { on: { coordinator: true }, shift: { coordinator: { shift: 2, extra: 20 } } });
+      const js = await walaa.req('GET', '/api/myrank'); ok(js.of === jr.of + 20 && js.rank === Math.min(jr.rank + 2, jr.of + 20), 'joint shift applied, total = real + 20 fake');
       await admin.req('PUT', '/api/rankings/joint', { on: {}, shift: {} });
       ok(!(await walaa.req('GET', '/api/myrank')).joint, 'joint off again');
     }
@@ -1459,6 +1459,63 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         const ss = await DB.withAcademy(1, () => Lg.supervisorStats(sid)); ok(ss.score && typeof ss.score.files === 'number', 'supervisor files item includes late leader files');
         ok(Lg.COORD_ITEMS.org.includes('ملفات الليدرز'), 'item label says so');
       }
+    }
+    /* ---------- v2.29 ---------- */
+    {
+      const Lg = require('../src/logic'), B2 = require('../src/bank');
+      { // the score is the same outside (team list) and inside (points window): this month so far
+        const tm = await admin.req('GET', '/api/team'), wid = DB.one("SELECT id FROM users WHERE email='walaa@vitalmedx.app'").id, out = tm.coordinators.find(c => c.id === wid).stats.score.total, ins = (await admin.req('GET', `/api/coord-points/${wid}`)).total;
+        ok(out === ins, `same score outside and inside (${out} vs ${ins})`);
+        await admin.req('PUT', '/api/settings', { score_level: 'very_hard' }); const hard = (await admin.req('GET', `/api/coord-points/${wid}`)).total; await admin.req('PUT', '/api/settings', { score_level: 'very_easy' }); const easy = (await admin.req('GET', `/api/coord-points/${wid}`)).total;
+        ok(easy >= hard, `5 levels: very easy ≥ very hard (${easy} ≥ ${hard})`); await admin.req('PUT', '/api/settings', { score_level: 'medium' });
+        ok(Lg.strictN(0, 0) === 0.6 && Math.abs(Lg.strictN(1, 1) - 0.7) < 0.01 && Lg.strictN(0, 1) < 0.6 && Lg.strictN(0, 1) > 0.4 && Lg.strictN(30, 30) > 0.95, 'few events lean toward 60%, many events count fully');
+      }
+      // university importance (admin only)
+      await walaa.req('GET', '/api/uni-rank').then(() => ok(false), e => ok(e.status === 403, 'university ranking is admin-only'));
+      const ur = await admin.req('GET', '/api/uni-rank'); ok(ur.length >= 1, 'universities listed for ranking'); await admin.req('PUT', '/api/uni-rank', { order: ur.map(x => x.id).reverse() });
+      ok(Object.keys(Lg.uniRank.call ? JSON.parse(DB.one("SELECT value FROM settings WHERE key='uni_rank'").value) : {}).length === ur.length, 'ranking saved');
+      // a more important lecture jumps ahead and the doctor is told
+      DB.run('UPDATE doctors SET capacity=1 WHERE user_id=?', d.id); DB.run('UPDATE lectures SET video_at=?, q_at=? WHERE doctor_id=?', Date.now() - 50 * 3600e3, Date.now() - 50 * 3600e3, d.id);
+      const mk = async (name, pr) => { const f = new FormData(); f.append('batch_id', b11.id); f.append('doctor_id', d.id); f.append('type', 'theory'); f.append('name', name); f.append('price', ''); f.append('priority', String(pr)); f.append('force', '1'); return walaa.req('POST', '/api/lectures', f); };
+      const lo = await mk('Normal lecture', 1); tgCalls.length = 0; const hi = await mk('Very important lecture', 3); await sleep(100);
+      ok(hi.jumped === 1 && tgCalls.some(c => String(c.body.chat_id) === '5551' && /أهم، فجت قبل/.test(c.body.text || '') && /مش هيتحسب عليك فيها تأخير/.test(c.body.text || '')), 'doctor told a more important lecture comes first');
+      const order = (await doc.req('GET', '/api/lectures')).filter(l => [lo.id, hi.id].includes(l.id)).map(l => l.id); ok(order[0] === hi.id, 'doctor sees the important one first');
+      // waiting behind it is not late while he keeps his daily rate
+      DB.run('UPDATE lectures SET sent_at=? WHERE id=?', Date.now() - 30 * 3600e3, lo.id); DB.run('UPDATE lectures SET video_at=?, q_at=? WHERE id=?', Date.now(), Date.now(), hi.id);
+      DB.run('UPDATE lectures SET sent_at=? WHERE id=?', Date.now() - 2 * 3600e3, hi.id);
+      await DB.withAcademy(1, () => Lg.updateDeferrals());
+      ok(DB.one('SELECT deferred FROM lectures WHERE id=?', lo.id).deferred === 0, 'nothing jumped ahead of it while open → not deferred');
+      DB.run('UPDATE lectures SET video_at=NULL, q_at=NULL WHERE id=?', hi.id); await DB.withAcademy(1, () => Lg.updateDeferrals());
+      DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,video_at,q_at,priority) VALUES(?,?,?,'theory','new','done today',0,?,?,?,1)", b11.id, d.id, DB.one("SELECT id FROM users WHERE email='walaa@vitalmedx.app'").id, Date.now() - 3 * 3600e3, Date.now() - 3600e3, Date.now() - 3600e3);
+      await DB.withAcademy(1, () => Lg.updateDeferrals()); const st1 = (await admin.req('GET', '/api/lectures')).find(l => l.id === lo.id);
+      ok(DB.one('SELECT deferred FROM lectures WHERE id=?', lo.id).deferred === 1 && st1.state !== 'late', 'behind a more important lecture and within the daily rate → not late');
+      DB.run("DELETE FROM lectures WHERE name='done today'"); await DB.withAcademy(1, () => Lg.updateDeferrals());
+      ok(DB.one('SELECT deferred FROM lectures WHERE id=?', lo.id).deferred === 0 && (await admin.req('GET', '/api/lectures')).find(l => l.id === lo.id).state === 'late', 'below the daily rate → late again');
+      DB.run('UPDATE lectures SET video_at=?, q_at=? WHERE id IN (?,?)', Date.now(), Date.now(), lo.id, hi.id);
+      // supervisor daily list: every item needs a note; history for admin
+      await sup.req('PUT', '/api/checklist', { item: 'priv', done: true, note: '' }).then(() => ok(false), e => ok(e.status === 400 && /البيان/.test(e.message), 'supervisor item without a note is refused'));
+      await sup.req('PUT', '/api/checklist', { item: 'priv', done: true, note: 'راجعت قنوات 3 دفعات وبعت ملاحظة لولاء' });
+      const sc = await sup.req('GET', '/api/checklist'); ok(sc.role === 'supervisor' && sc.items.find(i => i.key === 'priv').done && sc.items.length >= 8, 'supervisor task list');
+      const supId = DB.one("SELECT id FROM users WHERE email='mohamed.saleh@vitalmedx.app'").id, ppl = await admin.req('GET', '/api/checklist/people'); ok(ppl.some(p => p.id === supId), 'history: admin can pick the supervisor');
+      const hs = await admin.req('GET', `/api/checklist/history?user=${supId}`); ok(hs.days.length >= 1 && hs.days.length <= 7 && hs.days[0].items.find(i => i.key === 'priv').counted && hs.days[0].done === 1, 'history shows what was done, with the note');
+      await walaa.req('GET', `/api/checklist/history?user=${supId}`).then(() => ok(false), e => ok(e.status === 403, 'coordinators cannot see history'));
+      ok((await sup.req('GET', '/api/checklist/people')).some(p => p.role === 'coordinator'), 'supervisor sees his coordinators in history');
+      // module subjects
+      const mm = await admin.req('POST', '/api/batch-modules', { batch_id: b11.id, name: 'Subj Mod', track: 'human', term: 'second', ord: 31, subject_ids: [], new_subjects: ['Histology', 'Pathology'] });
+      const ml = (await admin.req('GET', `/api/batches/${b11.id}/modules`)).list.find(m => m.id === mm.id); ok(ml.subjects.map(x => x.name).sort().join() === 'Histology,Pathology', 'module subjects saved (new one created, existing reused)');
+      await admin.req('DELETE', '/api/batch-modules/' + mm.id).catch(() => {});
+      // leader file unchanged from last year → uploaded
+      const lfx = (await walaa.req('GET', '/api/lfiles?status=all')).rows.find(r => r.status === 'new' || r.status === 'sup');
+      if (lfx) { const rr = await walaa.req('POST', `/api/lfiles/${lfx.id}/act`, { act: 'reused' }); ok(rr.status === 'reused' && rr.uploaded === true && !rr.sup_open, 'unchanged from last year → marked uploaded, timer stops'); const ru = await walaa.req('POST', `/api/lfiles/${lfx.id}/act`, { act: 'undo' }); ok(ru.status === 'new', 'undo works'); }
+      // Doctor Bank: intro message editable; bulk messages by group
+      await admin.req('PUT', '/api/bank/settings', { msgs: { intro: 'إحنا أكاديمية تجربة 👋' } }); ok((await admin.req('GET', '/api/bank/settings')).msgs.intro === 'إحنا أكاديمية تجربة 👋', 'intro saved');
+      tgCalls.length = 0; process.env.TG_API = `http://127.0.0.1:${TGP}`; await B2.onUpdate({ message: { message_id: 1, chat: { id: 8800, type: 'private' }, from: { id: 8800, username: 'newdoc' }, text: '/start', date: 1 } }); await sleep(50);
+      const i1 = tgCalls.findIndex(c => /إحنا أكاديمية تجربة/.test(c.body.text || '')), i2 = tgCalls.findIndex(c => /اسمك/.test(c.body.text || '')); ok(i1 >= 0 && (i2 < 0 || i1 < i2), 'new applicant gets the intro first');
+      const segs = (await admin.req('GET', '/api/bank/broadcast')).segments; ok(segs.find(x => x.key === 'inc').n >= 1 && segs.some(x => x.key.startsWith('step:') && x.n >= 1), 'groups with counts (incl. stopped at a step)');
+      tgCalls.length = 0; const bc = await admin.req('POST', '/api/bank/broadcast', { seg: 'inc', text: 'يا دكتور {الاسم} كمّل التقديم 🙏', btn: true }); await sleep(Math.min(3000, 150 * bc.total + 300));
+      ok(bc.total >= 1 && tgCalls.some(c => /كمّل التقديم/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes('bk:go')), 'bulk message sent with «continue» button');
+      ok((await admin.req('GET', '/api/bank/broadcast')).log[0].total === bc.total, 'bulk message logged');
+      await walaa.req('POST', '/api/bank/broadcast', { seg: 'all', text: 'xxxxx' }).then(() => ok(false), e => ok(e.status >= 400, 'only the owner / bank admins can send bulk messages'));
     }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');

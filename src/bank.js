@@ -31,6 +31,7 @@ const DEF = {
   w: { exp: 30, del: 25, pre: 25, snd: 10, rate: 10 }, min_exc: 2, exc: 85, t1: 60, t2: 75, gap: 15, quota: 5, ded: 2000, reap: 60, rem: 24, stale: 48,
   perm: { sup: { own: 1, other: 0, admin: 0, status: 1, search: 1, phones: 0 }, cs: { own: 0, other: 0, admin: 0, status: 1, search: 1, phones: 1 }, admin: { own: 1, other: 1, admin: 1, status: 1, search: 1, phones: 1 } },
   msgs: {
+    intro: 'أهلًا بيك يا دكتور 👋\nإحنا فريق أكاديمية بتشرح مواد الطب لطلبة الجامعات، وبنشتغل مع دكاترة مميزين بيشرحوا محاضرات جاهزة بملفاتها.\nالتقديم بياخد دقايق: شوية أسئلة عنك وعن المواد اللي بتشرحها، وبعدها عينة من شرحك.\nكل بياناتك وعيناتك بتفضل عندنا وبتتستخدم في التقييم بس 🔒\nيلا نبدأ 👇',
     ok: 'يا دكتور {الاسم} 🌟\nبجد عيناتك عجبتنا جدًا، وشرحك فيه لمسة مميزة.\nحابين نكمل مع بعض، وهنكلمك في أقرب وقت عشان نتفق على كل التفاصيل.\nمستنيين نشتغل سوا 🤝',
     wait: 'يا دكتور {الاسم}، شكرًا جدًا على وقتك وعيناتك 🙏\nشرحك فيه حاجات كتير حلوة، وطلبك اتقبل واتحفظ عندنا في قائمة مميزة.\nأول ما يبقى فيه احتياج في المواد اللي بتشرحها، هتلاقينا بنكلمك على طول.\nونورتنا 💙',
     rej: 'أهلًا يا دكتور {الاسم} 👋\nشكرًا جدًا على وقتك وعلى العينات اللي بعتها.\nبعد ما راجعناها، شايفين إن الفرصة الحالية مش مناسبة للتعاون.\nبياناتك محفوظة عندنا، ولو عملت عينات جديدة يسعدنا نشوفها بعد {المدة} يوم من زرار "إرسال عينة شرح".\nبالتوفيق يا دكتور 🌷',
@@ -371,7 +372,7 @@ async function onUpdate(u) {
   if (/^\/start/.test(text) || !st) {
     if (d && d.status !== 'inc') { if (/^\/start/.test(text)) return tgSend(chat, 'أهلًا بيك تاني 👋 طلبك عندنا، والرد بيكون خلال 3 لـ 4 أيام عمل بالقبول أو بالرفض. لو عايز تبعت عينة جديدة دوس الزرار:', sampleKb()); }
     else if (d && d.status === 'inc' && d.step) { const back = Object.entries(STEP_LABEL).find(([, v]) => v === d.step); return ask(chat, back ? back[0] : 'name', d); }
-    else { const n = Date.now(); const r = run("INSERT INTO bank_doctors(tg_id,tg_user,status,step,created_at,updated_at) VALUES(?,?,'inc',?,?,?)", chat, m.from && m.from.username ? '@' + m.from.username : null, STEP_LABEL.name, n, n); d = one('SELECT * FROM bank_doctors WHERE id=?', Number(r.lastInsertRowid)); return ask(chat, 'name', d); }
+    else { const n = Date.now(); const r = run("INSERT INTO bank_doctors(tg_id,tg_user,status,step,created_at,updated_at) VALUES(?,?,'inc',?,?,?)", chat, m.from && m.from.username ? '@' + m.from.username : null, STEP_LABEL.name, n, n); d = one('SELECT * FROM bank_doctors WHERE id=?', Number(r.lastInsertRowid)); const intro = String(cfg().msgs.intro || '').trim(); if (intro) await tgSend(chat, intro.slice(0, 3500)); return ask(chat, 'name', d); }
     if (!st) return;
   }
   st = state(chat); const data = J(st.data, {});
@@ -421,6 +422,7 @@ async function onCb(q) {
   if (k === 'sv') { await ans(); return viewSampleTo(chat, Number(v)); }
   if (!d) { await ans(); return tgSend(chat, 'اكتب /start عشان تبدأ'); }
   if (d.ban) return ans();
+  if (k === 'go') { await ans(); if (d.status !== 'inc') return tgSend(chat, 'طلبك عندنا ✓ والرد بيكون خلال 3 لـ 4 أيام عمل.', sampleKb()); const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); }
   await ans();
   const subs = subjects();
   if (k === 'same') { run('UPDATE bank_doctors SET phone=wa WHERE id=?', d.id); return afterContacts(chat, d.id); }
@@ -521,4 +523,27 @@ async function backfillChannel() {
 }
 const linkCode = () => 'BK-' + Array.from(crypto.randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
 
-module.exports = { balance, assignPending, memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };
+/* v2.29 bulk messages to doctors on the recruitment bot, by group */
+function bcTargets(key) {
+  const base = "SELECT * FROM bank_doctors WHERE tg_id IS NOT NULL AND imported=0 AND ban=0";
+  if (key === 'all') return all(base); if (key === 'inc') return all(base + " AND status='inc'");
+  if (key.startsWith('st:')) return all(base + ' AND status=?', key.slice(3)); if (key.startsWith('step:')) { const l = key.slice(5); return all(base + " AND status='inc'").filter(d => d.step === l || (STEP_LABEL[d.step] === l)); } return [];
+}
+function bcSegments() {
+  const segs = [{ key: 'all', label: 'كل الدكاترة اللي على البوت' }, ...Object.entries(ST).filter(([k]) => k !== 'inc').map(([k, l]) => ({ key: 'st:' + k, label: l })), { key: 'inc', label: 'كل اللي ما كمّلوش التقديم' }];
+  for (const l of [...new Set(Object.values(STEP_LABEL))]) segs.push({ key: 'step:' + l, label: `ما كمّلوش: وقفوا عند «${l}»` });
+  for (const x of segs) x.n = bcTargets(x.key).length; return segs;
+}
+function bcTable() { run('CREATE TABLE IF NOT EXISTS bank_broadcasts(id INTEGER PRIMARY KEY, seg TEXT, label TEXT, text TEXT, by_name TEXT, at INTEGER, total INTEGER, sent INTEGER DEFAULT 0, failed INTEGER DEFAULT 0, done_at INTEGER)'); }
+async function broadcast(w, key, text, withBtn) {
+  bcTable(); const ds = bcTargets(key); if (!ds.length) throw Object.assign(new Error('مفيش حد في المجموعة دي'), { status: 400 });
+  const label = (bcSegments().find(x => x.key === key) || {}).label || key, id = Number(run('INSERT INTO bank_broadcasts(seg,label,text,by_name,at,total) VALUES(?,?,?,?,?,?)', key, label, text, (w && w.name) || null, Date.now(), ds.length).lastInsertRowid);
+  const job = (async () => { let ok = 0, bad = 0;
+    for (const d of ds) { const t = text.replace(/\{الاسم\}/g, d.name || 'دكتور'); const btn = withBtn && d.status === 'inc' ? { reply_markup: { inline_keyboard: [[{ text: '▶️ كمّل التقديم من مكانك', callback_data: 'bk:go' }]] } } : withBtn && ['q1', 'q2', 'adm', 'res', 'work'].includes(d.status) ? sampleKb() : {};
+      const r = await tgSend(d.tg_id, t, btn); if (r) ok++; else bad++; audit(d.id, `📣 اتبعتله رسالة جماعية (${label})`);
+      if ((ok + bad) % 10 === 0) run('UPDATE bank_broadcasts SET sent=?, failed=? WHERE id=?', ok, bad, id); await new Promise(z => setTimeout(z, 60)); }
+    run('UPDATE bank_broadcasts SET sent=?, failed=?, done_at=? WHERE id=?', ok, bad, Date.now(), id); })().catch(e => console.error('broadcast', e));
+  return { id, total: ds.length, job };
+}
+function bcLog() { bcTable(); return all('SELECT * FROM bank_broadcasts ORDER BY id DESC LIMIT 30'); }
+module.exports = { bcSegments, bcTargets, broadcast, bcLog, balance, assignPending, memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };

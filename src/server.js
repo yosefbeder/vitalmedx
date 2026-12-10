@@ -15,7 +15,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.28.0';
+const VERSION = '2.29.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -207,13 +207,17 @@ route('GET', '/api/home', async ({ u }) => {
     const days = []; const t0 = L.dayStart();
     const ls = L.scopedLectures(u, 'AND sent_at>=?', t0 - 13 * L.DAY);
     for (let i = 13; i >= 0; i--) { const a = t0 - i * L.DAY, b = a + L.DAY, d = ls.filter(l => l.sent_at >= a && l.sent_at < b);
-      days.push({ day: L.dayStr(a + L.H * 12), sent: d.length, late: d.filter(l => L.isLate(l.video_at, l.sent_at, l.excused) || L.isLate(l.q_at, l.sent_at, l.excused)).length, ontime: d.filter(l => L.delivered(l) && !L.isLate(l.video_at, l.sent_at, l.excused) && !L.isLate(l.q_at, l.sent_at, l.excused)).length }); }
+      days.push({ day: L.dayStr(a + L.H * 12), sent: d.length, late: d.filter(l => L.isLate(l.video_at, l.sent_at, l.excused || l.deferred) || L.isLate(l.q_at, l.sent_at, l.excused || l.deferred)).length, ontime: d.filter(l => L.delivered(l) && !L.isLate(l.video_at, l.sent_at, l.excused || l.deferred) && !L.isLate(l.q_at, l.sent_at, l.excused || l.deferred)).length }); }
     out.days = days;
   }
   return out;
 });
 
 /* universities & batches */
+// v2.29 importance of each university (admin only): decides which lecture a doctor explains first when importance is equal
+route('GET', '/api/uni-rank', async ({ u }) => { need(u, 'admin'); const r = L.uniRank(); return all('SELECT id, code, name FROM universities ORDER BY name').map(x => ({ ...x, rank: r[x.id] ?? null })).sort((a, b) => (a.rank ?? 1e6) - (b.rank ?? 1e6) || a.name.localeCompare(b.name)); });
+route('PUT', '/api/uni-rank', async ({ u, body }) => { need(u, 'admin'); const ids = (Array.isArray(body.order) ? body.order : []).map(int).filter(Boolean); const m = {}; ids.forEach((id, i) => { m[id] = i + 1; });
+  run("INSERT INTO settings(key,value) VALUES('uni_rank',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(m)); audit(u.id, 'uni_rank', m); try { L.updateDeferrals(); } catch {} return { ok: true }; });
 route('GET', '/api/universities', async ({ u }) => { need(u, 'admin', 'supervisor', 'coordinator', 'cs'); return all('SELECT * FROM universities ORDER BY code'); });
 route('POST', '/api/universities', async ({ u, body }) => { need(u, 'admin'); const r = run('INSERT INTO universities(code,name) VALUES(?,?)', req1(str(body.code, 20), 'الكود'), req1(str(body.name, 100), 'الاسم')); return { id: Number(r.lastInsertRowid) }; });
 route('PATCH', '/api/universities/:id', async ({ u, body, p }) => { need(u, 'admin'); run('UPDATE universities SET code=COALESCE(?,code), name=COALESCE(?,name) WHERE id=?', str(body.code, 20), str(body.name, 100), int(p.id)); return { ok: true }; });
@@ -294,9 +298,9 @@ route('PATCH', '/api/doctors/:id', async ({ u, body, p }) => {
 
 route('POST', '/api/doctors/:id/queue', async ({ u, body, p }) => {
   need(u, 'admin', 'supervisor'); const did = int(p.id), ids = (Array.isArray(body.order) ? body.order : []).map(Number);
-  const before = all('SELECT id FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) ORDER BY queue_pos IS NULL, queue_pos, sent_at', did).map(x => x.id).join(',');
+  const before = L.queueSort(all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL)', did)).map(x => x.id).join(',');
   tx(() => ids.forEach((lid, i) => { const l = one('SELECT batch_id FROM lectures WHERE id=? AND doctor_id=?', lid, did); if (l && canBatch(u, l.batch_id)) run('UPDATE lectures SET queue_pos=? WHERE id=?', i + 1, lid); }));
-  const after = all('SELECT id FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) ORDER BY queue_pos IS NULL, queue_pos, sent_at', did).map(x => x.id).join(',');
+  const after = L.queueSort(all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL)', did)).map(x => x.id).join(',');
   let notified = false; // v2.24 tell the doctor the new order so he starts with the most important
   if (after !== before && body.notify !== false) { const d = one('SELECT * FROM users WHERE id=?', did); if (d && d.tg_id) notified = !!(await bot.send(d.tg_id, '🔢 رتّبنالك محاضراتك حسب الأهمية، ابدأ بالأولى وبعدها اللي بعدها:\n\n' + bot.tasksText(d))); }
   audit(u.id, 'doctor_queue', { doctor: did, order: ids });
@@ -305,12 +309,12 @@ route('POST', '/api/doctors/:id/queue', async ({ u, body, p }) => {
 route('GET', '/api/myrank', async ({ u }) => {
   if (u.role === 'admin') return { rank: null };
   const m = L.dayStr().slice(0, 7);
-  if (jointRoles()[u.role]) { const all_ = jointRankings(m, u.role), me = all_.find(x => x.aid === D.aid() && x.id === u.id), sh = jointShift(u.role), of = Math.max(all_.length, sh.total);
+  if (jointRoles()[u.role]) { const all_ = jointRankings(m, u.role), me = all_.find(x => x.aid === D.aid() && x.id === u.id), sh = jointShift(u.role), of = all_.length + fakeExtra(sh, all_.length);
     return { month: m, rank: me ? Math.min(me.rank + sh.shift, of) : null, of, score: me ? me.score : null, joint: true }; }
   const list = rankings(m)[u.role] || [], me = list.find(x => x.id === u.id);
   // what staff see: the manager can push everyone down N places and show a bigger field (real ranking stays on the ranking page)
   let sh = {}; try { sh = JSON.parse(setting('rank_shift') || '{}')[u.role] || {}; } catch {}
-  const shift = Math.max(0, Number(sh.shift) || 0), of = Math.max(list.length, Number(sh.total) || 0);
+  const shift = Math.max(0, Number(sh.shift) || 0), of = list.length + fakeExtra(sh, list.length);
   return { month: m, rank: me ? Math.min(me.rank + shift, of) : null, of, score: me ? me.score : null };
 });
 
@@ -322,7 +326,7 @@ route('GET', '/api/lectures', async ({ u, q }) => {
   if (q.type) ls = ls.filter(l => l.type === q.type);
   if (q.priority !== undefined && q.priority !== '' && u.role !== 'doctor') ls = ls.filter(l => l.priority === int(q.priority));
   if (q.sort === 'priority' && u.role !== 'doctor') ls.sort((a, b) => b.priority - a.priority || a.sent_at - b.sent_at);
-  if (u.role === 'doctor' || q.sort === 'queue') ls.sort((a, b) => (L.delivered(a) - L.delivered(b)) || ((a.queue_pos ?? 1e9) - (b.queue_pos ?? 1e9)) || (b.sent_at - a.sent_at));
+  if (u.role === 'doctor' || q.sort === 'queue') { const open = L.queueSort(ls.filter(l => !L.delivered(l))), done = ls.filter(l => L.delivered(l)).sort((a, b) => b.sent_at - a.sent_at); ls = [...open, ...done]; }
   let out = ls.map(l => sanitizeLecture(l, u));
   if (q.state) out = out.filter(l => l.state === q.state);
   if (q.q) { const s = String(q.q).toLowerCase(); out = out.filter(l => `${l.id} ${l.name} ${l.batch_code || ''} ${l.doctor}`.toLowerCase().includes(s)); }
@@ -688,17 +692,34 @@ route('GET', '/api/tickets/:id/reply-file', async ({ u, p, res }) => {
 
 /* checklist & reports */
 route('GET', '/api/checklist', async ({ u, q }) => {
+  if (u.role === 'supervisor' && !q.user) return L.supervisorChecklist(u.id, str(q.day, 10) || L.dayStr());
   const id = u.role === 'coordinator' ? u.id : int(q.user) || fail(400, 'المستخدم مطلوب');
   if (u.role === 'supervisor' && !all('SELECT 1 FROM batches WHERE supervisor_id=? AND coordinator_id=?', u.id, id).length) fail(403, 'مش مسموح');
   if (!['coordinator', 'supervisor', 'admin'].includes(u.role)) fail(403, 'مش مسموح');
   return L.coordinatorReport(id, str(q.day, 10) || L.dayStr());
 });
 route('PUT', '/api/checklist', async ({ u, body }) => {
-  need(u, 'coordinator');
-  const weekly = body.item in L.WEEKLY; if (!(body.item in L.DAILY) && !weekly) fail(400, 'بند غير معروف');
+  need(u, 'coordinator', 'supervisor');
+  const IT = L.checklistItems(u.role), weekly = body.item in IT.weekly; if (!(body.item in IT.daily) && !weekly) fail(400, 'بند غير معروف');
+  if (u.role === 'supervisor' && body.done && String(body.note || '').trim().length < L.NOTE_MIN) fail(400, 'اكتب تحت المهمة عملت فيها إيه بالظبط. من غير البيان ما بتتحسبش');
   const period = weekly ? L.weekStr() : L.dayStr();
   run(`INSERT INTO checklist(user_id,period,item,done,note,done_at) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,period,item) DO UPDATE SET done=excluded.done, note=excluded.note, done_at=excluded.done_at`, u.id, period, body.item, body.done ? 1 : 0, str(body.note, 1000), body.done ? Date.now() : null);
   return { ok: true };
+});
+// v2.29 task-list history: any day range for a coordinator or supervisor (admin: everyone; supervisor: himself and his coordinators)
+const ckPeople = u => u.role === 'admin' ? all("SELECT id, name, role FROM users WHERE role IN ('coordinator','supervisor') AND active=1 AND owner_id IS NULL ORDER BY role DESC, name")
+  : u.role === 'supervisor' ? [{ id: u.id, name: u.name, role: 'supervisor' }, ...all("SELECT DISTINCT c.id, c.name, c.role FROM batches b JOIN users c ON c.id=b.coordinator_id WHERE b.supervisor_id=? AND c.active=1 ORDER BY c.name", u.id)] : [];
+route('GET', '/api/checklist/people', async ({ u }) => { need(u, 'admin', 'supervisor'); return ckPeople(u); });
+route('GET', '/api/checklist/history', async ({ u, q }) => {
+  need(u, 'admin', 'supervisor'); const p = ckPeople(u).find(x => x.id === int(q.user)) || fail(403, 'مش مسموح');
+  const ok = x => /^\d{4}-\d{2}-\d{2}$/.test(x || ''); let to = ok(q.to) ? q.to : L.dayStr(), from = ok(q.from) ? q.from : L.dayStr(Date.now() - 6 * L.DAY); if (from > to) [from, to] = [to, from];
+  const IT = L.checklistItems(p.role), days = [], since = L.dayStr((one('SELECT created_at FROM users WHERE id=?', p.id) || {}).created_at || 0); // days before he joined don't count
+  for (let t = Date.parse(to + 'T12:00:00Z'); L.dayStr(t) >= from && L.dayStr(t) >= since && days.length < 92; t -= L.DAY) days.push(L.dayStr(t));
+  const rows = all("SELECT period, item, done, note, done_at FROM checklist WHERE user_id=? AND period>=? AND period<=?", p.id, from, to + '~'), by = {}; for (const r of rows) (by[r.period] ||= {})[r.item] = r;
+  const wk = all("SELECT period, item, done, note, done_at FROM checklist WHERE user_id=? AND period LIKE 'W%'", p.id), wby = {}; for (const r of wk) (wby[r.period] ||= {})[r.item] = r;
+  const need_note = p.role === 'supervisor';
+  return { person: p, from, to, note_min: L.NOTE_MIN, days: days.map(d => { const m = by[d] || {}, items = Object.entries(IT.daily).map(([k, label]) => { const r = m[k] || {}; const counted = !!r.done && (!need_note || String(r.note || '').trim().length >= L.NOTE_MIN); return { key: k, label, done: !!r.done, counted, note: r.note || '', done_at: r.done_at || null }; });
+    const w = wby[L.weekStr(Date.parse(d + 'T12:00:00Z'))] || {}; return { day: d, done: items.filter(i => i.counted).length, total: items.length, items, weekly: Object.entries(IT.weekly).map(([k, label]) => ({ key: k, label, done: !!(w[k] || {}).done, note: (w[k] || {}).note || '' })) }; }) };
 });
 route('GET', '/api/reports', async ({ u, q }) => {
   const day = str(q.day, 10) || L.dayStr();
@@ -970,7 +991,9 @@ function jointRankings(month, role) {
   rows.sort((x, y) => (y.score ?? -1) - (x.score ?? -1) || x.local_rank - y.local_rank);
   return rows.map((r, i) => ({ ...r, rank: i + 1 }));
 }
-const jointShift = role => { const s = pget('joint_shift', {})[role] || {}; return { shift: Math.max(0, Number(s.shift) || 0), total: Math.max(0, Number(s.total) || 0) }; };
+const jointShift = role => { const s = pget('joint_shift', {})[role] || {}; return { shift: Math.max(0, Number(s.shift) || 0), extra: s.extra, total: Math.max(0, Number(s.total) || 0) }; };
+// v2.29 fake entries are ADDED to the real count, so the total grows when someone joins (an old fixed «total» still works: extra = total - real)
+const fakeExtra = (s, n) => (s && s.extra != null && s.extra !== '' ? Math.max(0, Math.min(5000, Number(s.extra) || 0)) : Math.max(0, (Number(s && s.total) || 0) - n));
 route('GET', '/api/rankings', async ({ u, q }) => {
   need(u, 'admin'); const m = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), lists = rankings(m), J = jointRoles(), joint = {};
   for (const role of Object.keys(RANK_ROLES)) if (J[role]) {
@@ -984,7 +1007,7 @@ route('GET', '/api/rankings', async ({ u, q }) => {
 });
 route('PUT', '/api/rankings/joint', async ({ u, body }) => {
   need(u, 'admin'); needOwner(u);
-  const on = {}, sh = {}; for (const r of Object.keys(RANK_ROLES)) { on[r] = !!(body.on && body.on[r]); const x = (body.shift && body.shift[r]) || {}; sh[r] = { shift: Math.max(0, Math.min(50, int(x.shift) || 0)), total: Math.max(0, Math.min(500, int(x.total) || 0)) }; }
+  const on = {}, sh = {}; for (const r of Object.keys(RANK_ROLES)) { on[r] = !!(body.on && body.on[r]); const x = (body.shift && body.shift[r]) || {}; sh[r] = { shift: Math.max(0, Math.min(50, int(x.shift) || 0)), extra: Math.max(0, Math.min(5000, int(x.extra) || 0)) }; }
   pset('joint_rank', on); pset('joint_shift', sh); return { ok: true };
 });
 route('PUT', '/api/rankings', async ({ u, body }) => {
@@ -1095,7 +1118,7 @@ route('PUT', '/api/settings', async ({ u, body }) => {
     if (body.timing !== undefined) run("INSERT INTO settings(key,value) VALUES('timing',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(clean(body.timing, ['coordinator', 'supervisor', 'cs'])));
     if (body.timing_users !== undefined) run("INSERT INTO settings(key,value) VALUES('timing_users',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(clean(body.timing_users)));
   }
-  if (body.score_level !== undefined) { if (!['easy', 'medium', 'hard'].includes(body.score_level)) fail(400, 'اختار الصعوبة'); run("INSERT INTO settings(key,value) VALUES('score_level',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.score_level); }
+  if (body.score_level !== undefined) { if (!['very_easy', 'easy', 'medium', 'hard', 'very_hard'].includes(body.score_level)) fail(400, 'اختار الصعوبة'); run("INSERT INTO settings(key,value) VALUES('score_level',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.score_level); }
   for (const k of ALERT_KEYS) if (k in body) { const v = String(body[k]).trim(); if (v && !/^[\d.]+([,،\s]+[\d.]+)*$/.test(v)) fail(400, 'التنبيهات: اكتب أرقام بينها فاصلة، زي 6, 3, 1'); if (k === 'sup_grace_minutes' && !(Number(v) > 0)) fail(400, 'مهلة المشرف لازم رقم'); }
   for (const k of ALERT_KEYS) if (k in body && String(body[k]).trim() === '' && k !== 'sup_grace_minutes') run("INSERT INTO settings(key,value) VALUES(?,'0') ON CONFLICT(key) DO UPDATE SET value='0'", k);
   if (str(body.brand, 60)) D.core.prepare('UPDATE academies SET name=? WHERE id=?').run(str(body.brand, 60), D.aid());
@@ -1105,7 +1128,7 @@ route('PUT', '/api/settings', async ({ u, body }) => {
   if ('dhikr_minutes' in body) { const n = int(body.dhikr_minutes); if (!(n >= 0 && n <= 600)) fail(400, 'المدة غلط'); run("INSERT INTO settings(key,value) VALUES('dhikr_minutes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   if ('theme' in body) { if (!THEMES.includes(body.theme)) fail(400, 'اللون غلط'); run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme); }
   if ('meet_grace_minutes' in body && body.meet_grace_minutes !== '') { const n = int(body.meet_grace_minutes); if (!(n >= 0 && n <= 60)) fail(400, 'مهلة الميتنج غلط'); run("INSERT INTO settings(key,value) VALUES('meet_grace_minutes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
-  if (body.rank_shift && typeof body.rank_shift === 'object') { const o = {}; for (const r of ['doctor', 'coordinator', 'supervisor']) { const x = body.rank_shift[r] || {}; o[r] = { shift: Math.max(0, Math.min(500, int(x.shift) || 0)), total: Math.max(0, Math.min(5000, int(x.total) || 0)) }; } run("INSERT INTO settings(key,value) VALUES('rank_shift',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(o)); }
+  if (body.rank_shift && typeof body.rank_shift === 'object') { const o = {}; for (const r of ['doctor', 'coordinator', 'supervisor']) { const x = body.rank_shift[r] || {}; o[r] = { shift: Math.max(0, Math.min(500, int(x.shift) || 0)), extra: Math.max(0, Math.min(5000, int(x.extra) || 0)) }; } run("INSERT INTO settings(key,value) VALUES('rank_shift',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(o)); }
   for (const k of ['checklist_deadline']) if (k in body && /^([01]\d|2[0-3]):[0-5]\d$/.test(body[k] || '')) run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, body[k]);
   for (const [k, lo, hi] of [['cs_remind_hours', 1, 48], ['cs_autoclose_hours', 2, 168], ['issue_sla_hours', 1, 168]]) if (k in body && body[k] !== '') { const n = int(body[k]); if (!(n >= lo && n <= hi)) fail(400, 'رقم غلط'); run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, String(n)); }
   if ('meet_morning_time' in body && /^([01]\d|2[0-3]):[0-5]\d$/.test(body.meet_morning_time || '')) run("INSERT INTO settings(key,value) VALUES('meet_morning_time',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.meet_morning_time);
