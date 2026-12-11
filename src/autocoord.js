@@ -32,6 +32,7 @@ function ensure() {
 }
 const batch = bid => { ensure(); return one('SELECT b.*, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id WHERE b.id=?', bid); };
 const isAuto = bid => { const b = batch(bid); return !!(b && b.auto); };
+const dr = n => (/^\s*(د\.|د |dr\.?\s)/i.test(String(n || '')) ? String(n) : `د. ${n}`); // «د. سمير» stays as is
 const uname = id => (one('SELECT name FROM users WHERE id=?', id) || {}).name || '';
 const subjName = id => (one('SELECT name FROM subjects WHERE id=?', id) || {}).name || '';
 const bot = () => require('./bot');
@@ -109,7 +110,7 @@ async function assign(f, opts = {}) {
   if (alt) rows.push([{ text: `✅ ابعتها لـ ${alt.name.slice(0, 30)}`, callback_data: `ac:a:${j.id}:${alt.id}` }]);
   if (main) rows.push([{ text: `⏳ خليها لـ ${main.name.slice(0, 28)} برضه`, callback_data: `ac:a:${j.id}:${main.id}:f` }]);
   for (const x of rest.filter(x => !alt || x.id !== alt.id).slice(0, 4)) rows.push([{ text: `👨‍⚕️ ${x.name.slice(0, 30)}${x.ok ? '' : ' (مش متاح)'}`, callback_data: `ac:a:${j.id}:${x.id}${x.ok ? '' : ':f'}` }]);
-  return tell(f.batch_id, `🤖 المنسق الذكي · دفعة ${b.code}\n📥 «${f.title}» · ${subj}\n⚠️ ${why}.\n${alt ? `💡 اقتراحي: د. ${alt.name} (متاح، عنده ${alt.avail.open} مفتوحة)` : 'مش لاقي دكتور متاح النهارده للمادة دي.'}\n\nاختار 👇 (أو من الداشبورد ← المنسق الذكي)`, { inline_keyboard: rows });
+  return tell(f.batch_id, `🤖 المنسق الذكي · دفعة ${b.code}\n📥 «${f.title}» · ${subj}\n⚠️ ${why}.\n${alt ? `💡 اقتراحي: ${dr(alt.name)} (متاح، عنده ${alt.avail.open} مفتوحة)` : 'مش لاقي دكتور متاح النهارده للمادة دي.'}\n\nاختار 👇 (أو من الداشبورد ← المنسق الذكي)`, { inline_keyboard: rows });
 }
 async function sendTo(f, did, x = {}) {
   const LD = require('./leaders'), A = require('./actions'), u = actor(f.batch_id), buf = f.file_id || f.path ? await LD.fileBuf(f) : null;
@@ -117,7 +118,7 @@ async function sendTo(f, did, x = {}) {
   const r = await A.createLecture(u, { batch_id: f.batch_id, doctor_id: did, type: lectureType(f), name: f.title || f.file_name, subject_id: sid, module_id: f.module_id || null, force: true }, buf ? { lec: { buf, name: f.file_name || 'lecture', mime: f.mime } } : {});
   if (f.link) { const du = one('SELECT tg_id FROM users WHERE id=?', did); if (du && du.tg_id) await bot().send(du.tg_id, `🔗 لينك المحاضرة #${r.id}:\n${f.link}`); }
   LD.act(u, f, 'doctor', { lecture_id: r.id });
-  await tell(f.batch_id, `🤖 «${f.title}» اتبعتت لـ د. ${r.doctor} تلقائي ✓ (محاضرة #${r.id}${x.why ? ` · ${x.why}` : ''})`);
+  await tell(f.batch_id, `🤖 «${f.title}» اتبعتت لـ ${dr(r.doctor)} تلقائي ✓ (محاضرة #${r.id}${x.why ? ` · ${x.why}` : ''})`);
   return r;
 }
 
@@ -130,7 +131,7 @@ async function decide(u, j, a, x = {}) {
     if (a === 'same') { const c = (d.cand || [])[0]; if (f && c) LD.act(u, f, 'dup', c.key[0] === 'f' ? { dup_of: Number(c.key.slice(1)) } : { dup_lecture: Number(c.key.slice(1)) }); close(j, 'done', u.id, 'نفس القديمة'); return { ok: true, msg: 'اتقفلت: نفس القديمة' }; }
     if (a === 'new') { close(j, 'done', u.id, 'جديدة'); await assign(f); return { ok: true, msg: 'جديدة، اتبعتت للتوزيع' }; }
   }
-  if (j.kind === 'assign') { const did = Number(x.doctor_id); if (!did) throw Object.assign(new Error('اختار الدكتور'), { status: 400 }); const r = await sendTo(f, did, { why: `بقرار ${u.name}` }); close(j, 'done', u.id, `اتبعتت لـ ${r.doctor}`); return { ok: true, msg: `اتبعتت لـ د. ${r.doctor}`, lecture_id: r.id }; }
+  if (j.kind === 'assign') { const did = Number(x.doctor_id); if (!did) throw Object.assign(new Error('اختار الدكتور'), { status: 400 }); const r = await sendTo(f, did, { why: `بقرار ${u.name}` }); close(j, 'done', u.id, `اتبعتت لـ ${r.doctor}`); return { ok: true, msg: `اتبعتت لـ ${dr(r.doctor)}`, lecture_id: r.id }; }
   if (j.kind === 'qreview') {
     if (a === 'ok') { run('UPDATE lectures SET q_ok_at=COALESCE(q_ok_at,?), ok_by=COALESCE(ok_by,?) WHERE id=?', Date.now(), u.id, l.id); close(j, 'done', u.id, 'اتعتمد'); await tryUpload(one('SELECT * FROM lectures WHERE id=?', l.id)); return { ok: true, msg: 'ملف الأسئلة اتعتمد' }; }
     if (a === 'back') { const notes = String(x.note || (JSON.parse(l.ai_q || '{}').issues || []).join('\n')).slice(0, 1500);
@@ -142,7 +143,7 @@ async function decide(u, j, a, x = {}) {
     if (a === 'skip') { close(j, 'skipped', u.id); return { ok: true, msg: 'اتجاهلت' }; }
     if (a === 'send') { const did = Number(x.doctor_id || d.doctor_id); const A = require('./actions');
       const r = await A.createLecture(actor(j.batch_id), { batch_id: j.batch_id, doctor_id: did, type: 'revision', name: d.name, covers: d.covers, module_id: d.module_id, subject_id: d.subject_id, force: true });
-      close(j, 'done', u.id, `اتبعتت #${r.id}`); return { ok: true, msg: `المراجعة اتبعتت لـ د. ${r.doctor}` }; }
+      close(j, 'done', u.id, `اتبعتت #${r.id}`); return { ok: true, msg: `المراجعة اتبعتت لـ ${dr(r.doctor)}` }; }
   }
   if (j.kind === 'gap' || j.kind === 'subs') { close(j, a === 'skip' ? 'skipped' : 'done', u.id); return { ok: true, msg: 'تمام' }; }
   throw Object.assign(new Error('إجراء غير معروف'), { status: 400 });
@@ -230,15 +231,16 @@ async function summarize(lid) {
   if (!t) throw Object.assign(new Error('مقدرتش أوصل لـ Claude دلوقتي، جرّب تاني'), { status: 502 });
   run('UPDATE lectures SET ai_sum=? WHERE id=?', t, l.id); return { id: l.id, name: l.name, summary: t };
 }
+const dm = t => { const [y, m, d] = L.dayStr(t).split('-'); return `${Number(d)}/${Number(m)}`; };
 function studyPlan(bid, mid) {
   ensure(); const M = require('./modules'); M.ensure();
   const m = mid ? one('SELECT * FROM modules WHERE id=? AND batch_id=?', mid, bid) : null; if (!m) throw Object.assign(new Error('اختار الموديول'), { status: 400 });
   const ex = all('SELECT * FROM module_exams WHERE module_id=? AND date>=? ORDER BY date', mid, L.dayStr()), exam = ex[0];
   const ls = modLectures(bid, mid).filter(l => l.type !== 'revision'), today = L.dayStart(), end = exam ? Date.parse(exam.date + 'T00:00:00Z') : today + 21 * L.DAY;
   const days = Math.max(1, Math.round((end - today) / L.DAY)), revDays = Math.min(3, Math.max(1, Math.floor(days / 5))), studyDays = Math.max(1, days - revDays);
-  const per = Math.ceil(ls.length / studyDays) || 1, lines = [`📅 جدول مذاكرة ${m.name}${exam ? ` · الامتحان ${exam.date}${exam.title ? ` (${exam.title})` : ''}` : ''}`, `${ls.length} محاضرة على ${studyDays} يوم مذاكرة${revDays ? ` + ${revDays} يوم مراجعة` : ''} (حوالي ${per} في اليوم)`, ''];
-  for (let d = 0, i = 0; d < studyDays && i < ls.length; d++) { const chunk = ls.slice(i, i + per); i += per; lines.push(`اليوم ${d + 1} (${L.dayStr(today + d * L.DAY)}): ${chunk.map(l => l.name).join(' · ')}`); }
-  for (let r = 0; r < revDays; r++) lines.push(`اليوم ${studyDays + r + 1} (${L.dayStr(today + (studyDays + r) * L.DAY)}): 🔁 مراجعة${r === revDays - 1 ? ' نهائية + تجميعات + بنك الأسئلة' : ` (${r === 0 ? 'النص الأول' : 'النص التاني'})`}`);
+  const per = Math.ceil(ls.length / studyDays) || 1, lines = [`📅 جدول مذاكرة ${m.name}${exam ? ` · الامتحان ${dm(Date.parse(exam.date + 'T12:00:00Z'))}${exam.title ? ` (${exam.title})` : ''}` : ''}`, `${ls.length} محاضرة على ${studyDays} يوم مذاكرة${revDays ? ` + ${revDays} يوم مراجعة` : ''} (حوالي ${Math.max(1, Math.round(ls.length / studyDays * 10) / 10)} في اليوم)`, ''];
+  for (let d = 0; d < studyDays; d++) { const chunk = ls.slice(Math.round(d * ls.length / studyDays), Math.round((d + 1) * ls.length / studyDays)); if (!chunk.length) { lines.push(`📝 اليوم ${d + 1} · ${dm(today + d * L.DAY)}\u200F: حل أسئلة المحاضرات اللي فاتت`); continue; } lines.push(`📌 اليوم ${d + 1} · ${dm(today + d * L.DAY)}\u200F:\n\u2066${chunk.map(l => l.name).join(' · ')}\u2069`); }
+  for (let r = 0; r < revDays; r++) lines.push(`🔁 اليوم ${studyDays + r + 1} · ${dm(today + (studyDays + r) * L.DAY)}\u200F: مراجعة${r === revDays - 1 ? ' نهائية + تجميعات + بنك الأسئلة' : ` (${r === 0 ? 'النص الأول' : 'النص التاني'})`}`);
   lines.push('', 'ذاكر المحاضرة وحل أسئلتها في نفس اليوم ✍️ بالتوفيق 🤍');
   return { text: lines.join('\n'), lectures: ls.length, days, exam: exam ? exam.date : null };
 }
@@ -286,7 +288,7 @@ async function tick() {
   // questions files delivered while the review was off / failed: review now (one at a time)
   const pend = one(`SELECT id FROM lectures WHERE batch_id IN (${inB}) AND q_at IS NOT NULL AND q_ok_at IS NULL AND no_q=0 AND ai_q_at IS NULL AND q_file IS NOT NULL ORDER BY q_at LIMIT 1`);
   if (pend && require('./claude').enabled()) { run('UPDATE lectures SET ai_q_at=? WHERE id=?', Date.now(), pend.id); await onDelivered(pend.id, 'q').catch(e => console.error('ac review', e.message)); }
-  for (const l of all(`SELECT * FROM lectures WHERE batch_id IN (${inB}) AND up_chan=0 AND video_ok_at IS NOT NULL LIMIT 10`)) await tryUpload(l).catch(() => null);
+  for (const l of all(`SELECT * FROM lectures WHERE batch_id IN (${inB}) AND COALESCE(up_chan,0)=0 AND video_ok_at IS NOT NULL LIMIT 10`)) await tryUpload(l).catch(() => null);
   // once a day per batch: periodic revisions, missing lectures, subscriptions
   const day = L.dayStr(), M = require('./modules'); M.ensure();
   for (const bid of autos) {
@@ -299,7 +301,7 @@ async function tick() {
       if (due) { const subjCount = {}; for (const l of since) if (l.subject_id) subjCount[l.subject_id] = (subjCount[l.subject_id] || 0) + 1; const sid = Number(Object.entries(subjCount).sort((a, b) => b[1] - a[1])[0]?.[0]) || null;
         const { main, rest } = candidates(bid, sid), doc = (main && main.ok ? main : rest.find(x => x.ok)) || main || rest[0];
         const j = job('rev', bid, { name: `مراجعة ${m.name}${soon ? ' قبل الامتحان' : ''} (${since.length} محاضرة)`, covers: since.map(l => l.id), module_id: m.id, subject_id: sid, doctor_id: doc && doc.id }, { key: `rev:${m.id}:${since[since.length - 1].id}` });
-        if (j) await tell(bid, `🤖 مراجعة ${soon ? 'قبل امتحان' : 'دورية'} · دفعة ${b.code} · ${m.name}\nفيه ${since.length} محاضرة من غير مراجعة:\n${since.slice(0, 12).map(l => '• ' + l.name).join('\n')}${since.length > 12 ? '\n…' : ''}${doc ? `\n\nاقتراحي: د. ${doc.name}` : ''}`, { inline_keyboard: [...(doc ? [[{ text: `✅ ابعت المراجعة لـ ${doc.name.slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }]] : []), [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }); }
+        if (j) await tell(bid, `🤖 مراجعة ${soon ? 'قبل امتحان' : 'دورية'} · دفعة ${b.code} · ${m.name}\nفيه ${since.length} محاضرة من غير مراجعة:\n${since.slice(0, 12).map(l => '• ' + l.name).join('\n')}${since.length > 12 ? '\n…' : ''}${doc ? `\n\nاقتراحي: ${dr(doc.name)}` : ''}`, { inline_keyboard: [...(doc ? [[{ text: `✅ ابعت المراجعة لـ ${doc.name.slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }]] : []), [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }); }
 
     }
     for (const g of gaps(bid)) { const j = job('gap', bid, g, { key: `gap:${bid}:${g.subject}:${g.kind}:${g.num || L.dayStr().slice(0, 7)}` });
@@ -310,4 +312,4 @@ async function tick() {
 }
 const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).map(j => ({ ...j, data: JSON.parse(j.data || '{}'), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };
 const history = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.id, j.kind, j.status, j.result, j.created_at, j.decided_at, j.decided_by, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status<>'pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 100`).map(j => ({ ...j, by: j.decided_by ? uname(j.decided_by) : 'تلقائي' })); };
-module.exports = { ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };
+module.exports = { dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };

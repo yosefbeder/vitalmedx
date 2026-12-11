@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.32.0';
+const VERSION = '2.32.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -532,6 +532,7 @@ route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
     case 'approve':
       if (body.video && l.video_at && !l.video_ok_at) run('UPDATE lectures SET video_ok_at=?, ok_by=? WHERE id=?', t, u.id, l.id);
       if (body.q && l.q_at && !l.q_ok_at) run('UPDATE lectures SET q_ok_at=?, ok_by=? WHERE id=?', t, u.id, l.id);
+      try { await require('./autocoord').tryUpload(one('SELECT * FROM lectures WHERE id=?', l.id)); } catch (e) { console.error('ac upload', e.message); } // v2.32 auto batches: straight to the private channel
       break;
     case 'rate': {
       if (body.qa && typeof body.qa === 'object') {
