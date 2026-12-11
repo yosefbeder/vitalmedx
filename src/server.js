@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.31.0';
+const VERSION = '2.32.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1454,6 +1454,7 @@ function serveStatic(req, res, pathname) {
 }
 require('./bankRoutes')(route);
 require('./unisRoutes')(route, { PDF });
+require('./autocoordRoutes')(route); // v2.32 AI coordinator
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;
   try {

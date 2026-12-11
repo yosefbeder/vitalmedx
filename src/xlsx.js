@@ -76,4 +76,4 @@ function write(rows, sheetName = 'Sheet1') {
     ['xl/worksheets/sheet1.xml', sheet],
   ]);
 }
-module.exports = { read, write };
+module.exports = { read, write, unzip };

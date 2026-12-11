@@ -1,0 +1,313 @@
+'use strict';
+// v2.32 «المنسق الذكي»: what a batch coordinator does, done automatically for batches switched to auto mode.
+//  1. a lecture file arrives (leader / customer service / admin) → compared with everything the batch already has.
+//     looks done before → the supervisor gets the old and the new side by side and decides. new → step 2.
+//  2. sent to the subject's main doctor of this batch. not available today (daily rate full / leave / suspended) →
+//     a suggestion goes to the supervisor: approve the other doctor, keep the main one, or pick anyone.
+//  3. the questions file comes back → Claude reviews it against the academy rules. notes → «مراجعة» at the supervisor
+//     with the notes. clean → approved automatically. approved lectures are posted to the batch's private channel.
+//  + student services: question bank, collections, summaries, study plan, periodic revisions, missing lectures, subscriptions.
+const D = require('./db');
+const L = require('./logic');
+const { one, all, run, setting } = D;
+
+const DEF_RULES = [
+  'ممنوع يظهر أي اسم جامعة أو كلية أو اسم دكتور من الجامعة أو لوجو أو كود الدفعة.',
+  'الأسئلة لازم تكون من نفس المحاضرة، وكل سؤال له إجابة واحدة صح وواضحة.',
+  'مفيش أسئلة مكررة، ومفيش أخطاء علمية واضحة في الإجابات.',
+  'الصيغة واضحة ومرتبة، والأسئلة مترقمة.',
+].join('\n');
+const set = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v));
+const cfg = () => ({ rules: setting('ac_rules') || DEF_RULES, video_auto: setting('ac_video_auto') === '1', rev_days: Number(setting('ac_rev_days') || 14), rev_before: Number(setting('ac_rev_before') || 5), gap_days: Number(setting('ac_gap_days') || 7), match_min: Number(setting('ac_match_min') || 0.75) });
+
+let ready = 0;
+function ensure() {
+  if (ready === D.aid()) return; ready = D.aid();
+  D.cur().exec(`CREATE TABLE IF NOT EXISTS batch_doctors(batch_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, doctor_id INTEGER NOT NULL, ord INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(batch_id, subject_id, doctor_id));
+    CREATE TABLE IF NOT EXISTS ac_jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, batch_id INTEGER, lfile_id INTEGER, lecture_id INTEGER, status TEXT NOT NULL DEFAULT 'pending', data TEXT, key TEXT UNIQUE, created_at INTEGER NOT NULL, decided_at INTEGER, decided_by INTEGER, result TEXT);
+    CREATE INDEX IF NOT EXISTS ac_jobs_st ON ac_jobs(status);`);
+  const cols = t => all('SELECT name FROM pragma_table_info(?)', t).map(r => r.name);
+  const bc = cols('batches'); if (!bc.includes('auto')) run('ALTER TABLE batches ADD COLUMN auto INTEGER NOT NULL DEFAULT 0'); if (!bc.includes('chan_id')) run('ALTER TABLE batches ADD COLUMN chan_id TEXT');
+  const lc = cols('lectures'); for (const c of ['ai_q', 'ai_sum']) if (!lc.includes(c)) run(`ALTER TABLE lectures ADD COLUMN ${c} TEXT`); if (!lc.includes('ai_q_at')) run('ALTER TABLE lectures ADD COLUMN ai_q_at INTEGER');
+}
+const batch = bid => { ensure(); return one('SELECT b.*, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id WHERE b.id=?', bid); };
+const isAuto = bid => { const b = batch(bid); return !!(b && b.auto); };
+const uname = id => (one('SELECT name FROM users WHERE id=?', id) || {}).name || '';
+const subjName = id => (one('SELECT name FROM subjects WHERE id=?', id) || {}).name || '';
+const bot = () => require('./bot');
+// who decides for a batch in auto mode: its supervisor; no supervisor → the admins
+function deciders(bid) {
+  const b = batch(bid), ids = [b && b.supervisor_id].filter(Boolean);
+  const us = ids.map(id => one('SELECT id, tg_id FROM users WHERE id=? AND active=1', id)).filter(x => x && x.tg_id);
+  if (us.length) return us; const ad = all("SELECT id, tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL");
+  return ad.length ? ad : process.env.ADMIN_CHAT_ID ? [{ id: null, tg_id: process.env.ADMIN_CHAT_ID }] : [];
+}
+async function tell(bid, text, markup) { const us = deciders(bid); for (const u of us) await bot().send(u.tg_id, text, markup ? { reply_markup: markup } : {}).catch(() => null); }
+const actor = bid => { const b = batch(bid); const id = (b && b.supervisor_id) || (one("SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY id") || {}).id; return { id, role: 'admin', name: 'المنسق الذكي', ac: true }; };
+function job(kind, bid, data, x = {}) {
+  ensure(); if (x.key && one('SELECT 1 FROM ac_jobs WHERE key=?', x.key)) return null;
+  const r = run('INSERT INTO ac_jobs(kind,batch_id,lfile_id,lecture_id,data,key,created_at) VALUES(?,?,?,?,?,?,?)', kind, bid, x.lfile_id || null, x.lecture_id || null, JSON.stringify(data || {}), x.key || null, Date.now());
+  return one('SELECT * FROM ac_jobs WHERE id=?', Number(r.lastInsertRowid));
+}
+const close = (j, status, uid, result) => run('UPDATE ac_jobs SET status=?, decided_at=?, decided_by=?, result=? WHERE id=?', status, Date.now(), uid || null, result || null, j.id);
+
+/* ---------------- doctors of a batch per subject ---------------- */
+function mapping(bid) { ensure(); return all('SELECT bd.*, u.name doctor, s.name subject FROM batch_doctors bd JOIN users u ON u.id=bd.doctor_id JOIN subjects s ON s.id=bd.subject_id WHERE bd.batch_id=? ORDER BY s.name, bd.ord', bid); }
+function setMapping(bid, subject_id, doctors) {
+  ensure(); run('DELETE FROM batch_doctors WHERE batch_id=? AND subject_id=?', bid, subject_id);
+  (doctors || []).map(Number).filter(Boolean).slice(0, 6).forEach((d, i) => run('INSERT OR IGNORE INTO batch_doctors(batch_id,subject_id,doctor_id,ord) VALUES(?,?,?,?)', bid, subject_id, d, i + 1));
+  return mapping(bid);
+}
+const okNow = a => !a.suspended && !a.leave && !a.full;
+const whyNot = (a, name) => a.suspended ? `${name} متعلّق مؤقتًا` : a.leave ? `${name} في إجازة النهارده` : a.full ? `${name} ريته خلص النهارده (${a.today}/${a.cap})` : '';
+// best doctors for a subject in a batch: the batch's list first, then anyone approved for the subject; available first, least loaded, fewest late
+function candidates(bid, sid) {
+  const mapped = sid ? all('SELECT doctor_id id, ord FROM batch_doctors WHERE batch_id=? AND subject_id=? ORDER BY ord', bid, sid) : [];
+  let others = []; try { others = sid ? all("SELECT ds.doctor_id id FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.subject_id=? AND ds.status='approved' AND u.active=1", sid) : []; } catch {}
+  if (!mapped.length && !others.length) others = all("SELECT id FROM users WHERE role='doctor' AND active=1");
+  const seen = new Set(), out = [];
+  for (const [list, src] of [[mapped, 'batch'], [others, 'subject']]) for (const x of list) { if (seen.has(x.id)) continue; seen.add(x.id); const u = one("SELECT id, name FROM users WHERE id=? AND role='doctor' AND active=1", x.id); if (!u) continue; const a = L.docAvail(u.id); out.push({ id: u.id, name: u.name, src, ord: x.ord || 99, avail: a, ok: okNow(a) }); }
+  const main = out.filter(x => x.src === 'batch')[0] || null;
+  const rest = out.filter(x => x !== main).sort((a, b) => (b.ok - a.ok) || (a.src === 'batch' ? -1 : 0) - (b.src === 'batch' ? -1 : 0) || a.ord - b.ord || (a.avail.late - b.avail.late) || (a.avail.open - b.avail.open));
+  return { main, rest };
+}
+
+/* ---------------- 1. a file arrives ---------------- */
+async function onFile(f) {
+  ensure(); const LD = require('./leaders'), c = cfg(), b = batch(f.batch_id);
+  const sim = LD.similar(f, 0.3), top = sim[0];
+  if (top && (top.same_file || top.score >= c.match_min)) {
+    const j = job('match', f.batch_id, { cand: sim.slice(0, 3).map(x => ({ key: x.key, title: x.title, status: x.status_label, score: Math.round(x.score * 100), same_file: x.same_file })) }, { lfile_id: f.id, key: `match:${f.id}` });
+    if (!j) return;
+    await tell(f.batch_id, `🤖 المنسق الذكي · دفعة ${b.code}\n📥 وصل «${f.title}» وشكله اتعمل قبل كده:\n${sim.slice(0, 3).map(x => `• «${x.title}» · ${x.status_label} · ${x.same_file ? 'نفس الملف بالظبط' : `شبهه ${Math.round(x.score * 100)}%`}`).join('\n')}\n\nهبعتلك الملفين تقارنهم 👇`);
+    await sendCompare(f, top);
+    return tell(f.batch_id, `قرارك في «${f.title}»؟`, { inline_keyboard: [[{ text: '♻️ نفس القديمة، اقفلها', callback_data: `ac:ms:${j.id}` }], [{ text: '🆕 جديدة، ابعتها للدكتور', callback_data: `ac:mn:${j.id}` }]] });
+  }
+  return assign(f);
+}
+async function sendCompare(f, x) {
+  const LD = require('./leaders');
+  for (const u of deciders(f.batch_id)) {
+    const nb = await LD.fileBuf(f); if (nb) await bot().sendFile('sendDocument', 'document', u.tg_id, nb, f.file_name || 'new', `🆕 الجديدة: «${f.title}»`, f.mime); else if (f.link) await bot().send(u.tg_id, `🆕 الجديدة: «${f.title}»\n${f.link}`);
+    if (x.kind === 'file') { const of = one('SELECT * FROM lfiles WHERE id=?', x.id); const ob = of && await LD.fileBuf(of); if (ob) await bot().sendFile('sendDocument', 'document', u.tg_id, ob, of.file_name || 'old', `📁 القديمة: «${of.title}» · ${x.status_label}`, of.mime); else if (of && of.link) await bot().send(u.tg_id, `📁 القديمة: «${of.title}»\n${of.link}`); }
+    else { const l = one('SELECT * FROM lectures WHERE id=?', x.id); if (!l) continue; const fs = require('node:fs');
+      if (l.lec_path && fs.existsSync(l.lec_path)) await bot().sendFile('sendDocument', 'document', u.tg_id, fs.readFileSync(l.lec_path), l.lec_name || 'old', `📁 القديمة: «${l.name}» · ${x.status_label}`, l.lec_mime);
+      else if (l.lec_file) await bot().forwardFile(u.tg_id, l.lec_file, 'doc', `📁 القديمة: «${l.name}» · ${x.status_label}`);
+      else await bot().send(u.tg_id, `📁 القديمة: «${l.name}» · ${x.status_label}${l.video_at ? ' · الفيديو موجود' : ''}`); }
+  }
+}
+function lectureType(f) { return f.type === 'practical' ? 'practical' : f.type === 'revision' || f.type === 'collection' ? 'revision' : 'theory'; }
+async function assign(f, opts = {}) {
+  ensure(); const b = batch(f.batch_id), sid = f.subject_id || (f.subject_name ? (one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id : null);
+  const { main, rest } = candidates(f.batch_id, sid), subj = sid ? subjName(sid) : (f.subject_name || 'من غير مادة');
+  if (main && main.ok) return sendTo(f, main.id, { why: 'الدكتور الأساسي للمادة' });
+  const alt = rest.find(x => x.ok);
+  const why = main ? whyNot(main.avail, main.name) : `مفيش دكتور أساسي محدد لمادة ${subj} في الدفعة دي`;
+  const j = job('assign', f.batch_id, { main: main && main.id, alt: alt && alt.id, why, options: rest.slice(0, 5).map(x => x.id) }, { lfile_id: f.id, key: `assign:${f.id}` });
+  if (!j) return;
+  const rows = [];
+  if (alt) rows.push([{ text: `✅ ابعتها لـ ${alt.name.slice(0, 30)}`, callback_data: `ac:a:${j.id}:${alt.id}` }]);
+  if (main) rows.push([{ text: `⏳ خليها لـ ${main.name.slice(0, 28)} برضه`, callback_data: `ac:a:${j.id}:${main.id}:f` }]);
+  for (const x of rest.filter(x => !alt || x.id !== alt.id).slice(0, 4)) rows.push([{ text: `👨‍⚕️ ${x.name.slice(0, 30)}${x.ok ? '' : ' (مش متاح)'}`, callback_data: `ac:a:${j.id}:${x.id}${x.ok ? '' : ':f'}` }]);
+  return tell(f.batch_id, `🤖 المنسق الذكي · دفعة ${b.code}\n📥 «${f.title}» · ${subj}\n⚠️ ${why}.\n${alt ? `💡 اقتراحي: د. ${alt.name} (متاح، عنده ${alt.avail.open} مفتوحة)` : 'مش لاقي دكتور متاح النهارده للمادة دي.'}\n\nاختار 👇 (أو من الداشبورد ← المنسق الذكي)`, { inline_keyboard: rows });
+}
+async function sendTo(f, did, x = {}) {
+  const LD = require('./leaders'), A = require('./actions'), u = actor(f.batch_id), buf = f.file_id || f.path ? await LD.fileBuf(f) : null;
+  const sid = f.subject_id || null;
+  const r = await A.createLecture(u, { batch_id: f.batch_id, doctor_id: did, type: lectureType(f), name: f.title || f.file_name, subject_id: sid, module_id: f.module_id || null, force: true }, buf ? { lec: { buf, name: f.file_name || 'lecture', mime: f.mime } } : {});
+  if (f.link) { const du = one('SELECT tg_id FROM users WHERE id=?', did); if (du && du.tg_id) await bot().send(du.tg_id, `🔗 لينك المحاضرة #${r.id}:\n${f.link}`); }
+  LD.act(u, f, 'doctor', { lecture_id: r.id });
+  await tell(f.batch_id, `🤖 «${f.title}» اتبعتت لـ د. ${r.doctor} تلقائي ✓ (محاضرة #${r.id}${x.why ? ` · ${x.why}` : ''})`);
+  return r;
+}
+
+/* ---------------- team-bot buttons + dashboard decisions ---------------- */
+async function decide(u, j, a, x = {}) {
+  ensure(); if (!j || j.status !== 'pending') throw Object.assign(new Error('القرار ده اتاخد قبل كده'), { status: 400 });
+  if (!(u.role === 'admin' || (u.role === 'supervisor' && (L.batchIds(u) || []).includes(j.batch_id)))) throw Object.assign(new Error('مش مسموح'), { status: 403 });
+  const LD = require('./leaders'), f = j.lfile_id ? one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) : null, l = j.lecture_id ? one('SELECT * FROM lectures WHERE id=?', j.lecture_id) : null, d = JSON.parse(j.data || '{}');
+  if (j.kind === 'match') {
+    if (a === 'same') { const c = (d.cand || [])[0]; if (f && c) LD.act(u, f, 'dup', c.key[0] === 'f' ? { dup_of: Number(c.key.slice(1)) } : { dup_lecture: Number(c.key.slice(1)) }); close(j, 'done', u.id, 'نفس القديمة'); return { ok: true, msg: 'اتقفلت: نفس القديمة' }; }
+    if (a === 'new') { close(j, 'done', u.id, 'جديدة'); await assign(f); return { ok: true, msg: 'جديدة، اتبعتت للتوزيع' }; }
+  }
+  if (j.kind === 'assign') { const did = Number(x.doctor_id); if (!did) throw Object.assign(new Error('اختار الدكتور'), { status: 400 }); const r = await sendTo(f, did, { why: `بقرار ${u.name}` }); close(j, 'done', u.id, `اتبعتت لـ ${r.doctor}`); return { ok: true, msg: `اتبعتت لـ د. ${r.doctor}`, lecture_id: r.id }; }
+  if (j.kind === 'qreview') {
+    if (a === 'ok') { run('UPDATE lectures SET q_ok_at=COALESCE(q_ok_at,?), ok_by=COALESCE(ok_by,?) WHERE id=?', Date.now(), u.id, l.id); close(j, 'done', u.id, 'اتعتمد'); await tryUpload(one('SELECT * FROM lectures WHERE id=?', l.id)); return { ok: true, msg: 'ملف الأسئلة اتعتمد' }; }
+    if (a === 'back') { const notes = String(x.note || (JSON.parse(l.ai_q || '{}').issues || []).join('\n')).slice(0, 1500);
+      run('UPDATE lectures SET q_at=NULL, q_file=NULL, q_ok_at=NULL WHERE id=?', l.id); close(j, 'done', u.id, 'رجع للدكتور');
+      const du = one('SELECT tg_id FROM users WHERE id=?', l.doctor_id); if (du && du.tg_id) await bot().send(du.tg_id, `📝 ملف أسئلة المحاضرة #${l.id} «${l.name}» محتاج تعديل:\n\n${notes}\n\nعدّله وابعته تاني هنا واختار «#${l.id}» 🙏`);
+      return { ok: true, msg: 'رجع للدكتور بالملاحظات' }; }
+  }
+  if (j.kind === 'rev') {
+    if (a === 'skip') { close(j, 'skipped', u.id); return { ok: true, msg: 'اتجاهلت' }; }
+    if (a === 'send') { const did = Number(x.doctor_id || d.doctor_id); const A = require('./actions');
+      const r = await A.createLecture(actor(j.batch_id), { batch_id: j.batch_id, doctor_id: did, type: 'revision', name: d.name, covers: d.covers, module_id: d.module_id, subject_id: d.subject_id, force: true });
+      close(j, 'done', u.id, `اتبعتت #${r.id}`); return { ok: true, msg: `المراجعة اتبعتت لـ د. ${r.doctor}` }; }
+  }
+  if (j.kind === 'gap' || j.kind === 'subs') { close(j, a === 'skip' ? 'skipped' : 'done', u.id); return { ok: true, msg: 'تمام' }; }
+  throw Object.assign(new Error('إجراء غير معروف'), { status: 400 });
+}
+async function onTeamCb(q, u) {
+  const [, k, id, did, force] = String(q.data).split(':'), j = one('SELECT * FROM ac_jobs WHERE id=?', Number(id));
+  const map = { ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
+  if (!map) return bot().answer(q);
+  try { const r = await decide(u, j, map[0], map[1] || {}); await bot().answer(q, '✓'); await bot().editKeyboard(q, []); return bot().send(q.message.chat.id, `✓ ${r.msg}`); }
+  catch (e) { return bot().answer(q, e.message); }
+}
+
+/* ---------------- 2. the doctor delivers → AI review ---------------- */
+async function download(fileId) { const url = await bot().getFileUrl(fileId); if (!url) return null; try { const r = await fetch(url, { signal: AbortSignal.timeout(60e3) }); return r.ok ? Buffer.from(await r.arrayBuffer()) : null; } catch { return null; } }
+function docText(buf) { // .docx / .pptx → plain text
+  try { const z = require('./xlsx').unzip(buf), parts = Object.keys(z).filter(n => /^word\/document\.xml$|^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => (parseInt(a.replace(/\D+/g, '')) || 0) - (parseInt(b.replace(/\D+/g, '')) || 0));
+    return parts.map(n => z[n]().toString('utf8').replace(/<\/(w:p|a:p)>/g, '\n').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')).join('\n\n').slice(0, 120000); } catch { return null; }
+}
+function contentBlocks(buf) {
+  if (!buf) return null;
+  if (buf.slice(0, 4).toString() === '%PDF') return [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buf.toString('base64') } }];
+  if (buf[0] === 0x89 && buf.slice(1, 4).toString() === 'PNG') return [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: buf.toString('base64') } }];
+  if (buf[0] === 0xff && buf[1] === 0xd8) return [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: buf.toString('base64') } }];
+  if (buf.slice(0, 2).toString() === 'PK') { const t = docText(buf); if (t) return [{ type: 'text', text: 'محتوى الملف:\n' + t }]; }
+  const t = buf.toString('utf8'); return /[؀-ۿa-zA-Z]{20}/.test(t) ? [{ type: 'text', text: 'محتوى الملف:\n' + t.slice(0, 120000) }] : null;
+}
+const parseJson = t => { try { const m = /\{[\s\S]*\}/.exec(t || ''); return m ? JSON.parse(m[0]) : null; } catch { return null; } };
+async function reviewQ(l) {
+  ensure(); const CL = require('./claude'); if (!CL.enabled() || !l.q_file) return null;
+  const buf = await download(l.q_file);
+  if (!buf) return { ok: false, issues: ['مقدرتش أنزّل الملف (يمكن حجمه أكبر من 20 ميجا). محتاج مراجعة بإيدك.'], manual: true };
+  const blocks = contentBlocks(buf); if (!blocks) return { ok: false, issues: ['نوع الملف ده مش بعرف أقراه. محتاج مراجعة بإيدك.'], manual: true };
+  const sys = 'إنت مراجع جودة في أكاديمية بتشرح محاضرات طب. بتراجع ملف أسئلة بعته دكتور. ردّك JSON بس من غير أي كلام تاني.';
+  const ask = `المحاضرة: «${l.name}»\n\nالقواعد اللازم تتطبق:\n${cfg().rules}\n\nراجع الملف المرفق على القواعد دي. لو فيه أي مخالفة واضحة اكتبها بالتحديد (رقم السؤال أو المكان). متعتبرش حاجة مخالفة لو مش متأكد.\nالرد بالشكل ده بالظبط:\n{"ok": true أو false, "issues": ["ملاحظة 1", "ملاحظة 2"], "count": عدد الأسئلة, "summary": "جملة واحدة عن الملف"}`;
+  const t = await CL.ask(sys, [{ role: 'user', content: [...blocks, { type: 'text', text: ask }] }], 1500);
+  const j = parseJson(t); if (!j) return t ? { ok: false, issues: ['الرد من Claude مش مفهوم. محتاج مراجعة بإيدك.'], manual: true } : null;
+  return { ok: !!j.ok && !(j.issues || []).length, issues: (j.issues || []).map(String).slice(0, 15), count: j.count, summary: j.summary };
+}
+async function onDelivered(lid, kind) {
+  ensure(); const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l || !isAuto(l.batch_id)) return;
+  if (kind !== 'q') return;
+  const r = await reviewQ(l).catch(e => (console.error('ai review', e.message), null)); if (!r) return; // no key → the supervisor approves as usual
+  run('UPDATE lectures SET ai_q=?, ai_q_at=? WHERE id=?', JSON.stringify(r), Date.now(), l.id);
+  const b = batch(l.batch_id);
+  if (r.ok) { run('UPDATE lectures SET q_ok_at=COALESCE(q_ok_at,?) WHERE id=?', Date.now(), l.id); await tell(l.batch_id, `🤖 ملف أسئلة #${l.id} «${l.name}» (${b.code}) اتراجع ومفيهوش ملاحظات → اتعتمد تلقائي ✓${r.count ? ` · ${r.count} سؤال` : ''}`); return tryUpload(one('SELECT * FROM lectures WHERE id=?', l.id)); }
+  const j = job('qreview', l.batch_id, { issues: r.issues }, { lecture_id: l.id, key: `qrev:${l.id}:${l.q_file}` }); if (!j) return;
+  for (const u of deciders(l.batch_id)) await bot().forwardFile(u.tg_id, l.q_file, 'doc', `#${l.id} ${l.name} · ملف الأسئلة`).catch(() => null);
+  return tell(l.batch_id, `🤖 ملف أسئلة #${l.id} «${l.name}» (${b.code}) محتاج مراجعة:\n${r.issues.map(x => '• ' + x).join('\n')}`, { inline_keyboard: [[{ text: '✅ تمام، اعتمده', callback_data: `ac:qo:${j.id}` }], [{ text: '↩️ رجّعه للدكتور بالملاحظات', callback_data: `ac:qb:${j.id}` }]] });
+}
+// approved lectures of auto batches → the batch's private channel (the bot must be admin there)
+async function tryUpload(l) {
+  if (!l || l.up_chan) return false; const b = batch(l.batch_id); if (!b || !b.auto || !b.chan_id) return false;
+  if (!(l.video_ok_at && (l.no_q || l.q_ok_at) && l.video_file)) return false;
+  const mod = l.module_id ? (one('SELECT name FROM modules WHERE id=?', l.module_id) || {}).name : null, cap = `${l.name}${mod ? `\n📚 ${mod}` : ''}`;
+  const v = await bot().forwardFile(b.chan_id, l.video_file, 'video', cap); if (!v) return false;
+  if (l.q_file && !l.no_q) await bot().forwardFile(b.chan_id, l.q_file, 'doc', `📝 أسئلة: ${l.name}`);
+  run('UPDATE lectures SET up_chan=1 WHERE id=?', l.id); D.audit && D.audit(null, 'ac_upload', { lecture: l.id }); return true;
+}
+
+/* ---------------- student services ---------------- */
+const lecNum = t => { const m = /(?:lec(?:ture)?|lect|l|محاضرة|محاضره)\s*[#.\-_ ]*\s*(\d{1,3})\b/i.exec(String(t || '')); return m ? Number(m[1]) : null; };
+function modLectures(bid, mid) { return all(`SELECT l.*, s.name subject, d.name doctor FROM lectures l LEFT JOIN subjects s ON s.id=l.subject_id LEFT JOIN users d ON d.id=l.doctor_id WHERE l.batch_id=?${mid ? ' AND l.module_id=?' : ''} ORDER BY l.sent_at`, ...(mid ? [bid, mid] : [bid])); }
+function bank(bid, mid) {
+  ensure(); const ls = modLectures(bid, mid), by = {};
+  for (const l of ls) { const k = l.subject || 'من غير مادة'; (by[k] ||= []).push({ id: l.id, name: l.name, type: l.type, q: !!l.q_file && !l.no_q, q_ok: !!l.q_ok_at, video: !!l.video_file, summary: !!l.ai_sum, sent_at: l.sent_at, doctor: l.doctor }); }
+  let cols = []; try { cols = all("SELECT id, title, subject_name, received_at, file_name, link FROM lfiles WHERE batch_id=? AND type='collection' AND status<>'draft'" + (mid ? ' AND module_id=?' : '') + ' ORDER BY received_at DESC', ...(mid ? [bid, mid] : [bid])); } catch {}
+  return { subjects: Object.entries(by).map(([subject, lectures]) => ({ subject, lectures })), collections: cols };
+}
+async function sendBank(u, bid, mid, what, to) {
+  const b = batch(bid), chat = to === 'chan' ? b.chan_id : (one('SELECT tg_id FROM users WHERE id=?', u.id) || {}).tg_id;
+  if (!chat) throw Object.assign(new Error(to === 'chan' ? 'اكتب رقم القناة الخاصة للدفعة الأول (والبوت يبقى أدمن فيها)' : 'اربط حسابك بالبوت الأول من «حسابي»'), { status: 400 });
+  const ls = modLectures(bid, mid).filter(l => what === 'all' ? l.video_file : l.q_file && !l.no_q); let n = 0;
+  const mod = mid ? (one('SELECT name FROM modules WHERE id=?', mid) || {}).name : 'كل الموديولات';
+  await bot().send(chat, `${what === 'all' ? '📚 تجميعة' : '📝 بنك أسئلة'} ${mod} · ${ls.length} محاضرة`);
+  for (const l of ls) { if (what === 'all' && l.video_file) { await bot().forwardFile(chat, l.video_file, 'video', l.name); n++; } if (l.q_file && !l.no_q) { await bot().forwardFile(chat, l.q_file, 'doc', `📝 ${l.name}`); n++; } await new Promise(r => setTimeout(r, 120)); }
+  if (what === 'all' || what === 'q') { const LD = require('./leaders'); for (const f of bank(bid, mid).collections) { const fr = one('SELECT * FROM lfiles WHERE id=?', f.id); const buf = await LD.fileBuf(fr); if (buf) { await bot().sendFile('sendDocument', 'document', chat, buf, fr.file_name || 'file', `📚 تجميعات: ${fr.title}`, fr.mime); n++; } else if (fr.link) { await bot().send(chat, `📚 تجميعات: ${fr.title}\n${fr.link}`); n++; } } }
+  return { sent: n };
+}
+async function summarize(lid) {
+  ensure(); const CL = require('./claude'), l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l) throw Object.assign(new Error('المحاضرة مش موجودة'), { status: 404 });
+  if (!CL.enabled()) throw Object.assign(new Error('مفتاح Claude مش متظبط على السيرفر'), { status: 400 });
+  const fs = require('node:fs'); let buf = l.lec_path && fs.existsSync(l.lec_path) ? fs.readFileSync(l.lec_path) : null; if (!buf && l.lec_file) buf = await download(l.lec_file); if (!buf && l.q_file) buf = await download(l.q_file);
+  const blocks = contentBlocks(buf); if (!blocks) throw Object.assign(new Error('مفيش ملف للمحاضرة أقدر أقراه (PDF أو Word أو PowerPoint)'), { status: 400 });
+  const t = await CL.ask('إنت دكتور بيعمل ملخصات مذاكرة لطلبة طب. اكتب بالإنجليزي الطبي مع عناوين واضحة. ممنوع تذكر أي اسم جامعة أو كلية أو دكتور.', [{ role: 'user', content: [...blocks, { type: 'text', text: `اعمل ملخص مذاكرة مركّز للمحاضرة «${l.name}»: أهم النقط (High-yield)، التعريفات، الجداول المقارنة لو فيه، والحاجات اللي بتيجي في الامتحانات. في الآخر 5 أسئلة MCQ سريعة بإجاباتها.` }] }], 3500);
+  if (!t) throw Object.assign(new Error('مقدرتش أوصل لـ Claude دلوقتي، جرّب تاني'), { status: 502 });
+  run('UPDATE lectures SET ai_sum=? WHERE id=?', t, l.id); return { id: l.id, name: l.name, summary: t };
+}
+function studyPlan(bid, mid) {
+  ensure(); const M = require('./modules'); M.ensure();
+  const m = mid ? one('SELECT * FROM modules WHERE id=? AND batch_id=?', mid, bid) : null; if (!m) throw Object.assign(new Error('اختار الموديول'), { status: 400 });
+  const ex = all('SELECT * FROM module_exams WHERE module_id=? AND date>=? ORDER BY date', mid, L.dayStr()), exam = ex[0];
+  const ls = modLectures(bid, mid).filter(l => l.type !== 'revision'), today = L.dayStart(), end = exam ? Date.parse(exam.date + 'T00:00:00Z') : today + 21 * L.DAY;
+  const days = Math.max(1, Math.round((end - today) / L.DAY)), revDays = Math.min(3, Math.max(1, Math.floor(days / 5))), studyDays = Math.max(1, days - revDays);
+  const per = Math.ceil(ls.length / studyDays) || 1, lines = [`📅 جدول مذاكرة ${m.name}${exam ? ` · الامتحان ${exam.date}${exam.title ? ` (${exam.title})` : ''}` : ''}`, `${ls.length} محاضرة على ${studyDays} يوم مذاكرة${revDays ? ` + ${revDays} يوم مراجعة` : ''} (حوالي ${per} في اليوم)`, ''];
+  for (let d = 0, i = 0; d < studyDays && i < ls.length; d++) { const chunk = ls.slice(i, i + per); i += per; lines.push(`اليوم ${d + 1} (${L.dayStr(today + d * L.DAY)}): ${chunk.map(l => l.name).join(' · ')}`); }
+  for (let r = 0; r < revDays; r++) lines.push(`اليوم ${studyDays + r + 1} (${L.dayStr(today + (studyDays + r) * L.DAY)}): 🔁 مراجعة${r === revDays - 1 ? ' نهائية + تجميعات + بنك الأسئلة' : ` (${r === 0 ? 'النص الأول' : 'النص التاني'})`}`);
+  lines.push('', 'ذاكر المحاضرة وحل أسئلتها في نفس اليوم ✍️ بالتوفيق 🤍');
+  return { text: lines.join('\n'), lectures: ls.length, days, exam: exam ? exam.date : null };
+}
+// lectures that should exist but never arrived: holes in the numbering per subject, and subjects that went quiet
+function gaps(bid, mid) {
+  ensure(); const c = cfg(), by = {};
+  const items = [...modLectures(bid, mid).map(l => ({ subject: l.subject || '—', title: l.name, at: l.sent_at })), ...(() => { try { return all("SELECT subject_name subject, title, received_at at FROM lfiles WHERE batch_id=? AND status<>'draft'" + (mid ? ' AND module_id=?' : ''), ...(mid ? [bid, mid] : [bid])); } catch { return []; } })()];
+  for (const x of items) { const k = x.subject || '—'; (by[k] ||= { nums: new Set(), last: 0, n: 0 }); const n = lecNum(x.title); if (n) by[k].nums.add(n); by[k].last = Math.max(by[k].last, x.at || 0); by[k].n++; }
+  const out = [], T = Date.now(), active = Object.values(by).some(s => T - s.last < c.gap_days * L.DAY);
+  for (const [subject, s] of Object.entries(by)) {
+    const ns = [...s.nums].sort((a, b) => a - b); if (ns.length >= 2) for (let i = ns[0]; i < ns[ns.length - 1]; i++) if (!s.nums.has(i)) out.push({ kind: 'missing', subject, num: i, text: `${subject}: Lec ${i} مش موجودة (عندنا ${ns[0]} لـ ${ns[ns.length - 1]})` });
+    if (active && s.n >= 2 && T - s.last > c.gap_days * L.DAY) out.push({ kind: 'quiet', subject, text: `${subject}: مفيش محاضرات جديدة من ${Math.round((T - s.last) / L.DAY)} يوم والمواد التانية شغالة` });
+  }
+  return out;
+}
+function retention(bids) {
+  const out = [];
+  for (const bid of bids) { const b = batch(bid); if (!b || !b.active) continue;
+    const s = all('SELECT day, count FROM subs WHERE batch_id=? ORDER BY day DESC, id DESC LIMIT 60', bid); if (!s.length) { out.push({ batch_id: bid, code: b.code, risk: 'unknown', text: 'الاشتراكات مش متسجلة' }); continue; }
+    const now = s[0], at = days => s.find(x => Date.parse(x.day) <= Date.parse(now.day) - days * L.DAY);
+    const w = at(7), mth = at(28), dw = w ? now.count - w.count : null, dm = mth ? now.count - mth.count : null;
+    const T = Date.now(), ls = all('SELECT * FROM lectures WHERE batch_id=? AND sent_at>?', bid, T - 30 * L.DAY), Dl = L.deadline();
+    const late = ls.filter(l => !l.excused && !l.deferred && ((l.video_at || T) - l.sent_at > Dl)).length;
+    const probs = one("SELECT COUNT(*) n FROM tickets WHERE batch_id=? AND kind='problem' AND created_at>?", bid, T - 30 * L.DAY).n;
+    let neg = 0; try { neg = one("SELECT COUNT(*) n FROM feedback WHERE batch_id=? AND category IN ('bad','problem') AND created_at>?", bid, T - 30 * L.DAY).n; } catch {}
+    const drop = (dw != null && w && dw / Math.max(1, w.count) <= -0.05) || (dm != null && mth && dm / Math.max(1, mth.count) <= -0.1);
+    const risk = drop || (ls.length && late / ls.length > 0.25) || probs >= 5 || neg >= 3 ? 'high' : (dw != null && dw < 0) || late > 0 || probs ? 'mid' : 'low';
+    out.push({ batch_id: bid, code: b.code, now: now.count, day: now.day, week: dw, month: dm, expected: b.expected_subs, late, lectures: ls.length, problems: probs, negative: neg, risk });
+  }
+  return out.sort((a, b) => ({ high: 0, mid: 1, low: 2, unknown: 3 })[a.risk] - ({ high: 0, mid: 1, low: 2, unknown: 3 })[b.risk]);
+}
+async function retentionIdeas(bid) {
+  const CL = require('./claude'); if (!CL.enabled()) throw Object.assign(new Error('مفتاح Claude مش متظبط على السيرفر'), { status: 400 });
+  const r = retention([bid])[0], b = batch(bid), g = gaps(bid).slice(0, 8);
+  const t = await CL.ask('إنت خبير نمو واحتفاظ بالعملاء في أكاديمية بتشرح محاضرات طب لطلبة الجامعات أونلاين. ردك بالعامية المصري، عملي ومختصر، نقط مرقمة.', [{ role: 'user', content: `دفعة ${b.code} (سنة ${b.year}). أرقامها:\n${JSON.stringify(r)}\nمحاضرات ناقصة أو مواد واقفة: ${g.map(x => x.text).join(' · ') || 'مفيش'}\n\nإديني 5 حاجات عملية نعملها الأسبوع ده عشان نحافظ على اشتراكات الدفعة دي ونزودها، وأول حاجة تكون أهم حاجة. ومثال لرسالة قصيرة نبعتها في جروب الدفعة.` }], 1500);
+  if (!t) throw Object.assign(new Error('مقدرتش أوصل لـ Claude دلوقتي'), { status: 502 }); return { text: t };
+}
+
+/* ---------------- every few minutes (jobs tick) ---------------- */
+async function tick() {
+  ensure(); const c = cfg(), autos = all('SELECT id FROM batches WHERE auto=1 AND active=1').map(x => x.id); if (!autos.length) return;
+  const inB = autos.join(',');
+  // videos: approve automatically when the admin turned that on
+  if (c.video_auto) run(`UPDATE lectures SET video_ok_at=? WHERE batch_id IN (${inB}) AND video_at IS NOT NULL AND video_ok_at IS NULL`, Date.now());
+  // questions files delivered while the review was off / failed: review now (one at a time)
+  const pend = one(`SELECT id FROM lectures WHERE batch_id IN (${inB}) AND q_at IS NOT NULL AND q_ok_at IS NULL AND no_q=0 AND ai_q_at IS NULL AND q_file IS NOT NULL ORDER BY q_at LIMIT 1`);
+  if (pend && require('./claude').enabled()) { run('UPDATE lectures SET ai_q_at=? WHERE id=?', Date.now(), pend.id); await onDelivered(pend.id, 'q').catch(e => console.error('ac review', e.message)); }
+  for (const l of all(`SELECT * FROM lectures WHERE batch_id IN (${inB}) AND up_chan=0 AND video_ok_at IS NOT NULL LIMIT 10`)) await tryUpload(l).catch(() => null);
+  // once a day per batch: periodic revisions, missing lectures, subscriptions
+  const day = L.dayStr(), M = require('./modules'); M.ensure();
+  for (const bid of autos) {
+    if (one('SELECT 1 FROM ac_jobs WHERE key=?', `day:${bid}:${day}`)) continue; job('daily', bid, {}, { key: `day:${bid}:${day}` }); run("UPDATE ac_jobs SET status='done' WHERE key=?", `day:${bid}:${day}`);
+    const b = batch(bid);
+    for (const m of all("SELECT * FROM modules WHERE batch_id=? AND status='open'", bid)) {
+      const ls = modLectures(bid, m.id), lastRev = ls.filter(l => l.type === 'revision').pop(), since = ls.filter(l => l.type !== 'revision' && l.video_at && (!lastRev || l.sent_at > lastRev.sent_at));
+      const ex = one('SELECT * FROM module_exams WHERE module_id=? AND date>=? ORDER BY date', m.id, day), soon = ex && (Date.parse(ex.date) - L.dayStart()) / L.DAY <= c.rev_before;
+      const due = since.length >= 4 && (soon || !lastRev || Date.now() - lastRev.sent_at > c.rev_days * L.DAY);
+      if (due) { const subjCount = {}; for (const l of since) if (l.subject_id) subjCount[l.subject_id] = (subjCount[l.subject_id] || 0) + 1; const sid = Number(Object.entries(subjCount).sort((a, b) => b[1] - a[1])[0]?.[0]) || null;
+        const { main, rest } = candidates(bid, sid), doc = (main && main.ok ? main : rest.find(x => x.ok)) || main || rest[0];
+        const j = job('rev', bid, { name: `مراجعة ${m.name}${soon ? ' قبل الامتحان' : ''} (${since.length} محاضرة)`, covers: since.map(l => l.id), module_id: m.id, subject_id: sid, doctor_id: doc && doc.id }, { key: `rev:${m.id}:${since[since.length - 1].id}` });
+        if (j) await tell(bid, `🤖 مراجعة ${soon ? 'قبل امتحان' : 'دورية'} · دفعة ${b.code} · ${m.name}\nفيه ${since.length} محاضرة من غير مراجعة:\n${since.slice(0, 12).map(l => '• ' + l.name).join('\n')}${since.length > 12 ? '\n…' : ''}${doc ? `\n\nاقتراحي: د. ${doc.name}` : ''}`, { inline_keyboard: [...(doc ? [[{ text: `✅ ابعت المراجعة لـ ${doc.name.slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }]] : []), [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }); }
+
+    }
+    for (const g of gaps(bid)) { const j = job('gap', bid, g, { key: `gap:${bid}:${g.subject}:${g.kind}:${g.num || L.dayStr().slice(0, 7)}` });
+        if (j) { await tell(bid, `🤖 دفعة ${b.code} \n🔎 ${g.text}`, { inline_keyboard: [[{ text: '✓ تمام، عارف', callback_data: `ac:gx:${j.id}` }]] });
+          if (g.kind === 'missing') try { const LD = require('./leaders'); for (const ld of all('SELECT * FROM leaders WHERE batch_id=? AND active=1 AND tg_id IS NOT NULL', bid)) await LD.say(ld.tg_id, `🙏 يا ${ld.name}، ناقصنا ${g.subject} Lec ${g.num}. لو نزلت ابعتهالنا هنا.`).catch(() => null); } catch {} } }
+    const r = retention([bid])[0]; if (r && r.risk === 'high') { const j = job('subs', bid, r, { key: `subs:${bid}:${L.dayStr().slice(0, 7)}:${r.day}` }); if (j) await tell(bid, `🤖 ⚠️ الاشتراكات في خطر · دفعة ${b.code}\nدلوقتي ${r.now}${r.week != null ? ` · الأسبوع ده ${r.week >= 0 ? '+' : ''}${r.week}` : ''}${r.month != null ? ` · الشهر ده ${r.month >= 0 ? '+' : ''}${r.month}` : ''}\nمحاضرات متأخرة ${r.late}/${r.lectures} · مشاكل ${r.problems}${r.negative ? ` · فيدباك سلبي ${r.negative}` : ''}\nاقتراحات Claude في الداشبورد ← المنسق الذكي ← الاشتراكات.`); }
+  }
+}
+const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).map(j => ({ ...j, data: JSON.parse(j.data || '{}'), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };
+const history = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.id, j.kind, j.status, j.result, j.created_at, j.decided_at, j.decided_by, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status<>'pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 100`).map(j => ({ ...j, by: j.decided_by ? uname(j.decided_by) : 'تلقائي' })); };
+module.exports = { ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };

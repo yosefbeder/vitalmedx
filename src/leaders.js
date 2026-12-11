@@ -9,7 +9,7 @@ const path = require('node:path');
 const D = require('./db');
 const L = require('./logic');
 
-const TYPES = { theory: 'نظري', practical: 'عملي', revision: 'مراجعة' };
+const TYPES = { theory: 'نظري', practical: 'عملي', revision: 'مراجعة', collection: 'تجميعات' };
 const ST = { draft: 'لسه الليدر بيكمّل بياناته', new: 'وصل · مستني تعديل', sup: 'اتعدلت واتبعتت للمشرف', doctor: 'اتبعتت للدكتور', done: 'اتشرحت ✅', dup: 'اتبعتت قبل كده', cancel: 'ملغية', reused: 'مش متغيرة عن السنة اللي فاتت · اترفعت ✅' };
 const NOTE_KINDS = { cancelled: 'المحاضرة اتلغت', not_ours: 'مش علينا نشرحها', done_before: 'اتشرحت قبل كده', other: 'ملاحظة' };
 
@@ -196,7 +196,7 @@ async function prompt(chat, d) {
   if (d.step === 'title') return d.link ? say(chat, `🔗 وصل اللينك.\nاكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle):`) : say(chat, `📄 «${d.file_name}»\nاكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle):`, ik([[{ text: '📎 استخدم اسم الملف', callback_data: `ld:t:${d.id}` }]]));
   if (d.step === 'subject') { let ms_ = []; try { if (d.module_id) ms_ = require('./modules').modSubjects(d.module_id); } catch {} let ss = [...ms_, ...batchSubjects(d.batch_id).filter(x => !ms_.some(y => y.id === x.id))].slice(0, Math.max(8, ms_.length)); if (ss.length < 2) { const all_ = subjectsAll(); ss = [...ss, ...all_.filter(x => !ss.some(y => y.id === x.id))].slice(0, all_.length <= 12 ? 12 : 8); } const rows = []; for (let i = 0; i < ss.length; i += 2) rows.push(ss.slice(i, i + 2).map(s => ({ text: s.name.slice(0, 30), callback_data: `ld:s:${s.id}` })));
     rows.push([{ text: '🔎 مادة تانية (اكتب اسمها)', callback_data: 'ld:so' }], [{ text: '➕ ضيف مادة جديدة مش موجودة', callback_data: 'ld:sn' }]); return say(chat, `📚 «${d.title}» تبع أنهي مادة؟${ss.length ? '' : '\nاكتب اسم المادة:'}`, ik(rows)); }
-  if (d.step === 'type') return say(chat, `«${d.title}» · ${subjLabel(d)}\nنوعها إيه؟`, ik([[{ text: '📘 نظري', callback_data: 'ld:y:theory' }, { text: '🔬 عملي', callback_data: 'ld:y:practical' }, { text: '🔁 مراجعة', callback_data: 'ld:y:revision' }]]));
+  if (d.step === 'type') return say(chat, `«${d.title}» · ${subjLabel(d)}\nنوعها إيه؟`, ik([[{ text: '📘 نظري', callback_data: 'ld:y:theory' }, { text: '🔬 عملي', callback_data: 'ld:y:practical' }, { text: '🔁 مراجعة', callback_data: 'ld:y:revision' }], [{ text: '📚 تجميعات (أسئلة سنين فاتت)', callback_data: 'ld:y:collection' }]]));
   return null;
 }
 // v2.28 the leader adds a subject that isn't in the list yet: checked against the list first, then added for everyone
@@ -254,6 +254,7 @@ function hints(f) {
   return out;
 }
 async function notifyNew(f) {
+  try { const AC = require('./autocoord'); if (AC.isAuto(f.batch_id) && f.type !== 'collection') return AC.onFile(f); } catch (e) { console.error('auto coordinator', e.message); } // v2.32 the AI coordinator takes it
   const bot = require('./bot'), b = batchOf(f.batch_id), ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, c = cfg();
   const who = ld ? `الليدر ${ld.name}` : `🎧 خدمة العملاء (${userName(f.by_user) || ''})`, mn = modName(f.module_id);
   const cap = `📥 ${f.link ? 'لينك محاضرة' : 'ملف'} جديد من ${who}\n«${f.title}» · ${subjLabel(f) || '—'} · ${TYPES[f.type] || ''}\nدفعة ${b.code}${mn ? ` · مديول ${mn}` : ''}\n\nالمطلوب: تعدّله وتبعته للمشرف خلال ${c.sla_sup} دقيقة، وللدكتور خلال ${c.sla_doc} دقيقة.${f.link ? `\n🔗 ${f.link}` : ''}${hints(f).map(h => '\n' + h).join('')}`;

@@ -13,7 +13,8 @@ let msgId = 1000;
 const claudeCalls = [];
 const tg = http.createServer((req, res) => {
   const chunks = []; req.on('data', c => chunks.push(c)); req.on('end', () => {
-    if (req.url === '/v1/messages') { const q = JSON.parse(Buffer.concat(chunks).toString()); claudeCalls.push(q); res.setHeader('content-type', 'application/json'); const ask = /السؤال:/.test(q.messages[0].content); return res.end(JSON.stringify({ content: [{ type: 'text', text: ask ? 'أكتر دكتور اتأخر هو د. أحمد.' : JSON.stringify({ owner: 'تحليل ذكي: الشغل محتاج شد في التسليم.', tips: ['وزّع المحاضرات أحسن'], supervisors: {} }) }] })); }
+    if (req.url === '/v1/messages') { const q = JSON.parse(Buffer.concat(chunks).toString()); claudeCalls.push(q); res.setHeader('content-type', 'application/json'); if (/مراجع جودة/.test(q.system || '')) { const docs = (Array.isArray(q.messages[0].content) ? q.messages[0].content : []).filter(c => c.type === 'document').map(c => Buffer.from(c.source.data, 'base64').toString()).join(' '), bad = /BADQ/.test(docs); return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(bad ? { ok: false, issues: ['سؤال 3 فيه اسم جامعة'], count: 10 } : { ok: true, issues: [], count: 12 }) }] })); } if (/ملخصات مذاكرة/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: 'HIGH-YIELD SUMMARY: troponin rises in 3-4h' }] })); const ask = /السؤال:/.test(q.messages[0].content); return res.end(JSON.stringify({ content: [{ type: 'text', text: ask ? 'أكتر دكتور اتأخر هو د. أحمد.' : JSON.stringify({ owner: 'تحليل ذكي: الشغل محتاج شد في التسليم.', tips: ['وزّع المحاضرات أحسن'], supervisors: {} }) }] })); }
+    if (req.url.startsWith('/file/') && /\.pdf$/.test(req.url)) { return res.end(req.url.includes('BADQ') ? '%PDF-1.4 BADQ questions' : '%PDF-1.4 good questions'); }
     if (req.url.startsWith('/file/')) { res.setHeader('content-type', 'audio/ogg'); return res.end('OGGDATA'); }
     const method = req.url.split('/').pop(); const raw = Buffer.concat(chunks);
     let body = {}; try { body = JSON.parse(raw.toString()); } catch { body = { multipart: true, size: raw.length, text: raw.toString('latin1').slice(0, 3000) }; }
@@ -22,7 +23,7 @@ const tg = http.createServer((req, res) => {
     let result = true;
     if (method === 'getMe') { if (/BAD/.test(token)) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ ok: false, description: 'Unauthorized' })); } result = { id: 1, username: token.startsWith('7777') ? 'drs_team_bot' : 'main_team_bot' }; }
     if (['sendMessage', 'sendDocument', 'sendVideo', 'sendVoice', 'sendAudio', 'sendPhoto'].includes(method)) result = { message_id: ++msgId, document: { file_id: 'FILE' + msgId } };
-    if (method === 'getFile') result = { file_path: 'voice/file.ogg' };
+    if (method === 'getFile') result = { file_path: /^PDF/.test(body.file_id || '') ? `docs/${body.file_id}.pdf` : 'voice/file.ogg' };
     res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, result }));
   });
 });
@@ -390,7 +391,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     // v2.15.1: a very long answer still reaches customer service (split), and /now has a button to open it
     {
       const lq = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال طويل '.repeat(150), to: 'coord' });
-      tgCalls.length = 0; await sup.req('PATCH', '/api/tickets/' + lq.id, { action: 'self_reply', reply: 'شرح مفصل جدا '.repeat(400) }); await sleep(200);
+      tgCalls.length = 0; await sup.req('PATCH', '/api/tickets/' + lq.id, { action: 'self_reply', reply: 'شرح مفصل جدا '.repeat(400) }); for (let i = 0; i < 30 && !tgCalls.some(c => String(c.body.chat_id) === '6001' && JSON.stringify(c.body.reply_markup || {}).includes(`tc:${lq.id}`)); i++) await sleep(100);
       const toCs = tgCalls.filter(c => String(c.body.chat_id) === '6001' && c.method === 'sendMessage');
       ok(toCs.length >= 2 && toCs.every(c => (c.body.text || '').length <= 4096) && JSON.stringify(toCs.at(-1).body.reply_markup || {}).includes(`tc:${lq.id}`), 'long reply split for CS, buttons on last part');
       tgCalls.length = 0; await hook(msg(6001, { text: '/now' })); await sleep(80);
@@ -1597,6 +1598,88 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       for (let i = 0; i < 5; i++) await new Client().login('walaa@vitalmedx.app', 'x' + i).catch(() => {});
       const wid = (await admin.req('GET', '/api/users')).find(x => x.email === 'walaa@vitalmedx.app').id; await admin.req('PATCH', '/api/users/' + wid, { unlock: 1 });
       await new Client().login('walaa@vitalmedx.app', 'new-walaa-pass-1'); ok(true, 'admin can unlock it');
+    }
+    /* ---------- v2.32 AI coordinator ---------- */
+    {
+      const AC = require('../src/autocoord'), ldb = DB.core.prepare('SELECT * FROM ld_bots WHERE aid=1').get();
+      const lh = u => fetch(`http://127.0.0.1:${PORT}/tg/ld/1/${ldb.secret}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': ldb.secret }, body: JSON.stringify(u) }).then(() => sleep(250));
+      const LT = 7001; let lu = 90000; const lm = o => lh({ update_id: ++lu, message: { message_id: ++lu, chat: { id: LT, type: 'private' }, from: { id: LT }, date: 1, ...o } }), lc = data => lh({ update_id: ++lu, callback_query: { id: 'q' + lu, from: { id: LT }, message: { message_id: 1, chat: { id: LT } }, data } });
+      const pathoId = (await admin.req('GET', '/api/subjects')).subjects.find(x => x.name === 'Pathology').id;
+      await walaa.req('PATCH', '/api/ac/batches/' + b11.id, { auto: true }).then(() => ok(false), e => ok(e.status === 403, 'coordinators cannot switch the AI coordinator'));
+      await admin.req('PATCH', '/api/ac/batches/' + b11.id, { chan_id: 'bad channel' }).then(() => ok(false), e => ok(e.status === 400, 'bad channel id refused'));
+      const B = await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto: true, chan_id: '-1001234567890' }); ok(B.auto === 1 && B.chan_id === '-1001234567890', 'auto mode + private channel saved');
+      const mp = await admin.req('PUT', `/api/ac/batches/${b11.id}/map`, { subject_id: pathoId, doctors: [d.id] }); ok(mp.length === 1 && mp[0].doctor_id === d.id && mp[0].ord === 1, 'main doctor for Pathology set');
+      const ov = await admin.req('GET', '/api/ac/overview'); ok(ov.batches.find(b => b.id === b11.id).mapping.length === 1 && ov.can_decide, 'overview shows the batch setup');
+      ok((await walaa.req('GET', '/api/ac/overview')).can_decide === false, 'coordinator sees student services only');
+      DB.run('UPDATE doctors SET capacity=50, suspended=0 WHERE user_id=?', d.id); DB.run("DELETE FROM leave_requests WHERE doctor_id=?", d.id);
+      // a new file → straight to the main doctor
+      const before = DB.one('SELECT COUNT(*) n FROM lectures').n;
+      tgCalls.length = 0; await lm({ document: { file_id: 'ACF1', file_name: 'mi.pdf', mime_type: 'application/pdf' }, caption: 'Lec 21 Myocardial infarction zeta' }); await lm({ text: 'pathology' }); await lc('ld:y:theory'); await sleep(600);
+      const L21 = DB.one("SELECT * FROM lectures WHERE name='Lec 21 Myocardial infarction zeta'");
+      ok(L21 && L21.doctor_id === d.id && L21.subject_id === pathoId && DB.one('SELECT COUNT(*) n FROM lectures').n === before + 1, 'new file sent to the main doctor automatically');
+      const F21 = DB.one("SELECT * FROM lfiles WHERE title='Lec 21 Myocardial infarction zeta'"); ok(F21.status === 'doctor' && F21.lecture_id === L21.id, 'file marked «sent to doctor» and linked');
+      ok(tgCalls.some(c => /اتبعتت لـ د\..*تلقائي/.test(c.body.text || '')), 'supervisor told it was sent automatically');
+      // the same lecture again → the supervisor compares old and new
+      tgCalls.length = 0; await lm({ document: { file_id: 'ACF2', file_name: 'mi2.pdf', mime_type: 'application/pdf' }, caption: 'Lec 21 Myocardial infarction zeta' }); await lm({ text: 'pathology' }); await lc('ld:y:theory'); await sleep(600);
+      const jm = DB.one("SELECT * FROM ac_jobs WHERE kind='match' AND status='pending' ORDER BY id DESC"); ok(jm, 'looks done before → waits for the supervisor');
+      ok(tgCalls.some(c => /شكله اتعمل قبل كده/.test(c.body.text || '')) && tgCalls.filter(c => c.method === 'sendDocument').length >= 2 && tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes('ac:ms:' + jm.id)), 'old and new files sent side by side with buttons');
+      await walaa.req('POST', '/api/ac/jobs/' + jm.id, { action: 'same' }).then(() => ok(false), e => ok(e.status === 403, 'coordinators cannot decide'));
+      const rs1 = await admin.req('POST', '/api/ac/jobs/' + jm.id, { action: 'same' }); ok(/نفس القديمة/.test(rs1.msg) && DB.one('SELECT status FROM lfiles WHERE id=?', jm.lfile_id).status === 'dup', '«same as old» closes it as a duplicate');
+      await admin.req('POST', '/api/ac/jobs/' + jm.id, { action: 'same' }).then(() => ok(false), e => ok(e.status === 400, 'a decision is taken once'));
+      // main doctor full today → suggestion, the supervisor decides
+      DB.run('UPDATE doctors SET capacity=0 WHERE user_id=?', d.id);
+      tgCalls.length = 0; await lm({ document: { file_id: 'ACF3', file_name: 'hf.pdf', mime_type: 'application/pdf' }, caption: 'Lec 22 Heart failure omega' }); await lm({ text: 'pathology' }); await lc('ld:y:theory'); await sleep(600);
+      const ja = DB.one("SELECT * FROM ac_jobs WHERE kind='assign' AND status='pending' ORDER BY id DESC"); ok(ja && /ريته خلص/.test(JSON.parse(ja.data).why), 'main doctor full → a suggestion with the reason');
+      ok(!DB.one("SELECT 1 FROM lectures WHERE name='Lec 22 Heart failure omega'"), 'nothing sent before the supervisor approves');
+      ok(tgCalls.some(c => /ريته خلص/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes('ac:a:' + ja.id)), 'suggestion on the bot with buttons');
+      const cands = await admin.req('GET', `/api/ac/candidates?batch_id=${b11.id}&subject_id=${pathoId}`); ok(cands[0].id === d.id && cands[0].main && !cands[0].ok, 'doctor list shows the main one as not available');
+      const rs2 = await admin.req('POST', '/api/ac/jobs/' + ja.id, { action: 'pick', doctor_id: d.id }); const L22 = DB.one("SELECT * FROM lectures WHERE name='Lec 22 Heart failure omega'");
+      ok(L22 && L22.doctor_id === d.id && /اتبعتت/.test(rs2.msg), 'supervisor kept the main doctor → sent');
+      DB.run('UPDATE doctors SET capacity=50 WHERE user_id=?', d.id);
+      // questions file back → AI review
+      process.env.ANTHROPIC_API_KEY = 'k-test'; process.env.ANTHROPIC_API_URL = `http://127.0.0.1:${TGP}`;
+      DB.run('UPDATE lectures SET q_file=?, q_at=? WHERE id=?', 'PDFGOOD1', Date.now(), L21.id); tgCalls.length = 0;
+      await DB.withAcademy(1, () => AC.onDelivered(L21.id, 'q'));
+      let l21 = DB.one('SELECT * FROM lectures WHERE id=?', L21.id); ok(l21.q_ok_at && JSON.parse(l21.ai_q).ok, 'clean questions file approved automatically');
+      ok(tgCalls.some(c => /اتعتمد تلقائي/.test(c.body.text || '')), 'supervisor told');
+      const rq = claudeCalls.filter(c => /مراجع جودة/.test(c.system || '')).pop(); ok(rq && rq.messages[0].content.some(c => c.type === 'document' && c.source.media_type === 'application/pdf') && JSON.stringify(rq.messages).includes('اسم جامعة'), 'Claude got the PDF and the academy rules');
+      DB.run('UPDATE lectures SET q_file=?, q_at=? WHERE id=?', 'PDFBADQ', Date.now(), L22.id); tgCalls.length = 0;
+      await DB.withAcademy(1, () => AC.onDelivered(L22.id, 'q'));
+      const jq = DB.one("SELECT * FROM ac_jobs WHERE kind='qreview' AND lecture_id=?", L22.id); ok(jq && !DB.one('SELECT q_ok_at FROM lectures WHERE id=?', L22.id).q_ok_at, 'file with notes → review, not approved');
+      ok(tgCalls.some(c => /سؤال 3 فيه اسم جامعة/.test(c.body.text || '')), 'supervisor gets the notes');
+      tgCalls.length = 0; await admin.req('POST', '/api/ac/jobs/' + jq.id, { action: 'back' }); const l22 = DB.one('SELECT * FROM lectures WHERE id=?', L22.id);
+      ok(!l22.q_at && !l22.q_file && tgCalls.some(c => /محتاج تعديل/.test(c.body.text || '') && /اسم جامعة/.test(c.body.text || '')), 'sent back to the doctor with the notes');
+      // approved lecture → posted to the private channel
+      DB.run('UPDATE lectures SET video_file=?, video_at=?, video_ok_at=? WHERE id=?', 'VID21', Date.now(), Date.now(), L21.id); tgCalls.length = 0;
+      ok(await DB.withAcademy(1, () => AC.tryUpload(DB.one('SELECT * FROM lectures WHERE id=?', L21.id))), 'upload ran');
+      ok(tgCalls.some(c => c.method === 'sendVideo' && c.body.chat_id === '-1001234567890') && tgCalls.some(c => c.method === 'sendDocument' && c.body.chat_id === '-1001234567890'), 'video + questions posted to the batch channel');
+      ok(DB.one('SELECT up_chan FROM lectures WHERE id=?', L21.id).up_chan === 1, 'marked uploaded to the channel');
+      // student services
+      const bk = await walaa.req('GET', `/api/ac/bank?batch_id=${b11.id}`); ok(bk.subjects.some(s => s.subject === 'Pathology' && s.lectures.some(l => l.id === L21.id && l.q)), 'question bank by subject');
+      tgCalls.length = 0; const sb = await walaa.req('POST', '/api/ac/bank/send', { batch_id: b11.id, what: 'q', to: 'me' }); ok(sb.sent >= 1 && tgCalls.some(c => c.body.chat_id == '6002' && c.method === 'sendDocument'), 'question bank sent to me on Telegram');
+      await walaa.req('POST', '/api/ac/bank/send', { batch_id: b11.id, what: 'q', to: 'chan' }).then(() => ok(false), e => ok(e.status === 403, 'only supervisor/admin post to the channel'));
+      DB.run('UPDATE lectures SET lec_path=NULL, lec_file=?, q_file=? WHERE id=?', 'PDFLEC21', 'PDFGOOD1', L21.id);
+      await walaa.req('POST', '/api/ac/summary/' + L21.id).then(() => ok(false), e => ok(e.status === 400 && /مفتاح Claude/.test(e.message), 'summary says plainly when Claude is off')); const sm = await DB.withAcademy(1, () => AC.summarize(L21.id)); ok(/HIGH-YIELD/.test(sm.summary) && /HIGH-YIELD/.test(DB.one('SELECT ai_sum FROM lectures WHERE id=?', L21.id).ai_sum), 'lecture summary saved');
+      ok(claudeCalls.filter(c => /ملخصات مذاكرة/.test(c.system || '')).pop().system.includes('ممنوع تذكر أي اسم جامعة'), 'summary never names universities');
+      delete process.env.ANTHROPIC_API_KEY;
+      const mods = (await admin.req('GET', '/api/ac/overview')).modules.filter(m => m.batch_id === b11.id);
+      if (mods.length) { DB.run('UPDATE lectures SET module_id=? WHERE id IN (?,?)', mods[0].id, L21.id, L22.id); const pl = await walaa.req('GET', `/api/ac/plan?batch_id=${b11.id}&module_id=${mods[0].id}`); ok(/جدول مذاكرة/.test(pl.text) && /Lec 21/.test(pl.text) && /مراجعة/.test(pl.text), 'study plan with revision days'); }
+      await walaa.req('GET', `/api/ac/plan?batch_id=${b11.id}`).then(() => ok(false), e => ok(e.status === 400, 'study plan needs a module'));
+      DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at,subject_id) VALUES(?,?,?,?,?,?,?,?)", b11.id, d.id, L21.coordinator_id, 'theory', 'Lec 24 Shock omega', 100, Date.now(), pathoId);
+      const gp = await walaa.req('GET', `/api/ac/gaps?batch_id=${b11.id}`); ok(gp.some(g => g.kind === 'missing' && g.subject === 'Pathology' && g.num === 23), 'missing Lec 23 detected');
+      ok(AC.lecNum('Lecture 7 - Shock') === 7 && AC.lecNum('محاضرة 12 الالتهاب') === 12 && AC.lecNum('L5 renal') === 5 && AC.lecNum('Cardiac cycle') === null, 'lecture numbers read from names');
+      const rt = await admin.req('GET', '/api/ac/retention'); ok(rt.some(r => r.batch_id === b11.id && ['high', 'mid', 'low', 'unknown'].includes(r.risk)), 'subscriptions risk per batch');
+      await walaa.req('GET', '/api/ac/retention').then(() => ok(false), e => ok(e.status === 403, 'subscriptions panel for supervisor/admin'));
+      ok(AC.docText(require('../src/xlsx').write([['x']], 's')) !== undefined, 'office text reader runs');
+      // daily job: periodic revision + missing lecture asked from the leaders
+      tgCalls.length = 0; await DB.withAcademy(1, () => AC.tick()); ok(tgCalls.some(c => /ناقصنا Pathology Lec 23/.test(c.body.text || '')), 'leaders asked for the missing lecture');
+      ok(DB.one("SELECT 1 FROM ac_jobs WHERE kind='gap' AND status='pending'"), 'missing lecture on the decisions list');
+      tgCalls.length = 0; await DB.withAcademy(1, () => AC.tick()); ok(!tgCalls.some(c => /ناقصنا/.test(c.body.text || '')), 'asked once a day only');
+      // leaders can send «collections»
+      tgCalls.length = 0; await lm({ document: { file_id: 'ACC1', file_name: 'tajmee3.pdf', mime_type: 'application/pdf' }, caption: 'تجميعات باثو 2024' }); await lm({ text: 'pathology' }); ok(JSON.stringify(tgCalls).includes('ld:y:collection'), 'leader bot offers «collections»');
+      await lc('ld:y:collection'); await sleep(300); ok(DB.one("SELECT type FROM lfiles WHERE title='تجميعات باثو 2024'").type === 'collection', 'collection saved');
+      ok((await walaa.req('GET', `/api/ac/bank?batch_id=${b11.id}`)).collections.some(c => c.title === 'تجميعات باثو 2024'), 'collections listed in the bank');
+      await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto: false });
     }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');

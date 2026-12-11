@@ -182,6 +182,7 @@ async function tickOne() {
     try { await require('./feedback').tick(); } catch (e) { console.error('fb tick', e); }
     try { await require('./modules').tick(); } catch (e) { console.error('modules tick', e); }
     try { await require('./leaders').tick(); } catch (e) { console.error('leaders tick', e); }
+    try { await require('./autocoord').tick(); } catch (e) { console.error('auto coordinator tick', e); }
     try { L.updateDeferrals(); } catch (e) { console.error('deferrals', e); }
     try { await supChecklistReminder(); } catch (e) { console.error('sup checklist reminder', e); }
     try { await weeklySummary(); } catch (e) { console.error('weekly summary', e); }

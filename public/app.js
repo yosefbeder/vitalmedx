@@ -147,9 +147,9 @@ new MutationObserver(() => { for (const c of document.querySelectorAll('.stack t
 let ME = null, view = 'home', cache = {};
 const ROLE = { admin: 'مدير الأكاديمية', supervisor: 'مشرف', coordinator: 'مسؤول دفعة', cs: 'خدمة عملاء', doctor: 'دكتور' };
 const NAV = {
-  admin: [['home', 'لوحة التحكم'], ['unis', 'الجامعات'], ['lectures', 'المحاضرات'], ['files', 'الملفات المرسلة'], ['checklist', 'سجل المهام'], ['leaders', 'الليدرز والملفات'], ['exams', 'الامتحانات'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'الفريق'], ['ranking', 'الترتيب'], ['reports', 'التقارير'], ['penalties', 'العقوبات'], ['finance', 'الحسابات'], ['subs', 'الاشتراكات'], ['audit', 'سجل العمليات'], ['settings', 'الإعدادات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
-  supervisor: [['home', 'لوحة التحكم'], ['checklist', 'مهام اليوم'], ['unis', 'دفعاتي'], ['lectures', 'المحاضرات'], ['files', 'الملفات المرسلة'], ['leaders', 'الليدرز والملفات'], ['exams', 'الامتحانات'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'التيم'], ['reports', 'التقرير اليومي'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
-  coordinator: [['home', 'لوحة التحكم'], ['checklist', 'مهام اليوم'], ['leaders', 'ملفات الليدرز'], ['lectures', 'المحاضرات'], ['exams', 'الامتحانات'], ['tickets', 'الأسئلة والمشاكل'], ['unis', 'دفعاتي'], ['doctors', 'الدكاترة'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
+  admin: [['home', 'لوحة التحكم'], ['auto', 'المنسق الذكي'], ['unis', 'الجامعات'], ['lectures', 'المحاضرات'], ['files', 'الملفات المرسلة'], ['checklist', 'سجل المهام'], ['leaders', 'الليدرز والملفات'], ['exams', 'الامتحانات'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'الفريق'], ['ranking', 'الترتيب'], ['reports', 'التقارير'], ['penalties', 'العقوبات'], ['finance', 'الحسابات'], ['subs', 'الاشتراكات'], ['audit', 'سجل العمليات'], ['settings', 'الإعدادات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
+  supervisor: [['home', 'لوحة التحكم'], ['auto', 'المنسق الذكي'], ['checklist', 'مهام اليوم'], ['unis', 'دفعاتي'], ['lectures', 'المحاضرات'], ['files', 'الملفات المرسلة'], ['leaders', 'الليدرز والملفات'], ['exams', 'الامتحانات'], ['tickets', 'الأسئلة والمشاكل'], ['doctors', 'الدكاترة'], ['subjects', 'المواد'], ['leaves', 'الإجازات'], ['team', 'التيم'], ['reports', 'التقرير اليومي'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
+  coordinator: [['home', 'لوحة التحكم'], ['auto', 'خدمات الطلبة'], ['checklist', 'مهام اليوم'], ['leaders', 'ملفات الليدرز'], ['lectures', 'المحاضرات'], ['exams', 'الامتحانات'], ['tickets', 'الأسئلة والمشاكل'], ['unis', 'دفعاتي'], ['doctors', 'الدكاترة'], ['penalties', 'العقوبات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   cs: [['tickets', 'التذاكر'], ['leaders', 'المحاضرات والليدرز'], ['subs', 'الاشتراكات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
   doctor: [['home', 'مهامي'], ['myq', 'الأسئلة'], ['mysubjects', 'موادي'], ['leaves', 'الإجازات'], ['penalties', 'القرارات'], ['meetings', 'الميتنجات'], ['chats', 'المحادثات'], ['account', 'حسابي']],
 };
@@ -161,8 +161,8 @@ $('#modebtn').onclick = () => { const d = !isDark(); document.body.classList.tog
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => { let m = null; try { m = localStorage.getItem('vm-mode'); } catch {} if (!m) { document.body.classList.toggle('dark', e.matches); paintMode(); } });
 paintMode();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
-const NAV_EM = { leaders: '📥', exams: '📅', files: '📁', fb: '📣', bank: '🏦', claude: '🤖', unibank: '🎓', meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
-const NAV_GR = [['📋 الشغل', ['home', 'checklist', 'leaders', 'lectures', 'files', 'exams', 'tickets', 'fb', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'bank', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['claude', 'unibank', 'overseer', 'academies']]];
+const NAV_EM = { auto: '🤖', leaders: '📥', exams: '📅', files: '📁', fb: '📣', bank: '🏦', claude: '🤖', unibank: '🎓', meetings: '📅', home: '🏠', checklist: '✅', lectures: '🎬', tickets: '❓', myq: '❓', unis: '🎓', doctors: '🩺', subjects: '📚', mysubjects: '📚', leaves: '🗓️', team: '👥', ranking: '🏆', reports: '📊', penalties: '⚖️', finance: '💰', subs: '🧾', chats: '💬', account: '👤', audit: '📜', settings: '⚙️', overseer: '🧭', academies: '🏢' };
+const NAV_GR = [['📋 الشغل', ['home', 'auto', 'checklist', 'leaders', 'lectures', 'files', 'exams', 'tickets', 'fb', 'myq', 'unis']], ['👥 الفريق', ['doctors', 'bank', 'subjects', 'mysubjects', 'leaves', 'team', 'ranking']], ['💰 المتابعة والحسابات', ['reports', 'penalties', 'finance', 'subs']], ['⚙ عام', ['meetings', 'chats', 'account', 'audit', 'settings']], ['🏢 المنصة', ['claude', 'unibank', 'overseer', 'academies']]];
 const navHtml = () => { const items = nav(); return NAV_GR.map(([g, keys]) => { const it = items.filter(([k]) => keys.includes(k)); return it.length ? `<small>${g}</small>` + it.map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">${NAV_EM[k] || '•'}</span><span>${l}</span></a>`).join('') : ''; }).join('') + items.filter(([k]) => !NAV_GR.some(([, ks]) => ks.includes(k))).map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}"><span class="em">•</span><span>${l}</span></a>`).join(''); };
 const openNav = () => document.body.classList.add('nav-open'), closeNav = () => document.body.classList.remove('nav-open');
 $('#menubtn').onclick = openNav; $('#backdrop').onclick = closeNav; addEventListener('keydown', e => { if (e.key === 'Escape') closeNav(); });
@@ -229,7 +229,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.31.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.32.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -1020,6 +1020,111 @@ const PUSH = {
     if ($('#pushoff')) $('#pushoff').onclick = async () => { await PUSH.off(); toast('اتوقفت على الجهاز ده'); PUSH.render(); };
     if ($('#pusht')) $('#pusht').onclick = async () => { const r = await api('POST', '/api/push/test'); toast(r.sent ? 'اتبعت ✓ هيظهر خلال ثواني' : 'مااتبعتش، جرّب توقفها وتشغلها تاني'); }; },
 };
+/* ================= v2.32 المنسق الذكي ================= */
+let ACT = 'decide', ACB = null, ACM = null, ACS = 'bank';
+const AC_KIND = { match: '♻️ شبه محاضرة قديمة', assign: '👨‍⚕️ اختيار دكتور', qreview: '📝 مراجعة ملف أسئلة', rev: '🔁 مراجعة دورية', gap: '🔎 محاضرة ناقصة', subs: '📉 الاشتراكات' };
+V.auto = async () => {
+  const o = await api('GET', '/api/ac/overview'); const boss = o.can_decide, isAdmin = ME.role === 'admin';
+  if (!boss) ACT = 'services';
+  const tabs = { ...(boss ? { decide: `القرارات${o.pending.length ? ` (${o.pending.length})` : ''}`, setup: 'الدفعات والدكاترة' } : {}), services: 'خدمات الطلبة', ...(boss ? { subs: 'الاشتراكات' } : {}), ...(isAdmin ? { rules: 'قواعد المراجعة' } : {}) };
+  if (!tabs[ACT]) ACT = Object.keys(tabs)[0];
+  if (!ACB || !o.batches.some(b => b.id === ACB)) ACB = (o.batches[0] || {}).id || null;
+  const bOpts = sel => o.batches.map(b => `<option value="${b.id}" ${b.id === sel ? 'selected' : ''}>${esc(b.code)} · ${esc(b.uni)} ${esc(b.year)}${b.auto ? ' · 🤖' : ''}</option>`).join('');
+  const dn = id => (o.doctors.find(d => d.id === id) || {}).name || '#' + id;
+  let body = '';
+  if (ACT === 'decide') {
+    body = `${o.ai ? '' : '<div class="panel" style="border-color:var(--warn,#d6a737)">⚠️ مفتاح Claude مش متظبط على السيرفر، فمراجعة ملفات الأسئلة والملخصات مش هتشتغل. الباقي شغال.</div>'}
+    ${o.pending.length ? o.pending.map(j => { const d = j.data || {};
+      const what = j.kind === 'match' ? `«${esc(j.file ? j.file.title : '')}» شبه: ${(d.cand || []).map(c => `«${esc(c.title)}» (${esc(c.status)} · ${c.same_file ? 'نفس الملف' : c.score + '%'})`).join('، ')}`
+        : j.kind === 'assign' ? `«${esc(j.file ? j.file.title : '')}» · ${esc(d.why || '')}${d.alt ? ` · اقتراح: د. ${esc(dn(d.alt))}` : ''}`
+        : j.kind === 'qreview' ? `#${j.lecture ? j.lecture.id : ''} «${esc(j.lecture ? j.lecture.name : '')}»<ul style="margin:6px 0">${(d.issues || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
+        : j.kind === 'rev' ? `${esc(d.name || '')}${d.doctor_id ? ` · اقتراح: د. ${esc(dn(d.doctor_id))}` : ''}`
+        : esc(d.text || (j.kind === 'subs' ? `الاشتراكات ${d.now} · الأسبوع ${d.week ?? '—'} · الشهر ${d.month ?? '—'}` : ''));
+      const btns = j.kind === 'match' ? `<button class="btn a sm" data-acj="${j.id}" data-a="same">♻️ نفس القديمة، اقفلها</button><button class="btn g sm" data-acj="${j.id}" data-a="new">🆕 جديدة، ابعتها</button>`
+        : j.kind === 'assign' ? `${d.alt ? `<button class="btn a sm" data-acj="${j.id}" data-a="pick" data-d="${d.alt}">✅ ابعتها لـ ${esc(dn(d.alt))}</button>` : ''}${d.main ? `<button class="btn g sm" data-acj="${j.id}" data-a="pick" data-d="${d.main}">⏳ خليها لـ ${esc(dn(d.main))}</button>` : ''}<button class="btn g sm" data-acpick="${j.id}" data-b="${j.batch_id}">👨‍⚕️ دكتور تاني</button>`
+        : j.kind === 'qreview' ? `<button class="btn a sm" data-acj="${j.id}" data-a="ok">✅ اعتمده</button><button class="btn g sm" data-acj="${j.id}" data-a="back">↩️ رجّعه للدكتور</button>`
+        : j.kind === 'rev' ? `${d.doctor_id ? `<button class="btn a sm" data-acj="${j.id}" data-a="send">✅ ابعت المراجعة</button>` : ''}<button class="btn g sm" data-acj="${j.id}" data-a="skip">⏭ مش دلوقتي</button>`
+        : `<button class="btn g sm" data-acj="${j.id}" data-a="skip">✓ تمام</button>`;
+      return `<div class="panel"><div class="row sp" style="gap:8px;flex-wrap:wrap"><b>${AC_KIND[j.kind] || j.kind}</b><span class="mut">${esc(j.code || '')} · ${fmt(j.created_at)}</span></div><div style="margin:8px 0">${what}</div><div class="row" style="gap:6px;flex-wrap:wrap">${btns}</div></div>`; }).join('') : empty('مفيش قرارات مستنياك ✓ المنسق الذكي ماشي لوحده')}
+    ${o.history.length ? `<details class="panel"><summary><b>آخر القرارات</b></summary><table class="stack"><thead><tr><th>الوقت</th><th>الدفعة</th><th>النوع</th><th>النتيجة</th><th>مين</th></tr></thead>${o.history.map(h => `<tr><td>${fmt(h.decided_at)}</td><td>${esc(h.code || '')}</td><td>${AC_KIND[h.kind] || h.kind}</td><td>${esc(h.result || h.status)}</td><td>${esc(h.by)}</td></tr>`).join('')}</table></details>` : ''}`;
+  } else if (ACT === 'setup') {
+    const b = o.batches.find(x => x.id === ACB);
+    body = !b ? empty('مفيش دفعات') : `<div class="panel"><label>الدفعة<select id="acb">${bOpts(ACB)}</select></label>
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px"><label class="row" style="gap:8px;align-items:center"><input type="checkbox" id="acauto" ${b.auto ? 'checked' : ''} style="width:auto"> <b>🤖 الوضع الآلي للدفعة دي</b></label><span class="mut">الملفات الجديدة تتوزع لوحدها، وملفات الأسئلة تتراجع بالذكاء الاصطناعي، والقرارات توصلك على البوت.</span></div>
+      <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px;align-items:flex-end"><label style="flex:1;min-width:220px">القناة الخاصة للدفعة (للرفع التلقائي)<input id="acchan" value="${esc(b.chan_id || '')}" placeholder="-1001234567890 أو @channel" dir="ltr"></label><button class="btn g sm" id="acchs">حفظ</button><button class="btn g sm" id="acchtest">🧪 تجربة</button></div>
+      <p class="mut" style="margin-top:6px">ضيف بوت الفريق أدمن في القناة. المحاضرة بتترفع لما الفيديو والأسئلة يتعتمدوا.</p></div>
+      <div class="panel"><h3>👨‍⚕️ دكاترة كل مادة في الدفعة</h3><p class="mut">أول دكتور هو الأساسي. اللي بعده احتياطي بالترتيب. لو الأساسي مش متاح، المنسق بيقترح الاحتياطي ويستنى موافقتك.</p>
+      <table class="stack noxl"><thead><tr><th>المادة</th><th>الدكاترة بالترتيب</th><th></th></tr></thead>${(() => { const sids = [...new Set([...b.subjects, ...b.mapping.map(m => m.subject_id)])]; return (sids.length ? sids : []).map(sid => { const ms = b.mapping.filter(m => m.subject_id === sid); return `<tr><td>${esc((o.subjects.find(x => x.id === sid) || {}).name || '#' + sid)}</td><td>${ms.length ? ms.map((m, i) => `${i ? '' : '⭐ '}${esc(m.doctor)}`).join(' ← ') : '<span class="red">مفيش دكتور محدد</span>'}</td><td><button class="btn g sm" data-acmap="${sid}">تعديل</button></td></tr>`; }).join(''); })()}</table>
+      <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap"><select id="acnews"><option value="">➕ مادة تانية…</option>${o.subjects.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div></div>`;
+  } else if (ACT === 'services') {
+    const mods = o.modules.filter(m => m.batch_id === ACB); if (ACM && !mods.some(m => m.id === ACM)) ACM = null;
+    const st = { bank: '📝 بنك الأسئلة والتجميعات', sum: '📒 تلخيص المحاضرات', plan: '📅 جدول مذاكرة', gaps: '🔎 المحاضرات الناقصة' };
+    body = `<div class="panel row" style="gap:8px;flex-wrap:wrap"><label style="flex:1;min-width:200px">الدفعة<select id="acb">${bOpts(ACB)}</select></label><label style="flex:1;min-width:200px">الموديول<select id="acm"><option value="">كل الموديولات</option>${mods.map(m => `<option value="${m.id}" ${m.id === ACM ? 'selected' : ''}>${esc(m.name)}${m.status === 'open' ? '' : ' (مقفول)'}</option>`).join('')}</select></label></div>
+      <div class="tabs">${Object.entries(st).map(([k, v]) => `<button data-acs="${k}" class="${k === ACS ? 'on' : ''}">${v}</button>`).join('')}</div><div id="acsv">${empty('بيحمّل…')}</div>`;
+  } else if (ACT === 'subs') {
+    body = `<div id="acret">${empty('بيحمّل…')}</div>`;
+  } else if (ACT === 'rules') {
+    body = `<form class="panel" id="acrules"><h3>📝 قواعد مراجعة ملفات الأسئلة</h3><p class="mut">Claude بيراجع كل ملف أسئلة على القواعد دي. سطر لكل قاعدة.</p><textarea name="rules" rows="8">${esc(o.cfg.rules)}</textarea>
+      <label class="row" style="gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="video_auto" ${o.cfg.video_auto ? 'checked' : ''} style="width:auto"> اعتماد الفيديو تلقائي في الدفعات الآلية <span class="mut">(من غير مراجعة بشرية للفيديو)</span></label>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><label>مراجعة دورية كل (يوم)<input name="rev_days" type="number" min="1" max="60" value="${o.cfg.rev_days}"></label><label>مراجعة قبل الامتحان بـ (يوم)<input name="rev_before" type="number" min="1" max="60" value="${o.cfg.rev_before}"></label><label>مادة واقفة بعد (يوم)<input name="gap_days" type="number" min="1" max="60" value="${o.cfg.gap_days}"></label></div>
+      <button class="btn" style="margin-top:12px">حفظ</button></form>`;
+  }
+  $('#main').innerHTML = `<h2>🤖 ${boss ? 'المنسق الذكي' : 'خدمات الطلبة'}</h2><p class="mut">${boss ? 'بيعمل شغل ماسك الدفعة: يستلم الملفات ويقارنها، يبعتها للدكتور المناسب، يراجع ملفات الأسئلة، ويرفع المحاضرات. أي حاجة مش متأكد منها بتيجي هنا وعلى البوت.' : 'بنك الأسئلة والتجميعات والملخصات وجدول المذاكرة لدفعاتك.'}</p>
+    <div class="tabs">${Object.entries(tabs).map(([k, v]) => `<button data-act="${k}" class="${k === ACT ? 'on' : ''}">${v}</button>`).join('')}</div>${body}`;
+  document.querySelectorAll('[data-act]').forEach(b => (b.onclick = () => { ACT = b.dataset.act; V.auto(); }));
+  if ($('#acb')) $('#acb').onchange = e => { ACB = Number(e.target.value); ACM = null; V.auto(); };
+  if ($('#acm')) $('#acm').onchange = e => { ACM = Number(e.target.value) || null; acServ(); };
+  document.querySelectorAll('[data-acs]').forEach(b => (b.onclick = () => { ACS = b.dataset.acs; document.querySelectorAll('[data-acs]').forEach(x => x.classList.toggle('on', x === b)); acServ(); }));
+  document.querySelectorAll('[data-acj]').forEach(b => (b.onclick = async () => { b.disabled = true; try { const r = await api('POST', '/api/ac/jobs/' + b.dataset.acj, { action: b.dataset.a, doctor_id: b.dataset.d ? Number(b.dataset.d) : undefined }); toast(r.msg || 'تم ✓'); V.auto(); } catch (e) { b.disabled = false; if (!e.undone) toast(e.message); } }));
+  document.querySelectorAll('[data-acpick]').forEach(b => (b.onclick = async () => {
+    const j = o.pending.find(x => x.id === Number(b.dataset.acpick)), ds = await api('GET', `/api/ac/candidates?batch_id=${b.dataset.b}&subject_id=${(j.file && j.file.subject_id) || ''}`);
+    modal('<b>اختار الدكتور</b>', ds.map(d => `<button class="card" data-pk="${d.id}" style="margin-bottom:6px"><b>${esc(d.name)}</b>${d.main ? ' ⭐' : ''} <span class="mut">· ${d.ok ? `متاح (${d.today}/${d.cap} النهارده · ${d.open} مفتوحة)` : `مش متاح: ${d.why}`}</span></button>`).join('') || empty('مفيش دكاترة'));
+    document.querySelectorAll('[data-pk]').forEach(x => (x.onclick = async () => { try { const r = await api('POST', '/api/ac/jobs/' + j.id, { action: 'pick', doctor_id: Number(x.dataset.pk) }); closeDlg && closeDlg(); toast(r.msg); V.auto(); } catch (e) { if (!e.undone) toast(e.message); } })); }));
+  if ($('#acauto')) $('#acauto').onchange = async e => { await api('PATCH', '/api/ac/batches/' + ACB, { auto: e.target.checked }); toast(e.target.checked ? 'الوضع الآلي اشتغل للدفعة دي 🤖' : 'الوضع الآلي اتقفل'); V.auto(); };
+  if ($('#acchs')) $('#acchs').onclick = async () => { await api('PATCH', '/api/ac/batches/' + ACB, { chan_id: $('#acchan').value }); toast('اتحفظ ✓'); };
+  if ($('#acchtest')) $('#acchtest').onclick = async () => { await api('POST', `/api/ac/batches/${ACB}/test-channel`); toast('وصلت رسالة تجربة للقناة ✓'); };
+  const mapEdit = sid => { const b = o.batches.find(x => x.id === ACB), cur = b.mapping.filter(m => m.subject_id === sid).map(m => m.doctor_id), nm = (o.subjects.find(x => x.id === sid) || {}).name;
+    modal(`<b>دكاترة ${esc(nm)} · ${esc(b.code)}</b>`, `<p class="mut">اختار بالترتيب: الأول أساسي والباقي احتياطي.</p>${[0, 1, 2].map(i => `<label>${i ? `احتياطي ${i}` : '⭐ الأساسي'}<select data-mi="${i}"><option value="">—</option>${o.doctors.map(d => `<option value="${d.id}" ${cur[i] === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>`).join('')}<button class="btn" id="mapsv" style="margin-top:10px">حفظ</button>`);
+    $('#mapsv').onclick = async () => { const docs = [...document.querySelectorAll('[data-mi]')].map(x => Number(x.value)).filter(Boolean); await api('PUT', `/api/ac/batches/${ACB}/map`, { subject_id: sid, doctors: [...new Set(docs)] }); closeDlg && closeDlg(); toast('اتحفظ ✓'); V.auto(); }; };
+  document.querySelectorAll('[data-acmap]').forEach(b => (b.onclick = () => mapEdit(Number(b.dataset.acmap))));
+  if ($('#acnews')) $('#acnews').onchange = e => { if (e.target.value) mapEdit(Number(e.target.value)); };
+  if ($('#acrules')) $('#acrules').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target); await api('PUT', '/api/ac/config', { rules: f.get('rules'), video_auto: !!f.get('video_auto'), rev_days: Number(f.get('rev_days')), rev_before: Number(f.get('rev_before')), gap_days: Number(f.get('gap_days')) }); toast('اتحفظ ✓'); };
+  if ($('#acsv')) acServ();
+  if ($('#acret')) acRet();
+};
+const closeDlg = () => { const d = document.getElementById('dlg'); if (d && d.open) d.close(); };
+async function acServ() {
+  const box = $('#acsv'); if (!box || !ACB) return; const qs = `batch_id=${ACB}${ACM ? `&module_id=${ACM}` : ''}`, boss = ['admin', 'supervisor'].includes(ME.role);
+  const sendBtns = what => `<button class="btn g sm" data-bks="${what}" data-to="me">📤 ابعتهولي على تليجرام</button>${boss ? `<button class="btn g sm" data-bks="${what}" data-to="chan">📢 انشرها في قناة الدفعة</button>` : ''}`;
+  try {
+    if (ACS === 'bank') { const r = await api('GET', '/api/ac/bank?' + qs), nq = r.subjects.reduce((s, x) => s + x.lectures.filter(l => l.q).length, 0);
+      box.innerHTML = `<div class="panel"><div class="row sp" style="flex-wrap:wrap;gap:8px"><div><b>📝 بنك الأسئلة</b> <span class="mut">${nq} ملف أسئلة</span></div><div class="row" style="gap:6px;flex-wrap:wrap">${sendBtns('q')}</div></div>
+        <div class="row sp" style="flex-wrap:wrap;gap:8px;margin-top:10px"><div><b>📚 التجميعة الكاملة</b> <span class="mut">كل الفيديوهات + الأسئلة + التجميعات بالترتيب</span></div><div class="row" style="gap:6px;flex-wrap:wrap">${sendBtns('all')}</div></div></div>
+        ${r.collections.length ? `<div class="panel"><h3>📚 التجميعات (من الليدرز)</h3><table class="stack"><thead><tr><th>العنوان</th><th>المادة</th><th>وصلت</th></tr></thead>${r.collections.map(c => `<tr><td>${esc(c.title)}</td><td>${esc(c.subject_name || '—')}</td><td>${fmt(c.received_at)}</td></tr>`).join('')}</table></div>` : '<p class="mut">الليدرز يقدروا يبعتوا «تجميعات» السنين اللي فاتت من البوت بتاعهم (النوع: تجميعات).</p>'}
+        ${r.subjects.map(s => `<div class="panel"><h3>${esc(s.subject)} <span class="mut">(${s.lectures.length})</span></h3><table class="stack"><thead><tr><th>المحاضرة</th><th>النوع</th><th>الأسئلة</th><th>الفيديو</th><th>الدكتور</th></tr></thead>${s.lectures.map(l => `<tr><td>#${l.id} ${esc(l.name)}</td><td>${esc((TY() || {})[l.type] || l.type)}</td><td>${l.q ? (l.q_ok ? pill('معتمد', 'ok') : pill('وصل', 'rv')) : pill('لسه', 'pd')}</td><td>${l.video ? '✓' : '—'}</td><td>${esc(l.doctor || '')}</td></tr>`).join('')}</table></div>`).join('') || empty('مفيش محاضرات لسه')}`;
+      box.querySelectorAll('[data-bks]').forEach(b => (b.onclick = async () => { b.disabled = true; try { const x = await api('POST', '/api/ac/bank/send', { batch_id: ACB, module_id: ACM, what: b.dataset.bks, to: b.dataset.to }); toast(`اتبعت ${x.sent} ملف ✓`); } catch (e) { toast(e.message); } b.disabled = false; })); }
+    else if (ACS === 'sum') { const r = await api('GET', '/api/ac/bank?' + qs), ls = r.subjects.flatMap(s => s.lectures.map(l => ({ ...l, subject: s.subject })));
+      box.innerHTML = `<div class="panel"><p class="mut">Claude بيقرا ملف المحاضرة (PDF / Word / PowerPoint) ويعمل ملخص مذاكرة مركّز + 5 أسئلة سريعة.</p>${ls.length ? `<table class="stack"><thead><tr><th>المحاضرة</th><th>المادة</th><th>الملخص</th></tr></thead>${ls.map(l => `<tr><td>#${l.id} ${esc(l.name)}</td><td>${esc(l.subject)}</td><td>${l.summary ? `<button class="btn g sm" data-sv="${l.id}">👁 اعرض</button>` : ''}<button class="btn g sm" data-sm="${l.id}">${l.summary ? '🔄 من جديد' : '✨ لخّصها'}</button></td></tr>`).join('')}</table>` : empty('مفيش محاضرات')}</div>`;
+      const show = x => { modal(`<b>📒 ${esc(x.name)}</b>`, `<div style="white-space:pre-wrap;line-height:1.8;direction:ltr;text-align:left">${esc(x.summary)}</div><div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap"><button class="btn g sm" id="smcp">📋 نسخ</button><button class="btn g sm" data-ss="me">📤 ابعتهولي</button>${boss ? '<button class="btn g sm" data-ss="chan">📢 قناة الدفعة</button>' : ''}</div>`);
+        $('#smcp').onclick = () => navigator.clipboard.writeText(x.summary).then(() => toast('اتنسخ ✓'));
+        document.querySelectorAll('[data-ss]').forEach(b => (b.onclick = async () => { try { await api('POST', `/api/ac/summary/${x.id}/send`, { to: b.dataset.ss }); toast('اتبعت ✓'); } catch (e) { toast(e.message); } })); };
+      box.querySelectorAll('[data-sv]').forEach(b => (b.onclick = async () => show(await api('GET', '/api/ac/summary/' + b.dataset.sv))));
+      box.querySelectorAll('[data-sm]').forEach(b => (b.onclick = async () => { b.disabled = true; b.textContent = '⏳ بيلخّص…'; try { show(await api('POST', '/api/ac/summary/' + b.dataset.sm)); } catch (e) { toast(e.message); } b.disabled = false; b.textContent = '✨ لخّصها'; })); }
+    else if (ACS === 'plan') { if (!ACM) { box.innerHTML = empty('اختار الموديول الأول من فوق'); return; } const r = await api('GET', '/api/ac/plan?' + qs);
+      box.innerHTML = `<div class="panel"><div style="white-space:pre-wrap;line-height:1.9">${esc(r.text)}</div><div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap"><button class="btn g sm" id="plcp">📋 نسخ</button><button class="btn g sm" data-pls="me">📤 ابعتهولي</button>${boss ? '<button class="btn g sm" data-pls="chan">📢 قناة الدفعة</button>' : ''}</div></div>`;
+      $('#plcp').onclick = () => navigator.clipboard.writeText(r.text).then(() => toast('اتنسخ ✓'));
+      box.querySelectorAll('[data-pls]').forEach(b => (b.onclick = async () => { try { await api('POST', '/api/ac/plan/send', { batch_id: ACB, module_id: ACM, to: b.dataset.pls }); toast('اتبعت ✓'); } catch (e) { toast(e.message); } })); }
+    else if (ACS === 'gaps') { const r = await api('GET', '/api/ac/gaps?' + qs);
+      box.innerHTML = `<div class="panel"><p class="mut">بيقارن أرقام المحاضرات في كل مادة (Lec 1، 2، 4… يبقى 3 ناقصة)، وبيشوف المواد اللي وقفت والباقي شغال. في الدفعات الآلية بيسأل الليدرز لوحده.</p>${r.length ? `<ul>${r.map(g => `<li>${g.kind === 'missing' ? '🔎' : '⏸'} ${esc(g.text)}</li>`).join('')}</ul>` : '<p class="ok">✓ مفيش محاضرات ناقصة</p>'}</div>`; }
+  } catch (e) { box.innerHTML = empty(e.message); }
+}
+async function acRet() {
+  const box = $('#acret'); const r = await api('GET', '/api/ac/retention'), RK = { high: ['خطر', 'bad'], mid: ['محتاجة متابعة', 'warn'], low: ['كويسة', 'ok'], unknown: ['مش متسجلة', 'pd'] };
+  const sg = v => v == null ? '—' : `<span class="${v < 0 ? 'red' : v > 0 ? 'ok' : ''}">${v > 0 ? '+' : ''}${v}</span>`;
+  box.innerHTML = `<div class="panel"><p class="mut">الحفاظ على الاشتراكات: الأرقام من الاشتراكات المسجلة + التأخير والمشاكل والفيدباك السلبي آخر 30 يوم. الدفعات اللي في خطر بيوصل تنبيهها على البوت.</p>
+    <table class="stack"><thead><tr><th>الدفعة</th><th>الحالة</th><th>الاشتراكات</th><th>الأسبوع</th><th>الشهر</th><th>المتوقع</th><th>متأخرة</th><th>مشاكل</th><th>فيدباك سلبي</th><th></th></tr></thead>${r.map(x => `<tr><td>${esc(x.code)}</td><td>${pill(...RK[x.risk])}</td><td>${x.now ?? '—'}</td><td>${sg(x.week)}</td><td>${sg(x.month)}</td><td>${x.expected || '—'}</td><td>${x.late ?? '—'}${x.lectures ? `/${x.lectures}` : ''}</td><td>${x.problems ?? '—'}</td><td>${x.negative ?? '—'}</td><td><button class="btn g sm" data-idea="${x.batch_id}">💡 اقتراحات</button></td></tr>`).join('')}</table></div>`;
+  box.querySelectorAll('[data-idea]').forEach(b => (b.onclick = async () => { b.disabled = true; b.textContent = '⏳'; try { const t = await api('POST', `/api/ac/retention/${b.dataset.idea}/ideas`); modal('<b>💡 إزاي نحافظ على الدفعة دي</b>', `<div style="white-space:pre-wrap;line-height:1.9">${esc(t.text)}</div>`); } catch (e) { toast(e.message); } b.disabled = false; b.textContent = '💡 اقتراحات'; }));
+}
 V.account = async () => {
   ME = await api('GET', '/api/me');
   let fin = '';
