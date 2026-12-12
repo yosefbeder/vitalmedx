@@ -13,7 +13,10 @@ let msgId = 1000;
 const claudeCalls = [];
 const tg = http.createServer((req, res) => {
   const chunks = []; req.on('data', c => chunks.push(c)); req.on('end', () => {
-    if (req.url === '/v1/messages') { const q = JSON.parse(Buffer.concat(chunks).toString()); claudeCalls.push(q); res.setHeader('content-type', 'application/json'); if (/مراجع جودة/.test(q.system || '')) { const docs = (Array.isArray(q.messages[0].content) ? q.messages[0].content : []).filter(c => c.type === 'document').map(c => Buffer.from(c.source.data, 'base64').toString()).join(' '), bad = /BADQ/.test(docs); return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(bad ? { ok: false, issues: ['سؤال 3 فيه اسم جامعة'], count: 10 } : { ok: true, issues: [], count: 12 }) }] })); } if (/ملخصات مذاكرة/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: 'HIGH-YIELD SUMMARY: troponin rises in 3-4h' }] })); const ask = /السؤال:/.test(q.messages[0].content); return res.end(JSON.stringify({ content: [{ type: 'text', text: ask ? 'أكتر دكتور اتأخر هو د. أحمد.' : JSON.stringify({ owner: 'تحليل ذكي: الشغل محتاج شد في التسليم.', tips: ['وزّع المحاضرات أحسن'], supervisors: {} }) }] })); }
+    if (req.url === '/v1/messages') { const q = JSON.parse(Buffer.concat(chunks).toString()); claudeCalls.push(q); res.setHeader('content-type', 'application/json'); if (/مراجع جودة/.test(q.system || '')) { const docs = (Array.isArray(q.messages[0].content) ? q.messages[0].content : []).filter(c => c.type === 'document').map(c => Buffer.from(c.source.data, 'base64').toString()).join(' '), bad = /BADQ/.test(docs); return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(bad ? { ok: false, issues: ['سؤال 3 فيه اسم جامعة'], count: 10 } : { ok: true, issues: [], count: 12 }) }] })); } if (/بتقرا جداول/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ items: [{ subject: 'Pathology', title: 'Lec 1 Inflammation - KFU', number: 1, date: '2026-01-05', type: 'theory' }, { subject: 'Pathology', title: 'Lec 2 Repair', number: 2, date: null, type: 'practical' }] }) }] })); if (/lecture summaries/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ title: 'Myocardial infarction - KFU', sections: [{ heading: 'HIGH-YIELD SUMMARY', text: 'Troponin rises in 3-4h → peaks at 24h.', points: ['ST elevation in contiguous leads', 'CK-MB returns to normal in 48-72h'], table: { head: ['Marker', 'Rises'], rows: [['Troponin', '3-4 h'], ['CK-MB', '4-6 h']] } }], high_yield: ['Troponin is the most specific marker'], mcqs: [{ q: 'Most specific marker?', options: ['Myoglobin', 'Troponin', 'LDH', 'AST'], answer: 'B' }] }) }] }));
+      if (/format past-year/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ done: true, items: [{ subject: 'Pathology', q: 'Most common cause of MI?', options: ['Vasospasm', 'Atherosclerosis', 'Embolism', 'Arteritis'], source_answer: 'B', answer: 'B', confident: true }, { subject: 'Pathology', q: 'Earliest marker?', options: ['Troponin', 'CK-MB', 'Myoglobin', 'LDH'], source_answer: null, answer: 'C', confident: true }, { subject: 'Physiology', q: 'Normal stroke volume (KFU 2023)?', options: ['30 mL', '50 mL', '70 mL', '120 mL'], source_answer: 'A', answer: 'C', confident: true, note: 'source answer looks wrong' }, { subject: 'Physiology', q: 'Define preload', options: [], source_answer: null, answer: 'End-diastolic volume', confident: false }] }) }] }));
+      if (/medical examiner/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ answers: [{ n: 1, answer: 'B', sure: true }, { n: 2, answer: 'C', sure: true }, { n: 3, answer: 'C', sure: true }, { n: 4, answer: 'stretch', sure: false }] }) }] }));
+      if (/مسؤول محتوى/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: '🤲 «وَقُل رَّبِّ زِدْنِي عِلْمًا» (طه: 114)\nذاكروا بنية ✨ كلّموا 01012345678' }] })); const ask = /السؤال:/.test(q.messages[0].content); return res.end(JSON.stringify({ content: [{ type: 'text', text: ask ? 'أكتر دكتور اتأخر هو د. أحمد.' : JSON.stringify({ owner: 'تحليل ذكي: الشغل محتاج شد في التسليم.', tips: ['وزّع المحاضرات أحسن'], supervisors: {} }) }] })); }
     if (req.url.startsWith('/file/') && /\.pdf$/.test(req.url)) { return res.end(req.url.includes('BADQ') ? '%PDF-1.4 BADQ questions' : '%PDF-1.4 good questions'); }
     if (req.url.startsWith('/file/')) { res.setHeader('content-type', 'audio/ogg'); return res.end('OGGDATA'); }
     const method = req.url.split('/').pop(); const raw = Buffer.concat(chunks);
@@ -1667,8 +1670,9 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; const sb = await walaa.req('POST', '/api/ac/bank/send', { batch_id: b11.id, what: 'q', to: 'me' }); ok(sb.sent >= 1 && tgCalls.some(c => c.body.chat_id == '6002' && c.method === 'sendDocument'), 'question bank sent to me on Telegram');
       await walaa.req('POST', '/api/ac/bank/send', { batch_id: b11.id, what: 'q', to: 'chan' }).then(() => ok(false), e => ok(e.status === 403, 'only supervisor/admin post to the channel'));
       DB.run('UPDATE lectures SET lec_path=NULL, lec_file=?, q_file=? WHERE id=?', 'PDFLEC21', 'PDFGOOD1', L21.id);
-      await walaa.req('POST', '/api/ac/summary/' + L21.id).then(() => ok(false), e => ok(e.status === 400 && /مفتاح Claude/.test(e.message), 'summary says plainly when Claude is off')); const sm = await DB.withAcademy(1, () => AC.summarize(L21.id)); ok(/HIGH-YIELD/.test(sm.summary) && /HIGH-YIELD/.test(DB.one('SELECT ai_sum FROM lectures WHERE id=?', L21.id).ai_sum), 'lecture summary saved');
-      ok(claudeCalls.filter(c => /ملخصات مذاكرة/.test(c.system || '')).pop().system.includes('ممنوع تذكر أي اسم جامعة'), 'summary never names universities');
+      await walaa.req('POST', '/api/ac/summary/' + L21.id).then(() => ok(false), e => ok(e.status === 400 && /مفتاح Claude/.test(e.message), 'summary says plainly when Claude is off')); const sm = await DB.withAcademy(1, () => AC.summarize(L21.id)); ok(/HIGH-YIELD/.test(sm.summary) && /HIGH-YIELD/.test(DB.one('SELECT ai_sum FROM lectures WHERE id=?', L21.id).ai_sum) && require('fs').existsSync(sm.path), 'lecture summary saved + PDF made');
+      const st = require('child_process').execFileSync('pdftotext', [sm.path, '-']).toString(); ok(/HIGH-YIELD SUMMARY/.test(st) && /Troponin/.test(st) && /(->|→) peaks/.test(st) && !/KFU/.test(st) && /VitalMedX|Lecture summary/i.test(st), 'branded summary PDF reads right (no university)');
+      ok(JSON.stringify(claudeCalls.filter(c => /lecture summaries/.test(c.system || '')).pop().messages).includes('Never write any university'), 'summary never names universities');
       delete process.env.ANTHROPIC_API_KEY;
       const mods = (await admin.req('GET', '/api/ac/overview')).modules.filter(m => m.batch_id === b11.id);
       if (mods.length) { DB.run('UPDATE lectures SET module_id=? WHERE id IN (?,?)', mods[0].id, L21.id, L22.id); const pl = await walaa.req('GET', `/api/ac/plan?batch_id=${b11.id}&module_id=${mods[0].id}`); ok(/جدول مذاكرة/.test(pl.text) && /Lec 21/.test(pl.text) && /مراجعة/.test(pl.text), 'study plan with revision days'); }
@@ -1688,6 +1692,100 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await lc('ld:y:collection'); await sleep(300); ok(DB.one("SELECT type FROM lfiles WHERE title='تجميعات باثو 2024'").type === 'collection', 'collection saved');
       ok((await walaa.req('GET', `/api/ac/bank?batch_id=${b11.id}`)).collections.some(c => c.title === 'تجميعات باثو 2024'), 'collections listed in the bank');
       await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto: false });
+    }
+    /* ---------- v2.35 official lecture list → missing lectures by name ---------- */
+    {
+      const AC = require('../src/autocoord');
+      await doc.req('GET', `/api/ac/lec-plan?batch_id=${b11.id}`).then(() => ok(false), e => ok(e.status === 403, 'doctors never see the schedule'));
+      const add = await walaa.req('POST', '/api/ac/lec-plan', { batch_id: b11.id, text: 'Pathology | Lec 21 Myocardial infarction zeta | 2026-01-01\nPathology | Lec 23 Shock types | 2026-01-02\nPathology | Lec 22 Heart failure omega\nPathology | Lec 40 Future topic | 2099-01-01' });
+      ok(add.added === 4, 'lecture list typed by hand');
+      const pl = await walaa.req('GET', `/api/ac/lec-plan?batch_id=${b11.id}`), st = t => (pl.find(x => x.title === t) || {}).status;
+      ok(['arrived', 'done'].includes(st('Lec 21 Myocardial infarction zeta')) && ['arrived', 'done'].includes(st('Lec 22 Heart failure omega')), 'arrived lectures matched by name');
+      ok(st('Lec 23 Shock types') === 'missing' && st('Lec 40 Future topic') === 'upcoming', 'date passed → missing, future → upcoming');
+      const gp = await walaa.req('GET', `/api/ac/gaps?batch_id=${b11.id}`); ok(gp.some(g => g.plan && /Lec 23 Shock types/.test(g.text)) && !gp.some(g => /Lec 40/.test(g.text)), 'missing list uses the official names');
+      await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto: true }); DB.run("DELETE FROM ac_jobs WHERE kind='daily'");
+      tgCalls.length = 0; await DB.withAcademy(1, () => AC.tick()); ok(tgCalls.some(c => /ناقصنا محاضرة «Lec 23 Shock types»/.test(c.body.text || '')), 'leaders asked for the missing lecture by its name');
+      await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto: false });
+      const it = pl.find(x => x.title === 'Lec 40 Future topic'); await walaa.req('PATCH', '/api/ac/lec-plan/' + it.id, { date: '2026-01-03' }); ok((await walaa.req('GET', `/api/ac/lec-plan?batch_id=${b11.id}`)).find(x => x.id === it.id).status === 'missing', 'edit the date');
+      await walaa.req('PATCH', '/api/ac/lec-plan/' + it.id, { date: '3/1' }).then(() => ok(false), e => ok(e.status === 400, 'bad date refused'));
+      await walaa.req('DELETE', '/api/ac/lec-plan/' + it.id); ok(!(await walaa.req('GET', `/api/ac/lec-plan?batch_id=${b11.id}`)).some(x => x.id === it.id), 'delete a row');
+      const up = new FormData(); up.append('file', new Blob([Buffer.from('%PDF-1.4 timetable')], { type: 'application/pdf' }), 'timetable.pdf'); up.append('batch_id', String(b11.id));
+      await walaa.req('POST', '/api/ac/lec-plan/upload', up).then(() => ok(false), e => ok(e.status === 400 && /مفتاح Claude/.test(e.message), 'upload says plainly when Claude is off'));
+      process.env.ANTHROPIC_API_KEY = 'k-test'; process.env.ANTHROPIC_API_URL = `http://127.0.0.1:${TGP}`;
+      const ex = await DB.withAcademy(1, () => AC.extractPlan(Buffer.from('%PDF-1.4 timetable'), 'timetable.pdf', 'application/pdf')); delete process.env.ANTHROPIC_API_KEY;
+      ok(ex.length === 2 && ex[0].title === 'Lec 1 Inflammation' && ex[0].date === '2026-01-05' && ex[1].type === 'practical' && ex[1].date === null, 'Claude reads the timetable (university names removed)');
+      ok(claudeCalls.filter(c => /بتقرا جداول/.test(c.system || '')).pop().messages[0].content.some(c => c.type === 'document'), 'the PDF itself goes to Claude');
+    }
+    /* ---------- v2.35 collections · public channel · doctor reminders · module channels ---------- */
+    {
+      const COL = require('../src/collections'), PC = require('../src/pubchan'), AC = require('../src/autocoord');
+      process.env.ANTHROPIC_API_KEY = 'k-test'; process.env.ANTHROPIC_API_URL = `http://127.0.0.1:${TGP}`;
+      // collections: never a wrong answer
+      const cfile = require('path').join(DATA, 'c-test.pdf'); require('fs').writeFileSync(cfile, '%PDF-1.4 collection');
+      const set = DB.withAcademy(1, () => { COL.ensure(); const r = DB.run('INSERT INTO coll_sets(batch_id,title,src_path,created_at) VALUES(?,?,?,?)', b11.id, 'تجميعات باثو 2024', cfile, Date.now()); return Number(r.lastInsertRowid); });
+      await DB.withAcademy(1, () => COL.processSet(set));
+      const its = await walaa.req('GET', `/api/ac/collections/${set}/items`), q = t => its.find(x => x.q.startsWith(t));
+      ok(its.length === 4 && q('Most common').answer === 'B' && !q('Most common').star, 'source answer confirmed by a second check → kept');
+      ok(q('Earliest').answer === 'C' && !q('Earliest').star && /اتأكدنا منها مرتين/.test(q('Earliest').note), 'missing answer added only when both checks agree');
+      ok(q('Normal stroke').star === 1 && q('Normal stroke').answer === null && /الإجابة في الملف A/.test(q('Normal stroke').note), 'source answer the check disagrees with → star, no answer');
+      ok(q('Define preload').star === 1 && q('Define preload').answer === null, 'not sure → star, left for the supervisor');
+      ok(!/KFU/.test(q('Normal stroke').q), 'university names removed from questions');
+      const sets = await walaa.req('GET', `/api/ac/collections?batch_id=${b11.id}`); ok(sets.find(x => x.id === set).star === 2 && sets.find(x => x.id === set).status === 'review', 'collection waits for the supervisor');
+      await admin.req('POST', `/api/ac/collections/${set}/publish`).then(() => ok(false), e => ok(e.status === 400 && /مينفعش تتنشر/.test(e.message), 'cannot publish with stars'));
+      await walaa.req('PATCH', '/api/ac/collection-items/' + q('Normal stroke').id, { answer: 'C' }).then(() => ok(false), e => ok(e.status === 403, 'only supervisor/admin solve'));
+      await admin.req('PATCH', '/api/ac/collection-items/' + q('Normal stroke').id, { answer: 'Z' }).then(() => ok(false), e => ok(e.status === 400, 'answer must be one of the options'));
+      await admin.req('PATCH', '/api/ac/collection-items/' + q('Normal stroke').id, { answer: 'C' }); const last = await admin.req('PATCH', '/api/ac/collection-items/' + q('Define preload').id, { answer: 'End-diastolic volume' }); ok(last.star === 0, 'supervisor solved them all');
+      const cp = await fetch(`http://127.0.0.1:${PORT}/api/ac/collections/${set}/pdf`, { headers: { cookie: admin.cookie } }), cpb = Buffer.from(await cp.arrayBuffer()); require('fs').writeFileSync('/tmp/coll.pdf', cpb);
+      const ct = require('child_process').execFileSync('pdftotext', ['/tmp/coll.pdf', '-']).toString(); ok(/Pathology (\(|· )2/.test(ct) && /Physiology (\(|· )2/.test(ct) && /Past-years collection/i.test(ct) && !/UNDER REVIEW|under review/.test(ct), 'formatted PDF grouped by subject');
+      tgCalls.length = 0; await admin.req('POST', `/api/ac/collections/${set}/publish`); ok(tgCalls.some(c => c.method === 'sendDocument' && (c.body.text || '').includes('-1001234567890')), 'published to the private channel');
+      // module private channel wins over the batch channel
+      const mods = (await admin.req('GET', '/api/ac/overview')).modules.filter(m => m.batch_id === b11.id);
+      if (mods.length) { await admin.req('PATCH', `/api/ac/modules/${mods[0].id}/chan`, { chan_id: '-1005555555555' }); ok(DB.withAcademy(1, () => AC.privChan({ batch_id: b11.id, module_id: mods[0].id })) === '-1005555555555', 'module has its own private channel'); }
+      await admin.req('PATCH', `/api/ac/modules/${mods.length ? mods[0].id : 0}/chan`, { chan_id: 'bad' }).then(() => ok(false), e => ok([400, 404].includes(e.status), 'bad module channel refused'));
+      // public channel: Claude suggests, supervisor approves (can edit + add a picture)
+      await admin.req('PATCH', `/api/ac/batches/${b11.id}/pub`, { pub_chan_id: '-1007777777777' });
+      tgCalls.length = 0; const sp = await DB.withAcademy(1, () => PC.suggest(b11.id, 'religious', null, null));
+      ok(sp.status === 'pending' && /زِدْنِي عِلْمًا/.test(sp.text) && !/01012345678/.test(sp.text), 'Claude suggested a post (phones stripped)');
+      ok(!tgCalls.some(c => c.body.chat_id === '-1007777777777') && tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes('pp:ok:' + sp.id)), 'nothing posted before approval; supervisor asked');
+      const fd = new FormData(); fd.append('text', 'بوست متعدّل من المشرف 🌙'); fd.append('image', new Blob([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70])], { type: 'image/jpeg' }), 'pic.jpg');
+      const ed = await admin.req('PATCH', '/api/ac/posts/' + sp.id, fd); ok(ed.text === 'بوست متعدّل من المشرف 🌙' && ed.image_path, 'supervisor edits the text and adds a picture');
+      await walaa.req('POST', `/api/ac/posts/${sp.id}/publish`).then(() => ok(false), e => ok(e.status === 403, 'coordinators cannot publish'));
+      tgCalls.length = 0; await admin.req('POST', `/api/ac/posts/${sp.id}/publish`); ok(tgCalls.some(c => c.method === 'sendPhoto' && (c.body.text || '').includes('-1007777777777') && Buffer.from(c.body.text || '', 'latin1').toString().includes('متعدّل')), 'posted with the picture after approval');
+      await admin.req('POST', `/api/ac/posts/${sp.id}/publish`).then(() => ok(false), e => ok(e.status === 400, 'posted once only'));
+      const sp2 = await DB.withAcademy(1, () => PC.suggest(b11.id, 'subs', 'اشتراك الترم', null)); tgCalls.length = 0;
+      await cbq(6002, `pp:ok:${sp2.id}`); ok(!tgCalls.some(c => c.body.chat_id === '-1007777777777'), 'coordinator button refused');
+      delete process.env.ANTHROPIC_API_KEY;
+      // Nerdio hand-off: approved lecture goes to Nerdio with its exact place, visible to students
+      {
+        const NL = DB.withAcademy(1, () => DB.one("SELECT * FROM lectures WHERE video_ok_at IS NOT NULL AND video_file IS NOT NULL AND (COALESCE(no_q,0)=1 OR q_ok_at IS NOT NULL) AND module_id IS NOT NULL AND subject_id IS NOT NULL ORDER BY id DESC LIMIT 1"));
+        ok(!!NL, 'have an approved lecture for Nerdio');
+        await walaa.req('PATCH', '/api/nerdio', { on: true }).then(() => ok(false), e => ok(e.status === 403, 'only admin switches Nerdio'));
+        await admin.req('PATCH', '/api/nerdio', { chan: 'nope' }).then(() => ok(false), e => ok(e.status === 400, 'bad Nerdio channel refused'));
+        await admin.req('PATCH', '/api/nerdio', { chan: '-1009999999999', on: true });
+        await admin.req('PATCH', '/api/nerdio/modules/' + NL.module_id, { nerdio_module: 'Cardiovascular (CVS)' });
+        await admin.req('PATCH', '/api/nerdio/subjects', { module_id: NL.module_id, subject_id: NL.subject_id, nerdio_subject: 'Pathology' });
+        DB.withAcademy(1, () => DB.run("UPDATE lectures SET type='practical' WHERE id=?", NL.id));
+        tgCalls.length = 0; const nr = await admin.req('POST', `/api/nerdio/lectures/${NL.id}/send`); const nv = tgCalls.find(c => c.method === 'sendVideo' && c.body.chat_id === '-1009999999999');
+        ok(nr.ok && nv && /#NERDIO /.test(nv.body.caption), 'lecture posted to the Nerdio inbox');
+        const np = JSON.parse(nv.body.caption.split('#NERDIO ')[1]);
+        ok(np.module === 'Cardiovascular (CVS)' && np.subject === 'Pathology' && np.part === 'practical' && np.kind === 'main' && np.visible === true && np.doctor && np.title && !/KFU|King Faisal/i.test(np.title), 'exact place: module → subject, doctor, practical/main, visible (university stripped)');
+        ok(!('batch' in np), 'no batch choice on Nerdio');
+        const ov = await admin.req('GET', '/api/nerdio'); ok(ov.jobs.find(j => j.lecture_id === NL.id).status === 'sent', 'shown as sent');
+        tgCalls.length = 0; const NJ = require('../src/nerdio'); await DB.withAcademy(1, () => NJ.tick()); ok(!tgCalls.some(c => c.body.chat_id === '-1009999999999' && c.method === 'sendVideo' && (c.body.caption || '').includes(`vm-1-${NL.id}"`)), 'never pushed twice');
+        await admin.req('PATCH', '/api/nerdio', { on: false });
+      }
+      // doctors: one reminder with all waiting questions, repeated; CS can remind now
+      const Q1 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال مستني الدكتور 1', student: 'ط1' });
+      const Q2 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال مستني الدكتور 2', student: 'ط2' });
+      DB.run('UPDATE tickets SET sent_doctor_at=? WHERE id IN (?,?)', Date.now() - 4 * 3600e3, Q1.id, Q2.id);
+      tgCalls.length = 0; const rr = await cs.req('POST', '/api/tickets/remind-doctors'); const dm = tgCalls.find(c => String(c.body.chat_id) === '5551' && /أسئلة مستنية ردك/.test(c.body.text || ''));
+      ok(rr.sent >= 1 && dm && dm.body.text.includes('#' + Q1.id) && dm.body.text.includes('#' + Q2.id), 'doctor gets one message with all waiting questions');
+      ok(tgCalls.some(c => /بيتفكّر كل/.test(c.body.text || '')), 'old question escalated to the supervisor');
+      tgCalls.length = 0; const J = require('../src/jobs'); await DB.withAcademy(1, () => J.doctorQDigest()); ok(!tgCalls.some(c => String(c.body.chat_id) === '5551'), 'not repeated before the interval');
+      DB.withAcademy(1, () => DB.run("UPDATE settings SET value=? WHERE key LIKE 'dqd:%'", String(Date.now() - 61 * 60e3))); await DB.withAcademy(1, () => J.doctorQDigest()); ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /تذكير/.test(c.body.text || '')), 'repeated after an hour');
+      tgCalls.length = 0; await cs.req('POST', `/api/tickets/${Q1.id}/nudge`); ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /بيفكّرك/.test(c.body.text || '')), 'customer service reminds one question');
+      await cs.req('POST', `/api/tickets/${Q1.id}/nudge`).then(() => ok(false), e => ok(e.status === 429, 'not twice in 10 minutes'));
+      await doc.req('POST', '/api/tickets/remind-doctors').then(() => ok(false), e => ok(e.status === 403, 'doctors cannot send reminders'));
     }
     /* ---------- v2.33 MCP (Claude connector) ---------- */
     {

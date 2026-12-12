@@ -5,6 +5,7 @@ const L = require('./logic');
 const AC = require('./autocoord');
 const { fail } = require('./actions');
 const { one, all, run } = D;
+const str = (v, n = 200) => (v == null ? '' : String(v).trim().slice(0, n));
 const int = v => (v == null || v === '' ? null : Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : null);
 
 module.exports = function register(route) {
@@ -15,7 +16,7 @@ module.exports = function register(route) {
 
   route('GET', '/api/ac/overview', async ({ u }) => {
     staff(u); AC.ensure(); const ids = L.batchIds(u);
-    const bs = all(`SELECT b.id, b.code, b.year, b.auto, b.chan_id, b.supervisor_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.active=1${ids ? ` AND b.id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY un.name, b.year`);
+    const bs = all(`SELECT b.id, b.code, b.year, b.auto, b.chan_id, b.pub_chan_id, b.supervisor_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.active=1${ids ? ` AND b.id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY un.name, b.year`);
     let modSubj = []; try { require('./modules').ensure(); modSubj = all('SELECT DISTINCT m.batch_id, ms.subject_id FROM module_subjects ms JOIN modules m ON m.id=ms.module_id'); } catch {}
     const used = all('SELECT DISTINCT batch_id, subject_id FROM lectures WHERE subject_id IS NOT NULL');
     const c = AC.cfg();
@@ -24,7 +25,7 @@ module.exports = function register(route) {
       batches: bs.map(b => ({ ...b, mapping: AC.mapping(b.id), subjects: [...new Set([...modSubj, ...used].filter(x => x.batch_id === b.id).map(x => x.subject_id))] })),
       subjects: all('SELECT id, name FROM subjects WHERE active=1 ORDER BY name'),
       doctors: all("SELECT u.id, u.name FROM users u WHERE u.role='doctor' AND u.active=1 ORDER BY u.name"),
-      modules: (() => { try { return all(`SELECT id, batch_id, name, status FROM modules${ids ? ` WHERE batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY batch_id, ord, id`); } catch { return []; } })(),
+      modules: (() => { try { return all(`SELECT id, batch_id, name, status, chan_id FROM modules${ids ? ` WHERE batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY batch_id, ord, id`); } catch { return []; } })(),
       pending: AC.pending(u), history: AC.history(u),
     };
   });
@@ -76,11 +77,15 @@ module.exports = function register(route) {
   route('GET', '/api/ac/bank', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return AC.bank(b.id, int(q.module_id)); });
   route('POST', '/api/ac/bank/send', async ({ u, body }) => { staff(u); const b = canB(u, int(body.batch_id)); if (body.to === 'chan') boss(u); return wrap(() => AC.sendBank(u, b.id, int(body.module_id), body.what === 'all' ? 'all' : 'q', body.to === 'chan' ? 'chan' : 'me')); });
   route('POST', '/api/ac/summary/:id', async ({ u, p: params }) => { staff(u); const l = one('SELECT batch_id FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); canB(u, l.batch_id); return wrap(() => AC.summarize(int(params.id))); });
-  route('GET', '/api/ac/summary/:id', async ({ u, p: params }) => { staff(u); AC.ensure(); const l = one('SELECT id, name, batch_id, ai_sum FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); canB(u, l.batch_id); return { id: l.id, name: l.name, summary: l.ai_sum }; });
+  route('GET', '/api/ac/summary/:id', async ({ u, p: params }) => { staff(u); AC.ensure(); const l = one('SELECT id, name, batch_id, ai_sum, sum_path FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); canB(u, l.batch_id); return { id: l.id, name: l.name, summary: l.ai_sum ? AC.summaryText(l.ai_sum) : null, pdf: !!l.sum_path }; });
+  route('GET', '/api/ac/summary/:id/pdf', async ({ u, p: params, res }) => {
+    staff(u); AC.ensure(); const l = one('SELECT id, name, batch_id, sum_path FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); canB(u, l.batch_id); const fs = require('node:fs');
+    if (!l.sum_path || !fs.existsSync(l.sum_path)) fail(404, 'اعمل الملخص الأول'); res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="summary.pdf"; filename*=UTF-8''${encodeURIComponent(require('./clean').cleanTitle(l.name) + ' - summary.pdf')}`, 'cache-control': 'no-store' }); res.end(fs.readFileSync(l.sum_path));
+  });
   route('POST', '/api/ac/summary/:id/send', async ({ u, p: params, body }) => {
-    staff(u); AC.ensure(); const l = one('SELECT id, name, batch_id, ai_sum FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); const b = canB(u, l.batch_id); if (!l.ai_sum) fail(400, 'اعمل الملخص الأول');
-    const chat = body.to === 'chan' ? (boss(u), b.chan_id) : (one('SELECT tg_id FROM users WHERE id=?', u.id) || {}).tg_id; if (!chat) fail(400, body.to === 'chan' ? 'اكتب رقم القناة الخاصة للدفعة الأول' : 'اربط حسابك بالبوت الأول');
-    const buf = Buffer.from(`${l.name}\n\n${l.ai_sum}\n`, 'utf8'); await require('./bot').sendFile('sendDocument', 'document', chat, buf, `${l.name.replace(/[^\w\- ]+/g, '').slice(0, 50) || 'summary'} - summary.txt`, `📒 ملخص: ${l.name}`, 'text/plain'); return { ok: true };
+    staff(u); AC.ensure(); const l = one('SELECT id, name, batch_id, module_id, sum_path FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); const b = canB(u, l.batch_id), fs = require('node:fs'); if (!l.sum_path || !fs.existsSync(l.sum_path)) fail(400, 'اعمل الملخص الأول');
+    const chat = body.to === 'chan' ? (boss(u), AC.privChan(l)) : (one('SELECT tg_id FROM users WHERE id=?', u.id) || {}).tg_id; if (!chat) fail(400, body.to === 'chan' ? 'اكتب رقم القناة الخاصة للموديول أو الدفعة الأول' : 'اربط حسابك بالبوت الأول');
+    await require('./bot').sendFile('sendDocument', 'document', chat, fs.readFileSync(l.sum_path), `${require('./clean').cleanTitle(l.name).replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - summary.pdf`, `📒 ملخص: ${require('./clean').cleanTitle(l.name)}`, 'application/pdf'); return { ok: true };
   });
   route('GET', '/api/ac/plan', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return wrap(() => AC.studyPlan(b.id, int(q.module_id))); });
   route('POST', '/api/ac/plan/send', async ({ u, body }) => {
@@ -88,6 +93,54 @@ module.exports = function register(route) {
     const chat = body.to === 'chan' ? (boss(u), b.chan_id) : (one('SELECT tg_id FROM users WHERE id=?', u.id) || {}).tg_id; if (!chat) fail(400, body.to === 'chan' ? 'اكتب رقم القناة الخاصة للدفعة الأول' : 'اربط حسابك بالبوت الأول');
     await require('./bot').send(chat, p.text); return { ok: true };
   });
+  // v2.35 the module's lecture list / timetable
+  const modOk = (b, mid) => { if (mid && !one('SELECT 1 FROM modules WHERE id=? AND batch_id=?', mid, b.id)) fail(400, 'الموديول ده مش تبع الدفعة'); return mid || null; };
+  route('GET', '/api/ac/lec-plan', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return AC.plan(b.id, modOk(b, int(q.module_id))); });
+  route('POST', '/api/ac/lec-plan/upload', async ({ u, body, files }) => {
+    staff(u); const b = canB(u, int(body.batch_id)), mid = modOk(b, int(body.module_id)), fl = files.file || fail(400, 'اختار ملف الجدول (PDF أو صورة)'); if (fl.buf.length > 30e6) fail(400, 'الملف أكبر من 30 ميجا');
+    const items = await wrap(() => AC.extractPlan(fl.buf, fl.name, fl.mime)); if (!items.length) fail(422, 'مالقيتش محاضرات في الملف ده');
+    const fs = require('node:fs'), path = require('node:path'), dir = path.join(D.DATA_DIR, 'plans'); fs.mkdirSync(dir, { recursive: true }); const fp = path.join(dir, `a${D.aid()}-b${b.id}-${Date.now()}-${String(fl.name || 'plan').replace(/[^\w.\-]+/g, '_').slice(-40)}`); fs.writeFileSync(fp, fl.buf);
+    D.audit(u.id, 'lec_plan_upload', { batch: b.id, module: mid, n: items.length }); return { added: items.length, plan: AC.savePlan(b.id, mid, items, u.id, fp, body.replace !== '0' && body.replace !== false) };
+  });
+  route('POST', '/api/ac/lec-plan', async ({ u, body }) => { staff(u); const b = canB(u, int(body.batch_id)), mid = modOk(b, int(body.module_id)), items = AC.parsePlanText(body.text); if (!items.length) fail(400, 'اكتب المحاضرات، سطر لكل محاضرة'); return { added: items.length, plan: AC.savePlan(b.id, mid, items, u.id, 'manual', !!body.replace) }; });
+  route('PATCH', '/api/ac/lec-plan/:id', async ({ u, p, body }) => {
+    staff(u); AC.ensure(); const it = one('SELECT * FROM lec_plan WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); canB(u, it.batch_id);
+    const date = body.date === '' || body.date === null ? null : body.date !== undefined ? (/^\d{4}-\d{2}-\d{2}$/.test(String(body.date)) ? String(body.date) : fail(400, 'التاريخ لازم YYYY-MM-DD')) : it.date;
+    run('UPDATE lec_plan SET title=?, subject=?, date=?, num=? WHERE id=?', body.title !== undefined ? (String(body.title).trim().slice(0, 200) || fail(400, 'العنوان مطلوب')) : it.title, body.subject !== undefined ? String(body.subject).trim().slice(0, 80) || null : it.subject, date, body.num !== undefined ? int(body.num) : it.num, it.id); return { ok: true };
+  });
+  route('DELETE', '/api/ac/lec-plan/:id', async ({ u, p }) => { staff(u); AC.ensure(); const it = one('SELECT * FROM lec_plan WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); canB(u, it.batch_id); run('DELETE FROM lec_plan WHERE id=?', it.id); return { ok: true }; });
+  // v2.35 collections (past-years questions)
+  const COL = require('./collections');
+  const setOf = (u, id) => { COL.ensure(); const s = one('SELECT * FROM coll_sets WHERE id=?', id) || fail(404, 'التجميعة مش موجودة'); canB(u, s.batch_id); return s; };
+  route('GET', '/api/ac/collections', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return COL.sets(b.id); });
+  route('POST', '/api/ac/collections', async ({ u, body, files }) => { staff(u); const b = canB(u, int(body.batch_id)), mid = modOk(b, int(body.module_id)); if (!require('./claude').enabled()) fail(400, 'محتاج مفتاح Claude على السيرفر عشان أنسّق التجميعات'); const f = files.file || fail(400, 'اختار ملف التجميعة'); if (f.buf.length > 40e6) fail(400, 'الملف أكبر من 40 ميجا'); return COL.create(u, b.id, mid, str(body.title, 120) || f.name, f, null); });
+  route('POST', '/api/ac/collections/:id/redo', async ({ u, p: params }) => { boss(u); const s = setOf(u, int(params.id)); setImmediate(() => { const aid = D.aid(); D.withAcademy(aid, () => COL.processSet(s.id)).catch(() => {}); }); run("UPDATE coll_sets SET status='working' WHERE id=?", s.id); return { ok: true }; });
+  route('GET', '/api/ac/collections/:id/items', async ({ u, p: params }) => { staff(u); setOf(u, int(params.id)); return COL.items(int(params.id)); });
+  route('PATCH', '/api/ac/collection-items/:id', async ({ u, p: params, body }) => { boss(u); COL.ensure(); const it = one('SELECT * FROM coll_items WHERE id=?', int(params.id)) || fail(404, 'مش موجود'); setOf(u, it.set_id); return wrap(() => COL.solve(u, it.id, body)); });
+  route('GET', '/api/ac/collections/:id/pdf', async ({ u, p: params, res }) => { staff(u); setOf(u, int(params.id)); const r = await wrap(async () => COL.pdf(int(params.id))); res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="collection.pdf"; filename*=UTF-8''${encodeURIComponent(r.name)}`, 'cache-control': 'no-store' }); res.end(r.buf); });
+  route('POST', '/api/ac/collections/:id/publish', async ({ u, p: params }) => { boss(u); setOf(u, int(params.id)); return wrap(() => COL.publish(u, int(params.id))); });
+  // v2.35 public channel posts (supervisor approves every post)
+  const PC = require('./pubchan');
+  // v2.35 Nerdio hand-off
+  const NER = require('./nerdio'), myB = u => L.batchIds(u) || all('SELECT id FROM batches WHERE active=1').map(x => x.id);
+  route('GET', '/api/nerdio', async ({ u }) => { boss(u); return NER.overview(myB(u)); });
+  route('PATCH', '/api/nerdio', async ({ u, body }) => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); return wrap(() => NER.configure(body || {})); });
+  route('POST', '/api/nerdio/test', async ({ u }) => { boss(u); const c = NER.cfg(); if (!c.chan) fail(400, 'اكتب قناة استلام نيرديو الأول'); const r = await require('./bot').send(c.chan, '🧪 تجربة ربط فيتال ميد ← نيرديو\n#NERDIO_TEST'); if (!r) fail(400, 'البوت مقدرش يبعت للقناة، اتأكد إنه أدمن فيها'); return { ok: true }; });
+  route('PATCH', '/api/nerdio/modules/:id', async ({ u, p, body }) => { boss(u); const m = one('SELECT * FROM modules WHERE id=?', int(p.id)); if (!m || !myB(u).includes(m.batch_id)) fail(404, 'مش موجود'); NER.mapModule(m.id, body.nerdio_module); return { ok: true }; });
+  route('PATCH', '/api/nerdio/subjects', async ({ u, body }) => { boss(u); const m = one('SELECT * FROM modules WHERE id=?', int(body.module_id)); if (!m || !myB(u).includes(m.batch_id)) fail(404, 'مش موجود'); NER.mapSubject(m.id, int(body.subject_id), body.nerdio_subject); return { ok: true }; });
+  route('POST', '/api/nerdio/jobs/:id/retry', async ({ u, p }) => { boss(u); return wrap(async () => ({ ok: await NER.retry(int(p.id)) })); });
+  route('POST', '/api/nerdio/lectures/:id/send', async ({ u, p }) => { boss(u); const l = one('SELECT batch_id FROM lectures WHERE id=?', int(p.id)); if (!l || !myB(u).includes(l.batch_id)) fail(404, 'مش موجود'); return wrap(async () => ({ ok: await NER.sendNow(int(p.id)) })); });
+  route('GET', '/api/ac/posts', async ({ u }) => { boss(u); const ids = L.batchIds(u) || all('SELECT id FROM batches WHERE active=1').map(x => x.id); return { kinds: PC.KINDS, posts: PC.list(ids) }; });
+  route('POST', '/api/ac/posts/suggest', async ({ u, body }) => { boss(u); const b = canB(u, int(body.batch_id)); return wrap(() => PC.suggest(b.id, String(body.kind || 'custom'), String(body.topic || '').slice(0, 300), u.id)); });
+  route('POST', '/api/ac/posts', async ({ u, body }) => { boss(u); const b = canB(u, int(body.batch_id)); if (!String(body.text || '').trim()) fail(400, 'اكتب البوست'); return PC.create(u, b.id, body.kind, body.text); });
+  const postOf = (u, id) => { PC.ensure(); const p = one('SELECT * FROM pub_posts WHERE id=?', id) || fail(404, 'البوست مش موجود'); canB(u, p.batch_id); return p; };
+  route('PATCH', '/api/ac/posts/:id', async ({ u, p: params, body, files }) => { boss(u); postOf(u, int(params.id)); return wrap(() => PC.edit(u, int(params.id), body.text, body.remove_image === '1' || body.remove_image === true ? null : files.image)); });
+  route('POST', '/api/ac/posts/:id/publish', async ({ u, p: params }) => { boss(u); postOf(u, int(params.id)); return wrap(() => PC.publish(u, int(params.id))); });
+  route('POST', '/api/ac/posts/:id/reject', async ({ u, p: params, body }) => { boss(u); postOf(u, int(params.id)); return wrap(() => PC.reject(u, int(params.id), String(body.note || '').slice(0, 300))); });
+  route('GET', '/api/ac/posts/:id/image', async ({ u, p: params, res }) => { boss(u); const p = postOf(u, int(params.id)), fs = require('node:fs'); if (!p.image_path || !fs.existsSync(p.image_path)) fail(404, 'مفيش صورة'); res.writeHead(200, { 'content-type': p.image_mime || 'image/jpeg', 'cache-control': 'no-store' }); res.end(fs.readFileSync(p.image_path)); });
+  route('PATCH', '/api/ac/batches/:id/pub', async ({ u, p: params, body }) => { boss(u); const b = canB(u, int(params.id)); const c = String(body.pub_chan_id || '').trim(); if (c && !/^(-?\d{5,20}|@[A-Za-z0-9_]{4,64})$/.test(c)) fail(400, 'رقم القناة لازم يبدأ بـ -100 أو يكون @اسم_القناة'); run('UPDATE batches SET pub_chan_id=? WHERE id=?', c || null, b.id); return { ok: true }; });
+  route('PATCH', '/api/ac/modules/:id/chan', async ({ u, p: params, body }) => { boss(u); AC.ensure(); const m = one('SELECT * FROM modules WHERE id=?', int(params.id)) || fail(404, 'الموديول مش موجود'); canB(u, m.batch_id); const c = String(body.chan_id || '').trim(); if (c && !/^(-?\d{5,20}|@[A-Za-z0-9_]{4,64})$/.test(c)) fail(400, 'رقم القناة لازم يبدأ بـ -100 أو يكون @اسم_القناة'); run('UPDATE modules SET chan_id=? WHERE id=?', c || null, m.id); return { ok: true }; });
+  route('POST', '/api/ac/test-chan', async ({ u, body }) => { boss(u); const c = String(body.chan_id || '').trim(); if (!c) fail(400, 'اكتب رقم القناة'); const r = await require('./bot').send(c, '🧪 تجربة من المنسق الذكي: البوت يقدر ينشر هنا ✓'); if (!r) fail(400, 'مقدرتش أبعت. اتأكد إن بوت الفريق أدمن في القناة وإن الرقم صح.'); return { ok: true }; });
   route('GET', '/api/ac/gaps', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return AC.gaps(b.id, int(q.module_id)); });
   route('GET', '/api/ac/retention', async ({ u }) => { boss(u); const ids = L.batchIds(u) || all('SELECT id FROM batches WHERE active=1').map(x => x.id); return AC.retention(ids); });
   route('POST', '/api/ac/retention/:id/ideas', async ({ u, p: params }) => { boss(u); const b = canB(u, int(params.id)); return wrap(() => AC.retentionIdeas(b.id)); });

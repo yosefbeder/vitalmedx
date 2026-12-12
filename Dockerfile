@@ -1,6 +1,8 @@
 FROM node:22-alpine
 ENV NODE_ENV=production TZ=Africa/Cairo DATA_DIR=/app/data
-RUN apk add --no-cache tzdata poppler-utils
+# chromium + Arabic fonts: professional branded PDFs (summaries, collections) with proper Arabic
+RUN apk add --no-cache tzdata poppler-utils chromium font-noto font-noto-arabic font-dejavu
+ENV CHROME_BIN=/usr/bin/chromium-browser
 WORKDIR /app
 COPY package.json ./
 COPY src ./src

@@ -254,6 +254,7 @@ function hints(f) {
   return out;
 }
 async function notifyNew(f) {
+  if (f.type === 'collection') try { if (require('./claude').enabled()) require('./collections').create(null, f.batch_id, f.module_id || null, f.title, null, f.id); } catch (e) { console.error('collection', e.message); } // v2.35 formatted automatically
   try { const AC = require('./autocoord'); if (AC.isAuto(f.batch_id) && f.type !== 'collection') return AC.onFile(f); } catch (e) { console.error('auto coordinator', e.message); } // v2.32 the AI coordinator takes it
   const bot = require('./bot'), b = batchOf(f.batch_id), ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, c = cfg();
   const who = ld ? `الليدر ${ld.name}` : `🎧 خدمة العملاء (${userName(f.by_user) || ''})`, mn = modName(f.module_id);

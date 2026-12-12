@@ -1,0 +1,129 @@
+'use strict';
+// v2.35 professional, branded PDFs (lecture summaries + collections) rendered from HTML by headless Chromium:
+// real Arabic shaping (Egyptian notes like «أهم النقط» / «ركزوا على دي»), colours, cards, tables.
+// Falls back to the plain built-in PDF writer (pdfdoc.js) when Chromium is not installed.
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+const { execFile } = require('node:child_process');
+
+const THEMES = { navy: ['#14284b', '#c9a227'], blue: ['#1d4ed8', '#f26b5b'], coral: ['#1d4ed8', '#f26b5b'], green: ['#0f5e46', '#d6a737'], purple: ['#3b2a6b', '#e0a83b'], teal: ['#0e5a63', '#f0a13a'] };
+let BIN;
+function chrome() {
+  if (BIN !== undefined) return BIN;
+  const c = [process.env.CHROME_BIN, '/usr/bin/chromium-browser', '/usr/bin/chromium', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'].filter(Boolean);
+  BIN = c.find(p => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } }) || null;
+  return BIN;
+}
+const available = () => process.env.HTMLPDF_OFF !== '1' && !!chrome();
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const ar = s => /[؀-ۿ]/.test(String(s || ''));
+const t = s => `<span dir="${ar(s) ? 'rtl' : 'ltr'}">${esc(s)}</span>`; // keeps mixed Arabic/English lines in the right order
+
+function render(html) {
+  return new Promise((resolve, reject) => {
+    const bin = chrome(); if (!bin) return reject(new Error('no chromium'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmpdf-')), src = path.join(dir, 'doc.html'), out = path.join(dir, 'doc.pdf');
+    fs.writeFileSync(src, html);
+    execFile(bin, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--disable-extensions', '--hide-scrollbars', '--no-pdf-header-footer', '--run-all-compositor-stages-before-draw', '--virtual-time-budget=4000', `--user-data-dir=${path.join(dir, 'prof')}`, `--print-to-pdf=${out}`, 'file://' + src], { timeout: 60000 }, err => {
+      let buf = null; try { buf = fs.readFileSync(out); } catch { /* no output */ }
+      fs.rmSync(dir, { recursive: true, force: true });
+      if (buf && buf.length > 500) resolve(buf); else reject(err || new Error('PDF render failed'));
+    });
+  });
+}
+
+const FONTS = `'Noto Kufi Arabic','Noto Sans Arabic','Cairo','Tajawal','Segoe UI','DejaVu Sans',Arial,sans-serif`;
+function shell({ brand, theme, kind, kindAr, title, chips = [], intro, body }) {
+  const [main, acc] = THEMES[theme] || THEMES.navy;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+@page{size:A4;margin:0}
+*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+html,body{margin:0;padding:0}
+body{font-family:${FONTS};color:#1c2433;font-size:10.6pt;line-height:1.55}
+.bg{position:fixed;inset:0;background:linear-gradient(180deg,#f3f6fb 0%,#eef2f8 100%);z-index:-2}
+.strip{position:fixed;top:0;left:0;right:0;height:7mm;background:${main};z-index:-1}
+.strip:after{content:"";position:absolute;left:0;right:0;bottom:-1.2mm;height:1.2mm;background:${acc}}
+.foot{position:fixed;bottom:0;left:0;right:0;height:10mm;display:flex;align-items:center;justify-content:space-between;padding:0 14mm;font-size:8pt;color:#6b7686;border-top:1px solid #dde3ec;background:#fff}
+.foot b{color:${main}}
+table.page{width:100%;border-collapse:collapse}
+table.page>thead td{height:13mm} table.page>tfoot td{height:15mm}
+table.page>tbody>tr>td{padding:0 13mm}
+.hero{background:linear-gradient(135deg,${main} 0%,${main} 60%,${shade(main, 28)} 100%);color:#fff;border-radius:16px;padding:9mm 9mm 8mm;position:relative;overflow:hidden;margin-top:-6mm}
+.hero:before{content:"";position:absolute;width:70mm;height:70mm;border-radius:50%;background:${acc};opacity:.16;right:-18mm;top:-30mm}
+.hero:after{content:"";position:absolute;width:40mm;height:40mm;border-radius:50%;border:5mm solid #fff;opacity:.07;left:-12mm;bottom:-18mm}
+.brand{display:flex;justify-content:space-between;align-items:center;font-size:9pt;letter-spacing:.08em;text-transform:uppercase;opacity:.9}
+.brand b{font-size:12.5pt;letter-spacing:.02em;text-transform:none}
+.kind{background:${acc};color:#1c2433;border-radius:20px;padding:1mm 3.5mm;font-weight:700;font-size:8.5pt;letter-spacing:0;text-transform:none}
+h1{font-size:21pt;line-height:1.2;margin:5mm 0 3mm;font-weight:800;direction:ltr;text-align:left}
+.chips{display:flex;gap:2mm;flex-wrap:wrap}.chip{background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.25);border-radius:20px;padding:.7mm 3mm;font-size:8.5pt}
+.intro{margin-top:4mm;background:rgba(255,255,255,.12);border-radius:10px;padding:2.5mm 4mm;direction:rtl;text-align:right;font-size:10.5pt}
+.box{border-radius:14px;padding:5mm 6mm;margin:6mm 0;break-inside:avoid}
+.box h2{margin:0 0 3mm;font-size:13pt;direction:rtl;text-align:right;display:flex;align-items:center;gap:2mm;justify-content:flex-start}
+.hy{background:#fff8e6;border:1.5px solid ${acc}}
+.hy h2{color:#8a5a00}
+.focus{background:#fff0f0;border:1.5px solid #f2b8b8}.focus h2{color:#b42318}
+.ul{margin:0;padding:0;list-style:none;direction:ltr;text-align:left}
+.ul li{position:relative;padding-left:6mm;margin:1.3mm 0}
+.ul li:before{content:"";position:absolute;left:1mm;top:2.1mm;width:2.2mm;height:2.2mm;border-radius:50%;background:${acc}}
+.rtl{direction:rtl;text-align:right}.rtl li{padding-left:0;padding-right:6mm}.rtl li:before{left:auto;right:1mm;background:#e04646}
+.sec{background:#fff;border-radius:14px;padding:5mm 6mm 4mm;margin:5mm 0;box-shadow:0 .6mm 2mm rgba(20,40,75,.08);border-top:1.6mm solid ${main}}
+.sec h3{direction:ltr;text-align:left;margin:0 0 2.5mm;font-size:13.5pt;color:${main};display:flex;align-items:center;gap:3mm}
+.num{display:inline-flex;align-items:center;justify-content:center;min-width:7.5mm;height:7.5mm;border-radius:50%;background:${main};color:#fff;font-size:10pt;font-weight:800}
+.sec p{direction:ltr;text-align:left;margin:0 0 2mm}
+.sec .ul li:before{background:${main}}
+.eye{direction:rtl;text-align:right;background:${tint(acc)};border-right:1.4mm solid ${acc};border-radius:8px;padding:2.2mm 4mm;margin-top:3mm;font-weight:600}
+table.t{width:100%;border-collapse:separate;border-spacing:0;margin:3mm 0;direction:ltr;font-size:9.6pt;border-radius:10px;overflow:hidden;border:1px solid #dbe2ec}
+table.t th{background:${main};color:#fff;text-align:left;padding:2mm 3mm;font-weight:700}
+table.t td{padding:1.8mm 3mm;border-top:1px solid #e6ebf2;vertical-align:top}
+table.t tr:nth-child(even) td{background:#f5f8fc}
+table.t td:first-child{font-weight:700;color:${main}}
+.qs{background:#fff;border-radius:14px;padding:5mm 6mm;margin:5mm 0;border:1.5px dashed ${main}55}
+.qs h2{color:${main}}
+.q{direction:ltr;text-align:left;margin:0 0 4mm;break-inside:avoid}
+.q .qt{font-weight:700;margin-bottom:1.5mm}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:1.2mm 4mm}
+.opt{border:1px solid #dbe2ec;border-radius:8px;padding:1.2mm 2.5mm;background:#fbfcfe}
+.opt b{color:${main};margin-right:1.5mm}
+.opt.ok{background:#e7f7ee;border-color:#4fb37a}.opt.ok b{color:#1f7a45}
+.star{display:inline-block;background:#fff3cd;color:#8a5a00;border:1px solid #f0c75e;border-radius:20px;padding:0 2.5mm;font-size:8pt;margin-left:2mm}
+.key{direction:ltr;text-align:left;font-size:9.5pt;color:#3b4656;background:#eef2f8;border-radius:10px;padding:2.5mm 4mm;margin-top:2mm}
+.subj{display:flex;align-items:center;gap:3mm;margin:7mm 0 3mm;direction:ltr}
+.subj span{background:${main};color:#fff;border-radius:10px;padding:1.5mm 4mm;font-weight:800;font-size:12pt}
+.subj i{flex:1;height:1px;background:#cfd8e5}
+.qcard{background:#fff;border-radius:12px;padding:3.5mm 5mm;margin:3mm 0;box-shadow:0 .4mm 1.5mm rgba(20,40,75,.07);break-inside:avoid}
+.qcard.st{border:1.5px solid #f0c75e}
+.n{display:inline-flex;align-items:center;justify-content:center;min-width:6mm;height:6mm;border-radius:6px;background:${tint(main)};color:${main};font-weight:800;font-size:9pt;margin-right:2mm}
+</style></head><body><div class="bg"></div><div class="strip"></div>
+<div class="foot"><span><b>${esc(brand)}</b> · ${esc(kind)}</span><span dir="rtl">${esc(kindAr || '')}</span></div>
+<table class="page"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>
+<div class="hero"><div class="brand"><b>${esc(brand)}</b><span class="kind">${esc(kind)}</span></div>
+<h1>${esc(title)}</h1>${chips.length ? `<div class="chips">${chips.map(c => `<span class="chip">${t(c)}</span>`).join('')}</div>` : ''}
+${intro ? `<div class="intro">${esc(intro)}</div>` : ''}</div>
+${body}
+</td></tr></tbody></table></body></html>`;
+}
+function shade(hex, amt) { const n = parseInt(hex.slice(1), 16), c = s => Math.min(255, Math.max(0, ((n >> s) & 255) + amt)); return '#' + [16, 8, 0].map(s => c(s).toString(16).padStart(2, '0')).join(''); }
+function tint(hex) { const n = parseInt(hex.slice(1), 16), c = s => Math.round(((n >> s) & 255) * 0.14 + 255 * 0.86); return '#' + [16, 8, 0].map(s => c(s).toString(16).padStart(2, '0')).join(''); }
+const L8 = 'ABCDEFGH';
+const ul = (xs, cls = '') => `<ul class="ul ${cls}">${xs.map(x => `<li>${t(x)}</li>`).join('')}</ul>`;
+const table = tb => `<table class="t"><tr>${tb.head.map(h => `<th>${t(h)}</th>`).join('')}</tr>${(tb.rows || []).map(r => `<tr>${r.map(c => `<td>${t(c)}</td>`).join('')}</tr>`).join('')}</table>`;
+
+// lecture summary JSON (see autocoord.summarize) → HTML
+function summaryHtml(j, meta) {
+  const parts = [];
+  if ((j.high_yield || []).length) parts.push(`<div class="box hy"><h2>🔥 أهم النقط في المحاضرة</h2>${ul(j.high_yield)}</div>`);
+  (j.sections || []).forEach((s, i) => parts.push(`<div class="sec"><h3><span class="num">${i + 1}</span>${t(s.heading || '')}</h3>${s.text ? `<p>${t(s.text)}</p>` : ''}${(s.points || []).length ? ul(s.points) : ''}${s.table && (s.table.head || []).length ? table(s.table) : ''}${s.focus_ar ? `<div class="eye">👀 ${esc(s.focus_ar)}</div>` : ''}</div>`));
+  if ((j.focus_ar || []).length) parts.push(`<div class="box focus"><h2>⚠️ ركزوا على الحاجات دي كويس</h2>${ul(j.focus_ar, 'rtl')}</div>`);
+  if ((j.mnemonics || []).length) parts.push(`<div class="box hy" style="background:#eef7ff;border-color:#9cc3ee"><h2 style="color:#1d4f8a">💡 عشان تحفظها بسهولة</h2>${ul(j.mnemonics)}</div>`);
+  if ((j.mcqs || []).length) parts.push(`<div class="qs"><h2 class="rtl" style="margin:0 0 4mm">📝 اختبر نفسك</h2>${j.mcqs.map((q, i) => `<div class="q"><div class="qt"><span class="n">${i + 1}</span>${t(q.q)}</div><div class="opts">${(q.options || []).map((o, k) => `<div class="opt"><b>${L8[k]}</b>${t(o)}</div>`).join('')}</div></div>`).join('')}<div class="key"><b>Answers:</b> ${j.mcqs.map((q, i) => `${i + 1}-${esc(q.answer || '?')}`).join(' · ')}</div></div>`);
+  return shell({ ...meta, kind: 'Lecture Summary', kindAr: 'ملخص المذاكرة · من المحاضرة نفسها', intro: j.intro_ar, body: parts.join('') });
+}
+// past-years collection → HTML
+function collectionHtml(groups, meta) {
+  const body = [`<div class="box hy"><h2>📚 تجميعات السنين اللي فاتت</h2><div class="rtl">${esc(meta.note || '')}</div></div>`];
+  for (const [subj, xs] of groups) {
+    body.push(`<div class="subj"><span>${t(subj)} · ${xs.length}</span><i></i></div>`);
+    xs.forEach((x, i) => body.push(`<div class="qcard${x.star ? ' st' : ''}"><div class="q" style="margin:0"><div class="qt"><span class="n">${i + 1}</span>${t(x.q)}${x.star ? '<span class="star">⭐ under review</span>' : ''}</div>${x.options.length ? `<div class="opts">${x.options.map((o, k) => `<div class="opt${x.answer === L8[k] ? ' ok' : ''}"><b>${L8[k]}</b>${t(o)}</div>`).join('')}</div>` : x.answer ? `<div class="opt ok"><b>✓</b>${t(x.answer)}</div>` : ''}</div></div>`));
+  }
+  return shell({ ...meta, kind: 'Past-years Collection', kindAr: 'تجميعات · الإجابة الصح بالأخضر', body: body.join('') });
+}
+module.exports = { available, render, summaryHtml, collectionHtml, chrome, THEMES };

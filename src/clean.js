@@ -32,7 +32,7 @@ function termRe(list = terms()) {
   return new RegExp(`(?:(?:جامعة|جامعه|كلية|كليه)\\s+)?(?:${parts.join('|')})(?:\\s+(?:University|College(?:\\s+of\\s+Medicine)?|Univ\\.?))?`, 'giu');
 }
 function cleanTitle(t) {
-  const out = String(t || '').replace(termRe(), ' ').replace(/[\s\-_|·•,،()[\]]{2,}/g, m => (/[-_|·•]/.test(m) ? ' - ' : ' ')).replace(/^[\s\-_|·•,،]+|[\s\-_|·•,،]+$/g, '').replace(/\(\s*\)|\[\s*\]/g, '').replace(/\s{2,}/g, ' ').trim();
+  const out = String(t || '').replace(termRe(), ' ').replace(/[\s\-_|·•,،]{2,}/g, m => (/[-_|·•]/.test(m) ? ' - ' : ' ')).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/^[\s\-_|·•,،]+|[\s\-_|·•,،]+$/g, '').replace(/\(\s*\)|\[\s*\]/g, '').replace(/\s{2,}/g, ' ').trim();
   return out || String(t || '').trim();
 }
 

@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.34.0';
+const VERSION = '2.35.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -578,6 +578,16 @@ route('GET', '/api/tickets', async ({ u, q }) => {
     by: { sent: nm[t.sent_by], returned: nm[t.returned_by], closed: nm[t.closed_by] }, both_late: L.returnLate(t, true), stage: t.closed_at ? 'closed' : t.kind === 'problem' ? 'problem' : t.returned_at ? 'deliver' : !t.sent_doctor_at ? 'new' : !t.reply_at ? 'doctor' : !t.returned_at ? 'return' : 'deliver',
     coord_late: !t.closed_at || t.reply_at ? L.qLate(t) : false, cs_late: !!(t.returned_at && (t.delivered_at || t.closed_at || n) - t.returned_at > cl) }));
 });
+// v2.35 remind doctors about unanswered questions — all late doctors at once, or one question
+route('POST', '/api/tickets/remind-doctors', async ({ u }) => { need(u, 'admin', 'cs', 'coordinator', 'supervisor'); const n = await jobs.doctorQDigest({ force: true, batches: L.batchIds(u) || undefined, by: u.name }); return { sent: n }; });
+route('POST', '/api/tickets/:id/nudge', async ({ u, p }) => {
+  need(u, 'admin', 'cs', 'coordinator', 'supervisor'); const t = one('SELECT * FROM tickets WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!canBatch(u, t.batch_id)) fail(403, 'مش مسموح');
+  if (t.closed_at || t.reply_at || !t.sent_doctor_at || !t.doctor_id) fail(400, 'السؤال ده مش مستني رد الدكتور');
+  const k = `nudge:${t.id}`, prev = Number((one('SELECT value FROM settings WHERE key=?', k) || {}).value || 0); if (Date.now() - prev < 10 * 60e3) fail(429, 'اتفكّر من أقل من 10 دقايق، استنى شوية');
+  const d = one('SELECT tg_id, name FROM users WHERE id=?', t.doctor_id); if (!d || !d.tg_id) fail(400, 'الدكتور مش رابط البوت');
+  run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(Date.now()));
+  await bot.send(d.tg_id, `🔔 ${u.name} بيفكّرك بـ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id}${t.priority >= 2 ? ' 🔴' : ''} — مستني ردك من ${L.fmtDur(Date.now() - t.sent_doctor_at)}.${t.body ? `\n\n${String(t.body).slice(0, 300)}` : ''}\n\nرد من رسالة السؤال أو من /menu ← الأسئلة 🙏`); return { ok: true, doctor: d.name };
+});
 route('POST', '/api/tickets', async ({ u, body, files }) => {
   need(u, 'admin', 'cs', 'coordinator', 'supervisor');
   const bid = req1(int(body.batch_id), 'الدفعة'); if (!canBatch(u, bid)) fail(403, 'مش مسموح');
@@ -1138,7 +1148,7 @@ route('GET', '/api/audit', async ({ u, q }) => {
 route('GET', '/api/settings', async ({ u }) => { need(u, 'admin'); return { ...Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'last_%'").map(r => [r.key, r.value])), auto_pen: require('./autopen').rules(), auto_pen_kinds: require('./autopen').KINDS, weights: Object.fromEntries(Object.keys(L.DEF_W).map(r => [r, L.weights(r)])), weight_labels: L.W_LABELS }; });
 const THEMES = ['navy', 'green', 'sky', 'grape', 'rose'];
 const BOT_COMMANDS = [{ command: 'now', description: 'شغلك دلوقتي' }, { command: 'menu', description: 'كل اللي تقدر تعمله' }, { command: 'new', description: 'محاضرة جديدة (للمسؤول والمشرف)' }, { command: 'msg', description: 'ابعت رسالة' }, { command: 'tasks', description: 'المحاضرات المفتوحة (للدكتور)' }, { command: 'file', description: 'ابعتلي ملف محاضرة (للدكتور)' }, { command: 'cancel', description: 'إلغاء' }];
-const ALERT_KEYS = ['doctor_reply_alert_hours', 'remind_before_hours', 'upload_alert_minutes', 'send_alert_minutes', 'return_alert_minutes', 'deliver_alert_minutes', 'due_alert_minutes', 'sup_grace_minutes'];
+const ALERT_KEYS = ['doctor_q_every_minutes', 'doctor_q_escalate_hours', 'doctor_reply_alert_hours', 'remind_before_hours', 'upload_alert_minutes', 'send_alert_minutes', 'return_alert_minutes', 'deliver_alert_minutes', 'due_alert_minutes', 'sup_grace_minutes'];
 route('PUT', '/api/settings', async ({ u, body }) => {
   need(u, 'admin');
   if (body.auto_pen !== undefined) { let v; try { v = require('./autopen').validate(body.auto_pen); } catch (e) { fail(400, e.message); } run("INSERT INTO settings(key,value) VALUES('auto_pen',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(v)); }
