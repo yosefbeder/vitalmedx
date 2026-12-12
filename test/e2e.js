@@ -1825,6 +1825,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         const n0 = NXS.contents.length; await admin.req('POST', `/api/nerdio/jobs/${jm.id}/retry`); ok(NXS.contents.length === n0, 'retry never duplicates');
         DB.withAcademy(1, () => DB.run("UPDATE settings SET value=? WHERE key='nerdio_oauth'", JSON.stringify({ ...JSON.parse(DB.withAcademy(1, () => DB.one("SELECT value FROM settings WHERE key='nerdio_oauth'")).value), access_token: 'old', expires_at: 0 })));
         const tk0 = NXS.tokens; await admin.req('GET', '/api/nerdio/courses'); ok(NXS.tokens === tk0 + 1, 'expired token refreshed automatically');
+        // 🧪 test upload to a chosen course (background, then polled)
+        C1.sections.forEach(x => (x.content = [])); const nb = NXS.contents.length;
+        await walaa.req('POST', '/api/nerdio/test-upload', { lecture_id: ML.id, course_id: 'c1' }).then(() => ok(false), e => ok(e.status === 403, 'only admin runs a test upload'));
+        const tu = await admin.req('POST', '/api/nerdio/test-upload', { lecture_id: ML.id, course_id: 'c1' }); ok(tu.started, 'test upload started in background');
+        let tt; for (let i = 0; i < 40; i++) { tt = (await admin.req('GET', '/api/nerdio')).test; if (tt && tt.status !== 'working') break; await sleep(150); }
+        ok(tt.status === 'done' && tt.payload.subject && NXS.contents.length === nb + 3, 'test upload done: video + MCQ + Notes' + (tt.error ? ' (' + tt.error + ')' : ''));
         await admin.req('POST', '/api/nerdio/disconnect'); ok(!(await admin.req('GET', '/api/nerdio')).mcp, 'disconnect');
         process.env.PUBLIC_URL = oldPub || ''; if (!oldPub) delete process.env.PUBLIC_URL; NS.close();
       }

@@ -62,11 +62,11 @@ async function courseFor(m) {
   if (!pick) throw Object.assign(new Error(`اختار كورس نيرديو لموديول «${m.name}» مرة واحدة من «🔗 نيرديو»`), { mapping: true });
   run('UPDATE modules SET nerdio_course_id=?, nerdio_module=COALESCE(nerdio_module,?) WHERE id=?', pick.id, pick.title, m.id); return pick.id;
 }
-async function pushMcp(j, l, p, fail) {
+async function pushMcp(j, l, p, fail, forceCourse) {
   const m = one('SELECT * FROM modules WHERE id=?', l.module_id), done = (() => { try { return JSON.parse(j.msg_ids || '{}') || {}; } catch { return {}; } })(), tmp = [];
   const save = () => run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(done), j.id);
   try {
-    const courseId = await courseFor(m), kind = p.kind === 'review' ? 'review' : p.part;
+    const courseId = forceCourse || await courseFor(m), kind = p.kind === 'review' ? 'review' : p.part;
     const { section } = await ensureSec(courseId, kind, p.subject), have = new Set(((section.content || []).map(x => `${x.type}:${x.title}`)));
     done.course = courseId; done.section = section.id; save();
     const items = [['video', 'VIDEO', p.title, () => NX().tgToFile(l.video_file, '.mp4'), 'video/mp4', 'lecture.mp4']];
@@ -81,6 +81,14 @@ async function pushMcp(j, l, p, fail) {
   } catch (e) { return fail(e.message); } finally { for (const f of tmp) try { require('node:fs').unlinkSync(f); } catch { /* gone */ } }
 }
 const ensureSec = (...a) => NX().ensureSection(...a);
+// 🧪 test: push one approved lecture to a chosen course (e.g. «اختبار الداشبورد») without touching the module mapping
+async function testUpload(lid, courseId) {
+  ensure(); if (!NX().connected()) throw Object.assign(new Error('اربط نيرديو الأول'), { status: 400 });
+  const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l || !l.video_file) throw Object.assign(new Error('المحاضرة مالهاش فيديو'), { status: 400 });
+  const p = payload(l); if (!p.subject) throw Object.assign(new Error('المحاضرة مالهاش مادة'), { status: 400 });
+  let msg = null; const ok = await pushMcp({ id: null, msg_ids: '{}' }, l, p, async m => { msg = m; return false; }, courseId);
+  if (!ok) throw Object.assign(new Error(msg || 'الرفع فشل'), { status: 502 }); return { ok: true, payload: p };
+}
 async function push(j) {
   ensure(); const c = cfg(), l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) return run("UPDATE nerdio_jobs SET status='error', error=? WHERE id=?", 'المحاضرة اتمسحت', j.id);
   const fail = async msg => { run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", msg, j.id); if (j.tries + 1 === 3) await require('./autocoord').tell(l.batch_id, `⚠️ نيرديو: «${l.name}» مارفعتش (${msg}). صلّحها من «🔗 نيرديو» في المنسق الذكي وهتترفع لوحدها.`).catch(() => null); return false; };
@@ -124,7 +132,9 @@ function overview(bids) {
   const subjects = all(`SELECT DISTINCT l.module_id, s.id subject_id, s.name, ns.nerdio_subject FROM lectures l JOIN subjects s ON s.id=l.subject_id LEFT JOIN nerdio_subj ns ON ns.module_id=l.module_id AND ns.subject_id=s.id WHERE l.batch_id IN (${inB}) AND l.module_id IS NOT NULL ORDER BY s.name`);
   const jobs = all(`SELECT j.*, l.name lecture, l.batch_id FROM nerdio_jobs j JOIN lectures l ON l.id=j.lecture_id WHERE l.batch_id IN (${inB}) ORDER BY j.id DESC LIMIT 60`).map(j => ({ ...j, payload: j.payload ? JSON.parse(j.payload) : null }));
   let account = null; try { account = JSON.parse(setting('nerdio_account') || 'null'); } catch { /* none */ }
-  return { on: c.on, chan: c.chan, url: !!c.url, mcp: c.mcp, mcp_url: NX().mcpUrl(), account, redirect: NX().redirectUri(), modules, subjects, jobs };
+  const recent = all(`SELECT l.id, l.name, l.batch_id, l.type, d.name doctor, s.name subject, l.video_ok_at FROM lectures l LEFT JOIN users d ON d.id=l.doctor_id LEFT JOIN subjects s ON s.id=l.subject_id WHERE l.batch_id IN (${inB}) AND l.video_file IS NOT NULL ORDER BY COALESCE(l.video_at, l.sent_at) DESC LIMIT 60`);
+  let test = null; try { test = JSON.parse(setting('nerdio_test') || 'null'); } catch { /* none */ }
+  return { test, recent, on: c.on, chan: c.chan, url: !!c.url, mcp: c.mcp, mcp_url: NX().mcpUrl(), account, redirect: NX().redirectUri(), modules, subjects, jobs };
 }
 function configure(b) {
   ensure();
@@ -137,4 +147,11 @@ function mapModule(id, name, courseId) { ensure(); if (courseId !== undefined) r
 function mapSubject(mid, sid, name) { ensure(); const n = String(name || '').trim().slice(0, 120); if (n) run('INSERT INTO nerdio_subj(module_id,subject_id,nerdio_subject) VALUES(?,?,?) ON CONFLICT(module_id,subject_id) DO UPDATE SET nerdio_subject=excluded.nerdio_subject', mid, sid, n); else run('DELETE FROM nerdio_subj WHERE module_id=? AND subject_id=?', mid, sid); }
 async function retry(id) { ensure(); run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL WHERE id=?", id); const j = one('SELECT * FROM nerdio_jobs WHERE id=?', id); if (!j) throw Object.assign(new Error('مش موجود'), { status: 404 }); return push(j); }
 async function sendNow(lectureId) { ensure(); const l = one('SELECT * FROM lectures WHERE id=?', lectureId); if (!ready4(l)) throw Object.assign(new Error('المحاضرة لسه متعتمدتش (الفيديو والأسئلة)'), { status: 400 }); run('INSERT OR IGNORE INTO nerdio_jobs(lecture_id,created_at) VALUES(?,?)', l.id, Date.now()); return retry(one('SELECT id FROM nerdio_jobs WHERE lecture_id=?', l.id).id); }
-module.exports = { ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+// runs in the background (a video can take minutes, longer than the browser waits)
+function startTest(lid, courseId, by) {
+  const a = D.aid(), l = one('SELECT name FROM lectures WHERE id=?', lid) || {};
+  set('nerdio_test', JSON.stringify({ status: 'working', lecture: l.name, at: Date.now() }));
+  D.withAcademy(a, () => testUpload(lid, courseId)).then(r => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'done', lecture: l.name, payload: r.payload, at: Date.now() }))), e => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'error', lecture: l.name, error: e.message, at: Date.now() }))));
+  return { started: true };
+}
+module.exports = { startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
