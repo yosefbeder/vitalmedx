@@ -77,5 +77,5 @@ module.exports = function register(route, { PDF }) {
   route('GET', '/api/claude/threads/:id', async ({ u, p }) => { own(u); const th = CL.one('SELECT id, title, from_day, to_day, parts FROM claude_threads WHERE id=? AND owner_id=?', Number(p.id), u.owner_id) || fail(404, 'مش موجود'); return { ...th, msgs: CL.all('SELECT role, content, at FROM claude_msgs WHERE thread_id=? ORDER BY id', th.id) }; });
   route('POST', '/api/claude/chat', async ({ u, body }) => { own(u); const m = str(body.message, 8000) || fail(400, 'اكتب سؤالك'); return CL.chat(u.owner_id, { thread_id: Number(body.thread_id) || null, message: m, from: day(body.from), to: day(body.to), parts: Array.isArray(body.parts) ? body.parts.filter(k => k in CL.PARTS) : [] }); });
   route('DELETE', '/api/claude/threads/:id', async ({ u, p }) => { own(u); CL.run('DELETE FROM claude_msgs WHERE thread_id IN (SELECT id FROM claude_threads WHERE id=? AND owner_id=?)', Number(p.id), u.owner_id); CL.run('DELETE FROM claude_threads WHERE id=? AND owner_id=?', Number(p.id), u.owner_id); return { ok: true }; });
-  route('POST', '/api/claude/brief', async ({ u }) => { own(u); return { text: await CL.dailyBrief(true) }; });
+  route('POST', '/api/claude/brief', async ({ u, body }) => { own(u); return { text: await CL.dailyBrief(true, !!(body && body.ai)) }; });
 };

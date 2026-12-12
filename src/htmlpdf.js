@@ -157,7 +157,7 @@ ${STYLE_CSS[st]}
 .pair .slide{margin:0}.pair .slide img{max-height:165mm}.pair .sec{margin:0;padding:4mm 5mm}.pair .sec h3{font-size:12pt}.pair .sec{font-size:9.8pt}
 .cases .case{background:#fff;border-radius:14px;padding:4mm 5mm;margin:3mm 0;break-inside:avoid;direction:ltr;text-align:left}
 .ans{direction:ltr;text-align:left;font-size:9.4pt}.ans div{margin:1.2mm 0}.qcols{columns:2;column-gap:7mm}.qcols .q{break-inside:avoid}.keep{break-inside:avoid}.qs{break-inside:avoid}
-.wm{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:50;pointer-events:none}.wm img{width:${landscape ? 120 : 130}mm;max-height:120mm;object-fit:contain;opacity:.055;transform:rotate(-18deg);filter:grayscale(30%)}
+.wm{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:50;pointer-events:none}.wm img{width:${landscape ? 120 : 130}mm;max-height:120mm;object-fit:contain;opacity:.045;transform:rotate(-18deg)}
 </style></head><body><div class="bg"></div><div class="strip"></div>${logo ? `<div class="wm"><img src="${logo}"></div>` : ''}
 <div class="foot"><span style="display:flex;align-items:center;gap:2mm">${logo ? `<img src="${logo}" style="height:7mm;max-width:20mm;object-fit:contain">` : ''}${brand ? `<b>${esc(brand)}</b> · ` : ''}${esc(kind)}</span><span dir="ltr">${contact ? `✈️ Telegram: ${esc(contact)}` : esc(kindAr || '')}</span></div>
 <table class="page"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>
@@ -185,17 +185,47 @@ function summaryHtml(j, meta) {
   return shell({ ...meta, kind: 'Lecture Summary', kindAr: 'ملخص المذاكرة · من المحاضرة نفسها', intro: j.intro_ar, body: parts.join('') });
 }
 // lecture book: every slide on the left, its explanation on the right, then MCQs + cases + answers. meta.clean → no brand/logo (doctor copy)
+// v2.39.1 «human» look: no emoji, plain headings, slide number as a small caption, a tutor's margin note, highlighter on numbers
+const HUMAN_CSS = `<style>
+.hero{background:transparent!important;border:none!important;box-shadow:none!important;padding:2mm 0 4mm!important;border-bottom:1.5px solid #cfd8e3!important;border-radius:0!important}
+.hero:before,.hero:after{display:none!important}.kind{background:transparent!important;padding:0!important;font-weight:600;letter-spacing:.04em}
+.chip{background:transparent!important;border:1px solid #cfd8e3!important;font-weight:500}
+h2{font-weight:700;letter-spacing:.01em}.box h2{font-size:12.5pt;border-bottom:1px solid #dfe6ee;padding-bottom:1.5mm;margin-bottom:2.5mm}
+.hy,.focus{border:none!important;border-right:none!important;background:transparent!important;box-shadow:none!important;padding:2mm 0!important}
+.pair{margin:3.5mm 0;gap:7mm}.pair .slide img{max-height:80mm!important}.pair.solo{grid-template-columns:1fr}.pair.solo .slide{max-width:62%;margin:0 auto}
+.slide{border:1px solid #d5dde6!important;border-radius:4px!important;box-shadow:none!important}.slide .tag{display:none}
+.cap{font-size:7.8pt;color:#8a95a3;margin-top:1mm;direction:ltr;text-align:left}
+.pair .sec{padding:0!important}.sec h3{font-size:12pt!important;margin:0 0 1.5mm!important;border-bottom:none}
+.sec p{margin:0 0 1.8mm;line-height:1.55}.sec .ul{margin-top:1mm}
+.sec .ul li:before{width:1.3mm!important;height:1.3mm!important;border-radius:50%;top:2.5mm!important}
+.eye{background:transparent!important;border:none!important;border-right:none!important;padding:0!important;margin-top:2.5mm!important;font-family:'Noto Naskh Arabic','Noto Sans Arabic',serif;font-size:10.4pt;color:#1f4f8a!important;font-weight:500}
+.eye:before{content:'';display:inline-block;width:6mm;height:0;border-top:1.4px solid #1f4f8a;vertical-align:middle;margin-left:2mm;opacity:.6}
+mark{background:linear-gradient(transparent 52%,#fff0a3 52%,#fff0a3 92%,transparent 92%);color:inherit;padding:0 .4mm}
+.qs{background:transparent!important;border:none!important;padding:0!important}.opt{border:none!important;box-shadow:none!important;background:transparent!important;padding:.4mm 0!important}
+.q .n{background:transparent!important;color:inherit!important;font-weight:700;min-width:auto!important;padding:0 1.5mm 0 0}
+table.t{border:1px solid #d5dde6!important;box-shadow:none!important;border-radius:3px!important}table.t th{background:#f1f4f8!important}
+.cases .case{border:none!important;border-top:1px solid #e3e8ee!important;border-radius:0!important;background:transparent!important;padding:3mm 0!important}
+</style>`;
+// numbers + units get a highlighter stroke, like a student would mark them
+const hl = h => h.replace(/(^|[\s(>])((?:[≥≤<>]\s?)?\d+(?:[.,]\d+)?(?:\s?[–-]\s?\d+(?:[.,]\d+)?)?\s?(?:mg\/dL|mmol\/L|µmol\/L|umol\/L|mL\/kg\/h|cc\/kg\/h|mL\/min|mmHg|mm Hg|mg|%|h\b|hours|days|months|×\s?baseline|\/min))/g, '$1<mark>$2</mark>');
+const th = s => hl(t(s)), ulh = (xs, cls = '') => `<ul class="ul ${cls}">${xs.map(x => `<li>${th(x)}</li>`).join('')}</ul>`;
+// lecture book: every slide on the left, its explanation on the right, then MCQs + cases + answers. meta.clean → no brand/logo (doctor copy)
 function bookHtml(j, meta) {
-  const parts = [];
-  if ((j.high_yield || []).length) parts.push(`<div class="box hy"><h2>🔥 أهم النقط في المحاضرة</h2>${ul(j.high_yield)}</div>`);
-  (j.slides || []).forEach((s, i) => parts.push(`<div class="pair"><div class="slide"><img src="${s.img}"><span class="tag">Slide ${s.n || i + 1}</span></div><div class="sec"><h3><span class="num">${i + 1}</span>${t(s.heading || '')}</h3>${s.text ? `<p>${t(s.text)}</p>` : ''}${(s.points || []).length ? ul(s.points) : ''}${s.table && (s.table.head || []).length ? table(s.table) : ''}${s.focus_ar ? `<div class="eye">👀 ${esc(s.focus_ar)}</div>` : ''}</div></div>`));
-  if (!(j.slides || []).length) (j.sections || []).forEach((s, i) => parts.push(`<div class="sec"><h3><span class="num">${i + 1}</span>${t(s.heading || '')}</h3>${s.text ? `<p>${t(s.text)}</p>` : ''}${(s.points || []).length ? ul(s.points) : ''}${s.table && (s.table.head || []).length ? table(s.table) : ''}${s.focus_ar ? `<div class="eye">👀 ${esc(s.focus_ar)}</div>` : ''}</div>`));
-  if ((j.focus_ar || []).length) parts.push(`<div class="box focus"><h2>⚠️ ركزوا على الحاجات دي كويس</h2>${ul(j.focus_ar, 'rtl')}</div>`);
+  const parts = [], H = meta.human !== false, T = H ? th : t, U = H ? ulh : ul;
+  const L = H ? { hy: 'Must know', focus: 'ركزوا على الحاجات دي', mcq: n => `Questions · ${n}`, cases: n => (n > 1 ? 'Cases' : 'Case'), ans: 'Answers' } : { hy: '🔥 أهم النقط في المحاضرة', focus: '⚠️ ركزوا على الحاجات دي كويس', mcq: n => `📝 أسئلة MCQ · ${n} سؤال`, cases: n => `🩺 Case${n > 1 ? 's' : ''}`, ans: '✅ الإجابات' };
+  if (H) parts.push(HUMAN_CSS + '');
+  if ((j.high_yield || []).length) parts.push(`<div class="box hy"><h2>${L.hy}</h2>${U(j.high_yield)}</div>`);
+  (j.slides || []).forEach((s, i) => { const has = s.text || (s.points || []).length || (s.table && (s.table.head || []).length) || s.focus_ar;
+    const img = `<div><div class="slide"><img src="${s.img}"><span class="tag">Slide ${s.n || i + 1}</span></div>${H ? `<div class="cap">slide ${s.n || i + 1}</div>` : ''}</div>`;
+    if (H && !has) return parts.push(`<div class="pair solo">${img}</div>`);
+    parts.push(`<div class="pair">${img}<div class="sec"><h3>${H ? '' : `<span class="num">${i + 1}</span>`}${t(s.heading || '')}</h3>${s.text ? `<p>${T(s.text)}</p>` : ''}${(s.points || []).length ? U(s.points) : ''}${s.table && (s.table.head || []).length ? table(s.table) : ''}${s.focus_ar ? `<div class="eye">${H ? '' : '👀 '}${esc(s.focus_ar)}</div>` : ''}</div></div>`); });
+  if (!(j.slides || []).length) (j.sections || []).forEach((s, i) => parts.push(`<div class="sec"><h3>${H ? '' : `<span class="num">${i + 1}</span>`}${t(s.heading || '')}</h3>${s.text ? `<p>${T(s.text)}</p>` : ''}${(s.points || []).length ? U(s.points) : ''}${s.table && (s.table.head || []).length ? table(s.table) : ''}${s.focus_ar ? `<div class="eye">${H ? '' : '👀 '}${esc(s.focus_ar)}</div>` : ''}</div>`));
+  if ((j.focus_ar || []).length) parts.push(`<div class="box focus"><h2>${L.focus}</h2>${ul(j.focus_ar, 'rtl')}</div>`);
   const mcq = j.mcqs || [], cases = j.cases || [];
-  if (mcq.length) parts.push(`<div class="qs" style="break-before:page;break-inside:auto"><h2 class="rtl" style="margin:0 0 4mm">📝 أسئلة MCQ · ${mcq.length} سؤال</h2><div class="qcols">${mcq.map((q, i) => `<div class="q"><div class="qt"><span class="n">${i + 1}</span>${t(q.q)}</div><div class="opts">${(q.options || []).map((o, k) => `<div class="opt"><b>${L8[k]}</b>${t(o)}</div>`).join('')}</div></div>`).join('')}</div></div>`);
-  if (cases.length) parts.push(`<div class="box hy cases"><h2>🩺 Case${cases.length > 1 ? 's' : ''}</h2>${cases.map((c, i) => `<div class="case"><b>Case ${i + 1}:</b> ${t(c.scenario)}<ol style="margin:2mm 0 0">${(c.questions || []).map(q => `<li>${t(q)}</li>`).join('')}</ol></div>`).join('')}</div>`);
-  if (mcq.length || cases.length) parts.push(`<div class="box focus" style="break-inside:auto"><h2>✅ الإجابات</h2><div class="ans">${mcq.map((q, i) => `<div><b>${i + 1}. ${esc(q.answer || '?')}</b>${q.why ? ` — ${t(q.why)}` : ''}</div>`).join('')}${cases.map((c, i) => `<div style="margin-top:2mm"><b>Case ${i + 1}:</b> ${(c.answers || []).map((a, k) => `${k + 1}) ${t(a)}`).join(' · ')}</div>`).join('')}</div></div>`);
-  return shell({ ...meta, landscape: !!(j.slides || []).length, kind: 'Lecture Guide', kindAr: 'السلايدات + الشرح + الأسئلة', intro: j.intro_ar, body: parts.join('') });
+  if (mcq.length) parts.push(`<div class="qs" style="break-before:page;break-inside:auto"><h2 ${H ? 'style="margin:0 0 4mm;direction:ltr;text-align:left"' : 'class="rtl" style="margin:0 0 4mm"'}>${L.mcq(mcq.length)}</h2><div class="qcols">${mcq.map((q, i) => `<div class="q"><div class="qt"><span class="n">${i + 1}${H ? '.' : ''}</span>${t(q.q)}</div><div class="opts">${(q.options || []).map((o, k) => `<div class="opt"><b>${L8[k]}${H ? '.' : ''}</b> ${t(o)}</div>`).join('')}</div></div>`).join('')}</div></div>`);
+  if (cases.length) parts.push(`<div class="box hy cases"><h2 ${H ? 'style="direction:ltr;text-align:left"' : ''}>${L.cases(cases.length)}</h2>${cases.map((c, i) => `<div class="case"><b>Case ${i + 1}:</b> ${t(c.scenario)}<ol style="margin:2mm 0 0">${(c.questions || []).map(q => `<li>${t(q)}</li>`).join('')}</ol></div>`).join('')}</div>`);
+  if (mcq.length || cases.length) parts.push(`<div class="box focus" style="break-inside:auto"><h2 ${H ? 'style="direction:ltr;text-align:left"' : ''}>${L.ans}</h2><div class="ans">${mcq.map((q, i) => `<div><b>${i + 1}. ${esc(q.answer || '?')}</b>${q.why ? ` ${H ? '·' : '—'} ${t(q.why)}` : ''}</div>`).join('')}${cases.map((c, i) => `<div style="margin-top:2mm"><b>Case ${i + 1}:</b> ${(c.answers || []).map((a, k) => `${k + 1}) ${t(a)}`).join(' · ')}</div>`).join('')}</div></div>`);
+  return shell({ ...meta, landscape: !!(j.slides || []).length, kind: 'Lecture Guide', kindAr: H ? 'Lecture Guide' : 'السلايدات + الشرح + الأسئلة', intro: j.intro_ar, body: parts.join('') });
 }
 // v2.39 question bank: subject → questions (lecture name small), answers + cases answers at the end of each subject
 function bankHtml(groups, meta) {

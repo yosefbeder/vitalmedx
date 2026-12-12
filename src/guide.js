@@ -22,7 +22,11 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS guide_fixes(id INTEGER PRIMARY KEY, guide_id INTEGER, lecture_id INTEGER, by_id INTEGER, note TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', at INTEGER NOT NULL, done_by INTEGER, done_at INTEGER);
     CREATE TABLE IF NOT EXISTS qbank(id INTEGER PRIMARY KEY, guide_id INTEGER, lecture_id INTEGER, batch_id INTEGER, module_id INTEGER, subject_id INTEGER, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS qbank_lec ON qbank(lecture_id); CREATE INDEX IF NOT EXISTS qbank_mod ON qbank(module_id);`);
+  // v2.40 slide library (same slide again → its explanation is reused, no cost), learned instructions, batch jobs, cost split
+  db.exec(`CREATE TABLE IF NOT EXISTS slide_lib(key TEXT PRIMARY KEY, data TEXT NOT NULL, model TEXT, uses INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS rule_props(id INTEGER PRIMARY KEY, text TEXT NOT NULL, src TEXT, ref INTEGER, by_id INTEGER, status TEXT NOT NULL DEFAULT 'pending', at INTEGER NOT NULL, done_by INTEGER, done_at INTEGER);`);
   const cols = t => db.prepare(`SELECT name FROM pragma_table_info('${t}')`).all().map(r => r.name);
+  for (const c of ['batch_id TEXT', 'phase TEXT', 'ctx TEXT', 'uni_id INTEGER', 'model_explain TEXT', 'cost_explain REAL', 'cost_q REAL', 'lib_hits INTEGER', 'text_slides INTEGER', 'mode TEXT']) if (!cols('guides').includes(c.split(' ')[0])) db.exec('ALTER TABLE guides ADD COLUMN ' + c);
   if (!cols('lectures').includes('guide_id')) db.exec('ALTER TABLE lectures ADD COLUMN guide_id INTEGER');
   try { if (!cols('lfiles').includes('guide_id')) db.exec('ALTER TABLE lfiles ADD COLUMN guide_id INTEGER'); } catch { /* no lfiles yet */ }
   // v2.39 one time: doctors stop sending a questions file → open lectures don't wait for one any more
@@ -59,53 +63,122 @@ async function slidesOf(buf, name, mime, dir) {
   await sh('pdftoppm', ['-jpeg', '-jpegopt', 'quality=78', '-scale-to', '1100', src, path.join(dir, 's')], { timeout: 600e3 });
   const txt = await sh('pdftotext', ['-layout', '-enc', 'UTF-8', src, '-']).catch(() => ''), per = txt.split('\f');
   const files = fs.readdirSync(dir).filter(f => /^s-\d+\.jpg$/.test(f)).sort((a, b) => parseInt(a.slice(2)) - parseInt(b.slice(2)));
+  // v2.40 which pages carry pictures: a page with only text is sent to the AI as text (much cheaper than a picture)
+  const imgPages = new Set(); try { const li = await sh('pdfimages', ['-list', src]); for (const ln of li.split('\n').slice(2)) { const m = /^\s*(\d+)\s+\d+\s+(\w+)\s+(\d+)\s+(\d+)/.exec(ln); if (m && m[2] !== 'smask' && Number(m[3]) * Number(m[4]) >= 120 * 120) imgPages.add(Number(m[1])); } } catch { for (let i = 1; i <= n; i++) imgPages.add(i); }
   fs.unlinkSync(src);
-  return { pages: files.map((f, i) => ({ n: i + 1, file: path.join(dir, f), text: String(per[i] || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 2500) })), text: txt.slice(0, 150000) };
+  return { pages: files.map((f, i) => { const file = path.join(dir, f), text = String(per[i] || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 2500);
+    return { n: i + 1, file, text, textOnly: !imgPages.has(i + 1) && text.length >= 80 && fs.statSync(file).size < 90 * 1024 }; }), text: txt.slice(0, 150000) };
 }
 
 /* ---------- 2. the AI writes it ---------- */
 const parse = t => { try { return JSON.parse(/\{[\s\S]*\}/.exec(t || '')[0]); } catch { return null; } };
 const RULES = `Use ONLY what is in the lecture. Never add facts from outside. Never write any university, college, country, city or person name (no doctor names). Keep every number, dose and value exactly as written.
 Medical content in clear English (medical terms always in English). Coaching notes in Egyptian Arabic like a good tutor («ركزوا كويس على ...»، «دي بتيجي في الامتحان كتير»، «متلخبطوش بين ... و ...»), medical terms in English inside the Arabic sentence.`;
-async function ask(sys, content, maxTokens, meter) {
+// v2.40 the human look: what makes the file read like a tutor wrote it (approved on lecture #167)
+const STYLE = `Write like an experienced human tutor, never like an AI:
+- Vary the shape from slide to slide: a short paragraph on one, only points on another, a small table where things are compared. Never the same template every time.
+- No emoji. No stock phrases ("In summary", "It is important to note", "Let's dive", "Key takeaways", "In conclusion", "Overall").
+- Use the usual medical abbreviations (HR, BP, CO, ACEi, AKI…) and arrows (↑ ↓ →) the way a tutor writes on the board.
+- Every fact written on the slide must be in your explanation (this is an explanation file, never drop information to be short). Middle length: fuller than a summary, shorter than a textbook.
+- focus_ar (the blue margin note) only where a student really needs a warning or a memory hook; most slides have none. Never repeat the same Arabic sentence twice.
+- Title, outline / objectives, references and "thank you" slides: heading only, no points, no note.`;
+const MCQ_RULES = `MCQs like a real exam: one best answer; most with 5 options, some with 4; spread the correct letters evenly (never mostly A or B); include a few "EXCEPT"/"NOT" stems and a few short clinical vignettes (age, sex, complaint, one or two findings); distractors plausible and from the same lecture; no "all of the above".`;
+// the instructions file of «مسؤول التلخيص»: the owner's own rules, learned from his and the doctors' corrections; first in every prompt (the same start every time is cached = cheaper)
+const RULES_CAP = 6000;
+const rulesText = () => String(setting('sum_rules') || '').trim().slice(0, RULES_CAP);
+const sysOf = base => { const r = rulesText(); return r ? `Standing instructions from the academy (always follow them):\n${r}\n\n${base}` : base; };
+async function ask(sys, content, maxTokens, meter, model) {
   const CL = require('./claude');
   for (let i = 0; i < 2; i++) {
-    const t = await CL.ask(sys, [{ role: 'user', content }], maxTokens, { timeout: 600e3, meter });
+    const t = await CL.ask(sysOf(sys), [{ role: 'user', content }], maxTokens, { timeout: 600e3, meter, kind: 'guide', what: 'دليل محاضرة', ref: meter && meter.ref, ...(model ? { model } : {}) });
     const j = parse(t); if (j) return j;
     if (CL.blocked()) throw err('مفتاح الـ AI واقف', 503, { held: true });
   }
   throw err('مسؤول التلخيص مقدرش يكمّل الملف دلوقتي، هيتجرب تاني', 502);
 }
-async function notesFor(pages, title, meter) { // explanation of each slide, CHUNK slides per call
-  const out = [];
-  for (let i = 0; i < pages.length; i += CHUNK) {
-    const part = pages.slice(i, i + CHUNK), content = [];
-    for (const p of part) {
-      content.push({ type: 'text', text: `Slide ${p.n}${p.text ? ` (text found on it):\n${p.text.slice(0, 1500)}` : ''}` });
-      content.push({ type: 'image', source: { type: 'base64', media_type: /\.png$/.test(p.file) ? 'image/png' : 'image/jpeg', data: fs.readFileSync(p.file).toString('base64') } });
-    }
-    content.push({ type: 'text', text: `Lecture: «${title}». These are slides ${part[0].n} to ${part[part.length - 1].n}. A doctor will explain the lecture from a file where each slide is on the left and YOUR explanation of it is on the right; students study from the same file.
-${RULES}
-For EVERY slide above write its explanation: a clear heading, an optional short paragraph, the key points (bullets), a small table only when the slide compares/classifies things, and a one-line Egyptian Arabic note (focus_ar) only when it really matters. Explain diagrams and images in words. Title / outline / "thank you" slides: one short line only.
-Return JSON only: {"slides":[{"n":${part[0].n},"heading":"...","text":"optional","points":["..."],"table":{"head":[".."],"rows":[[".."]]},"focus_ar":"optional"}]}` });
-    const j = await ask('You are a careful medical educator who explains lecture slides accurately. Output JSON only.', content, 260 * part.length + 1200, meter);
-    const by = new Map((j.slides || []).map(x => [Number(x.n), x]));
-    for (const p of part) out.push({ heading: '', points: [], ...(by.get(p.n) || {}), n: p.n });
+const SYS_NOTES = 'You are a careful medical educator who explains lecture slides accurately. Output JSON only.';
+const normKey = t => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+const libKey = p => p.textOnly ? 't:' + sha(normKey(p.text)) : 'i:' + sha(fs.readFileSync(p.file));
+const isDiagram = p => !p.textOnly && String(p.text || '').length < 120;
+function notesPrompt(part, title) {
+  const content = [];
+  for (const p of part) {
+    if (p.textOnly) { content.push({ type: 'text', text: `Slide ${p.n} (text-only slide, no picture):\n${p.text.slice(0, 2000)}` }); continue; }
+    content.push({ type: 'text', text: `Slide ${p.n}${p.text ? ` (text found on it):\n${p.text.slice(0, 1500)}` : ''}` });
+    content.push({ type: 'image', source: { type: 'base64', media_type: /\.png$/.test(p.file) ? 'image/png' : 'image/jpeg', data: fs.readFileSync(p.file).toString('base64') } });
   }
+  content.push({ type: 'text', text: `Lecture: «${title}». These are slides ${part[0].n} to ${part[part.length - 1].n}. A doctor will explain the lecture from a file where each slide is on the left and YOUR explanation of it is on the right; students study from the same file.
+${RULES}
+${STYLE}
+For EVERY slide above write: a heading, then whatever fits that slide (a short paragraph and/or the key points, a small table only when the slide compares/classifies things), and focus_ar only when it really matters. Explain diagrams and images in words.
+Return JSON only: {"slides":[{"n":${part[0].n},"heading":"...","text":"optional","points":["..."],"table":{"head":[".."],"rows":[[".."]]},"focus_ar":"optional"}]}` });
+  return content;
+}
+// explanation of each slide: the slide library first (no cost), text-only slides as text, CHUNK slides per call.
+// o.model = the explanation model of this university; o.main = the academy model (for diagram-heavy chunks when «الرسومات المعقدة على Astra» is on)
+function chunksOf(todo) { const out = []; for (let i = 0; i < todo.length; i += CHUNK) out.push(todo.slice(i, i + CHUNK)); return out; }
+const chunkModel = (part, o) => (o.diagMain && part.filter(isDiagram).length >= part.length / 2 ? o.main : o.model) || null;
+function mergeNotes(pages, got, stats) {
+  const out = []; for (const p of pages) { const x = got.get(p.n); out.push({ heading: '', points: [], ...(x || {}), n: p.n }); }
   return out;
+}
+function libSave(part, by, model) { for (const p of part) { const x = by.get(p.n); if (!x || !x.heading) continue; const { n, ...data } = x; try { run('INSERT INTO slide_lib(key,data,model,at) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data, model=excluded.model, at=excluded.at', p.key, JSON.stringify(data), model || null, Date.now()); } catch { /* */ } } }
+function libLookup(pages, stats) {
+  const got = new Map(), todo = [];
+  for (const p of pages) { p.key = libKey(p); const hit = setting('guide_lib') === '0' ? null : one('SELECT data FROM slide_lib WHERE key=?', p.key);
+    if (hit) { try { got.set(p.n, { ...JSON.parse(hit.data), n: p.n }); run('UPDATE slide_lib SET uses=uses+1 WHERE key=?', p.key); stats.lib++; continue; } catch { /* redo it */ } }
+    if (p.textOnly) stats.text++; todo.push(p); }
+  return { got, todo };
+}
+async function notesFor(pages, title, meter, o = {}) {
+  const stats = o.stats || { lib: 0, text: 0 }, { got, todo } = libLookup(pages, stats);
+  for (const part of chunksOf(todo)) {
+    const model = chunkModel(part, o);
+    const j = await ask(SYS_NOTES, notesPrompt(part, title), 260 * part.length + 1200, meter, model);
+    const by = new Map((j.slides || []).map(x => [Number(x.n), x])); libSave(part, by, model); for (const [k, v] of by) got.set(k, v);
+  }
+  return mergeNotes(pages, got, stats);
+}
+// clean-up after the AI: no notes on title/outline/thanks slides, no repeated phrases, no repeated Arabic notes
+const TITLE_RE = /^(outline|objectives?|learning objectives|contents?|agenda|references?|thank(s| you)|questions\??|any questions|summary of objectives)\b/i;
+function polish(j) {
+  const seenAr = new Set(), seenPt = new Set();
+  for (const sl of j.slides || []) {
+    if (TITLE_RE.test(String(sl.heading || '').trim()) || (!(sl.points || []).length && !sl.text && !sl.table)) { if (TITLE_RE.test(String(sl.heading || '').trim())) { sl.points = []; delete sl.text; delete sl.table; delete sl.focus_ar; } }
+    sl.points = (sl.points || []).filter(x => { const k = normKey(x); if (!k || seenPt.has(k)) return false; seenPt.add(k); return true; });
+    if (sl.focus_ar) { const k = normKey(sl.focus_ar); if (seenAr.has(k)) delete sl.focus_ar; else seenAr.add(k); }
+  }
+  if (Array.isArray(j.focus_ar)) j.focus_ar = [...new Set(j.focus_ar.map(x => String(x).trim()).filter(Boolean))];
+  return j;
+}
+// the correct letters spread over A..E (the AI likes A/B): move each answer to a planned letter by swapping two options
+function balance(mcqs, seed) {
+  let h = 0; for (const ch of String(seed || 'x')) h = (h * 31 + ch.charCodeAt(0)) >>> 0; const rnd = () => ((h = (h * 1103515245 + 12345) >>> 0) / 4294967296);
+  const L_ = 'ABCDEFGH'; let plan = [];
+  return mcqs.map(q => {
+    const n = q.options.length; if (n < 3 || /all of the above|none of the above|both|كل ما سبق/i.test(q.options.join(' '))) return q;
+    if (!plan.length) { plan = [...Array(Math.min(n, 5)).keys()]; for (let i = plan.length - 1; i > 0; i--) { const k = Math.floor(rnd() * (i + 1)); [plan[i], plan[k]] = [plan[k], plan[i]]; } }
+    const want = plan.shift() % n, cur = L_.indexOf(q.answer); if (cur < 0 || want === cur) return q;
+    const opts = [...q.options]; [opts[cur], opts[want]] = [opts[want], opts[cur]]; return { ...q, options: opts, answer: L_[want] };
+  });
 }
 const counts = n => (n <= 12 ? [8, 1] : n <= 30 ? [12, 1] : n <= 50 ? [15, 2] : [20, 2]);
 async function wrapUp(title, slides, text, nPages, meter) { // intro, high-yield, MCQs, cases (text only: cheap)
   const [q, c] = counts(nPages || Math.ceil((text || '').length / 1200));
   const notes = slides.map(s => `#${s.n} ${s.heading || ''}: ${[s.text, ...(s.points || [])].filter(Boolean).join(' | ')}`).join('\n').slice(0, 60000);
   const ask1 = `Lecture: «${title}».\n\nExplanation of the slides:\n${notes}\n\nText of the lecture file:\n${String(text || '').slice(0, 60000)}\n\n${RULES}
-${slides.length ? '' : 'There are no slide pictures: also write the explanation itself as 4 to 10 sections.\n'}Write about ${q} MCQs (more or fewer only if the lecture clearly needs it; one best answer, 4 or 5 options, answer clearly stated in the lecture, a short "why") and ${c} clinical case${c > 1 ? 's' : ''} with 2-4 questions each and their answers. Mix recall and understanding; no trick questions.
+${slides.length ? '' : 'There are no slide pictures: also write the explanation itself as 4 to 10 sections.\n'}${STYLE}
+Write about ${q} MCQs (more or fewer only if the lecture clearly needs it; answer clearly stated in the lecture, a short "why") and ${c} clinical case${c > 1 ? 's' : ''} with 2-4 questions each and their answers. Mix recall and understanding; no trick questions.
+${MCQ_RULES}
+focus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page: the most important things and the common confusions of THIS lecture.
 Return JSON only: {"title":"lecture title","intro_ar":"one Egyptian Arabic sentence about the lecture","high_yield":["most important points, English"],"focus_ar":["3-5 Egyptian Arabic lines: what to focus on, common confusions"],${slides.length ? '' : '"sections":[{"heading":"..","text":"..","points":[".."],"table":{"head":[".."],"rows":[[".."]]},"focus_ar":".."}],'}"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":".."}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}]}`;
-  const j = await ask('You are a careful medical educator who writes accurate exam questions. Output JSON only.', [{ type: 'text', text: ask1 }], 9000, meter);
+  const j = await ask(SYS_Q, [{ type: 'text', text: ask1 }], 9000, meter);
   j.mcqs = (j.mcqs || []).filter(x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim()) && 'ABCDEFGH'.indexOf(String(x.answer).trim().toUpperCase()) < x.options.length).map(x => ({ ...x, answer: String(x.answer).trim().toUpperCase() }));
+  j.mcqs = balance(j.mcqs, title);
   j.cases = (j.cases || []).filter(x => x && x.scenario && (x.questions || []).length);
   return j;
 }
+const SYS_Q = 'You are a careful medical educator who writes accurate exam questions. Output JSON only.';
 
 /* ---------- 3. the two PDFs ---------- */
 const imgData = f => `data:${/\.png$/.test(f) ? 'image/png' : 'image/jpeg'};base64,${fs.readFileSync(f).toString('base64')}`;
@@ -120,12 +193,18 @@ async function render(g, j, meta) {
 }
 
 /* ---------- 4. the whole job ---------- */
-function estimate(nSlides) { // USD, before doing anything
-  const CL = require('./claude'), c = CL.aiCfg(), [pi, po] = CL.priceOf(c ? c.model : '');
-  const tin = nSlides * 1400 + 3500 + Math.min(nSlides, 60) * 200, tout = nSlides * 190 + 4500 + nSlides * 150; // + the model's own thinking
-  const usd = (tin * pi + tout * po) / 1e6, rate = Number(setting('usd_egp') || 55);
-  return { usd: Math.round(usd * 100) / 100, egp: Math.round(usd * rate), slides: nSlides };
+// tokens of one lecture (approximate): the explanation part grows with the slides, the questions part is almost fixed
+const tokensOf = n => ({ ein: n * 1400 + Math.ceil(n / CHUNK) * 1500, eout: n * 340, qin: Math.min(n, 60) * 200 + 3500, qout: 4500 + n * 40 });
+function priceUsd(model, tin, tout) { const CL = require('./claude'), [pi, po] = CL.priceOf(model); return (tin * pi + tout * po) / 1e6; }
+// USD / EGP before doing anything; explain model (per university) + questions on the academy model
+function estimate(nSlides, explainModel) {
+  const CL = require('./claude'), c = CL.aiCfg(), main = c ? c.model : '', em = explainModel || main, t = tokensOf(nSlides), rate = Number(setting('usd_egp') || 55);
+  const e = priceUsd(em, t.ein, t.eout), q = priceUsd(main, t.qin, t.qout), usd = e + q, r2 = x => Math.round(x * 100) / 100;
+  return { usd: r2(usd), egp: Math.round(usd * rate), slides: nSlides, explain_usd: r2(e), questions_usd: r2(q), explain_model: em, questions_model: main };
 }
+// the university's explanation model (settings), else the academy model
+function modelFor(uniId) { let m = {}; try { m = JSON.parse(setting('guide_models') || '{}') || {}; } catch { /* */ } return (uniId && m[uniId]) || null; }
+function uniOfBatch(bid) { const b = bid ? one('SELECT university_id FROM batches WHERE id=?', bid) : null; return b ? b.university_id : null; }
 const get = id => { ensure(); return one('SELECT * FROM guides WHERE id=?', id); };
 // opts: { buf, name, mime, title, chips, lfile_id, lecture_id, bigOk }
 async function build(opts) {
@@ -139,23 +218,99 @@ async function build(opts) {
   }
   const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,created_at,updated_at) VALUES(?,?,?,?,'working',?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || '', T, T).lastInsertRowid);
   const dir = path.join(dataDir(), `a${D.aid()}-g${id}`); fs.mkdirSync(dir, { recursive: true }); run('UPDATE guides SET dir=? WHERE id=?', dir, id);
-  const meter = {};
+  const meter = { ref: opts.title || '' }, mq = { ref: opts.title || '' }, uni = opts.uni_id || uniOfBatch(opts.batch_id), em = modelFor(uni), main = (CL.aiCfg() || {}).model, stats = { lib: 0, text: 0 };
+  run('UPDATE guides SET uni_id=?, model_explain=? WHERE id=?', uni || null, em || main || null, id);
   try {
     const sl = await slidesOf(buf, opts.name, opts.mime, dir); run('UPDATE guides SET slides=? WHERE id=?', sl.pages.length, id);
-    if (sl.pages.length > BIG() && !opts.bigOk) { run("UPDATE guides SET status='big' WHERE id=?", id); return { ...get(id), big: true, estimate: estimate(sl.pages.length) }; }
+    if (sl.pages.length > BIG() && !opts.bigOk) { run("UPDATE guides SET status='big' WHERE id=?", id); return { ...get(id), big: true, estimate: estimate(sl.pages.length, em) }; }
     if (!sl.pages.length && !String(sl.text || '').trim()) throw err('الملف مفيهوش سلايدات ولا كلام أقدر أقراه');
     const title = opts.title || 'Lecture';
-    const slides = sl.pages.length ? await notesFor(sl.pages, title, meter) : [];
-    const j = await wrapUp(title, slides, sl.text, sl.pages.length, meter); j.slides = slides; j.title = j.title || title;
+    if (opts.batch && CL.canBatch()) return await batchStart(id, sl, title, opts, { model: em, main, diagMain: setting('guide_diag_main') === '1' });
+    const slides = sl.pages.length ? await notesFor(sl.pages, title, meter, { model: em, main, diagMain: setting('guide_diag_main') === '1', stats }) : [];
+    const j = await wrapUp(title, slides, sl.text, sl.pages.length, mq); j.slides = slides; j.title = j.title || title; polish(j);
     require('./autocoord').scrub(j);
     const paths = await render({ id, dir, title }, j, opts);
-    run("UPDATE guides SET status='done', json=?, doc_path=?, pub_path=?, cost=?, tin=?, tout=?, title=?, error=NULL, updated_at=? WHERE id=?", JSON.stringify(j), paths.doc_path, paths.pub_path, meter.cost || 0, meter.tin || 0, meter.tout || 0, j.title, Date.now(), id);
+    const cost = (meter.cost || 0) + (mq.cost || 0);
+    run("UPDATE guides SET status='done', json=?, doc_path=?, pub_path=?, cost=?, cost_explain=?, cost_q=?, tin=?, tout=?, lib_hits=?, text_slides=?, title=?, error=NULL, updated_at=? WHERE id=?", JSON.stringify(j), paths.doc_path, paths.pub_path, cost, meter.cost || 0, mq.cost || 0, (meter.tin || 0) + (mq.tin || 0), (meter.tout || 0) + (mq.tout || 0), stats.lib, stats.text, j.title, Date.now(), id);
     return get(id);
   } catch (e) {
-    run("UPDATE guides SET status=?, error=?, cost=?, updated_at=? WHERE id=?", e.held ? 'held' : 'error', String(e.message).slice(0, 300), meter.cost || 0, Date.now(), id);
+    run("UPDATE guides SET status=?, error=?, cost=?, updated_at=? WHERE id=?", e.held ? 'held' : 'error', String(e.message).slice(0, 300), (meter.cost || 0) + (mq.cost || 0), Date.now(), id);
     try { require('./health').log('guide', `دليل #${id} «${opts.title || ''}»: ${e.message}`); } catch { /* optional */ }
     throw e;
   }
+}
+/* ---------- v2.40 archive guides through the Batch API (half price, ready within 24h) ---------- */
+async function batchStart(id, sl, title, opts, o) {
+  const stats = { lib: 0, text: 0 }, { got, todo } = libLookup(sl.pages, stats), reqs = [];
+  chunksOf(todo).forEach((part, k) => reqs.push({ id: `n${k}`, system: sysOf(SYS_NOTES), content: notesPrompt(part, title), maxTokens: 260 * part.length + 1200, model: chunkModel(part, o) || undefined }));
+  const ctx = { title, text: String(sl.text || '').slice(0, 150000), pages: sl.pages.map(p => ({ n: p.n, file: p.file, key: p.key, text: p.text, textOnly: p.textOnly })), parts: chunksOf(todo).map(pt => pt.map(p => p.n)), models: reqs.map(r => r.model || null), got: [...got.values()], stats, opts: { chips: opts.chips || [], lecture_id: opts.lecture_id || null, lfile_id: opts.lfile_id || null } };
+  if (!reqs.length) { ctx.phase = 'wrap'; const bid = await require('./claude').batchSubmit([wrapReq(ctx)]); run("UPDATE guides SET status='batch', mode='batch', phase='wrap', batch_id=?, ctx=?, updated_at=? WHERE id=?", bid, JSON.stringify(ctx), Date.now(), id); return { ...get(id), batch: true }; }
+  const bid = await require('./claude').batchSubmit(reqs);
+  run("UPDATE guides SET status='batch', mode='batch', phase='notes', batch_id=?, ctx=?, updated_at=? WHERE id=?", bid, JSON.stringify(ctx), Date.now(), id);
+  return { ...get(id), batch: true };
+}
+function wrapPrompt(title, slides, text, nPages) { // same words as wrapUp (kept in one place)
+  const [q, c] = counts(nPages || Math.ceil((text || '').length / 1200));
+  const notes = slides.map(s => `#${s.n} ${s.heading || ''}: ${[s.text, ...(s.points || [])].filter(Boolean).join(' | ')}`).join('\n').slice(0, 60000);
+  return `Lecture: «${title}».\n\nExplanation of the slides:\n${notes}\n\nText of the lecture file:\n${String(text || '').slice(0, 60000)}\n\n${RULES}\n${slides.length ? '' : 'There are no slide pictures: also write the explanation itself as 4 to 10 sections.\n'}${STYLE}\nWrite about ${q} MCQs (answer clearly stated in the lecture, a short "why") and ${c} clinical case${c > 1 ? 's' : ''} with 2-4 questions each and their answers.\n${MCQ_RULES}\nfocus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page.\nReturn JSON only: {"title":"lecture title","intro_ar":"..","high_yield":[".."],"focus_ar":[".."],${slides.length ? '' : '"sections":[{"heading":"..","text":"..","points":[".."]}],'}"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":".."}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}]}`;
+}
+const wrapReq = ctx => ({ id: 'wrap', system: sysOf(SYS_Q), content: [{ type: 'text', text: wrapPrompt(ctx.title, ctx.slides || [], ctx.text, ctx.pages.length) }], maxTokens: 9000 });
+async function batchTick() {
+  ensure(); const CL = require('./claude');
+  // v2.40 platform copies made before the lighter watermark were 5-15 MB: make them again (no AI, one per run)
+  try { const big = all("SELECT id, pub_path, dir FROM guides WHERE status='done' AND reused_from IS NULL AND pub_path IS NOT NULL AND COALESCE(mode,'')<>'v240' ORDER BY id DESC LIMIT 20").find(g => { try { return fs.statSync(g.pub_path).size > 5e6 && g.dir && fs.existsSync(g.dir); } catch { return false; } });
+    if (big) { await rerender(big.id); run("UPDATE guides SET mode='v240' WHERE id=?", big.id); for (const l of all('SELECT id FROM lectures WHERE guide_id=?', big.id)) run('UPDATE lectures SET sum_path=? WHERE id=?', get(big.id).pub_path, l.id); } } catch (e) { console.error('guide shrink', e.message); }
+  for (const g of all("SELECT * FROM guides WHERE status='batch' AND batch_id IS NOT NULL ORDER BY id LIMIT 5")) {
+    const ctx = JSON.parse(g.ctx || '{}'), meter = { ref: g.title };
+    try {
+      const r = await CL.batchPoll(g.batch_id, { meter, ref: g.title }); if (!r) continue;
+      run('UPDATE guides SET cost=COALESCE(cost,0)+?, tin=COALESCE(tin,0)+?, tout=COALESCE(tout,0)+? WHERE id=?', meter.cost || 0, meter.tin || 0, meter.tout || 0, g.id);
+      if (g.phase === 'notes') {
+        const got = new Map((ctx.got || []).map(x => [x.n, x])); let miss = [];
+        ctx.parts.forEach((nums, k) => { const res = r.results[`n${k}`], j = res && parse(res.text); if (!j) { miss.push(k); return; } const by = new Map((j.slides || []).map(x => [Number(x.n), x])); libSave(ctx.pages.filter(p => nums.includes(p.n)), by, ctx.models[k]); for (const [n, v] of by) got.set(n, v); });
+        if (miss.length) { const pages = ctx.pages.filter(p => miss.some(k => ctx.parts[k].includes(p.n))); for (const part of chunksOf(pages)) { const j = await ask(SYS_NOTES, notesPrompt(part, ctx.title), 260 * part.length + 1200, meter, ctx.models[0] || null); for (const x of j.slides || []) got.set(Number(x.n), x); } } // the few that failed: normal call
+        ctx.slides = mergeNotes(ctx.pages, got); const bid = await CL.batchSubmit([wrapReq(ctx)]);
+        run("UPDATE guides SET phase='wrap', batch_id=?, ctx=?, cost_explain=COALESCE(cost_explain,0)+?, updated_at=? WHERE id=?", bid, JSON.stringify(ctx), meter.cost || 0, Date.now(), g.id); continue;
+      }
+      let j = r.results.wrap && parse(r.results.wrap.text);
+      if (!j) j = await wrapUp(ctx.title, ctx.slides || [], ctx.text, ctx.pages.length, meter);
+      else { j.mcqs = balance((j.mcqs || []).filter(x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim())).map(x => ({ ...x, answer: String(x.answer).trim().toUpperCase() })), ctx.title); j.cases = (j.cases || []).filter(x => x && x.scenario && (x.questions || []).length); }
+      j.slides = ctx.slides || []; j.title = j.title || ctx.title; polish(j); require('./autocoord').scrub(j);
+      const paths = await render(g, j, ctx.opts || {});
+      run("UPDATE guides SET status='done', json=?, doc_path=?, pub_path=?, cost_q=?, lib_hits=?, text_slides=?, title=?, ctx=NULL, error=NULL, updated_at=? WHERE id=?", JSON.stringify(j), paths.doc_path, paths.pub_path, meter.cost || 0, (ctx.stats || {}).lib || 0, (ctx.stats || {}).text || 0, j.title, Date.now(), g.id);
+      const lid = g.lecture_id || (ctx.opts || {}).lecture_id; if (lid) attach(g.id, lid);
+      try { if (g.lfile_id) { const f = one('SELECT * FROM lfiles WHERE id=?', g.lfile_id); if (f && !f.guide_id) { run('UPDATE lfiles SET guide_id=? WHERE id=?', g.id, f.id); } } } catch { /* */ }
+      try { require('./bot').sendAdmin(`📘 دليل «${j.title}» خلص (Batch) · التكلفة ≈ ${Math.round((get(g.id).cost || 0) * 100) / 100}$`).catch(() => null); } catch { /* */ }
+    } catch (e) {
+      if (e.held) continue; run("UPDATE guides SET status='error', error=? WHERE id=?", String(e.message).slice(0, 300), g.id);
+      try { require('./health').log('guide', `دليل Batch #${g.id}: ${e.message}`); } catch { /* */ }
+    }
+  }
+}
+
+/* ---------- v2.40 «تعليمات مسؤول التلخيص»: learned from corrections, the owner approves each rule ---------- */
+function rulesView() { ensure(); return { text: rulesText(), cap: RULES_CAP, props: all("SELECT p.*, u.name by_name FROM rule_props p LEFT JOIN users u ON u.id=p.by_id WHERE p.status='pending' ORDER BY p.id DESC LIMIT 50"), learned: all("SELECT * FROM rule_props WHERE status='approved' ORDER BY id DESC LIMIT 20") }; }
+function setRules(text) { const t = String(text || '').trim(); if (t.length > RULES_CAP) throw err(`التعليمات أطول من الحد (${RULES_CAP} حرف). اختصرها.`); run("INSERT INTO settings(key,value) VALUES('sum_rules',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", t); return rulesView(); }
+// a correction → one short general rule (cheap model); falls back to the correction itself
+async function propose(src, ref, byId, note) {
+  ensure(); note = String(note || '').trim(); if (!note) return null; let text = note.slice(0, 300);
+  try { const CL = require('./claude'), c = CL.aiCfg(); if (c) { const cheap = c.provider === 'openai' ? 'gpt-4.1-mini' : 'claude-haiku-4-5';
+    const t = await CL.ask('You turn one correction of a medical lecture guide into ONE short general instruction for future guides (Egyptian Arabic or English, max 25 words). If the correction is only about this one lecture (a single wrong fact) reply exactly: SKIP', [{ role: 'user', content: note.slice(0, 1500) }], 120, { model: cheap, kind: 'rules', what: 'تعليمات مسؤول التلخيص' });
+    if (t && /^SKIP\b/i.test(t.trim())) return null; if (t) text = t.trim().replace(/^["'-•\s]+|["']$/g, '').slice(0, 300); } } catch { /* raw note */ }
+  if (one("SELECT 1 FROM rule_props WHERE text=? AND status IN ('pending','approved')", text)) return null;
+  return Number(run('INSERT INTO rule_props(text,src,ref,by_id,at) VALUES(?,?,?,?,?)', text, src, ref || null, byId || null, Date.now()).lastInsertRowid);
+}
+function decideProp(u, id, ok, text) {
+  ensure(); const p = one('SELECT * FROM rule_props WHERE id=?', id); if (!p || p.status !== 'pending') throw err('الاقتراح مش موجود', 404);
+  if (ok) { const t = String(text || p.text).trim().slice(0, 300), cur = rulesText(), next = (cur ? cur + '\n' : '') + '- ' + t; if (next.length > RULES_CAP) throw err('التعليمات وصلت للحد. اختصر الموجود الأول.'); setRules(next); run("UPDATE rule_props SET status='approved', text=?, done_by=?, done_at=? WHERE id=?", t, u.id, Date.now(), id); }
+  else run("UPDATE rule_props SET status='rejected', done_by=?, done_at=? WHERE id=?", u.id, Date.now(), id);
+  return rulesView();
+}
+// what the owner changed by hand in a guide → a correction text
+function diffNote(a, b) {
+  const out = []; const sa = new Map((a.slides || []).map(x => [x.n, x])); for (const x of b.slides || []) { const o = sa.get(x.n); if (!o) continue; const t0 = JSON.stringify([o.heading, o.text, o.points, o.focus_ar]), t1 = JSON.stringify([x.heading, x.text, x.points, x.focus_ar]); if (t0 !== t1) out.push(`slide ${x.n}: before ${t0.slice(0, 300)} → after ${t1.slice(0, 300)}`); if (out.length >= 6) break; }
+  if (JSON.stringify(a.mcqs || []) !== JSON.stringify(b.mcqs || [])) out.push('the MCQs were edited');
+  return out.join('\n');
 }
 // the platform copy again (new logo / style / name) from the saved slides + text, no AI
 async function rerender(id) { const g = get(id); if (!g || g.status !== 'done') throw err('الدليل مش جاهز'); const j = JSON.parse(g.json); const p = await render(g, j, {}); run('UPDATE guides SET doc_path=?, pub_path=? WHERE id=?', p.doc_path, p.pub_path, id); return get(id); }
@@ -202,11 +357,13 @@ async function reportFix(u, lid, note) {
 }
 const openFixes = lid => { ensure(); return all("SELECT f.*, u.name by_name FROM guide_fixes f LEFT JOIN users u ON u.id=f.by_id WHERE f.lecture_id=? AND f.status='open' ORDER BY f.id", lid); };
 // staff edits a slide's text / a question (by the JSON path) and the two PDFs are made again
-async function editGuide(gid, j) { ensure(); const g = get(gid); if (!g) throw err('الدليل مش موجود', 404); if (!j || !Array.isArray(j.slides)) throw err('الشكل غلط'); require('./autocoord').scrub(j); run('UPDATE guides SET json=? WHERE id=?', JSON.stringify(j), gid); const r = await rerender(gid);
+async function editGuide(gid, j, u) { ensure(); const g = get(gid); if (!g) throw err('الدليل مش موجود', 404); if (!j || !Array.isArray(j.slides)) throw err('الشكل غلط'); require('./autocoord').scrub(j);
+  let before = {}; try { before = JSON.parse(g.json || '{}'); } catch { /* */ } const dn = diffNote(before, j); if (dn) propose('edit', gid, u && u.id, 'The owner corrected this guide by hand:\n' + dn).catch(() => null);
+  run('UPDATE guides SET json=? WHERE id=?', JSON.stringify(j), gid); const r = await rerender(gid);
   for (const l of all('SELECT * FROM lectures WHERE guide_id=?', gid)) { run('UPDATE lectures SET ai_sum=?, sum_path=? WHERE id=?', r.json, r.pub_path, l.id); bankAdd(r, l); } return r; }
-function closeFix(u, id) { ensure(); run("UPDATE guide_fixes SET status='done', done_by=?, done_at=? WHERE id=?", u.id, Date.now(), id); }
+function closeFix(u, id) { ensure(); const f = one('SELECT * FROM guide_fixes WHERE id=?', id); run("UPDATE guide_fixes SET status='done', done_by=?, done_at=? WHERE id=?", u.id, Date.now(), id); if (f) propose('fix', id, f.by_id, `A doctor reported: ${f.note}`).catch(() => null); }
 
 // storage: keep the slide pictures of the last 120 days only (PDFs stay)
 function cleanup() { ensure(); let n = 0; for (const g of all("SELECT id, dir FROM guides WHERE dir IS NOT NULL AND updated_at<? AND reused_from IS NULL", Date.now() - 120 * 86400e3)) { try { if (fs.existsSync(g.dir)) { fs.rmSync(g.dir, { recursive: true, force: true }); n++; } } catch { /* busy */ } } return n; }
 
-module.exports = { ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };
+module.exports = { batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };

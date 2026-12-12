@@ -27,6 +27,17 @@ services:
     volumes:
       - tgapi-data:/var/lib/telegram-bot-api
 
+  # v2.40 حساب تليجرام الأكاديمية نفسه (مش بوت): قنوات خاصة لكل موديول في فولدر Nerdio، والكلام مع الطلبة (الأقساط، التجديد، خدمة العملاء)
+  # بيستخدم نفس TELEGRAM_API_ID و TELEGRAM_API_HASH اللي في .env. الدخول على الحساب بيتعمل من الداشبورد (الإعدادات ← حساب تليجرام الأكاديمية)
+  tguser:
+    build: ./tguser
+    container_name: vitalmedx-tguser
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - tguser-data:/data             # جلسات الدخول (محدش يشوفها غير السيرفر)
+      - vmx-data:/app/data:ro         # الملفات اللي بتترفع على القنوات
+
   # بيمسح الفيديوهات اللي سيرفر تليجرام المحلي نزّلها بعد 3 أيام (بتكون اترفعت على نيرديو والقناة خلاص) عشان المساحة متتملاش
   tgclean:
     image: alpine:3
@@ -39,3 +50,4 @@ services:
 volumes:
   vmx-data:
   tgapi-data:
+  tguser-data:

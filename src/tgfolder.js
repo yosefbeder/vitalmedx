@@ -1,0 +1,89 @@
+'use strict';
+// v2.40 «Nerdio» folder on the academy's own Telegram account: one private channel per module (a backup copy of the module),
+// every lecture of the module posted there (video + its guide), old ones first (backfill), then a sync every 24 hours.
+// A folder holds up to 100 chats (Telegram's limit): more modules → «Nerdio 2», «Nerdio 3»…
+const fs = require('node:fs'), path = require('node:path');
+const D = require('./db');
+const L = require('./logic');
+const TU = require('./tguser');
+const { one, all, run, setting } = D;
+const set = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v));
+const PER_RUN = 25; // posts per run, so Telegram never sees a burst
+
+let ready = 0;
+function ensure() {
+  if (ready === D.aid()) return; ready = D.aid();
+  D.cur().exec(`CREATE TABLE IF NOT EXISTS tg_chans(module_id INTEGER PRIMARY KEY, channel_id TEXT NOT NULL, title TEXT, created_at INTEGER, synced_at INTEGER, error TEXT);
+    CREATE TABLE IF NOT EXISTS tg_posts(module_id INTEGER NOT NULL, kind TEXT NOT NULL, ref_id INTEGER NOT NULL, msg_id INTEGER, at INTEGER, PRIMARY KEY(module_id, kind, ref_id));`);
+}
+const on = () => setting('tgf_on') === '1';
+const cfg = () => ({ on: on(), name: setting('tgf_name') || 'Nerdio', time: setting('tgf_time') || '03:00', last: Number(setting('tgf_last') || 0) });
+function modulesAll() { try { require('./modules').ensure(); return all("SELECT m.*, b.code, un.name uni FROM modules m JOIN batches b ON b.id=m.batch_id LEFT JOIN universities un ON un.id=b.university_id WHERE b.active=1 ORDER BY un.name, b.code, m.term, m.ord"); } catch { return []; } }
+const cleanT = s => require('./clean').cleanTitle(String(s || ''));
+// what a module's channel should hold: delivered lectures (video + guide), in the order they were sent
+function itemsOf(m) {
+  const out = [];
+  for (const l of all('SELECT * FROM lectures WHERE module_id=? ORDER BY sent_at, id', m.id)) {
+    const subj = (one('SELECT name FROM subjects WHERE id=?', l.subject_id) || {}).name;
+    if (l.video_file && l.video_at) out.push({ kind: 'video', ref: l.id, file_id: l.video_file, caption: `🎬 ${cleanT(l.name)}${subj ? `\n${subj}` : ''}`, at: l.video_at });
+    if (l.sum_path && fs.existsSync(l.sum_path)) out.push({ kind: 'guide', ref: l.id, path: l.sum_path, caption: `📘 دليل المحاضرة: ${cleanT(l.name)}`, at: l.video_at || l.sent_at });
+  }
+  // lectures that are only on Nerdio (older ones, or uploaded there by hand): copied from Nerdio
+  try { for (const x of require('./oldyear').nerdioOnlyAll(m.id)) if (x.url) out.push({ kind: 'nx', ref: nxRef(x.content_id), url: x.url, video: x.kind === 'VIDEO', caption: `${x.kind === 'VIDEO' ? '🎬' : '📄'} ${x.title}${x.section ? `\n${x.section}` : ''}`, at: x.created ? Date.parse(x.created) : 0 }); } catch { /* not read yet */ }
+  return out;
+}
+// a stable number for a Nerdio content id (tg_posts.ref_id is a number)
+const nxRef = id => parseInt(require('node:crypto').createHash('sha1').update(String(id)).digest('hex').slice(0, 12), 16);
+function backlog() { ensure(); let n = 0; for (const m of modulesAll()) { const done = new Set(all('SELECT kind, ref_id FROM tg_posts WHERE module_id=?', m.id).map(x => x.kind + x.ref_id)); n += itemsOf(m).filter(x => !done.has(x.kind + x.ref)).length; } return n; }
+async function ensureChannel(m) {
+  ensure(); const c = one('SELECT * FROM tg_chans WHERE module_id=?', m.id); if (c) return c.channel_id;
+  const title = `${cleanT(m.name)}${m.code ? ' · ' + m.code : ''}`.slice(0, 120), r = await TU.channelCreate(title, 'نسخة احتياطية للموديول');
+  run('INSERT INTO tg_chans(module_id,channel_id,title,created_at) VALUES(?,?,?,?)', m.id, String(r.id), title, Date.now()); return String(r.id);
+}
+async function postOne(chan, m, it) {
+  let fp = null, tmp = null;
+  try {
+    if (it.kind === 'video') { const NX = require('./nerdiomcp'); tmp = await NX.tgToFile(it.file_id, '.mp4'); fp = TU.outFile(`v${it.ref}.mp4`); fs.copyFileSync(tmp, fp); }
+    else if (it.kind === 'nx') { fp = TU.outFile(it.video ? `n${it.ref}.mp4` : `n${it.ref}.pdf`); const r0 = await fetch(it.url, { signal: AbortSignal.timeout(40 * 60e3) }); if (!r0.ok || !r0.body) throw new Error(`نيرديو مدّاش الملف (${r0.status})`);
+      const { Readable } = require('node:stream'), { pipeline } = require('node:stream/promises'); await pipeline(Readable.fromWeb(r0.body), fs.createWriteStream(fp)); }
+    else { fp = TU.outFile(path.basename(it.path)); fs.copyFileSync(it.path, fp); }
+    const r = await TU.post(chan, { file: fp, caption: it.caption, document: it.kind === 'guide' || (it.kind === 'nx' && !it.video) });
+    run('INSERT OR REPLACE INTO tg_posts(module_id,kind,ref_id,msg_id,at) VALUES(?,?,?,?,?)', m.id, it.kind, it.ref, r.msg_id || null, Date.now());
+  } finally { for (const f of [tmp, fp]) if (f) try { fs.unlinkSync(f); } catch { /* */ } }
+}
+async function updateFolders() {
+  const ids = all('SELECT channel_id FROM tg_chans ORDER BY created_at').map(x => x.channel_id), name = cfg().name;
+  for (let i = 0, k = 0; i < Math.max(ids.length, 1); i += 100, k++) await TU.folder(k ? `${name} ${k + 1}`.slice(0, 12) : name.slice(0, 12), ids.slice(i, i + 100), 40 + k);
+}
+// one run: channels for new modules, then up to PER_RUN missing posts (old first). Returns what happened.
+async function sync(force) {
+  ensure(); if (!await TU.ready()) throw Object.assign(new Error('حساب تليجرام الأكاديمية مش متسجل دخول'), { status: 400 });
+  let posted = 0, made = 0, errors = [];
+  for (const m of modulesAll()) {
+    const items = itemsOf(m); if (!items.length && !one('SELECT 1 FROM tg_chans WHERE module_id=?', m.id)) continue;
+    let chan; try { const had = !!one('SELECT 1 FROM tg_chans WHERE module_id=?', m.id); chan = await ensureChannel(m); if (!had) made++; } catch (e) { errors.push(`${m.name}: ${e.message}`); if (e.status === 429) break; continue; }
+    const done = new Set(all('SELECT kind, ref_id FROM tg_posts WHERE module_id=?', m.id).map(x => x.kind + x.ref_id));
+    for (const it of items.filter(x => !done.has(x.kind + x.ref)).sort((a, b) => a.at - b.at)) {
+      if (posted >= PER_RUN) break;
+      try { await postOne(chan, m, it); posted++; await new Promise(r => setTimeout(r, 2500 + Math.random() * 2500)); }
+      catch (e) { errors.push(`${m.name} #${it.ref}: ${e.message}`); run('UPDATE tg_chans SET error=? WHERE module_id=?', String(e.message).slice(0, 200), m.id); if (e.status === 429) { posted = PER_RUN; break; } }
+    }
+    run('UPDATE tg_chans SET synced_at=? WHERE module_id=?', Date.now(), m.id);
+    if (posted >= PER_RUN) break;
+  }
+  if (made || force) await updateFolders().catch(e => errors.push('الفولدر: ' + e.message));
+  set('tgf_last', Date.now()); const left = backlog();
+  return { posted, made, left, errors: errors.slice(0, 10) };
+}
+// every 24h at tgf_time; while old lectures are still being copied (backfill), every hour
+async function tick() {
+  if (!on()) return; ensure(); const c = cfg(), T = Date.now();
+  const due = T - c.last > 23.5 * 3600e3 ? L.localHM(T) >= c.time : (setting('tgf_backlog') === '1' && T - c.last > 3600e3);
+  if (!due) return;
+  try { const r = await sync(); set('tgf_backlog', r.left ? '1' : '0'); } catch (e) { set('tgf_last', T); try { require('./health').log('tgfolder', e.message); } catch { /* */ } }
+}
+function view() {
+  ensure(); const ms = modulesAll(), ch = Object.fromEntries(all('SELECT * FROM tg_chans').map(x => [x.module_id, x]));
+  return { ...cfg(), backlog: backlog(), modules: ms.map(m => ({ id: m.id, name: m.name, batch: m.code, uni: m.uni, status: m.status, channel: !!ch[m.id], synced_at: ch[m.id] ? ch[m.id].synced_at : null, error: ch[m.id] ? ch[m.id].error : null, posts: one('SELECT COUNT(*) n FROM tg_posts WHERE module_id=?', m.id).n, items: itemsOf(m).length })) };
+}
+module.exports = { ensure, tick, sync, view, itemsOf, backlog, cfg };

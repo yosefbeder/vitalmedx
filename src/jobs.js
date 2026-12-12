@@ -216,6 +216,11 @@ async function tickOne() {
     try { await require('./meetings').tick(); } catch (e) { console.error('meetings', e); }
     try { await require('./threads').tick(); } catch (e) { console.error('threads', e); }
     try { await require('./health').tick(); } catch (e) { console.error('health', e); }
+    // v2.40 archive guides (Batch, every 5 min) · outreach to students · Telegram folder sync · CS bot follow-ups · last-year modules
+    try { const k = 'last_gbatch', t0 = Number(last(k) || 0); if (Date.now() - t0 > 5 * 60e3) { mark(k, String(Date.now())); await require('./guide').batchTick(); } } catch (e) { console.error('guide batch', e); }
+    try { await require('./outreach').tick(); } catch (e) { console.error('outreach', e); }
+    try { await require('./tgfolder').tick(); } catch (e) { console.error('tg folder', e); }
+    try { await require('./csbot').tick(); } catch (e) { console.error('cs bot', e); }
     const hm = L.localHM(), today = L.dayStr();
     if (hm >= setting('report_time') && last('last_report') !== today) { mark('last_report', today); await bot.sendAdmin(dailySummaryText()); }
     if (hm >= setting('backup_time') && last('last_backup') !== today) { mark('last_backup', today); await backup(); }

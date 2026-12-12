@@ -216,10 +216,11 @@ async function ask(question) {
 }
 
 /* ---------------- run one report and deliver it to the platform owners only ---------------- */
-async function report(slot = 'night', { deliver = true } = {}) {
+// v2.39 the scheduled reports are always the free one (rules, no AI); the AI analysis only when the owner asks for it by hand
+async function report(slot = 'night', { deliver = true, ai: useAI = false } = {}) {
   ensureTables();
   const sc = scan(), tr = track(sc.issues, sc.T), sugs = suggest(sc, sc.T);
-  const ai = await aiLayer(slot, sc, tr);
+  const ai = useAI ? await aiLayer(slot, sc, tr) : null;
   const text = ownerText(slot, sc, tr, sugs, ai);
   const rid = Number(run('INSERT INTO ov_reports(slot,at,text,ai) VALUES(?,?,?,?)', slot, sc.T, text, ai ? 1 : 0).lastInsertRowid);
   const msgs = [];

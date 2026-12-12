@@ -58,6 +58,8 @@ function job(kind, bid, data, x = {}) {
   const r = run('INSERT INTO ac_jobs(kind,batch_id,lfile_id,lecture_id,data,key,created_at) VALUES(?,?,?,?,?,?,?)', kind, bid, x.lfile_id || null, x.lecture_id || null, JSON.stringify(data || {}), x.key || null, Date.now());
   return one('SELECT * FROM ac_jobs WHERE id=?', Number(r.lastInsertRowid));
 }
+// «same as an old one»: a file → «sent before», a lecture → «sent before», a Nerdio-only lecture → already on the platform
+function dupOf(u, f, key) { const LD = require('./leaders'); if (key[0] === 'n') return LD.act(u, f, 'reused'); return LD.act(u, f, 'dup', key[0] === 'f' ? { dup_of: Number(key.slice(1)) } : { dup_lecture: Number(key.slice(1)) }); }
 const close = (j, status, uid, result) => run('UPDATE ac_jobs SET status=?, decided_at=?, decided_by=?, result=? WHERE id=?', status, Date.now(), uid || null, result || null, j.id);
 
 /* ---------------- doctors of a batch per subject ---------------- */
@@ -82,9 +84,21 @@ function candidates(bid, sid) {
 }
 
 /* ---------------- 1. a file arrives ---------------- */
-async function onFile(f) {
+async function onFile(f, opts = {}) {
   ensure(); const LD = require('./leaders'), c = cfg(), b = batch(f.batch_id);
   const sim = LD.similar(f, 0.3), top = sim[0];
+  // v2.40 optional first look (settings): the batch follower / supervisor say «ours, go on», «cancelled» or «same as an old one» BEFORE any cleaning or AI cost
+  if (!opts.pre && setting('precheck_on') === '1') {
+    const j = job('pre', f.batch_id, { title: f.title, cand: sim.slice(0, 3).map(x => ({ key: x.key, title: x.title, status: x.status_label, score: Math.round(x.score * 100), same_file: x.same_file })) }, { lfile_id: f.id, key: `pre:${f.id}` }); if (!j) return;
+    const who = [...followers(f.batch_id), ...deciders(f.batch_id)].filter((u, i, a) => a.findIndex(x => String(x.tg_id) === String(u.tg_id)) === i), buf = await LD.fileBuf(f);
+    const msg = `👀 مراجعة أولية قبل الشغل · دفعة ${b.code}\n📥 «${f.title}»${f.subject_name ? ` · ${f.subject_name}` : ''}\n${sim.length ? `شبه:\n${sim.slice(0, 3).map(x => `• «${x.title}» · ${x.status_label} · ${x.same_file ? 'نفس الملف بالظبط' : `${Math.round(x.score * 100)}%`}`).join('\n')}\n` : ''}\nالملف ده بتاعنا ويتشرح؟ (مفيش أي تعديل ولا دليل هيتعمل غير لما توافق)`;
+    const kb = { inline_keyboard: [[{ text: '✅ كمّل (نضّف واعمل الدليل)', callback_data: `ac:pg:${j.id}` }], ...(top ? [[{ text: `♻️ نفس «${String(top.title).slice(0, 28)}»`, callback_data: `ac:ps:${j.id}` }]] : []), [{ text: '🚫 ملغية / مش علينا', callback_data: `ac:pc:${j.id}` }]] };
+    for (const u of who) { if (buf) await bot().sendFile('sendDocument', 'document', u.tg_id, buf, f.file_name || 'file', `📥 «${f.title}»`, f.mime).catch(() => null); else if (f.link) await bot().send(u.tg_id, `🔗 «${f.title}»\n${f.link}`).catch(() => null); await bot().send(u.tg_id, msg, { reply_markup: kb }).catch(() => null); }
+    return;
+  }
+  // v2.40 last year's module: the same file → no new explanation (one tap), changed → the differences go with it to the review
+  if (!opts.old) { const oc = await require('./oldyear').forFile(f);
+    if (oc && oc.verdict === 'same') { const j = job('oldsame', f.batch_id, { title: f.title, old: oc.old }, { lfile_id: f.id, key: `oldsame:${f.id}` }); if (j) await tell(f.batch_id, `📚 مسؤول تنظيم الملفات · دفعة ${b.code}\n«${f.title}» هي نفس ملف السنة اللي فاتت «${oc.old.title}» بالظبط.\nمش محتاجة شرح جديد؟`, { inline_keyboard: [[{ text: '♻️ نفس القديمة، اقفلها (من غير شرح)', callback_data: `ac:os:${j.id}` }], [{ text: '🆕 كمّل عادي', callback_data: `ac:on:${j.id}` }]] }); return; } }
   if (top && (top.same_file || top.score >= c.match_min)) {
     const j = job('match', f.batch_id, { cand: sim.slice(0, 3).map(x => ({ key: x.key, title: x.title, status: x.status_label, score: Math.round(x.score * 100), same_file: x.same_file })) }, { lfile_id: f.id, key: `match:${f.id}` });
     if (!j) return;
@@ -118,7 +132,7 @@ async function guideStep(f, opts = {}) {
   const buf = await cleanBuf(f); if (!buf) return approveStep(f);
   const chips = [f.subject_name || (f.subject_id ? subjName(f.subject_id) : null), f.type === 'practical' ? 'Practical' : f.type === 'revision' ? 'Revision' : null].filter(Boolean);
   try {
-    const g = await G.build({ buf, name: f.clean_name || f.file_name, mime: f.clean_mime || f.mime, title: f.clean_title || f.title, chips, lfile_id: f.id, bigOk: !!opts.bigOk });
+    const g = await G.build({ buf, name: f.clean_name || f.file_name, mime: f.clean_mime || f.mime, title: f.clean_title || f.title, chips, lfile_id: f.id, batch_id: f.batch_id, bigOk: !!opts.bigOk });
     if (g.big) { const e = g.estimate, j = job('gbig', f.batch_id, { guide_id: g.id, est: e }, { lfile_id: f.id, key: `gbig:${f.id}:${g.id}` }); if (!j) return;
       const text = `📘 مسؤول التلخيص · «${f.clean_title || f.title}»\nالملف كبير: ${e.slides} سلايد. الدليل هيكلّف حوالي ${e.usd}$ (≈ ${e.egp} جنيه).\nأعمله؟`, kb = { inline_keyboard: [[{ text: '✅ اعمل الدليل', callback_data: `ac:gb:${j.id}` }], [{ text: '📄 ابعت الملف من غير دليل', callback_data: `ac:gn:${j.id}` }]] };
       await tell(f.batch_id, text, kb); for (const a of all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL")) if (!deciders(f.batch_id).some(d => String(d.tg_id) === String(a.tg_id))) await bot().send(a.tg_id, text, { reply_markup: kb }).catch(() => null);
@@ -134,14 +148,25 @@ async function guideStep(f, opts = {}) {
 async function approveStep(f, g = null, warn = null) {
   const fs = require('node:fs'), b = batch(f.batch_id), title = f.clean_title || require('./clean').cleanTitle(f.title || f.file_name || ''); let cr = {}; try { cr = JSON.parse(f.clean_report || '{}'); } catch { /* old */ }
   const report = [...(cr.report || [])]; if (warn) report.push(warn);
+  try { const oc = one("SELECT * FROM old_cmp WHERE ref=?", 'f' + f.id); if (oc && oc.verdict === 'changed') { const d = JSON.parse(oc.diff || '{}'); report.push(`📚 اتغيرت عن السنة اللي فاتت: ${(d.added || []).length} سطر جديد، ${(d.removed || []).length} سطر اتشال${(d.added || []).length ? ` (زي: ${(d.added || []).slice(0, 3).map(x => '«' + x.slice(0, 60) + '»').join('، ')})` : ''}`); } } catch { /* no last-year files */ }
   if (g) report.push(`📘 دليل المحاضرة جاهز: ${g.slides || 0} سلايد · ${(JSON.parse(g.json || '{}').mcqs || []).length} MCQ · ${(JSON.parse(g.json || '{}').cases || []).length} كيس${g.reused_from ? ' · نفس ملف قديم، اتاخد دليله من غير تكلفة' : g.cost ? ` · التكلفة ≈ ${Math.round(g.cost * 100) / 100}$` : ''}`);
-  const j = job('clean', f.batch_id, { title, report, unsure: !!cr.unsure, changed: !!cr.changed, guide_id: g ? g.id : null }, { lfile_id: f.id, key: `clean:${f.id}${g ? ':g' + g.id : ''}` }); if (!j) return;
+  // v2.40 who reviews before the doctor (settings): the batch follower (the supervisor covers if he doesn't), the supervisor, or nobody
+  const mode = reviewMode(), fol = mode === 'follower' ? followers(f.batch_id) : [];
+  const j = job('clean', f.batch_id, { title, report, unsure: !!cr.unsure, changed: !!cr.changed, guide_id: g ? g.id : null, to: fol.length ? 'follower' : 'supervisor' }, { lfile_id: f.id, key: `clean:${f.id}${g ? ':g' + g.id : ''}` }); if (!j) return;
+  if (mode === 'none') { close(j, 'done', null, 'اتبعتت للدكتور مباشرة (من غير مراجعة · الإعدادات)'); await assign(one('SELECT * FROM lfiles WHERE id=?', f.id) || f); return; }
+  return reviewSend(f, j, g, title, report, fol.length ? fol : deciders(f.batch_id), fol.length ? 'متابع الدفعة' : null);
+}
+const reviewMode = () => { const v = setting('guide_review'); return ['follower', 'supervisor', 'none'].includes(v) ? v : 'supervisor'; };
+const followers = bid => { const b = batch(bid); const u = b && b.coordinator_id ? one('SELECT id, tg_id FROM users WHERE id=? AND active=1', b.coordinator_id) : null; return u && u.tg_id ? [u] : []; };
+async function reviewSend(f, j, g, title, report, who, as) {
+  const fs = require('node:fs'), b = batch(f.batch_id);
   const gname = `${title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} - Lecture Guide.pdf`;
-  for (const u of deciders(f.batch_id)) {
+  for (const u of who) {
     if (g && fs.existsSync(g.doc_path)) await bot().sendFile('sendDocument', 'document', u.tg_id, fs.readFileSync(g.doc_path), gname, `📘 دليل المحاضرة (نسخة الدكتور، نضيفة): «${title}»`, 'application/pdf').catch(() => null);
     else { const send = await cleanBuf(f); if (send) await bot().sendFile('sendDocument', 'document', u.tg_id, send, (f.clean_path && f.clean_name) || f.file_name || 'file', `🧽 ${f.clean_path ? 'النسخة النضيفة' : 'الملف (مكانش فيه حاجة تتشال)'}: «${title}»`, (f.clean_path && f.clean_mime) || f.mime).catch(() => null); else if (f.link) await bot().send(u.tg_id, `🔗 «${title}»\n${f.link}`).catch(() => null); }
   }
-  return tell(f.batch_id, `🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, { inline_keyboard: [[{ text: `✅ تمام، ابعت${g ? ' الدليل' : 'ها'} للدكتور`, callback_data: `ac:cl:${j.id}` }], ...(g ? [[{ text: '📄 ابعت الملف النضيف من غير دليل', callback_data: `ac:cg:${j.id}` }]] : f.clean_path ? [[{ text: '📄 ابعت الملف الأصلي بدلها', callback_data: `ac:co:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] });
+  const msg = `${as ? `👀 مراجعة ${as} قبل الدكتور\n` : ''}🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, kb = { inline_keyboard: [[{ text: `✅ تمام، ابعت${g ? ' الدليل' : 'ها'} للدكتور`, callback_data: `ac:cl:${j.id}` }], ...(g ? [[{ text: '📄 ابعت الملف النضيف من غير دليل', callback_data: `ac:cg:${j.id}` }]] : f.clean_path ? [[{ text: '📄 ابعت الملف الأصلي بدلها', callback_data: `ac:co:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] };
+  for (const u of who) await bot().send(u.tg_id, msg, { reply_markup: kb }).catch(() => null);
 }
 async function sendCompare(f, x) {
   const LD = require('./leaders');
@@ -189,10 +214,20 @@ async function sendTo(f, did, x = {}) {
 /* ---------------- team-bot buttons + dashboard decisions ---------------- */
 async function decide(u, j, a, x = {}) {
   ensure(); if (!j || j.status !== 'pending') throw Object.assign(new Error('القرار ده اتاخد قبل كده'), { status: 400 });
-  if (!(u.role === 'admin' || (u.role === 'supervisor' && (L.batchIds(u) || []).includes(j.batch_id)))) throw Object.assign(new Error('مش مسموح'), { status: 403 });
+  const folOk = u.role === 'coordinator' && (L.batchIds(u) || []).includes(j.batch_id) && (j.kind === 'pre' || (j.kind === 'clean' && (() => { try { return JSON.parse(j.data || '{}').to === 'follower'; } catch { return false; } })()));
+  if (!(folOk || u.role === 'admin' || (u.role === 'supervisor' && (L.batchIds(u) || []).includes(j.batch_id)))) throw Object.assign(new Error('مش مسموح'), { status: 403 });
   const LD = require('./leaders'), f = j.lfile_id ? one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) : null, l = j.lecture_id ? one('SELECT * FROM lectures WHERE id=?', j.lecture_id) : null, d = JSON.parse(j.data || '{}');
+  if (j.kind === 'oldsame') { // v2.40 the same file as last year's module
+    if (a === 'reuse') { LD.act(u, f, 'reused'); close(j, 'done', u.id, 'نفس السنة اللي فاتت'); return { ok: true, msg: 'اتقفلت: نفس ملف السنة اللي فاتت (من غير شرح جديد)' }; }
+    if (a === 'new') { close(j, 'done', u.id, 'كمّل'); await onFile(f, { pre: true, old: true }); return { ok: true, msg: 'تمام، كمّل عادي' }; }
+  }
+  if (j.kind === 'pre') {
+    if (a === 'go') { close(j, 'done', u.id, 'كمّل'); await onFile(f, { pre: true }); return { ok: true, msg: 'تمام، الملف بيتنضّف ويتعمله الدليل' }; }
+    if (a === 'cancel') { LD.act(u, f, 'cancel', { note_kind: 'cancelled', note: 'اتلغت في المراجعة الأولية' }); close(j, 'done', u.id, 'ملغية'); return { ok: true, msg: 'اتقفلت: ملغية (من غير أي تكلفة)' }; }
+    if (a === 'same') { const c = (d.cand || [])[0]; if (!c) throw Object.assign(new Error('مفيش محاضرة قديمة شبهها'), { status: 400 }); dupOf(u, f, c.key); close(j, 'done', u.id, 'نفس القديمة'); return { ok: true, msg: 'اتقفلت: نفس القديمة' }; }
+  }
   if (j.kind === 'match') {
-    if (a === 'same') { const c = (d.cand || [])[0]; if (f && c) LD.act(u, f, 'dup', c.key[0] === 'f' ? { dup_of: Number(c.key.slice(1)) } : { dup_lecture: Number(c.key.slice(1)) }); close(j, 'done', u.id, 'نفس القديمة'); return { ok: true, msg: 'اتقفلت: نفس القديمة' }; }
+    if (a === 'same') { const c = (d.cand || [])[0]; if (f && c) dupOf(u, f, c.key); close(j, 'done', u.id, 'نفس القديمة'); return { ok: true, msg: 'اتقفلت: نفس القديمة' }; }
     if (a === 'new') { close(j, 'done', u.id, 'جديدة'); await cleanStep(f); return { ok: true, msg: 'جديدة، اتنضّفت ومستنية موافقتك' }; }
   }
   if (j.kind === 'clean') {
@@ -225,7 +260,7 @@ async function decide(u, j, a, x = {}) {
 }
 async function onTeamCb(q, u) {
   const [, k, id, did, force] = String(q.data).split(':'), j = one('SELECT * FROM ac_jobs WHERE id=?', Number(id));
-  const map = { cl: ['ok'], co: ['orig'], cg: ['noguide'], gb: ['build'], gn: ['skip'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
+  const map = { cl: ['ok'], co: ['orig'], cg: ['noguide'], gb: ['build'], gn: ['skip'], os: ['reuse'], on: ['new'], pg: ['go'], pc: ['cancel'], ps: ['same'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
   if (!map) return bot().answer(q);
   try { const r = await decide(u, j, map[0], map[1] || {}); await bot().answer(q, '✓'); await bot().editKeyboard(q, []); return bot().send(q.message.chat.id, `✓ ${r.msg}`); }
   catch (e) { return bot().answer(q, e.message); }
@@ -380,7 +415,8 @@ async function summarize(lid, opts = {}) {
   if (!buf) buf = l.lec_path && fs.existsSync(l.lec_path) ? fs.readFileSync(l.lec_path) : null; if (!buf && l.lec_file) buf = await download(l.lec_file);
   if (!buf) throw Object.assign(new Error('مفيش ملف للمحاضرة أقدر أقراه (PDF أو PowerPoint أو Word)'), { status: 400 });
   const chips = [l.module_name && require('./clean').cleanTitle(l.module_name), (one('SELECT name FROM subjects WHERE id=?', l.subject_id) || {}).name, l.type === 'practical' ? 'Practical' : l.type === 'revision' ? 'Revision' : null].filter(Boolean);
-  const g = await G.build({ buf, name, mime, title: require('./clean').cleanTitle(l.name), chips, lecture_id: l.id, bigOk: opts.bigOk !== false });
+  const g = await G.build({ buf, name, mime, title: require('./clean').cleanTitle(l.name), chips, lecture_id: l.id, batch_id: l.batch_id, bigOk: opts.bigOk !== false, batch: !!opts.batch });
+  if (g.batch) return { id: l.id, name: l.name, batch: true, guide_id: g.id };
   if (g.big) throw Object.assign(new Error(`الملف كبير (${g.estimate.slides} سلايد ≈ ${g.estimate.usd}$). وافق عليه من «دليل المحاضرة»`), { status: 409, big: g.estimate });
   G.attach(g.id, l.id);
   return { id: l.id, name: l.name, summary: summaryText(g.json), path: g.pub_path, guide_id: g.id, cost: g.cost, reused: !!g.reused };
@@ -416,6 +452,25 @@ function savePlan(bid, mid, items, uid, src, replace) {
   const base = (one(`SELECT MAX(ord) m FROM lec_plan WHERE batch_id=? AND ${mid ? 'module_id=?' : 'module_id IS NULL'}`, ...(mid ? [bid, mid] : [bid])) || {}).m || 0;
   items.forEach((x, i) => run('INSERT INTO lec_plan(batch_id,module_id,subject,title,num,date,type,ord,src,created_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)', bid, mid || null, x.subject || null, x.title, x.num ?? lecNum(x.title), x.date || null, x.type || 'theory', base + i + 1, src || null, Date.now(), uid || null));
   return plan(bid, mid);
+}
+// v2.40 several timetables for the same batch → one final list: an item already there (same subject + same lecture) is merged, not repeated
+function mergePlan(bid, mid, items, uid, src) {
+  ensure(); const LD = require('./leaders'), W = mid ? 'module_id=?' : 'module_id IS NULL', A = mid ? [bid, mid] : [bid];
+  const cur = all(`SELECT * FROM lec_plan WHERE batch_id=? AND ${W} ORDER BY ord, id`, ...A); let added = 0, merged = 0; const fresh = [];
+  const sameS = (a, b) => !a || !b || LD.normText(a) === LD.normText(b);
+  for (const x of items) {
+    const num = x.num ?? lecNum(x.title);
+    const hit = [...cur, ...fresh].find(c => sameS(c.subject, x.subject) && ((num && c.num === num && c.subject && x.subject && (c.type || 'theory') === (x.type || 'theory')) || LD.similarity(c.title, x.title) >= 0.8));
+    if (hit) { merged++; if (hit.id && ((!hit.date && x.date) || (!hit.subject && x.subject))) run('UPDATE lec_plan SET date=COALESCE(date,?), subject=COALESCE(subject,?) WHERE id=?', x.date || null, x.subject || null, hit.id); continue; }
+    fresh.push({ ...x, num }); added++;
+  }
+  if (fresh.length) savePlan(bid, mid, fresh, uid, src, false);
+  // final order: by date when known, else as received
+  const rows = all(`SELECT * FROM lec_plan WHERE batch_id=? AND ${W} ORDER BY ord, id`, ...A);
+  const dated = rows.filter(r => r.date).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.ord - b.ord));
+  if (dated.length >= rows.length / 2) { const order = [...rows].sort((a, b) => (a.date && b.date ? (a.date < b.date ? -1 : a.date > b.date ? 1 : a.ord - b.ord) : a.ord - b.ord)); order.forEach((r, i) => run('UPDATE lec_plan SET ord=? WHERE id=?', i + 1, r.id)); }
+  const final = all(`SELECT * FROM lec_plan WHERE batch_id=? AND ${W} ORDER BY ord, id`, ...A);
+  return { added, merged, total: final.length, plan: final };
 }
 // each item of the list ↔ what actually arrived (lectures sent to doctors + files from leaders/CS)
 function plan(bid, mid) {
@@ -474,8 +529,19 @@ async function retentionIdeas(bid) {
 }
 
 /* ---------------- every few minutes (jobs tick) ---------------- */
+// v2.40 the batch follower didn't review in time → the supervisor gets the same file and buttons
+async function reviewEscalate() {
+  const mins = Number(setting('guide_review_min') || 60) || 60;
+  for (const j of all("SELECT * FROM ac_jobs WHERE kind='clean' AND status='pending' AND created_at<?", Date.now() - mins * 60e3)) {
+    let d = {}; try { d = JSON.parse(j.data || '{}'); } catch { continue; } if (d.to !== 'follower' || d.esc) continue;
+    d.esc = Date.now(); run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify(d), j.id);
+    const f = one('SELECT * FROM lfiles WHERE id=?', j.lfile_id); if (!f) continue; const g = d.guide_id ? require('./guide').get(d.guide_id) : null;
+    await reviewSend(f, j, g, d.title, [...(d.report || []), `⏰ متابع الدفعة ما راجعهاش خلال ${mins} دقيقة`], deciders(f.batch_id), null).catch(e => console.error('review esc', e.message));
+  }
+}
 async function tick() {
-  ensure(); const c = cfg(), autos = all('SELECT id FROM batches WHERE auto=1 AND active=1').map(x => x.id); if (!autos.length) return;
+  ensure(); try { await reviewEscalate(); } catch (e) { console.error('review escalate', e.message); }
+  const c = cfg(), autos = all('SELECT id FROM batches WHERE auto=1 AND active=1').map(x => x.id); if (!autos.length) return;
   const inB = autos.join(',');
   // videos: approve automatically when the admin turned that on
   if (c.video_auto) run(`UPDATE lectures SET video_ok_at=? WHERE batch_id IN (${inB}) AND video_at IS NOT NULL AND video_ok_at IS NULL`, Date.now());
@@ -506,4 +572,4 @@ async function tick() {
 }
 const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).map(j => ({ ...j, data: JSON.parse(j.data || '{}'), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };
 const history = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.id, j.kind, j.status, j.result, j.created_at, j.decided_at, j.decided_by, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status<>'pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 100`).map(j => ({ ...j, by: j.decided_by ? uname(j.decided_by) : 'تلقائي' })); };
-module.exports = { docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };
+module.exports = { mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };

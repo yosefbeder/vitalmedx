@@ -43,6 +43,7 @@ function academyPart(a, w, parts) {
       } catch (e) { out.push('[الموديولات] مقدرناش نجيبها: ' + e.message); }
     }
     if (parts.ops && !parts.leaders) { try { const t = require('./leaders').reportText(w.from, w.to); if (t) out.push(t); } catch {} }
+    if (parts.ops || parts.subs) for (const mod of ['./outreach', './csbot', './oldyear']) { try { const t = require(mod).reportText(w.from, w.to); if (t) out.push(t); } catch { /* optional */ } } // v2.40 students on Telegram, CS bot, last year's modules
     if (parts.doctors) {
       out.push('[الدكاترة] الاسم | المواد (والمستوى) | محاضرات | اتسلمت | الالتزام بالمواعيد | نقطه من 100 (تفاصيل) | تقييم الفيديوهات من ماسكين الدفعات | الريت اليومي | متأخر دلوقتي | أسئلة طلبة رد عليها');
       const QA = L.QA || [];
@@ -120,14 +121,35 @@ function aiCfg() {
   return { source: 'server', provider: p, key: p === 'openai' ? o : a, model: p === 'openai' ? (getS('ai_model') || '').trim() || process.env.OPENAI_MODEL || 'gpt-4.1' : (getS('ai_model') || '').trim() || process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5' };
 }
 const provider = () => { const c = aiCfg(); return c ? c.provider : null; };
+// v2.40 a price per model (the owner writes it once for a model we don't know); the old single price stays for the main model
+const customPrices = () => { try { return JSON.parse(getS('ai_prices') || '{}') || {}; } catch { return {}; } };
+function knownPrice(model) { const m = String(model || '').toLowerCase(), cp = customPrices(); if (cp[m] && cp[m][0] > 0) return cp[m]; const k = Object.keys(PRICES).sort((a, b) => b.length - a.length).find(x => m.startsWith(x) || m.includes(x)); return k ? PRICES[k] : null; }
 function priceOf(model) {
-  const pin = Number(getS('ai_price_in')), pout = Number(getS('ai_price_out')); if (pin > 0 && pout > 0) return [pin, pout];
+  const cp = customPrices()[String(model || '').toLowerCase()]; if (cp && cp[0] > 0) return cp;
+  const main = (aiCfg() || {}).model, pin = Number(getS('ai_price_in')), pout = Number(getS('ai_price_out')); if (pin > 0 && pout > 0 && (!model || model === main)) return [pin, pout];
   const m = String(model || '').toLowerCase(), k = Object.keys(PRICES).sort((a, b) => b.length - a.length).find(x => m.startsWith(x) || m.includes(x)); return PRICES[k] || [3, 15];
 }
 let usageReady = 0;
+// v2.39 one line per AI request: when, who (a person or «تلقائي»), what for, on what, tokens, cost
+const { AsyncLocalStorage } = require('node:async_hooks'); const actor = new AsyncLocalStorage(); // the dashboard user behind the request (set by the server per request)
+const KIND = [[/careful medical educator/, 'guide', 'دليل محاضرة'], [/إخفاء هوية جامعة|لوجوهات الجامعات/, 'clean', 'تنضيف ملف (اسم الجامعة/اللوجو)'], [/past-year|medical examiner/, 'collection', 'تجميعة أسئلة'], [/study schedules|friendly Egyptian medical tutor/, 'plan', 'جدول مذاكرة'],
+  [/المشرف العام/, 'overseer', 'تقرير المشرف العام'], [/single word: OK/, 'test', 'تجربة المفتاح'], [/قناة تليجرام لطلبة/, 'pubchan', 'بوست القناة العامة'], [/جداول محاضرات/, 'timetable', 'قراية جدول المحاضرات'], [/نمو واحتفاظ/, 'growth', 'تحليل الاشتراكات'], [/ملخص|summar/i, 'summary', 'ملخص'], [/أسئلة|questions/i, 'qreview', 'مراجعة أسئلة']];
+const kindOf = (sys, chat) => { for (const [re, k, n] of KIND) if (re.test(sys || '')) return [k, n]; return chat ? ['claude', 'سؤال لـ Claude في الداشبورد'] : ['other', 'تاني']; };
+function logCall(model, tin, tout, cost, system, opts) {
+  try { D.cur().exec('CREATE TABLE IF NOT EXISTS ai_calls(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT, what TEXT, ref TEXT, by_id INTEGER, by_name TEXT, model TEXT, tin INTEGER, tout INTEGER, cost REAL); CREATE INDEX IF NOT EXISTS ai_calls_at ON ai_calls(at);');
+    const a = actor.getStore() || null, [k, n] = opts.kind ? [opts.kind, opts.what || opts.kind] : opts.chat ? ['claude', 'سؤال لـ Claude في الداشبورد'] : kindOf(system);
+    D.run('INSERT INTO ai_calls(at,kind,what,ref,by_id,by_name,model,tin,tout,cost) VALUES(?,?,?,?,?,?,?,?,?,?)', Date.now(), k, n, opts.ref ? String(opts.ref).slice(0, 160) : null, a ? a.id : null, a ? a.name : null, model, tin || 0, tout || 0, cost || 0);
+    D.run('DELETE FROM ai_calls WHERE at<?', Date.now() - 180 * 86400e3); } catch (e) { console.error('ai log', e.message); }
+}
+function callLog({ from, to, kind, limit = 300 } = {}) {
+  try { D.cur().exec('CREATE TABLE IF NOT EXISTS ai_calls(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT, what TEXT, ref TEXT, by_id INTEGER, by_name TEXT, model TEXT, tin INTEGER, tout INTEGER, cost REAL); CREATE INDEX IF NOT EXISTS ai_calls_at ON ai_calls(at);'); } catch { /* */ }
+  const f = from || Date.now() - 30 * 86400e3, t = to || Date.now() + 1, w = kind ? ' AND kind=?' : '', args = kind ? [f, t, kind] : [f, t];
+  return { rows: D.all(`SELECT * FROM ai_calls WHERE at>=? AND at<?${w} ORDER BY id DESC LIMIT ${Number(limit) || 300}`, ...args),
+    byKind: D.all(`SELECT kind, what, COUNT(*) calls, SUM(cost) cost, SUM(CASE WHEN by_id IS NULL THEN 1 ELSE 0 END) auto FROM ai_calls WHERE at>=? AND at<?${w} GROUP BY kind ORDER BY cost DESC`, ...args) };
+}
 function usageTable() { if (usageReady === D.aid()) return; usageReady = D.aid(); D.cur().exec('CREATE TABLE IF NOT EXISTS ai_usage(day TEXT NOT NULL, model TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, tin INTEGER NOT NULL DEFAULT 0, tout INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0, PRIMARY KEY(day, model))'); }
-function logUsage(model, tin, tout) {
-  try { usageTable(); const [pi, po] = priceOf(model), cost = (tin * pi + tout * po) / 1e6;
+function logUsage(model, tin, tout, factor = 1) {
+  try { usageTable(); const [pi, po] = priceOf(model), cost = (tin * pi + tout * po) / 1e6 * factor;
     D.run('INSERT INTO ai_usage(day,model,calls,tin,tout,cost) VALUES(?,?,1,?,?,?) ON CONFLICT(day,model) DO UPDATE SET calls=calls+1, tin=tin+excluded.tin, tout=tout+excluded.tout, cost=cost+excluded.cost', L.dayStr(), model, tin || 0, tout || 0, cost);
     const lim = Number(getS('ai_budget') || 0); if (lim > 0 && monthSpend() >= lim) block('budget', `وصلنا الحد الشهري (${lim}$)`); return cost; } catch (e) { console.error('ai usage', e.message); return 0; }
 }
@@ -181,12 +203,55 @@ async function askOpenAI(c, system, messages, maxTokens, tmo = 240e3) {
 }
 // opts.timeout (ms) for long jobs; opts.meter {cost, tin, tout, calls} adds this call's usage (per-file cost)
 async function ask(system, messages, maxTokens = 3000, opts = {}) {
-  autoUnblock(); if (blocked()) return null; const c = aiCfg(); if (!c) return null;
+  autoUnblock(); if (blocked()) return null; const c0 = aiCfg(); if (!c0) return null; const c = opts.model ? { ...c0, model: String(opts.model) } : c0;
   try {
     const r = c.provider === 'openai' ? await askOpenAI(c, system, messages, maxTokens, opts.timeout) : await askAnthropic(c, system, messages, maxTokens, opts.timeout);
     if (r.err) { console.error('ai', c.provider, r.err, r.msg); if (outOfCredit(r.err, r.msg)) block('credit', r.msg); else if (badKey(r.err, r.msg)) block('key', r.msg); try { require('./health').log('ai', `${c.provider} ${r.err}: ${String(r.msg || '').slice(0, 160)}`); } catch {} return null; }
-    const cost = logUsage(c.model, r.tin, r.tout); if (opts.meter) { const m = opts.meter; m.cost = (m.cost || 0) + (cost || 0); m.tin = (m.tin || 0) + (r.tin || 0); m.tout = (m.tout || 0) + (r.tout || 0); m.calls = (m.calls || 0) + 1; } return r.text;
+    const cost = logUsage(c.model, r.tin, r.tout); logCall(c.model, r.tin, r.tout, cost, system, opts); if (opts.meter) { const m = opts.meter; m.cost = (m.cost || 0) + (cost || 0); m.tin = (m.tin || 0) + (r.tin || 0); m.tout = (m.tout || 0) + (r.tout || 0); m.calls = (m.calls || 0) + 1; } return r.text;
   } catch (e) { console.error('ai', e.message); try { require('./health').log('ai', e.message); } catch {} return null; }
+}
+/* ---------- v2.40 the models on the account (for «موديل الشرح» per university) ---------- */
+async function listModels() {
+  const c = aiCfg(); if (!c) throw Object.assign(new Error('مفتاح الـ AI مش متظبط'), { status: 400 });
+  try {
+    const r = c.provider === 'openai' ? await fetch((process.env.OPENAI_API_URL || 'https://api.openai.com') + '/v1/models', { headers: { authorization: 'Bearer ' + c.key }, signal: AbortSignal.timeout(20000) })
+      : await fetch((process.env.ANTHROPIC_API_URL || 'https://api.anthropic.com') + '/v1/models?limit=100', { headers: { 'x-api-key': c.key, 'anthropic-version': '2023-06-01' }, signal: AbortSignal.timeout(20000) });
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error('الحساب رفض يدّي قايمة الموديلات'), { status: 502 });
+    const ids = (j.data || []).map(x => x.id).filter(id => c.provider !== 'openai' || (/^(gpt|o\d|chatgpt)/i.test(id) && !/(audio|realtime|tts|transcribe|search|image|embedding|whisper|dall|moderation|instruct)/i.test(id)));
+    return { provider: c.provider, main: c.model, models: [...new Set([c.model, ...ids])].sort() };
+  } catch (e) { if (e.status) throw e; throw Object.assign(new Error('مقدرتش أوصل للحساب: ' + e.message), { status: 502 }); }
+}
+/* ---------- v2.40 Batch API (OpenAI): half price, ready within 24h — for archive guides that aren't urgent ---------- */
+const canBatch = () => { const c = aiCfg(); return !!(c && c.provider === 'openai'); };
+async function batchSubmit(reqs) { // [{ id, system, content, maxTokens, model }]
+  autoUnblock(); if (blocked()) throw Object.assign(new Error('مفتاح الـ AI واقف'), { status: 503, held: true });
+  const c = aiCfg(); if (!c || c.provider !== 'openai') throw Object.assign(new Error('الـ Batch شغال مع مفتاح ChatGPT بس'), { status: 400 });
+  const base = process.env.OPENAI_API_URL || 'https://api.openai.com', H = { authorization: 'Bearer ' + c.key };
+  const lines = reqs.map(r => JSON.stringify({ custom_id: String(r.id), method: 'POST', url: '/v1/responses', body: { model: r.model || c.model, instructions: r.system, input: [toOpenAI({ role: 'user', content: r.content })], max_output_tokens: Math.max(r.maxTokens || 3000, 1024) } })).join('\n');
+  const fd = new FormData(); fd.append('purpose', 'batch'); fd.append('file', new Blob([lines], { type: 'application/jsonl' }), 'guide.jsonl');
+  const up = await fetch(base + '/v1/files', { method: 'POST', headers: H, body: fd, signal: AbortSignal.timeout(300e3) }); const uj = await up.json().catch(() => ({}));
+  if (!up.ok) { const msg = uj.error && uj.error.message; if (outOfCredit(up.status, msg)) block('credit', msg); else if (badKey(up.status, msg)) block('key', msg); throw Object.assign(new Error('رفع طلبات الـ Batch فشل: ' + (msg || up.status)), { status: 502 }); }
+  const b = await fetch(base + '/v1/batches', { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify({ input_file_id: uj.id, endpoint: '/v1/responses', completion_window: '24h' }), signal: AbortSignal.timeout(60e3) });
+  const bj = await b.json().catch(() => ({})); if (!b.ok) throw Object.assign(new Error('الـ Batch اترفض: ' + ((bj.error && bj.error.message) || b.status)), { status: 502 });
+  return bj.id;
+}
+// → null while running; { done: true, results: { id: { text, tin, tout, model } }, failed: [ids] } when finished
+async function batchPoll(id, meta = {}) {
+  const c = aiCfg(); if (!c) return null; const base = process.env.OPENAI_API_URL || 'https://api.openai.com', H = { authorization: 'Bearer ' + c.key };
+  const r = await fetch(`${base}/v1/batches/${id}`, { headers: H, signal: AbortSignal.timeout(30e3) }); const j = await r.json().catch(() => ({})); if (!r.ok) return null;
+  if (['failed', 'expired', 'cancelled'].includes(j.status) && !j.output_file_id) return { done: true, results: {}, failed: ['*'], status: j.status };
+  if (j.status !== 'completed' && !(['expired', 'cancelled'].includes(j.status) && j.output_file_id)) return null;
+  const results = {}, failed = [];
+  if (j.output_file_id) { const t = await (await fetch(`${base}/v1/files/${j.output_file_id}/content`, { headers: H, signal: AbortSignal.timeout(300e3) })).text();
+    for (const ln of t.split('\n')) { if (!ln.trim()) continue; let o; try { o = JSON.parse(ln); } catch { continue; } const b = o.response && o.response.body;
+      if (!b || o.response.status_code >= 300) { failed.push(o.custom_id); continue; }
+      const text = typeof b.output_text === 'string' ? b.output_text : (b.output || []).flatMap(x => x.content || []).filter(x => x.type === 'output_text').map(x => x.text).join('');
+      const tin = (b.usage || {}).input_tokens || 0, tout = (b.usage || {}).output_tokens || 0, model = b.model || c.model;
+      const cost = logUsage(model, tin, tout, 0.5); logCall(model, tin, tout, cost, '', { kind: meta.kind || 'guide', what: (meta.what || 'دليل محاضرة') + ' (Batch)', ref: meta.ref });
+      if (meta.meter) { const m = meta.meter; m.cost = (m.cost || 0) + cost; m.tin = (m.tin || 0) + tin; m.tout = (m.tout || 0) + tout; }
+      results[o.custom_id] = { text: String(text || '').trim(), tin, tout, model }; } }
+  if (j.error_file_id) { try { const t = await (await fetch(`${base}/v1/files/${j.error_file_id}/content`, { headers: H })).text(); for (const ln of t.split('\n')) { try { failed.push(JSON.parse(ln).custom_id); } catch { /* */ } } } catch { /* */ } }
+  return { done: true, results, failed };
 }
 // owner settings (the key itself is never sent back, only its last 4 characters)
 function getConfig() { const c = aiCfg(); return { provider: c ? c.provider : null, source: c ? c.source : null, model: c ? c.model : null, key_set: !!(getS('ai_key') || '').trim(), key4: (getS('ai_key') || '').trim().slice(-4) || null, server_key: !!(process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY), budget: Number(getS('ai_budget') || 0), price_in: Number(getS('ai_price_in') || 0) || priceOf(c && c.model)[0], price_out: Number(getS('ai_price_out') || 0) || priceOf(c && c.model)[1], blocked: blockedInfo(), usage: usage() }; }
@@ -207,16 +272,17 @@ async function chat(ownerId, { thread_id, message, from, to, parts }) {
   run('INSERT INTO claude_msgs(thread_id,role,content,at) VALUES(?,?,?,?)', th.id, 'user', String(message), T);
   const hist = all('SELECT role, content FROM claude_msgs WHERE thread_id=? ORDER BY id', th.id).map(m => ({ role: m.role, content: m.content }));
   hist[0] = { role: 'user', content: `ده التقرير الشامل:\n\n${th.report.slice(0, 400000)}\n\n----\n${hist[0].content}` };
-  const ans = await ask(SYS, hist, 4000);
+  const ans = await ask(SYS, hist, 4000, { chat: true, ref: th.title });
   const text = ans || (enabled() ? 'مقدرتش أوصل لـ Claude دلوقتي، جرّب تاني كمان شوية.' : 'مفتاح الـ AI مش متظبط على السيرفر (ANTHROPIC_API_KEY أو OPENAI_API_KEY). تقدر تنسخ التقرير وتبعته في شات Claude عادي.');
   run('INSERT INTO claude_msgs(thread_id,role,content,at) VALUES(?,?,?,?)', th.id, 'assistant', text, Date.now()); run('UPDATE claude_threads SET updated_at=? WHERE id=?', Date.now(), th.id);
   return { thread_id: th.id, answer: text, ai: !!ans };
 }
 // every evening: «الأكاديمية النهارده»
-async function dailyBrief(force) {
+// v2.39 the evening brief is free (numbers from the report, no AI); the owner can ask for the AI version by hand
+async function dailyBrief(force, useAI = false) {
   const day = L.dayStr(); if (!force && one('SELECT 1 FROM claude_briefs WHERE day=?', day)) return null;
   const rep = buildReport({ from: day, to: day, parts: ['ops', 'doctors', 'staff', 'unis', 'nerdio'] });
-  const ai = await ask(SYS, [{ role: 'user', content: `${rep}\n\n----\nاكتب لي «الأكاديمية النهارده» في رسالة تليجرام قصيرة (أقل من 15 سطر): إيه اللي حصل، إيه اللي محتاج قرار مني بكرة، ومين محتاج أكلمه. كل سطر فيه رقم.` }], 1500);
+  const ai = !useAI ? null : await ask(SYS, [{ role: 'user', content: `${rep}\n\n----\nاكتب لي «الأكاديمية النهارده» في رسالة تليجرام قصيرة (أقل من 15 سطر): إيه اللي حصل، إيه اللي محتاج قرار مني بكرة، ومين محتاج أكلمه. كل سطر فيه رقم.` }], 1500, { kind: 'brief', what: 'ملخص اليوم لصاحب الأكاديمية' });
   const text = ai || rep.split('\n').filter(l => /^\[التشغيل\]|^##########/.test(l)).join('\n');
   run('INSERT INTO claude_briefs(day,text,ai,at) VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET text=excluded.text, ai=excluded.ai, at=excluded.at', day, text, ai ? 1 : 0, Date.now());
   // to every platform owner on Telegram (through the first academy's bot)
@@ -224,4 +290,4 @@ async function dailyBrief(force) {
   return text;
 }
 async function tick() { const hm = L.localHM ? L.localHM() : ''; const at = (D.core.prepare("SELECT value FROM platform_settings WHERE key='brief_time'").get() || {}).value; const t = at ? JSON.parse(at) : '23:00'; if (t && hm >= t) await dailyBrief(false); }
-module.exports = { priceOf, provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };
+module.exports = { listModels, canBatch, batchSubmit, batchPoll, knownPrice, customPrices, logUsage, logCall, actor, callLog, priceOf, provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };

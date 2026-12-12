@@ -53,12 +53,13 @@ module.exports = function register(route) {
     D.audit(u.id, 'ac_config'); return AC.cfg();
   });
   route('POST', '/api/ac/jobs/:id', async ({ u, p: params, body }) => {
-    boss(u); AC.ensure(); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(params.id)) || fail(404, 'مش موجود');
+    staff(u); AC.ensure(); // v2.40 the batch follower decides the first look / review when the settings say so (decide() checks)
+    const j = one('SELECT * FROM ac_jobs WHERE id=?', int(params.id)) || fail(404, 'مش موجود');
     return wrap(() => AC.decide(u, j, String(body.action || ''), { doctor_id: int(body.doctor_id), note: body.note }));
   });
   // v2.34 the file before / after cleaning, and the supervisor's own edited copy
   route('GET', '/api/ac/jobs/:id/file', async ({ u, p, q, res }) => {
-    boss(u); AC.ensure(); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); canB(u, j.batch_id);
+    staff(u); AC.ensure(); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); canB(u, j.batch_id);
     const f = one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) || fail(404, 'الملف مش موجود'), fs = require('node:fs');
     let buf = null, name = f.file_name || 'file', mime = f.mime || 'application/octet-stream';
     let gd = null; try { gd = JSON.parse(j.data || '{}').guide_id; } catch { /* */ } const gg = q.which === 'guide' && gd ? require('./guide').get(gd) : null;
@@ -97,13 +98,13 @@ module.exports = function register(route) {
     const n = g && g.slides ? g.slides : await slidesCount(l), key = `${D.aid()}:${l.id}`;
     return { lecture: { id: l.id, name: l.name, delivered: !!l.video_at }, working: busy.has(key), error: !busy.has(key) && g && g.status === 'error' ? g.error : null,
       guide: g && g.status === 'done' ? { id: g.id, slides: g.slides, mcq: (j.mcqs || []).length, cases: (j.cases || []).length, cost: g.cost, reused: !!g.reused_from, json: u.role === 'coordinator' ? undefined : j } : null,
-      big: g && g.status === 'big', estimate: n ? G.estimate(n) : null, fixes: G.openFixes(l.id) };
+      big: g && g.status === 'big', batch: g && g.status === 'batch', can_batch: require('./claude').canBatch(), estimate: n ? G.estimate(n, G.modelFor(G.uniOfBatch(l.batch_id))) : null, fixes: G.openFixes(l.id) };
   });
   route('POST', '/api/ac/guides/:id/build', async ({ u, p: params, body }) => {
     const l = lecOf(u, params.id), key = `${D.aid()}:${l.id}`; if (busy.has(key)) return { started: true };
     if (body && body.big && u.role !== 'admin') fail(403, 'الأدمن بس اللي يوافق على تكلفة الملف الكبير');
     const a = D.aid(); busy.set(key, Date.now());
-    D.withAcademy(a, () => AC.summarize(l.id, { fresh: !!(body && body.fresh), bigOk: !!(body && body.big) })).catch(e => D.withAcademy(a, () => { try { require('./health').log('guide', `#${l.id}: ${e.message}`); } catch { /* */ } })).finally(() => busy.delete(key));
+    D.withAcademy(a, () => AC.summarize(l.id, { fresh: !!(body && body.fresh), bigOk: !!(body && body.big), batch: !!(body && body.batch) })).catch(e => D.withAcademy(a, () => { try { require('./health').log('guide', `#${l.id}: ${e.message}`); } catch { /* */ } })).finally(() => busy.delete(key));
     return { started: true };
   });
   route('GET', '/api/ac/guides/:id/pdf', async ({ u, p: params, q, res }) => {
@@ -122,7 +123,7 @@ module.exports = function register(route) {
   route('POST', '/api/ac/guides/:id/fix', async ({ u, p: params, body }) => { const l = lecOf(u, params.id); if (!str(body.note, 1500)) fail(400, 'اكتب الغلطة'); return wrap(() => G.reportFix(u, l.id, str(body.note, 1500))); });
   route('POST', '/api/ac/guide-fixes/:id/close', async ({ u, p: params }) => { staff(u); G.ensure(); const f = one('SELECT * FROM guide_fixes WHERE id=?', int(params.id)) || fail(404, 'مش موجود'); const l = lecOf(u, f.lecture_id); G.closeFix(u, f.id);
     if (!G.openFixes(l.id).length) { const x = one('SELECT * FROM lectures WHERE id=?', l.id); AC.tryUpload && AC.tryUpload(x).catch(() => null); } return { ok: true }; });
-  route('PUT', '/api/ac/guides/:id/json', async ({ u, p: params, body }) => { boss(u); const l = lecOf(u, params.id); if (!l.guide_id) fail(400, 'مفيش دليل'); return wrap(async () => { const g = await G.editGuide(l.guide_id, body.json); return { ok: true, id: g.id }; }); });
+  route('PUT', '/api/ac/guides/:id/json', async ({ u, p: params, body }) => { boss(u); const l = lecOf(u, params.id); if (!l.guide_id) fail(400, 'مفيش دليل'); return wrap(async () => { const g = await G.editGuide(l.guide_id, body.json, u); return { ok: true, id: g.id }; }); });
   // v2.39 question bank: every MCQ / case of every guide; any lectures or a whole module → one file
   route('GET', '/api/ac/qbank', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return { lectures: G.bankList(b.id, int(q.module_id)) }; });
   const bankArgs = (u, x) => { const b = canB(u, int(x.batch_id)); return { batch_id: b.id, module_id: int(x.module_id), lectures: String(x.lectures || '').split(',').map(Number).filter(Boolean), cases: x.cases !== '0' && x.cases !== false }; };
@@ -158,7 +159,7 @@ module.exports = function register(route) {
     staff(u); const b = canB(u, int(body.batch_id)), mid = modOk(b, int(body.module_id)), fl = files.file || fail(400, 'اختار ملف الجدول (PDF أو صورة)'); if (fl.buf.length > 30e6) fail(400, 'الملف أكبر من 30 ميجا');
     const items = await wrap(() => AC.extractPlan(fl.buf, fl.name, fl.mime)); if (!items.length) fail(422, 'مالقيتش محاضرات في الملف ده');
     const fs = require('node:fs'), path = require('node:path'), dir = path.join(D.DATA_DIR, 'plans'); fs.mkdirSync(dir, { recursive: true }); const fp = path.join(dir, `a${D.aid()}-b${b.id}-${Date.now()}-${String(fl.name || 'plan').replace(/[^\w.\-]+/g, '_').slice(-40)}`); fs.writeFileSync(fp, fl.buf);
-    D.audit(u.id, 'lec_plan_upload', { batch: b.id, module: mid, n: items.length }); return { added: items.length, plan: AC.savePlan(b.id, mid, items, u.id, fp, body.replace !== '0' && body.replace !== false) };
+    D.audit(u.id, 'lec_plan_upload', { batch: b.id, module: mid, n: items.length }); if (body.replace === '1' || body.replace === true) return { added: items.length, plan: AC.savePlan(b.id, mid, items, u.id, fp, true) }; const r = AC.mergePlan(b.id, mid, items, u.id, fp); return { added: r.added, merged: r.merged, total: r.total, plan: AC.plan(b.id, mid) }; // v2.40 merged into one final list
   });
   route('POST', '/api/ac/lec-plan', async ({ u, body }) => { staff(u); const b = canB(u, int(body.batch_id)), mid = modOk(b, int(body.module_id)), items = AC.parsePlanText(body.text); if (!items.length) fail(400, 'اكتب المحاضرات، سطر لكل محاضرة'); return { added: items.length, plan: AC.savePlan(b.id, mid, items, u.id, 'manual', !!body.replace) }; });
   route('PATCH', '/api/ac/lec-plan/:id', async ({ u, p, body }) => {
