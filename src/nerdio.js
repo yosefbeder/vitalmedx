@@ -182,12 +182,20 @@ async function push(j) {
   return true;
 }
 async function onApproved(l) { const j = queue(l); if (j && j.status !== 'sent') return push(j); return false; }
+// v2.37.1 big videos: once the team bots run on the local Telegram server (TG_API), the videos skipped before (> 20 MB) go up by themselves
+const bigFiles = () => { const t = process.env.TG_API || ''; return !!t && !/api\.telegram\.org/.test(t); };
+function requeueSkippedVideos() {
+  if (!bigFiles()) return 0; let n = 0;
+  for (const j of all("SELECT * FROM nerdio_jobs WHERE status='sent' AND msg_ids LIKE '%video_skipped%' LIMIT 20")) { let d = {}; try { d = JSON.parse(j.msg_ids || '{}'); } catch { /* keep */ } delete d.video_skipped; run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL, msg_ids=? WHERE id=?", JSON.stringify(d), j.id); n++; }
+  return n;
+}
 const busy = new Set();
 async function tick() {
   ensure(); const c = cfg(); const a = D.aid(); if (busy.has(a)) return; busy.add(a);
   try {
   await syncAll().catch(e => console.error('nerdio sync', e.message));
   if (!c.on) return;
+  requeueSkippedVideos();
   for (const l of all(`SELECT l.* FROM lectures l LEFT JOIN nerdio_jobs j ON j.lecture_id=l.id WHERE j.id IS NULL AND l.video_ok_at IS NOT NULL AND l.video_ok_at>=? AND l.video_file IS NOT NULL AND (COALESCE(l.no_q,0)=1 OR l.q_ok_at IS NOT NULL) LIMIT 20`, c.since || 0)) queue(l);
   run("UPDATE nerdio_jobs SET status='error', error='اتقطع في النص، هيتعاد' WHERE status='working' AND created_at<?", Date.now() - 6 * 3600e3);
   for (const j of all("SELECT * FROM nerdio_jobs WHERE status IN ('pending','error') AND tries<6 ORDER BY id LIMIT 10")) await push(j).catch(e => run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", e.message, j.id));
@@ -202,7 +210,7 @@ function overview(bids) {
   const recent = all(`SELECT l.id, l.name, l.batch_id, l.type, d.name doctor, s.name subject, l.video_ok_at FROM lectures l LEFT JOIN users d ON d.id=l.doctor_id LEFT JOIN subjects s ON s.id=l.subject_id WHERE l.batch_id IN (${inB}) AND l.video_file IS NOT NULL ORDER BY COALESCE(l.video_at, l.sent_at) DESC LIMIT 60`);
   let test = null; try { test = JSON.parse(setting('nerdio_test') || 'null'); } catch { /* none */ }
   const accounts = D.academies().map(a => D.withAcademy(a.id, () => { let acc = null; try { acc = JSON.parse(setting('nerdio_account') || 'null'); } catch { /* none */ } return { academy: a.name, current: a.id === D.aid(), connected: NX().connected(), account: acc && acc.name || null }; }));
-  return { accounts, test, recent, on: c.on, chan: c.chan, url: !!c.url, mcp: c.mcp, mcp_url: NX().mcpUrl(), account, redirect: NX().redirectUri(), modules, subjects, jobs };
+  return { big_files: bigFiles(), accounts, test, recent, on: c.on, chan: c.chan, url: !!c.url, mcp: c.mcp, mcp_url: NX().mcpUrl(), account, redirect: NX().redirectUri(), modules, subjects, jobs };
 }
 function configure(b) {
   ensure();
@@ -222,4 +230,4 @@ function startTest(lid, courseId, by, subject) {
   D.withAcademy(a, () => testUpload(lid, courseId, subject)).then(r => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'done', lecture: l.name, payload: r.payload, done: r.done, at: Date.now() }))), e => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'error', lecture: l.name, error: e.message, at: Date.now() }))));
   return { started: true };
 }
-module.exports = { suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };

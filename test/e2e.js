@@ -1867,6 +1867,10 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
           ok(jr.status === 'sent' && C3.sections.find(x => x.id === 'h1' || x.title === 'Physiology 🩸') && NXS.contents.slice(-1)[0].sec === 'Physiology 🩸', 'after linking: uploaded into the existing «Physiology 🩸» (no new section) ' + JSON.stringify({ st: jr.status, e: jr.error, last: NXS.contents.slice(-2), secs: C3.sections.map(x => x.title) }));
           DB.withAcademy(1, () => DB.run('UPDATE lectures SET module_id=? WHERE id=?', LE.module_id === mE ? ML.module_id : ML.module_id, ML.id));
         }
+        // v2.37.1 videos skipped as too big go up by themselves once the local Telegram server is on (TG_API)
+        { const NERq = require('../src/nerdio'); const jid = DB.withAcademy(1, () => { DB.run("DELETE FROM nerdio_jobs WHERE lecture_id=-5"); return Number(DB.run("INSERT INTO nerdio_jobs(lecture_id,status,msg_ids,error,created_at) VALUES(-5,'sent',?,?,?)", JSON.stringify({ questions: 'q1', video_skipped: 'big' }), '⚠️ big', Date.now()).lastInsertRowid); });
+          const n = DB.withAcademy(1, () => NERq.requeueSkippedVideos()); const jj = DB.withAcademy(1, () => DB.one('SELECT * FROM nerdio_jobs WHERE id=?', jid));
+          ok(NERq.bigFiles() && n >= 1 && jj.status === 'pending' && !/video_skipped/.test(jj.msg_ids) && /questions/.test(jj.msg_ids), 'skipped video re-queued (files already up are kept)'); DB.withAcademy(1, () => DB.run('DELETE FROM nerdio_jobs WHERE id=?', jid)); }
         await admin.req('POST', '/api/nerdio/disconnect'); ok(!(await admin.req('GET', '/api/nerdio')).mcp, 'disconnect');
         process.env.PUBLIC_URL = oldPub || ''; if (!oldPub) delete process.env.PUBLIC_URL; NS.close();
       }
