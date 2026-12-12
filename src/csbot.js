@@ -1,185 +1,321 @@
 'use strict';
-// v2.40 «بوت خدمة العملاء» for students: a separate Telegram bot per academy (made with @BotFather, linked from the dashboard).
-// The student shares his phone number once (Telegram proves it's his own) and the bot finds him on Nerdio. Then, by himself:
-//  📚 where a lecture stands · 🔑 a new password · 📱 reset the device · 💳 his installments · ❓ a question for the doctor
-//  ➕ register a new student (goes to customer service) · ✉️ a message to customer service.
-// Anything the bot can't do goes to customer service (dashboard + team bot), and their reply comes back to the student here.
-// The doctor's answer to a question comes back to the student by itself.
+// v2.41 «بوت خدمة العملاء» — for the customer-service STAFF (not students). A separate Telegram bot per academy (made with
+// @BotFather, linked from the dashboard). Only team members whose Telegram is linked to their dashboard account (customer
+// service, supervisors, the admin) can use it. What it does:
+//  📚 where a lecture stands · ✏️ edit a student's account (phone → account → reset device / new password / add to a module /
+//  postpone installments / block-allow installments / a note) · 🔗 a module's share link by its code · 📋 the fixed messages
+//  (subscription rules, payment rules…) ready to forward · ❓ a question for the doctor.
+// Before adding a student to a module it warns about anything wrong in his history (late installments now or before, blocked
+// installments, not answering our messages, team notes) with a link to his page in the dashboard; «كمّل برضه» is logged.
+// Every action is logged (who, what, which student, result). Phone numbers never leave this bot and the dashboard.
 const crypto = require('node:crypto');
 const D = require('./db');
 const L = require('./logic');
 const { one, all, run, setting } = D;
 const err = (m, status = 400) => Object.assign(new Error(m), { status });
 const J = s => { try { return JSON.parse(s || '{}'); } catch { return {}; } };
+const JA = s => { try { const v = JSON.parse(s || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
 
 D.core.exec('CREATE TABLE IF NOT EXISTS cs_bots(aid INTEGER PRIMARY KEY, token TEXT, username TEXT, secret TEXT)');
 let ready = 0;
 function ensure() {
   if (ready === D.aid()) return; ready = D.aid();
-  D.cur().exec(`CREATE TABLE IF NOT EXISTS cs_students(tg_id TEXT PRIMARY KEY, nerdio_id TEXT, name TEXT, phone TEXT, linked_at INTEGER, last_at INTEGER, step TEXT, data TEXT);
-    CREATE TABLE IF NOT EXISTS cs_conv(id INTEGER PRIMARY KEY, tg_id TEXT, kind TEXT NOT NULL, text TEXT, data TEXT, status TEXT NOT NULL DEFAULT 'open', at INTEGER NOT NULL, reply TEXT, reply_by INTEGER, reply_at INTEGER, ticket_id INTEGER);
-    CREATE TABLE IF NOT EXISTS cs_log(tg_id TEXT, kind TEXT, at INTEGER);`);
+  D.cur().exec(`CREATE TABLE IF NOT EXISTS cs_staff(tg_id TEXT PRIMARY KEY, user_id INTEGER, step TEXT, data TEXT, at INTEGER);
+    CREATE TABLE IF NOT EXISTS cs_actions(id INTEGER PRIMARY KEY, user_id INTEGER, action TEXT NOT NULL, nerdio_id TEXT, student TEXT, detail TEXT, ok INTEGER, risk TEXT, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS cs_tasks(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, nerdio_id TEXT, student TEXT, data TEXT, status TEXT NOT NULL DEFAULT 'open', by INTEGER, at INTEGER NOT NULL, done_by INTEGER, done_at INTEGER, note TEXT);
+    CREATE INDEX IF NOT EXISTS cs_actions_n ON cs_actions(nerdio_id);`);
   try { D.cur().exec('ALTER TABLE tickets ADD COLUMN cs_chat TEXT'); } catch { /* there */ }
+  try { require('./modules').ensure(); require('./nerdio').ensure(); } catch { /* */ }
+  try { D.cur().exec('ALTER TABLE modules ADD COLUMN share_link TEXT'); } catch { /* there */ }
 }
 const botOf = aid => D.core.prepare('SELECT * FROM cs_bots WHERE aid=?').get(aid) || {};
-const TGAPI = () => process.env.TG_API || 'https://api.telegram.org'; // same Bot API server as the other bots (the local one works for any bot)
+const TGAPI = () => process.env.TG_API || 'https://api.telegram.org';
 async function tg(method, body) {
   const b = botOf(D.aid()); if (!b.token) return null;
   try { const r = await fetch(`${TGAPI()}/bot${b.token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(30e3) }); const j = await r.json(); if (!j.ok) console.error('cs tg', method, j.description); return j.ok ? j.result : null; } catch (e) { console.error('cs tg', e.message); return null; }
 }
 const say = (chat, text, extra = {}) => tg('sendMessage', { chat_id: chat, text: L.toEn(String(text)).slice(0, 4000), ...extra });
 const ik = rows => ({ reply_markup: { inline_keyboard: rows } });
-const M = { lec: '📚 حالة محاضرة', pw: '🔑 باسورد جديد', dev: '📱 ريست الجهاز', inst: '💳 الأقساط', q: '❓ سؤال للدكتور', add: '➕ تسجيل طالب جديد', msg: '✉️ كلّم خدمة العملاء' };
-const menu = () => ({ reply_markup: { keyboard: [[{ text: M.lec }, { text: M.q }], [{ text: M.pw }, { text: M.dev }], [{ text: M.inst }, { text: M.add }], [{ text: M.msg }]], resize_keyboard: true, is_persistent: true } });
-const shareKb = () => ({ reply_markup: { keyboard: [[{ text: '📲 ابعت رقمي', request_contact: true }]], resize_keyboard: true, one_time_keyboard: true } });
-const stu = chat => one('SELECT * FROM cs_students WHERE tg_id=?', chat);
-const setStep = (chat, step, data = {}) => run('UPDATE cs_students SET step=?, data=? WHERE tg_id=?', step, JSON.stringify(data), chat);
-const used = (chat, kind, days) => one('SELECT COUNT(*) n FROM cs_log WHERE tg_id=? AND kind=? AND at>?', chat, kind, Date.now() - days * 86400e3).n;
+const M = { lec: '📚 حالة محاضرة', stu: '✏️ تعديل مستخدم', link: '🔗 لينك مديول', fixed: '📋 الرسائل الثابتة', q: '❓ سؤال للدكتور', x: '✖️ إلغاء' };
+const menu = () => ({ reply_markup: { keyboard: [[{ text: M.stu }, { text: M.lec }], [{ text: M.link }, { text: M.fixed }], [{ text: M.q }, { text: M.x }]], resize_keyboard: true, is_persistent: true } });
+const ROLES = ['cs', 'admin', 'supervisor'];
+const staffOf = chat => one(`SELECT * FROM users WHERE tg_id=? AND active=1 AND role IN (${ROLES.map(() => '?').join(',')})`, String(chat), ...ROLES);
+const st = chat => one('SELECT * FROM cs_staff WHERE tg_id=?', String(chat));
+const setStep = (chat, step, data = {}) => run('INSERT INTO cs_staff(tg_id,step,data,at) VALUES(?,?,?,?) ON CONFLICT(tg_id) DO UPDATE SET step=excluded.step, data=excluded.data, at=excluded.at', String(chat), step, JSON.stringify(data), Date.now());
 const brand = () => setting('file_brand') || setting('brand') || 'الأكاديمية';
+const base = () => (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+const money = (c, cur) => `${Math.round((c || 0) / 100)} ${cur === 'SAR' ? 'ريال' : cur === 'EGP' ? 'جنيه' : cur || ''}`.trim();
+const myBatches = u => { const ids = L.batchIds(u); return all(`SELECT id, code FROM batches WHERE active=1${ids ? ` AND id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY code`); };
+function logAct(u, action, nu, detail, ok, risk) {
+  ensure(); run('INSERT INTO cs_actions(user_id,action,nerdio_id,student,detail,ok,risk,at) VALUES(?,?,?,?,?,?,?,?)', u ? u.id : null, action, nu ? nu.id : null, nu ? nu.fullName || nu.name || null : null, detail ? String(detail).slice(0, 1000) : null, ok ? 1 : 0, risk ? String(risk).slice(0, 1000) : null, Date.now());
+  if (u && D.audit) D.audit(u.id, 'csbot_' + action, { student: nu ? nu.id : null, ok: !!ok });
+}
 
 /* ---------------- Nerdio ---------------- */
 const NX = () => require('./nerdiomcp');
+const OR = () => require('./outreach');
 const digits = p => String(p || '').replace(/\D+/g, '');
-async function findByPhone(phone) {
-  const d = digits(phone); if (d.length < 8) return null; const tail = d.slice(-9);
-  const b = await NX().read('get:users', null, { search: tail, limit: '10', role: 'student' }); const us = (b && b.users) || [];
-  return us.find(u => digits(u.mobileNumber).endsWith(tail)) || null;
+// every student account whose phone ends with the same last 9 digits (the same person can type 05…, +9665…, 9665…)
+async function findAll(phone) {
+  const d = digits(L.toEn(phone)); if (d.length < 8) return []; const tail = d.slice(-9);
+  const b = await NX().read('get:users', null, { search: tail, limit: '20', role: 'student' }); const us = (b && b.users) || [];
+  return us.filter(u => !u.deletedAt && digits(u.mobileNumber).slice(-9) === tail);
 }
 async function userById(id) { const b = await NX().read('get:users', null, { search: id, limit: '5' }).catch(() => null); return ((b && b.users) || []).find(u => u.id === id) || null; }
-// the student's batches/modules (from his Nerdio courses ↔ our modules linked to them)
-function placesOf(u) {
-  const cids = (u && u.enrollments || []).filter(e => !e.isExpired).map(e => e.courseId); if (!cids.length) return [];
-  try { require('./modules').ensure(); return all(`SELECT m.id module_id, m.name, m.batch_id FROM modules m WHERE m.nerdio_course_id IN (${cids.map(() => '?').join(',')})`, ...cids); } catch { return []; }
+const mask = p => (p ? '…' + digits(p).slice(-4) : '—');
+
+/* ---------------- module code → module (smart: «2-2-3», «223», «2.2.3», «circulatory», «دورة الكيرك») ---------------- */
+const normT = s => L.toEn(String(s || '')).toLowerCase().replace(/[أإآ]/g, 'ا').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const numKey = s => (L.toEn(String(s || '')).match(/\d+(?:[.\-_/ ]\d+)+|\d{2,}/g) || []).map(x => x.replace(/\D/g, ''));
+function matchModules(text, u, onlyLinked) {
+  ensure(); const q = normT(text), qn = numKey(text), qt = q.split(' ').filter(w => w.length > 1 && !/^\d+$/.test(w));
+  const ids = u ? L.batchIds(u) : null;
+  const ms = all(`SELECT m.*, b.code batch_code FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1${ids ? ` AND m.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''}${onlyLinked ? ' AND m.nerdio_course_id IS NOT NULL AND COALESCE(m.nerdio_ok,1)=1' : ''}`);
+  const scored = ms.map(m => { const hay = `${m.code || ''} ${m.name} ${m.nerdio_module || ''}`, hn = numKey(hay), ht = normT(hay); let s = 0;
+    if (qn.length && qn.some(x => hn.includes(x))) s += 3; else if (qn.length && qn.some(x => hn.some(h => h.endsWith(x) || x.endsWith(h)) && x.length >= 2)) s += 1.5;
+    if (m.code && normT(m.code) === q) s += 4;
+    if (qt.length) { const hit = qt.filter(w => ht.includes(w)).length; s += 2 * hit / qt.length; }
+    if (m.status === 'open') s += 0.2; return { m, s }; }).filter(x => x.s >= 1).sort((a, b) => b.s - a.s);
+  return scored.slice(0, 6).map(x => x.m);
 }
+const modLabel = m => `${require('./clean').cleanTitle(m.name)}${m.code ? ` (${m.code})` : ''} · ${m.batch_code || ''}`.slice(0, 60);
+
+/* ---------------- fixed messages (settings) ---------------- */
+function fixedList() { return JA(setting('csb_msgs')).filter(x => x && x.title && x.text); }
+function saveFixed(list) {
+  if (!Array.isArray(list)) throw err('الرسايل لازم قايمة'); const out = [];
+  for (const x of list.slice(0, 60)) { const title = String(x.title || '').trim().slice(0, 60), text = String(x.text || '').trim().slice(0, 3500); if (!title || !text) continue;
+    out.push({ id: x.id || crypto.randomBytes(4).toString('hex'), title, text, module_id: Number(x.module_id) || null }); }
+  run("INSERT INTO settings(key,value) VALUES('csb_msgs',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(out)); return out;
+}
+const fillMsg = (t, m) => String(t).replace(/\{link\}/g, (m && m.share_link) || '').replace(/\{module\}/g, m ? require('./clean').cleanTitle(m.name) : '').replace(/\{brand\}/g, brand());
 
 /* ---------------- the bot ---------------- */
-async function onUpdate(aid, u) {
+async function onUpdate(aid, upd) {
   return D.withAcademy(aid, async () => {
-    ensure(); if (u.callback_query) return onCb(u.callback_query);
-    const m = u.message; if (!m || !m.chat || m.chat.type !== 'private') return null;
-    const chat = String(m.chat.id), text = L.toEn(String(m.text || '').trim()); let s = stu(chat);
-    if (!s) { run('INSERT INTO cs_students(tg_id,step,last_at) VALUES(?,?,?)', chat, 'phone', Date.now()); s = stu(chat); }
-    run('UPDATE cs_students SET last_at=? WHERE tg_id=?', Date.now(), chat);
-    if (m.contact) {
-      if (String(m.contact.user_id || '') !== chat) return say(chat, 'ابعت رقمك إنت من الزرار تحت 👇', shareKb());
-      let nu = null; try { nu = await findByPhone(m.contact.phone_number); } catch (e) { return say(chat, 'السيستم مش متاح دلوقتي، جرّب كمان شوية 🙏'); }
-      if (!nu) { run('UPDATE cs_students SET phone=?, step=NULL WHERE tg_id=?', m.contact.phone_number, chat); return say(chat, `مش لاقي حساب على المنصة بالرقم ده.\nلو عايز تشترك أو رقمك متسجل برقم تاني دوس «${M.msg}» وخدمة العملاء هتساعدك.`, menu()); }
-      run('UPDATE cs_students SET nerdio_id=?, name=?, phone=?, linked_at=?, step=NULL WHERE tg_id=?', nu.id, nu.fullName || '', m.contact.phone_number, Date.now(), chat);
-      return say(chat, `أهلًا يا ${String(nu.fullName || '').split(' ')[0]} 👋 لقيت حسابك ✅\nاختار اللي محتاجه من تحت، أو اكتب سؤالك على طول.`, menu());
-    }
-    if (/^\/start/.test(text) || !s.phone) { if (!s.phone) { setStep(chat, 'phone'); return say(chat, `أهلًا بيك في خدمة عملاء ${brand()} 👋\nعشان أقدر أساعدك، دوس الزرار وابعت رقمك (نفس الرقم اللي على المنصة).`, shareKb()); } setStep(chat, null); return say(chat, 'أهلًا بيك تاني 👋 اختار اللي محتاجه:', menu()); }
-    const st = s.step, d = J(s.data);
-    if (text === M.lec) return askLecture(chat, s);
-    if (text === M.q) return askQuestion(chat, s);
-    if (text === M.pw) return newPassword(chat, s);
-    if (text === M.dev) return resetDevice(chat, s);
-    if (text === M.inst) return installments(chat, s);
-    if (text === M.add) { setStep(chat, 'add'); return say(chat, 'اكتب اسم الطالب الجديد ورقمه والمديول اللي عايز يشترك فيه، في رسالة واحدة:'); }
-    if (text === M.msg) { setStep(chat, 'msg'); return say(chat, 'اكتب رسالتك لخدمة العملاء (أو ابعت صورة):'); }
-    const body = text || m.caption || (m.photo ? '[صورة]' : m.voice ? '[فويس]' : m.document ? '[ملف]' : '');
-    if (st === 'lec' && text) return lectureAnswer(chat, s, d, text);
-    if (st === 'q' && body) return questionSave(chat, s, d, body, m);
-    if (st === 'add' && body) { const id = conv(chat, 'add', body, {}); setStep(chat, null); await toCS(id); return say(chat, 'وصل ✅ خدمة العملاء هتكلمك قريب عشان تكمّل التسجيل.', menu()); }
-    if (body) { const id = conv(chat, 'msg', body, { photo: m.photo ? m.photo[m.photo.length - 1].file_id : null, voice: m.voice ? m.voice.file_id : null }); setStep(chat, null); await toCS(id); return say(chat, 'رسالتك وصلت لخدمة العملاء ✅ هيردوا عليك هنا.', menu()); }
+    ensure(); if (upd.callback_query) return onCb(upd.callback_query);
+    const m = upd.message; if (!m || !m.chat || m.chat.type !== 'private') return null;
+    const chat = String(m.chat.id), text = L.toEn(String(m.text || '').trim()), u = staffOf(chat);
+    if (!u) return say(chat, `البوت ده لفريق خدمة العملاء في ${brand()} بس.\nلو إنت من الفريق: اربط تليجرامك بحسابك في الداشبورد الأول من بوت الفريق، وبعدين ارجع هنا ودوس /start.`, { reply_markup: { remove_keyboard: true } });
+    run('UPDATE cs_staff SET user_id=? WHERE tg_id=?', u.id, chat);
+    if (/^\/start/.test(text) || text === M.x || text === '/cancel') { setStep(chat, null); return say(chat, `أهلًا ${u.name.split(' ')[0]} 👋 اختار اللي محتاجه:`, menu()); }
+    const s = st(chat) || {}, d = J(s.data), step = s.step;
+    if (text === M.lec) return pickBatch(chat, u, 'lec');
+    if (text === M.q) return pickBatch(chat, u, 'q');
+    if (text === M.stu) { setStep(chat, 'phone'); return say(chat, 'اكتب رقم الطالب (أي شكل: 05… أو +966… أو 01…):'); }
+    if (text === M.link) { setStep(chat, 'link'); return say(chat, 'اكتب كود المديول أو اسمه (مثلًا 2.2.3 أو 223 أو circulatory):'); }
+    if (text === M.fixed) return fixedMenu(chat);
+    const body = text || m.caption || '';
+    if (step === 'phone' && text) return phoneIn(chat, u, text);
+    if (step === 'lec' && text) return lectureAnswer(chat, u, d, text);
+    if (step === 'q' && body) return questionSave(chat, u, d, body);
+    if (step === 'link' && text) return linkAnswer(chat, u, text);
+    if (step === 'fxm' && text) return fixedForModule(chat, u, text);
+    if (step === 'add_code' && text) return addCode(chat, u, d, text);
+    if (step === 'add_price' && text) { const n = Number(digits(text)); if (!(n > 0)) return say(chat, 'اكتب السعر رقم بس (مثلًا 350):'); return addPrice(chat, u, d, n * 100); }
+    if (step === 'add_n' && text) { const n = Number(digits(text)); if (!(n >= 2 && n <= 12)) return say(chat, 'اكتب عدد الأقساط من 2 لـ 12:'); return addSummary(chat, u, { ...d, pay: 'inst', n }); }
+    if (step === 'note' && text) { OR().addNote(u, d.nid, text); logAct(u, 'note', { id: d.nid, fullName: d.name }, text, true); setStep(chat, null); return say(chat, '📝 الملاحظة اتسجلت على الطالب ✓ وهتظهر لأي حد من الفريق يفتحه.', menu()); }
     return say(chat, 'اختار من تحت 👇', menu());
   });
 }
 async function onCb(q) {
-  const chat = String(q.message ? q.message.chat.id : q.from.id), [, k, v] = String(q.data || '').split(':'); await tg('answerCallbackQuery', { callback_query_id: q.id });
-  const s = stu(chat); if (!s || !s.nerdio_id) return say(chat, 'ابعت رقمك الأول 👇', shareKb());
-  if (k === 'b') { const d = J(s.data); setStep(chat, s.step, { ...d, module_id: Number(v) }); return say(chat, s.step === 'q' ? 'اكتب سؤالك (واسم المحاضرة لو السؤال عليها):' : 'اكتب اسم المحاضرة (بأي شكل):'); }
-  if (k === 'pw' && v === 'ok') return doPassword(chat, s);
-  if (k === 'dv' && v === 'ok') return doReset(chat, s);
+  const chat = String(q.message ? q.message.chat.id : q.from.id), parts = String(q.data || '').split(':'), k = parts[1], v = parts.slice(2).join(':');
+  await tg('answerCallbackQuery', { callback_query_id: q.id });
+  const u = staffOf(chat); if (!u) return say(chat, 'البوت ده لفريق خدمة العملاء بس.');
+  const s = st(chat) || {}, d = J(s.data);
+  switch (k) {
+    case 'b': return pickModule(chat, u, d.for, Number(v));
+    case 'm': { const mid = Number(v) || null; setStep(chat, d.for, { ...d, module_id: mid }); return say(chat, d.for === 'q' ? 'اكتب سؤال الطالب (واسم المحاضرة لو السؤال عليها):' : 'اكتب اسم المحاضرة (بأي شكل، مش لازم مظبوط):'); }
+    case 'u': return showStudent(chat, u, v);
+    case 'dv': return confirmAsk(chat, u, d, 'dev', '📱 أعمل ريست للجهاز للطالب ده؟ هيقدر يفتح من جهاز جديد.');
+    case 'pw': return confirmAsk(chat, u, d, 'pw', '🔑 أعمل باسورد جديد للطالب ده؟ الباسورد القديم هيقف، وهبعتلك الجديد هنا تبعته له.');
+    case 'ib': return confirmAsk(chat, u, d, d.allowed ? 'block' : 'allow', d.allowed ? '🚫 أمنع التقسيط عن الطالب ده؟ (هيقدر يشترك كاش بس)' : '✅ أرجّع التقسيط للطالب ده؟');
+    case 'nt': setStep(chat, 'note', d); return say(chat, '📝 اكتب الملاحظة على الطالب (هتظهر لأي حد من الفريق قبل ما يضيفه):');
+    case 'add': setStep(chat, 'add_code', d); return say(chat, '➕ اكتب كود المديول اللي هيتضاف فيه (أو اسمه):');
+    case 'am': return addModule(chat, u, d, Number(v));
+    case 'ap': return v === 'def' ? addPrice(chat, u, d, d.def_price) : (setStep(chat, 'add_price', d), say(chat, 'اكتب السعر (رقم بس):'));
+    case 'ay': if (v === 'cash') return addSummary(chat, u, { ...d, pay: 'cash', n: 1 }); setStep(chat, 'add_n', d); return say(chat, 'كام قسط؟', ik([[2, 3, 4].map(n => ({ text: String(n), callback_data: `cs:an:${n}` })), [{ text: 'عدد تاني', callback_data: 'cs:an:x' }]]));
+    case 'an': if (v === 'x') { setStep(chat, 'add_n', d); return say(chat, 'اكتب عدد الأقساط:'); } return addSummary(chat, u, { ...d, pay: 'inst', n: Number(v) });
+    case 'pp': return postponeStart(chat, u, d);
+    case 'pe': return postponeHow(chat, u, d, v);
+    case 'ph': return confirmAsk(chat, u, { ...d, how: v }, 'postpone', `⏩ ${v === 'all' ? 'ترحيل كل الأقساط شهر' : 'تأجيل القسط ده بس للشهر الجاي'} في «${d.enr_title || ''}»؟`);
+    case 'ok': return doAction(chat, u, d, v);
+    case 'no': setStep(chat, null); return say(chat, 'اتلغى ✓', menu());
+    case 'fx': return fixedSend(chat, u, v, d.fx_module);
+    case 'fm': setStep(chat, 'fxm'); return say(chat, 'اكتب كود المديول:');
+    case 'fxmm': { const m = one('SELECT * FROM modules WHERE id=?', Number(v)); return fixedModuleList(chat, m); }
+    case 'lk': { const m = one('SELECT m.*, b.code batch_code FROM modules m JOIN batches b ON b.id=m.batch_id WHERE m.id=?', Number(v)); return linkSend(chat, u, m); }
+    case 'td': { ensure(); const t = one('SELECT * FROM cs_tasks WHERE id=?', Number(v)); if (!t || t.status !== 'open') return say(chat, 'الطلب ده اتقفل خلاص.'); run("UPDATE cs_tasks SET status='done', done_by=?, done_at=? WHERE id=?", u.id, Date.now(), t.id); logAct(u, 'task_done', { id: t.nerdio_id, fullName: t.student }, t.kind, true); return say(chat, `✅ الطلب #${t.id} اتسجل إنه اتعمل على نيرديو.`, menu()); }
+  }
   return null;
 }
-const conv = (chat, kind, text, data) => { ensure(); return Number(run('INSERT INTO cs_conv(tg_id,kind,text,data,at) VALUES(?,?,?,?,?)', chat, kind, String(text).slice(0, 3000), JSON.stringify(data || {}), Date.now()).lastInsertRowid); };
-async function placesAsk(chat, s, step, prompt) {
-  let nu = null; try { nu = await userById(s.nerdio_id); } catch { /* offline */ }
-  const ps = placesOf(nu); if (!ps.length) { setStep(chat, step, {}); return say(chat, prompt); }
-  if (ps.length === 1) { setStep(chat, step, { module_id: ps[0].module_id }); return say(chat, prompt); }
-  setStep(chat, step, {}); return say(chat, 'تبع أنهي مديول؟', ik(ps.slice(0, 12).map(p => [{ text: require('./clean').cleanTitle(p.name).slice(0, 40), callback_data: `cs:b:${p.module_id}` }])));
+
+/* ---------- lecture status / question to the doctor: batch → module → text ---------- */
+async function pickBatch(chat, u, kind) {
+  const bs = myBatches(u); if (!bs.length) return say(chat, 'مفيش دفعات.', menu());
+  setStep(chat, 'pick', { for: kind }); if (bs.length === 1) return pickModule(chat, u, kind, bs[0].id);
+  const rows = []; for (let i = 0; i < bs.length; i += 3) rows.push(bs.slice(i, i + 3).map(b => ({ text: b.code, callback_data: `cs:b:${b.id}` })));
+  return say(chat, 'تبع أنهي دفعة؟', ik(rows));
 }
-const askLecture = (chat, s) => (s.nerdio_id ? placesAsk(chat, s, 'lec', 'اكتب اسم المحاضرة (بأي شكل، مش لازم مظبوط):') : say(chat, 'حسابك مش لاقيينه على المنصة. كلّم خدمة العملاء 👇', menu()));
-async function lectureAnswer(chat, s, d, text) {
-  const mod = d.module_id ? one('SELECT * FROM modules WHERE id=?', d.module_id) : null; setStep(chat, null);
-  if (!mod) { const id = conv(chat, 'lec', text, {}); await toCS(id); return say(chat, 'مش عارف إنت تبع أنهي مديول، بعت سؤالك لخدمة العملاء وهيردوا عليك ✅', menu()); }
-  const LD = require('./leaders'), hits = LD.search({ role: 'admin' }, { batch_id: mod.batch_id, module_id: mod.id, q: text }).slice(0, 3);
-  const nx = (() => { try { return require('./oldyear').nerdioOnly(mod.id, text).slice(0, 2); } catch { return []; } })();
-  if (!hits.length && !nx.length) { const id = conv(chat, 'lec', text, { module_id: mod.id }); await toCS(id); return say(chat, 'مش لاقي محاضرة بالاسم ده لسه. بعت سؤالك لخدمة العملاء يتأكدوا ويردوا عليك ✅', menu()); }
-  const lab = x => x.status === 'done' ? 'اتشرحت ونزلت ✅' : x.status === 'doctor' ? 'عند الدكتور، بتتشرح دلوقتي ⏳' : ['new', 'sup'].includes(x.status) ? 'وصلتنا وبتتجهز ⏳' : x.status === 'dup' ? 'اتشرحت قبل كده ✅' : x.status === 'cancel' ? 'اتلغت' : x.status === 'reused' ? 'نزلت ✅' : x.status_label || '';
-  return say(chat, `📚 ${[...hits.map(x => `«${x.title}»: ${lab(x)}`), ...nx.map(x => `«${x.title}»: على المنصة ✅`)].join('\n')}\n\nلو مش دي المحاضرة اللي تقصدها دوس «${M.msg}».`, menu());
+async function pickModule(chat, u, kind, bid) {
+  const ms = all("SELECT * FROM modules WHERE batch_id=? ORDER BY status='open' DESC, term DESC, ord DESC, id DESC LIMIT 10", bid);
+  setStep(chat, 'pick', { for: kind, batch_id: bid });
+  if (!ms.length) { setStep(chat, kind, { for: kind, batch_id: bid }); return say(chat, kind === 'q' ? 'اكتب سؤال الطالب:' : 'اكتب اسم المحاضرة:'); }
+  return say(chat, 'أنهي مديول؟', ik([...ms.map(m => [{ text: require('./clean').cleanTitle(m.name).slice(0, 40) + (m.status === 'open' ? '' : ' (خلص)'), callback_data: `cs:m:${m.id}` }]), [{ text: 'مش عارف / كل الدفعة', callback_data: 'cs:m:0' }]]));
 }
-const askQuestion = (chat, s) => (s.nerdio_id ? placesAsk(chat, s, 'q', 'اكتب سؤالك للدكتور (واسم المحاضرة لو السؤال عليها):') : say(chat, 'حسابك مش لاقيينه على المنصة. كلّم خدمة العملاء 👇', menu()));
-// the question goes into the normal flow (batch follower → doctor); the doctor's answer comes back here by itself
-async function questionSave(chat, s, d, body, m) {
-  setStep(chat, null); const mod = d.module_id ? one('SELECT * FROM modules WHERE id=?', d.module_id) : null;
-  const by = (one("SELECT id FROM users WHERE role='cs' AND active=1 ORDER BY id") || one("SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY id") || {}).id;
-  if (!mod || !by) { const id = conv(chat, 'q', body, {}); await toCS(id); return say(chat, 'سؤالك وصل لخدمة العملاء ✅ هيوصلوه للدكتور وترجعلك الإجابة هنا.', menu()); }
-  const LD = require('./leaders'), lec = LD.search({ role: 'admin' }, { batch_id: mod.batch_id, module_id: mod.id, q: body }).find(x => x.kind === 'lecture' && x.score >= 0.55);
-  const r = run('INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,priority,cs_chat) VALUES(?,?,?,?,?,?,?,?,?,?)', 'question', mod.batch_id, lec ? lec.id : null, null, String(body).slice(0, 3000), `${s.name || ''} (بوت خدمة العملاء)`, by, Date.now(), 1, chat);
-  const t = one('SELECT * FROM tickets WHERE id=?', Number(r.lastInsertRowid)); conv(chat, 'q', body, { ticket: t.id });
+async function lectureAnswer(chat, u, d, text) {
+  setStep(chat, null); const LD = require('./leaders');
+  const hits = LD.search({ role: 'admin' }, { batch_id: d.batch_id, module_id: d.module_id || undefined, q: text }).slice(0, 4);
+  const nx = d.module_id ? (() => { try { return require('./oldyear').nerdioOnly(d.module_id, text).slice(0, 2); } catch { return []; } })() : [];
+  if (!hits.length && !nx.length) return say(chat, `مش لاقي محاضرة قريبة من «${text}» في الدفعة دي. جرّب اسم تاني.`, menu());
+  const lab = x => x.status === 'done' ? 'اتشرحت ونزلت ✅' : x.status === 'doctor' ? 'عند الدكتور، بتتشرح ⏳' : ['new', 'sup'].includes(x.status) ? 'وصلتنا وبتتجهز ⏳' : x.status === 'dup' ? 'اتشرحت قبل كده ✅' : x.status === 'cancel' ? 'اتلغت' : x.status === 'reused' ? 'نزلت ✅' : x.status_label || '';
+  return say(chat, `📚 ${[...hits.map(x => `«${x.title}»: ${lab(x)}`), ...nx.map(x => `«${x.title}»: على نيرديو ✅`)].join('\n')}`, menu());
+}
+// the question goes into the normal flow (batch follower → doctor); the answer comes back on the team bot like any question
+async function questionSave(chat, u, d, body) {
+  setStep(chat, null); if (!d.batch_id) return say(chat, 'اختار الدفعة الأول.', menu());
+  const LD = require('./leaders'), lec = LD.search({ role: 'admin' }, { batch_id: d.batch_id, module_id: d.module_id || undefined, q: body }).find(x => x.kind === 'lecture' && x.score >= 0.55);
+  const r = run('INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,priority) VALUES(?,?,?,?,?,?,?,?,?)', 'question', d.batch_id, lec ? lec.id : null, null, String(body).slice(0, 3000), null, u.id, Date.now(), 1);
+  const t = one('SELECT * FROM tickets WHERE id=?', Number(r.lastInsertRowid)); logAct(u, 'question', null, `#${t.id}`, true);
   try { await require('./bot').notifyCoordNew(t); } catch (e) { console.error('cs ticket', e.message); }
-  return say(chat, `سؤالك وصل ✅ (رقم ${t.id})\nأول ما الدكتور يرد هتوصلك الإجابة هنا على طول.`, menu());
-}
-async function newPassword(chat, s) {
-  if (!s.nerdio_id) return say(chat, 'حسابك مش لاقيينه على المنصة. كلّم خدمة العملاء 👇', menu());
-  if (used(chat, 'pw', 1) >= 2) { const id = conv(chat, 'pw', 'طالب باسورد جديد أكتر من مرتين النهارده', {}); await toCS(id); return say(chat, 'غيّرت الباسورد كذا مرة النهارده. بعت لخدمة العملاء يساعدوك ✅', menu()); }
-  return say(chat, 'هعملك باسورد جديد للمنصة وأبعتهولك هنا. الباسورد القديم هيقف. أكمّل؟', ik([[{ text: '✅ أيوه، باسورد جديد', callback_data: 'cs:pw:ok' }]]));
-}
-async function doPassword(chat, s) {
-  const pw = crypto.randomBytes(9).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 8) + String(crypto.randomInt(10, 99));
-  try { await NX().change('patch:users/[id]/password', { id: s.nerdio_id }, { newPassword: pw, confirmNewPassword: pw }); }
-  catch (e) { const id = conv(chat, 'pw', 'تغيير الباسورد من البوت فشل: ' + e.message, {}); await toCS(id); return say(chat, 'مقدرتش أغيّره دلوقتي، بعت لخدمة العملاء يساعدوك ✅', menu()); }
-  run('INSERT INTO cs_log(tg_id,kind,at) VALUES(?,?,?)', chat, 'pw', Date.now());
-  return say(chat, `🔑 الباسورد الجديد: ${pw}\nادخل بيه على المنصة، ومتبعتوش لحد. تقدر تغيّره من حسابك بعد كده.`, menu());
-}
-async function resetDevice(chat, s) {
-  if (!s.nerdio_id) return say(chat, 'حسابك مش لاقيينه على المنصة. كلّم خدمة العملاء 👇', menu());
-  const days = Number(setting('csb_reset_days') || 30);
-  if (used(chat, 'dev', days)) { const id = conv(chat, 'dev', `طالب ريست جهاز تاني خلال ${days} يوم`, {}); await toCS(id); return say(chat, `عملت ريست للجهاز قبل كده في آخر ${days} يوم. بعت طلبك لخدمة العملاء يراجعوه ✅`, menu()); }
-  return say(chat, 'هعملك ريست للجهاز عشان تقدر تفتح من جهاز تاني. ده مسموح مرة واحدة كل فترة. أكمّل؟', ik([[{ text: '✅ أيوه، اعمل ريست', callback_data: 'cs:dv:ok' }]]));
-}
-async function doReset(chat, s) {
-  try { await NX().change('delete:users/[id]/content-device', { id: s.nerdio_id }, { reason: 'طلب الطالب من بوت خدمة العملاء' }); }
-  catch (e) { const id = conv(chat, 'dev', 'ريست الجهاز من البوت فشل: ' + e.message, {}); await toCS(id); return say(chat, 'مقدرتش أعمله دلوقتي، بعت لخدمة العملاء ✅', menu()); }
-  run('INSERT INTO cs_log(tg_id,kind,at) VALUES(?,?,?)', chat, 'dev', Date.now());
-  return say(chat, '📱 اتعمل ريست للجهاز ✅ افتح المنصة من الجهاز الجديد.', menu());
-}
-async function installments(chat, s) {
-  if (!s.nerdio_id) return say(chat, 'حسابك مش لاقيينه على المنصة. كلّم خدمة العملاء 👇', menu());
-  let u = null; try { u = await userById(s.nerdio_id); } catch { /* */ } if (!u) return say(chat, 'مقدرتش أجيب بياناتك دلوقتي، جرّب كمان شوية 🙏', menu());
-  const fs_ = u.financialSummary || {}, cur = fs_.currency === 'SAR' ? 'ريال' : fs_.currency === 'EGP' ? 'جنيه' : (fs_.currency || '');
-  const due = []; for (const e of u.enrollments || []) for (const i of e.installments || []) if (i && i.status !== 'PAID' && (i.dueDate || i.dueAt)) due.push({ at: Date.parse(i.dueDate || i.dueAt), amt: i.amountCent || i.amount || 0, late: i.status === 'OVERDUE', course: (e.course || {}).title || '' });
-  due.sort((a, b) => a.at - b.at);
-  const lines = due.slice(0, 5).map(x => `• ${new Date(x.at).toISOString().slice(0, 10)} · ${Math.round(x.amt / 100)} ${cur}${x.late ? ' (متأخر)' : ''}${x.course ? ` · ${x.course}` : ''}`);
-  return say(chat, fs_.debtCent > 0 ? `💳 المتبقي عليك: ${Math.round(fs_.debtCent / 100)} ${cur}${u.overdueInstallmentsCount ? ` · منهم ${u.overdueInstallmentsCount} قسط متأخر` : ''}\n${lines.join('\n')}\n\nلو دفعت أو عندك سؤال دوس «${M.msg}».` : '💳 مفيش عليك أقساط ✅', menu());
+  return say(chat, `السؤال اتسجل ✅ (#${t.id}) وراح لمتابع الدفعة. الرد هيوصلك على بوت الفريق زي أي سؤال.`, menu());
 }
 
-/* ---------------- customer service side ---------------- */
-async function toCS(id) {
-  const c = one('SELECT * FROM cs_conv WHERE id=?', id), s = c && stu(c.tg_id); if (!c) return;
-  const KL = { msg: 'رسالة', add: 'تسجيل طالب جديد', lec: 'سؤال عن محاضرة', q: 'سؤال للدكتور', pw: 'باسورد', dev: 'ريست جهاز' };
-  const txt = `🎧 بوت خدمة العملاء · ${KL[c.kind] || c.kind}\nمن: ${(s && s.name) || 'طالب مش متسجل'}\n\n${String(c.text || '').slice(0, 1200)}\n\nترد عليه من الداشبورد ← خدمة العملاء ← بوت الطلبة.`;
-  const bot = require('./bot'); let sent = false; for (const u of all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL")) { await bot.send(u.tg_id, txt).catch(() => null); sent = true; }
-  if (!sent && bot.sendAdmin) await bot.sendAdmin(txt).catch(() => null);
+/* ---------- ✏️ edit a student ---------- */
+async function phoneIn(chat, u, text) {
+  let us; try { us = await findAll(text); } catch (e) { return say(chat, '⚠️ نيرديو مش متاح دلوقتي: ' + e.message, menu()); }
+  if (!us.length) { setStep(chat, 'phone'); return say(chat, 'مفيش حساب طالب بالرقم ده (آخر 9 أرقام). اكتب رقم تاني أو دوس «✖️ إلغاء».'); }
+  if (us.length === 1) return showStudent(chat, u, us[0].id, us[0]);
+  setStep(chat, 'pickstu'); return say(chat, `لقيت ${us.length} حسابات بنفس الرقم. أنهي واحد؟`, ik(us.slice(0, 8).map(x => [{ text: `${x.fullName || 'بدون اسم'} · ${mask(x.mobileNumber)}`.slice(0, 50), callback_data: `cs:u:${x.id}` }])));
 }
-function convs(q = {}) { ensure(); return all(`SELECT c.*, s.name, s.nerdio_id FROM cs_conv c LEFT JOIN cs_students s ON s.tg_id=c.tg_id${q.all ? '' : " WHERE c.status='open'"} ORDER BY c.id DESC LIMIT 300`).map(c => ({ id: c.id, kind: c.kind, text: c.text, at: c.at, status: c.status, name: c.name, linked: !!c.nerdio_id, reply: c.reply, reply_at: c.reply_at, ticket: J(c.data).ticket || null })); }
-async function answer(u, id, text) { ensure(); const c = one('SELECT * FROM cs_conv WHERE id=?', id); if (!c) throw err('مش موجودة', 404); const t = String(text || '').trim(); if (!t) throw err('اكتب الرد');
-  const r = await say(c.tg_id, `🎧 رد خدمة العملاء:\n${t}`); if (!r) throw err('مقدرتش أبعت للطالب (ممكن يكون قافل البوت)', 502);
-  run("UPDATE cs_conv SET status='done', reply=?, reply_by=?, reply_at=? WHERE id=?", t, u.id, Date.now(), id); return { ok: true }; }
-function close(u, id) { ensure(); run("UPDATE cs_conv SET status='done', reply_by=?, reply_at=? WHERE id=?", u.id, Date.now(), id); return { ok: true }; }
-// a DM on the academy's own Telegram account from a student the bot knows → into the same customer-service list
-async function onAccountDM(x) { return false; }
-// the doctor answered a question that came from the bot → straight back to the student
-async function tick() {
-  ensure(); if (!botOf(D.aid()).token) return;
-  for (const t of all('SELECT * FROM tickets WHERE cs_chat IS NOT NULL AND reply IS NOT NULL AND delivered_at IS NULL AND created_at>?', Date.now() - 30 * 86400e3)) {
-    const r = await say(t.cs_chat, `👨‍⚕️ إجابة سؤالك (رقم ${t.id}):\n\n${String(t.reply).slice(0, 3500)}`); if (!r) continue;
-    if (t.reply_file_id) { /* voice / file answers stay on the team bot: customer service forwards them */ }
-    run('UPDATE tickets SET delivered_at=?, returned_at=COALESCE(returned_at,?) WHERE id=?', Date.now(), Date.now(), t.id);
-    run("UPDATE cs_conv SET status='done', reply=?, reply_at=? WHERE status='open' AND data LIKE ?", String(t.reply).slice(0, 1000), Date.now(), `%"ticket":${t.id}%`);
-  }
+function riskText(rs, id) { if (!rs.length) return ''; return `\n\n⚠️ خلي بالك:\n${rs.map(r => '• ' + r.text).join('\n')}${base() ? `\n🔎 تاريخه كله: ${base()}/#student/${id}` : ''}`; }
+async function showStudent(chat, u, id, nu0) {
+  let nu = nu0; if (!nu || !nu.enrollments) { try { nu = await userById(id); } catch (e) { return say(chat, '⚠️ ' + e.message, menu()); } }
+  if (!nu) return say(chat, 'الحساب ده مش موجود.', menu());
+  const x = OR().studentOf(nu), rs = OR().risk(nu);
+  setStep(chat, 'stu', { nid: nu.id, name: nu.fullName, allowed: x.allowed });
+  const enr = x.enr.filter(e => !e.expired).slice(0, 8).map(e => `• ${e.title}${e.free ? ' (مجاني)' : ` · دفع ${money(e.paid, x.currency)} من ${money(e.total, x.currency)}`}${e.remaining > 0 ? ` · باقي ${money(e.remaining, x.currency)}` : ''}${e.overdue ? ' ⚠️ متأخر' : ''}`);
+  const txt = `👤 ${nu.fullName || ''}\n📞 ${nu.mobileNumber || '—'}\n💳 ${x.debt > 0 ? `عليه ${money(x.debt, x.currency)}${x.overdue ? ` (${x.overdue} قسط متأخر)` : ''}` : 'مفيش عليه فلوس'} · التقسيط: ${x.allowed ? 'مسموح' : 'ممنوع'}\n📱 أجهزة: ${(nu.sessions || []).length}\n\n📚 المديولات:\n${enr.join('\n') || '—'}${riskText(rs, nu.id)}`;
+  const boss = ['admin', 'supervisor'].includes(u.role);
+  return say(chat, txt, ik([[{ text: '📱 ريست الجهاز', callback_data: 'cs:dv' }, { text: '🔑 باسورد جديد', callback_data: 'cs:pw' }], [{ text: '➕ إضافة لمديول', callback_data: 'cs:add' }, { text: '⏩ تأجيل أقساط', callback_data: 'cs:pp' }],
+    [...(boss ? [{ text: x.allowed ? '🚫 منع التقسيط' : '✅ رجّع التقسيط', callback_data: 'cs:ib' }] : []), { text: '📝 ملاحظة', callback_data: 'cs:nt' }]]));
 }
+function confirmAsk(chat, u, d, act, text) {
+  if (!d.nid) return say(chat, 'ابدأ من «✏️ تعديل مستخدم» تاني.', menu());
+  setStep(chat, 'confirm', { ...d, act }); return say(chat, `${text}\n👤 ${d.name || ''}`, ik([[{ text: '✅ تأكيد', callback_data: `cs:ok:${act}` }, { text: '❌ إلغاء', callback_data: 'cs:no' }]]));
+}
+// add to a module: code → module → price → cash/installments (cash only if blocked) → summary (+ warnings) → confirm
+async function addCode(chat, u, d, text) {
+  const ms = matchModules(text, null, true); if (!ms.length) return say(chat, 'مش لاقي مديول مربوط بنيرديو بالكود ده. اكتبه تاني بشكل مختلف أو دوس «✖️ إلغاء».');
+  if (ms.length === 1) return addModule(chat, u, d, ms[0].id);
+  setStep(chat, 'add_pick', d); return say(chat, 'قصدك أنهي مديول؟', ik(ms.map(m => [{ text: modLabel(m), callback_data: `cs:am:${m.id}` }])));
+}
+async function addModule(chat, u, d, mid) {
+  const m = one('SELECT m.*, b.code batch_code FROM modules m JOIN batches b ON b.id=m.batch_id WHERE m.id=?', mid); if (!m || !m.nerdio_course_id) return say(chat, 'المديول ده مش مربوط بنيرديو.', menu());
+  let price = 0, cur = null; try { const c = await NX().course(m.nerdio_course_id); price = (c && (c.priceCent || c.price_cent)) || 0; cur = c && c.currency; } catch { /* */ }
+  const nd = { ...d, module_id: m.id, module: modLabel(m), course_id: m.nerdio_course_id, def_price: price, currency: cur }; setStep(chat, 'add_price', nd);
+  return say(chat, `المديول: ${nd.module}\nالسعر؟`, ik([...(price ? [[{ text: `السعر العادي ${money(price, cur)}`, callback_data: 'cs:ap:def' }]] : []), [{ text: 'سعر تاني', callback_data: 'cs:ap:x' }]]));
+}
+async function addPrice(chat, u, d, cents) {
+  const nd = { ...d, price: cents }; setStep(chat, 'add_pay', nd);
+  if (d.allowed === false || one('SELECT 1 FROM stu_block WHERE nerdio_id=? AND blocked=1', d.nid)) return addSummary(chat, u, { ...nd, pay: 'cash', n: 1, cash_only: 1 });
+  return say(chat, 'الدفع إزاي؟', ik([[{ text: '💵 كاش', callback_data: 'cs:ay:cash' }, { text: '💳 تقسيط', callback_data: 'cs:ay:inst' }]]));
+}
+async function addSummary(chat, u, d) {
+  let rs = []; try { const nu = await userById(d.nid); if (nu) rs = OR().risk(nu); } catch { /* */ }
+  setStep(chat, 'confirm', { ...d, act: 'add', risk: rs.map(r => r.text).join(' | ') || null });
+  const sum = `➕ إضافة لمديول\n👤 ${d.name || ''}\n📚 ${d.module}\n💰 ${money(d.price, d.currency)} · ${d.pay === 'cash' ? 'كاش' : `تقسيط على ${d.n} أقساط`}${d.cash_only ? ' (الطالب ممنوع من التقسيط)' : ''}`;
+  if (rs.length) return say(chat, `${sum}${riskText(rs, d.nid)}\n\nتكمّل؟`, ik([[{ text: '✅ كمّل برضه', callback_data: 'cs:ok:add' }, { text: '❌ إلغاء', callback_data: 'cs:no' }]]));
+  return say(chat, `${sum}\n\nتأكيد؟`, ik([[{ text: '✅ تأكيد', callback_data: 'cs:ok:add' }, { text: '❌ إلغاء', callback_data: 'cs:no' }]]));
+}
+// postpone installments: which enrollment → all by a month, or just the next one to next month
+async function postponeStart(chat, u, d) {
+  let nu; try { nu = await userById(d.nid); } catch (e) { return say(chat, '⚠️ ' + e.message, menu()); }
+  const es = (nu && nu.enrollments || []).filter(e => (e.remainingAmountCent || 0) > 0 && !e.isExpired); if (!es.length) return say(chat, 'مفيش أقساط باقية على الطالب ده.', menu());
+  setStep(chat, 'pp', d); if (es.length === 1) return postponeHow(chat, u, d, es[0].id, es[0]);
+  return say(chat, 'أنهي مديول؟', ik(es.slice(0, 8).map(e => [{ text: `${(e.course || {}).title || ''} · باقي ${money(e.remainingAmountCent, e.currency)}`.slice(0, 55), callback_data: `cs:pe:${e.id}` }])));
+}
+async function postponeHow(chat, u, d, eid, e0) {
+  let e = e0; if (!e) { try { const nu = await userById(d.nid); e = (nu.enrollments || []).find(x => x.id === eid); } catch { /* */ } } if (!e) return say(chat, 'مش لاقيه.', menu());
+  setStep(chat, 'pp', { ...d, enr_id: e.id, enr_title: (e.course || {}).title || '', course_id: e.courseId });
+  return say(chat, `«${(e.course || {}).title || ''}» · باقي ${money(e.remainingAmountCent, e.currency)}\nتأجيل إزاي؟`, ik([[{ text: '⏩ ترحيل كل الأقساط شهر', callback_data: 'cs:ph:all' }], [{ text: '⏭ القسط ده بس للشهر الجاي', callback_data: 'cs:ph:one' }]]));
+}
+// Nerdio's API does reset device, new password and block/allow installments. Adding to a module and postponing installments
+// become a request for the team to do on Nerdio (one tap «✅ اتعمل» after), unless the Nerdio write is switched on in settings.
+async function nerdioWrite(kind, d) {
+  if (setting('csb_nx_write') !== '1') return { manual: true };
+  if (kind === 'add') { await NX().change('post:courses/[courseId]/enrollments', { courseId: d.course_id }, { userId: d.nid, totalAmountCent: d.price, paymentType: d.pay === 'cash' ? 'CASH' : 'INSTALLMENTS', installmentsCount: d.n });
+    const nu = await userById(d.nid), e = nu && (nu.enrollments || []).find(x => x.courseId === d.course_id); if (!e) throw err('نيرديو قبل الطلب بس الطالب مش ظاهر في المديول'); return { ok: true, check: e.totalAmountCent === d.price ? null : `السعر على نيرديو ${money(e.totalAmountCent, e.currency)} مش ${money(d.price, d.currency)}` }; }
+  if (kind === 'postpone') { await NX().change('patch:enrollments/[id]', { id: d.enr_id }, { postponeInstallments: d.how === 'all' ? 'ALL_ONE_MONTH' : 'NEXT_ONE_MONTH' }); return { ok: true }; }
+  return { manual: true };
+}
+async function doAction(chat, u, d, act) {
+  if (!d.nid || d.act !== act) return say(chat, 'ابدأ من «✏️ تعديل مستخدم» تاني.', menu());
+  const who = { id: d.nid, fullName: d.name }; setStep(chat, null);
+  try {
+    if (act === 'dev') { await NX().change('delete:users/[id]/content-device', { id: d.nid }, { reason: `خدمة العملاء (${u.name}) من البوت` }); logAct(u, 'reset_device', who, null, true); return say(chat, `📱 اتعمل ريست للجهاز ✓\n👤 ${d.name}\nبلّغ الطالب يفتح من الجهاز الجديد.`, menu()); }
+    if (act === 'pw') { const pw = crypto.randomBytes(9).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 8) + String(crypto.randomInt(10, 99));
+      await NX().change('patch:users/[id]/password', { id: d.nid }, { newPassword: pw, confirmNewPassword: pw }); logAct(u, 'password', who, null, true);
+      return say(chat, `🔑 الباسورد الجديد لـ ${d.name}:`, { ...ik([[{ text: '📋 انسخ الباسورد', copy_text: { text: pw } }]]) }).then(() => say(chat, pw, menu())); }
+    if (act === 'block' || act === 'allow') { if (!['admin', 'supervisor'].includes(u.role)) return say(chat, 'منع التقسيط للمشرف والأدمن بس.', menu());
+      const r = await OR().setInstallments(u, [d.nid], act === 'allow'); const ok = r.done === 1; logAct(u, act === 'allow' ? 'installments_allow' : 'installments_block', who, null, ok, null);
+      return say(chat, ok ? (act === 'allow' ? '✅ التقسيط رجع للطالب.' : '🚫 الطالب ممنوع من التقسيط (كاش بس).') : `⚠️ نيرديو رفض: ${(r.failed[0] || {}).error || ''}`, menu()); }
+    if (act === 'add' || act === 'postpone') {
+      const detail = act === 'add' ? `${d.module} · ${money(d.price, d.currency)} · ${d.pay === 'cash' ? 'كاش' : `${d.n} أقساط`}` : `${d.enr_title} · ${d.how === 'all' ? 'كل الأقساط شهر' : 'القسط ده بس للشهر الجاي'}`;
+      let r; try { r = await nerdioWrite(act, d); } catch (e) { r = { manual: true, error: e.message }; }
+      if (r.ok) { logAct(u, act, who, detail + (r.check ? ` · ⚠️ ${r.check}` : ''), true, d.risk); return say(chat, `✅ اتعمل على نيرديو\n👤 ${d.name}\n${detail}${r.check ? `\n⚠️ راجع: ${r.check}` : ''}`, menu()); }
+      ensure(); const tid = Number(run('INSERT INTO cs_tasks(kind,nerdio_id,student,data,by,at) VALUES(?,?,?,?,?,?)', act, d.nid, d.name, JSON.stringify({ detail, module_id: d.module_id || null, course_id: d.course_id || null, price: d.price || null, pay: d.pay || null, n: d.n || null, enr_id: d.enr_id || null, how: d.how || null, risk: d.risk || null }), u.id, Date.now()).lastInsertRowid);
+      logAct(u, act + '_request', who, detail, true, d.risk);
+      return say(chat, `📝 اتسجل طلب #${tid}${r.error ? ` (نيرديو رفض: ${r.error})` : ''}\n👤 ${d.name}\n${detail}\n\nاعمله على داشبورد نيرديو، ولما تخلص دوس الزرار:`, ik([[{ text: '✅ اتعمل على نيرديو', callback_data: `cs:td:${tid}` }]]));
+    }
+  } catch (e) { logAct(u, act, who, 'فشل: ' + e.message, false); return say(chat, `⚠️ نيرديو رفض: ${e.message}`, menu()); }
+  return say(chat, 'اتلغى.', menu());
+}
+
+/* ---------- 🔗 module link / 📋 fixed messages ---------- */
+async function linkAnswer(chat, u, text) {
+  const ms = matchModules(text, null, false); setStep(chat, null);
+  if (!ms.length) return say(chat, `مش لاقي مديول قريب من «${text}».`, menu());
+  if (ms.length === 1) return linkSend(chat, u, ms[0]);
+  return say(chat, 'قصدك أنهي مديول؟', ik(ms.map(m => [{ text: modLabel(m), callback_data: `cs:lk:${m.id}` }])));
+}
+async function linkSend(chat, u, m) {
+  if (!m) return say(chat, 'مش موجود.', menu());
+  if (!m.share_link) return say(chat, `«${modLabel(m)}» لسه مالوش لينك مشاركة متسجل.\nالمشرف يحطه من الداشبورد ← رسايل الطلبة ← ⚙️ ← لينكات المديولات (أو لما يربط المديول بنيرديو باللينك).`, menu());
+  logAct(u, 'link', null, modLabel(m), true);
+  return say(chat, `🔗 ${modLabel(m)}\n${m.share_link}`, ik([[{ text: '📋 انسخ اللينك', copy_text: { text: m.share_link.slice(0, 256) } }]]));
+}
+function fixedMenu(chat) {
+  const xs = fixedList().filter(x => !x.module_id); setStep(chat, 'fx', {});
+  const rows = xs.slice(0, 20).map(x => [{ text: x.title.slice(0, 50), callback_data: `cs:fx:${x.id}` }]);
+  if (fixedList().some(x => x.module_id)) rows.push([{ text: '🔎 رسايل مديول معيّن', callback_data: 'cs:fm' }]);
+  if (!rows.length) return say(chat, 'لسه مفيش رسايل ثابتة. المشرف أو الأدمن يضيفها من الداشبورد ← رسايل الطلبة ← ⚙️.', menu());
+  return say(chat, '📋 اختار الرسالة (هبعتهالك جاهزة تعملها Forward للطالب):', ik(rows));
+}
+async function fixedForModule(chat, u, text) {
+  const ms = matchModules(text, null, false).filter(m => fixedList().some(x => x.module_id === m.id)); setStep(chat, 'fx', {});
+  if (!ms.length) return say(chat, 'مفيش رسايل مخصوصة للمديول ده. دي الرسايل العامة:', menu()).then(() => fixedMenu(chat));
+  if (ms.length === 1) return fixedModuleList(chat, ms[0]);
+  return say(chat, 'قصدك أنهي مديول؟', ik(ms.map(m => [{ text: modLabel(m), callback_data: `cs:fxmm:${m.id}` }])));
+}
+function fixedModuleList(chat, m) {
+  if (!m) return say(chat, 'مش موجود.', menu()); setStep(chat, 'fx', { fx_module: m.id });
+  const xs = fixedList().filter(x => x.module_id === m.id || !x.module_id);
+  return say(chat, `📋 رسايل «${require('./clean').cleanTitle(m.name)}»:`, ik(xs.slice(0, 20).map(x => [{ text: `${x.module_id ? '📌 ' : ''}${x.title}`.slice(0, 50), callback_data: `cs:fx:${x.id}` }])));
+}
+async function fixedSend(chat, u, id, mid) {
+  const x = fixedList().find(y => y.id === id); if (!x) return say(chat, 'الرسالة دي اتشالت.', menu());
+  const m = (x.module_id || mid) ? one('SELECT * FROM modules WHERE id=?', x.module_id || mid) : null, t = fillMsg(x.text, m);
+  logAct(u, 'fixed', null, x.title, true); return say(chat, t, menu());
+}
+
+/* ---------- dashboard side ---------- */
+function log(q = {}) { ensure(); return all(`SELECT a.*, u.name by_name FROM cs_actions a LEFT JOIN users u ON u.id=a.user_id ${q.user ? 'WHERE a.user_id=?' : ''} ORDER BY a.id DESC LIMIT 300`, ...(q.user ? [q.user] : [])); }
+function logOf(nid) { ensure(); return all('SELECT a.action, a.detail, a.ok, a.risk, a.at, u.name by_name FROM cs_actions a LEFT JOIN users u ON u.id=a.user_id WHERE a.nerdio_id=? ORDER BY a.id DESC LIMIT 50', String(nid)); }
+function tasks(q = {}) { ensure(); return all(`SELECT t.*, u.name by_name, d.name done_name FROM cs_tasks t LEFT JOIN users u ON u.id=t.by LEFT JOIN users d ON d.id=t.done_by ${q.all ? '' : "WHERE t.status='open'"} ORDER BY t.id DESC LIMIT 200`).map(t => ({ ...t, data: J(t.data) })); }
+function taskDone(u, id, note) { ensure(); const t = one('SELECT * FROM cs_tasks WHERE id=?', id); if (!t) throw err('مش موجود', 404); run("UPDATE cs_tasks SET status='done', done_by=?, done_at=?, note=? WHERE id=?", u.id, Date.now(), note ? String(note).slice(0, 500) : null, id); logAct(u, 'task_done', { id: t.nerdio_id, fullName: t.student }, t.kind, true); return { ok: true }; }
+function links() { ensure(); return all('SELECT m.id, m.name, m.code, m.share_link, m.nerdio_module, b.code batch_code FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 ORDER BY b.code, m.term, m.ord, m.id'); }
+function setLink(mid, link) { ensure(); const l = String(link || '').trim(); if (l && !/^https?:\/\/\S+$/i.test(l)) throw err('اللينك لازم يبدأ بـ https://'); run('UPDATE modules SET share_link=? WHERE id=?', l || null, mid); return { ok: true }; }
 async function setBot(aid, token) {
   const call = (tok, m, b) => fetch(`${TGAPI()}/bot${tok}/${m}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b || {}) }).then(r => r.json()).catch(() => ({ ok: false }));
   const cur = botOf(aid);
@@ -187,14 +323,18 @@ async function setBot(aid, token) {
   if (!/^\d+:[A-Za-z0-9_-]{30,}$/.test(token)) throw err('التوكن شكله غلط. انسخه زي ما هو من @BotFather');
   if (D.academies(true).some(a => a.bot_token === token) || D.core.prepare('SELECT 1 FROM ld_bots WHERE token=?').get(token) || D.core.prepare('SELECT 1 FROM fb_bots WHERE token=?').get(token) || D.core.prepare('SELECT 1 FROM cs_bots WHERE token=? AND aid<>?').get(token, aid)) throw err('البوت ده مستخدم في حاجة تانية. اعمل بوت جديد لخدمة العملاء');
   const me = await call(token, 'getMe'); if (!me.ok) throw err('التوكن مش شغال');
-  const base = (process.env.PUBLIC_URL || '').replace(/\/$/, ''); if (!base) throw err('PUBLIC_URL مش متظبط في .env على السيرفر');
+  const b0 = base(); if (!b0) throw err('PUBLIC_URL مش متظبط في .env على السيرفر');
   const secret = crypto.randomBytes(24).toString('hex');
-  const wh = await call(token, 'setWebhook', { url: `${base}/tg/cs/${aid}/${secret}`, secret_token: secret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: true });
+  const wh = await call(token, 'setWebhook', { url: `${b0}/tg/cs/${aid}/${secret}`, secret_token: secret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: true });
   if (!wh.ok) throw err('تليجرام رفض ربط البوت');
   D.core.prepare('INSERT INTO cs_bots(aid,token,username,secret) VALUES(?,?,?,?) ON CONFLICT(aid) DO UPDATE SET token=excluded.token, username=excluded.username, secret=excluded.secret').run(aid, token, me.result.username, secret);
   return { ok: true, username: me.result.username };
 }
-function view() { ensure(); const b = botOf(D.aid()); return { bot: b.username || null, students: one('SELECT COUNT(*) n FROM cs_students WHERE nerdio_id IS NOT NULL').n, open: one("SELECT COUNT(*) n FROM cs_conv WHERE status='open'").n, reset_days: Number(setting('csb_reset_days') || 30) }; }
-function reportText(r0, r1) { try { ensure(); const n = all('SELECT kind, COUNT(*) n FROM cs_conv WHERE at>=? AND at<? GROUP BY kind', r0, r1), self = all('SELECT kind, COUNT(*) n FROM cs_log WHERE at>=? AND at<? GROUP BY kind', r0, r1); if (!n.length && !self.length) return '';
-  return `[بوت خدمة العملاء للطلبة] اتعمل لوحده: ${self.map(x => `${x.kind === 'pw' ? 'باسورد' : 'ريست جهاز'} ${x.n}`).join(' · ') || '—'} · راح لخدمة العملاء: ${n.map(x => `${x.kind} ${x.n}`).join(' · ') || '—'} · لسه مفتوح ${one("SELECT COUNT(*) n FROM cs_conv WHERE status='open'").n}`; } catch { return ''; } }
-module.exports = { ensure, botOf, onUpdate, setBot, view, convs, answer, close, tick, onAccountDM, reportText, M };
+function view() { ensure(); const b = botOf(D.aid()); return { bot: b.username || null, staff: all(`SELECT COUNT(*) n FROM users WHERE active=1 AND tg_id IS NOT NULL AND role IN ('cs','admin','supervisor')`)[0].n, open_tasks: one("SELECT COUNT(*) n FROM cs_tasks WHERE status='open'").n, nx_write: setting('csb_nx_write') === '1', fixed: fixedList() }; }
+async function tick() { /* v2.41 nothing periodic: answers come back on the team bot */ }
+function reportText(r0, r1) { try { ensure(); const n = all('SELECT action, COUNT(*) n FROM cs_actions WHERE at>=? AND at<? GROUP BY action', r0, r1); if (!n.length) return '';
+  const AL = { reset_device: 'ريست جهاز', password: 'باسورد', add_request: 'طلب إضافة لمديول', add: 'إضافة لمديول', postpone_request: 'طلب تأجيل أقساط', postpone: 'تأجيل أقساط', installments_block: 'منع تقسيط', installments_allow: 'رجوع تقسيط', note: 'ملاحظة', link: 'لينك مديول', fixed: 'رسالة ثابتة', question: 'سؤال للدكتور', task_done: 'طلب اتنفّذ' };
+  return `[بوت خدمة العملاء] ${n.map(x => `${AL[x.action] || x.action} ${x.n}`).join(' · ')} · طلبات نيرديو مستنية ${one("SELECT COUNT(*) n FROM cs_tasks WHERE status='open'").n}`; } catch { return ''; } }
+// kept for older callers
+const convs = () => []; const answer = async () => { throw err('البوت بقى لفريق خدمة العملاء بس'); }; const close = () => ({ ok: true }); const onAccountDM = async () => false;
+module.exports = { ensure, botOf, onUpdate, setBot, view, tick, reportText, M, findAll, userById, matchModules, fixedList, saveFixed, log, logOf, tasks, taskDone, links, setLink, convs, answer, close, onAccountDM, staffOf };

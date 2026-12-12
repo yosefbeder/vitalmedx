@@ -25,8 +25,11 @@ function itemsOf(m) {
   const out = [];
   for (const l of all('SELECT * FROM lectures WHERE module_id=? ORDER BY sent_at, id', m.id)) {
     const subj = (one('SELECT name FROM subjects WHERE id=?', l.subject_id) || {}).name;
-    if (l.video_file && l.video_at) out.push({ kind: 'video', ref: l.id, file_id: l.video_file, caption: `🎬 ${cleanT(l.name)}${subj ? `\n${subj}` : ''}`, at: l.video_at });
-    if (l.sum_path && fs.existsSync(l.sum_path)) out.push({ kind: 'guide', ref: l.id, path: l.sum_path, caption: `📘 دليل المحاضرة: ${cleanT(l.name)}`, at: l.video_at || l.sent_at });
+    const hasFile = !!(l.sum_path && fs.existsSync(l.sum_path));
+    // v2.41 the video waits for its file (questions / guide) so the two are posted next to each other (up to a day; then the video goes alone)
+    const waitFile = !hasFile && l.video_at && Date.now() - l.video_at < 86400e3 && setting('guide_on') !== '0' && (() => { try { return require('./claude').enabled(); } catch { return false; } })();
+    if (l.video_file && l.video_at && !waitFile) out.push({ kind: 'video', ref: l.id, file_id: l.video_file, caption: `🎬 ${cleanT(l.name)}${subj ? `\n${subj}` : ''}`, at: l.video_at });
+    if (hasFile) { let lab = '📘 دليل المحاضرة'; try { const g = l.guide_id ? require('./guide').get(l.guide_id) : null; if (g) lab = require('./guide').fileAr(g); } catch { /* */ } out.push({ kind: 'guide', ref: l.id, path: l.sum_path, caption: `${lab}: ${cleanT(l.name)}`, at: l.video_at || l.sent_at }); }
   }
   // lectures that are only on Nerdio (older ones, or uploaded there by hand): copied from Nerdio
   try { for (const x of require('./oldyear').nerdioOnlyAll(m.id)) if (x.url) out.push({ kind: 'nx', ref: nxRef(x.content_id), url: x.url, video: x.kind === 'VIDEO', caption: `${x.kind === 'VIDEO' ? '🎬' : '📄'} ${x.title}${x.section ? `\n${x.section}` : ''}`, at: x.created ? Date.parse(x.created) : 0 }); } catch { /* not read yet */ }
@@ -78,7 +81,8 @@ async function sync(force) {
 // every 24h at tgf_time; while old lectures are still being copied (backfill), every hour
 async function tick() {
   if (!on()) return; ensure(); const c = cfg(), T = Date.now();
-  const due = T - c.last > 23.5 * 3600e3 ? L.localHM(T) >= c.time : (setting('tgf_backlog') === '1' && T - c.last > 3600e3);
+  // v2.41 new lectures go up within the hour (checked hourly; nothing new → nothing sent); the full check stays daily at tgf_time
+  const due = T - c.last > 23.5 * 3600e3 ? L.localHM(T) >= c.time : (T - c.last > 3600e3 && (setting('tgf_backlog') === '1' || backlog() > 0));
   if (!due) return;
   try { const r = await sync(); set('tgf_backlog', r.left ? '1' : '0'); } catch (e) { set('tgf_last', T); try { require('./health').log('tgfolder', e.message); } catch { /* */ } }
 }

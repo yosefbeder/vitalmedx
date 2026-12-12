@@ -16,6 +16,7 @@ os.makedirs(DATA, exist_ok=True)
 
 db = sqlite3.connect(os.path.join(DATA, "inbox.db"), check_same_thread=False)
 db.execute("CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY, acc TEXT, msg_id INTEGER, user_id INTEGER, username TEXT, phone TEXT, name TEXT, text TEXT, media TEXT, at INTEGER)")
+db.execute("DELETE FROM inbox WHERE user_id IN (777000, 42777)"); db.commit()
 db.commit()
 
 clients = {}   # acc -> TelegramClient
@@ -56,7 +57,10 @@ def attach(acc, c):
             if not ev.is_private:
                 return
             s = await ev.get_sender()
-            if getattr(s, "bot", False):
+            # v2.41 never keep Telegram's own service messages (login codes come from 777000) or anything from bots
+            if s is None or getattr(s, "bot", False) or getattr(s, "id", 0) in (777000, 42777) or getattr(s, "support", False) or getattr(s, "verified", False):
+                return
+            if (ev.chat_id or 0) == 777000:
                 return
             media = None
             if ev.message.media:

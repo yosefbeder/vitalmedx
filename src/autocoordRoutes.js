@@ -14,6 +14,9 @@ module.exports = function register(route) {
   const canB = (u, bid) => { const ids = L.batchIds(u); if (ids && !ids.includes(Number(bid))) fail(403, 'الدفعة دي مش بتاعتك'); const b = AC.batch(bid); if (!b) fail(404, 'الدفعة مش موجودة'); return b; };
   const wrap = async fn => { try { return await fn(); } catch (e) { if (e.status) fail(e.status, e.message); throw e; } };
 
+  // v2.41 the supervisor/admin removes a subject added to a batch by mistake (its doctors list + module links; old lectures stay)
+  route('DELETE', '/api/ac/batch-subjects/:bid/:sid', async ({ u, p }) => { boss(u); const bid = int(p.bid), sid = int(p.sid); const ids = L.batchIds(u); if (ids && !ids.includes(bid)) fail(403, 'مش مسموح'); AC.ensure();
+    return AC.removeSubject(u, bid, sid); });
   route('GET', '/api/ac/overview', async ({ u }) => {
     staff(u); AC.ensure(); const ids = L.batchIds(u);
     const bs = all(`SELECT b.id, b.code, b.year, b.auto, b.chan_id, b.pub_chan_id, b.supervisor_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.active=1${ids ? ` AND b.id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY un.name, b.year`);
@@ -22,7 +25,7 @@ module.exports = function register(route) {
     const c = AC.cfg();
     return {
       cfg: u.role === 'admin' ? c : { video_auto: c.video_auto }, ai: require('./claude').enabled(), can_decide: ['admin', 'supervisor'].includes(u.role),
-      batches: bs.map(b => ({ ...b, mapping: AC.mapping(b.id), subjects: [...new Set([...modSubj, ...used].filter(x => x.batch_id === b.id).map(x => x.subject_id))] })),
+      batches: bs.map(b => { const hid = new Set(AC.hiddenSubjects(b.id)); return { ...b, mapping: AC.mapping(b.id), subjects: [...new Set([...modSubj, ...used].filter(x => x.batch_id === b.id && !hid.has(x.subject_id)).map(x => x.subject_id))] }; }),
       subjects: all('SELECT id, name FROM subjects WHERE active=1 ORDER BY name'),
       doctors: all("SELECT u.id, u.name FROM users u WHERE u.role='doctor' AND u.active=1 ORDER BY u.name"),
       modules: (() => { try { return all(`SELECT id, batch_id, name, status, chan_id FROM modules${ids ? ` WHERE batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY batch_id, ord, id`); } catch { return []; } })(),
@@ -98,7 +101,7 @@ module.exports = function register(route) {
     const n = g && g.slides ? g.slides : await slidesCount(l), key = `${D.aid()}:${l.id}`;
     return { lecture: { id: l.id, name: l.name, delivered: !!l.video_at }, working: busy.has(key), error: !busy.has(key) && g && g.status === 'error' ? g.error : null,
       guide: g && g.status === 'done' ? { id: g.id, slides: g.slides, mcq: (j.mcqs || []).length, cases: (j.cases || []).length, cost: g.cost, reused: !!g.reused_from, json: u.role === 'coordinator' ? undefined : j } : null,
-      big: g && g.status === 'big', batch: g && g.status === 'batch', can_batch: require('./claude').canBatch(), estimate: n ? G.estimate(n, G.modelFor(G.uniOfBatch(l.batch_id))) : null, fixes: G.openFixes(l.id) };
+      big: g && g.status === 'big', batch: g && g.status === 'batch', can_batch: require('./claude').canBatch(), estimate: n ? G.estimate(n, G.modelFor(G.uniOfBatch(l.batch_id)), G.modeOf(l.batch_id)) : null, kind: g ? (g.kind || 'full') : G.modeOf(l.batch_id), fixes: G.openFixes(l.id) };
   });
   route('POST', '/api/ac/guides/:id/build', async ({ u, p: params, body }) => {
     const l = lecOf(u, params.id), key = `${D.aid()}:${l.id}`; if (busy.has(key)) return { started: true };

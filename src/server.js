@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.40.0';
+const VERSION = '2.41.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -415,15 +415,24 @@ route('GET', '/api/lfiles', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش
 route('GET', '/api/lfiles/stats', async ({ u, q }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return LD.stats(u, Number(q.days) || 30); });
 route('GET', '/api/lfiles/search', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return LD.search(u, q); });
 route('POST', '/api/lfiles/ai-search', async ({ u, body }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return ldErr(() => LD.aiSearch(u, body)); });
-route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return { file: LD.row(f), similar: LD.similar(f, 0.25).slice(0, 12) }; });
+route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } return { file: LD.row(f), similar: sim.slice(0, 12) }; });
 route('POST', '/api/lfiles/:id/ai-compare', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return ldErr(() => LD.aiCompare(u, f)); });
 route('POST', '/api/lfiles/:id/act', async ({ u, p, body }) => { LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
-  return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind }))); });
-route('GET', '/api/lfiles/:id/file', async ({ u, p, res }) => {
-  if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح');
-  const buf = await LD.fileBuf(f); if (!buf) fail(404, 'الملف مش متاح');
-  res.writeHead(200, { 'content-type': f.mime || 'application/octet-stream', 'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(f.file_name || 'file')}`, 'cache-control': 'private, max-age=86400' }); res.end(buf);
+  return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind, title: str(body.title, 200) || null, subject_id: body.subject_id, module_id: body.module_id, type: body.type }))); });
+route('GET', '/api/lfiles/:id/file', async ({ req, u, p, q, res }) => {
+  if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); let f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح');
+  if (!(f.path && fs.existsSync(f.path))) { const buf = await LD.fileBuf(f); if (!buf) fail(404, 'الملف مش متاح (تليجرام مارجعوش، جرّب كمان شوية)'); f = one('SELECT * FROM lfiles WHERE id=?', f.id); }
+  return require('./fileview').send(req, res, f.path, f.mime, f.file_name || 'file', q.dl !== '1'); // v2.41 from disk, with Range (iPad)
 });
+// v2.41 the pages of a file as small pictures (compare side by side on any device)
+const pagesOf = async (file, kind, id) => { const r = await require('./fileview').pages(file); return { ...r, urls: r.key ? Array.from({ length: Math.min(r.pages, r.limit || 80) }, (_, i) => `/api/pages/${r.key}/${i + 1}`) : [], kind, id }; };
+route('GET', '/api/lfiles/:id/pages', async ({ u, p }) => {
+  if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); let f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح');
+  if (!(f.path && fs.existsSync(f.path))) { await LD.fileBuf(f); f = one('SELECT * FROM lfiles WHERE id=?', f.id); } return pagesOf(f.path, 'file', f.id); });
+route('GET', '/api/lectures/:id/pages', async ({ u, p }) => {
+  const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
+  return pagesOf(await lecPath(l), 'lecture', l.id); });
+route('GET', '/api/pages/:key/:n', async ({ req, p, res }) => { const f = require('./fileview').pageFile(p.key, int(p.n)); if (!f) fail(404, 'لسه بتتجهز'); return require('./fileview').send(req, res, f, 'image/jpeg', `page-${int(p.n)}.jpg`); });
 // customer service (or anyone on the team) adds a lecture nobody sent yet: it goes to the coordinator and the supervisor
 route('POST', '/api/lfiles', async ({ u, body, files }) => {
   if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const bid = int(body.batch_id) || fail(400, 'اختار الدفعة'); if (!ldBatchOk(u, bid)) fail(403, 'مش مسموح');
@@ -497,15 +506,20 @@ route('POST', '/api/files/:id/review', async ({ u, p, body }) => {
   need(u, 'admin', 'supervisor'); const l = await bot.fileReviewed(u, Number(p.id), !!body.ok, str(body.note, 1000)); if (!l) fail(403, 'الملف ده مش في دفعاتك');
   if (!body.ok && !str(body.note, 1000)) fail(400, 'اكتب الغلط'); return { ok: true };
 });
-route('GET', '/api/lectures/:id/file', async ({ u, p, res }) => {
+route('GET', '/api/lectures/:id/file', async ({ req, u, p, q, res }) => {
   const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
   if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
   const hdr = (mime, name) => ({ 'content-type': mime || 'application/octet-stream', 'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(name || `lecture-${l.id}`)}`, 'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=3600' });
-  if (l.lec_path && fs.existsSync(l.lec_path)) { res.writeHead(200, hdr(l.lec_mime, l.lec_name)); return fs.createReadStream(l.lec_path).pipe(res); }
-  if (!l.lec_file) fail(404, 'المحاضرة دي مفيهاش ملف');
-  const url = await bot.getFileUrl(l.lec_file), r = url && await fetch(url); if (!r || !r.ok) fail(502, 'تليجرام مارجعش الملف، استخدم زرار «ابعتلي الملف على تليجرام»');
-  res.writeHead(200, hdr('application/pdf', `lecture-${l.id}.pdf`)); res.end(Buffer.from(await r.arrayBuffer()));
+  void hdr; const fp = await lecPath(l); if (!fp) fail(l.lec_file ? 502 : 404, l.lec_file ? 'تليجرام مارجعش الملف، استخدم زرار «ابعتلي الملف على تليجرام»' : 'المحاضرة دي مفيهاش ملف');
+  return require('./fileview').send(req, res, fp, l.lec_mime || 'application/pdf', l.lec_name || `lecture-${l.id}.pdf`, q.dl !== '1');
 });
+// v2.41 the lecture file on disk (fetched once from Telegram and kept), so it opens fast every time after
+async function lecPath(l) {
+  if (l.lec_path && fs.existsSync(l.lec_path)) return l.lec_path; if (!l.lec_file) return null;
+  for (let i = 0; i < 2; i++) { try { const url = await bot.getFileUrl(l.lec_file), r = url && await fetch(url, { signal: AbortSignal.timeout(300e3) }); if (r && r.ok) { const fp = require('./fileview').keep(Buffer.from(await r.arrayBuffer()), '.' + ((l.lec_name || '').split('.').pop() || 'pdf').slice(0, 5));
+    run('UPDATE lectures SET lec_path=?, lec_mime=COALESCE(lec_mime,?), lec_name=COALESCE(lec_name,?) WHERE id=?', fp, 'application/pdf', `lecture-${l.id}.pdf`, l.id); return fp; } } catch { /* retry */ } }
+  return null;
+}
 route('POST', '/api/lectures/:id/file/tg', async ({ u, p }) => {
   const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
   if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
@@ -560,7 +574,7 @@ route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
     case 'unexcuse': run('UPDATE lectures SET excused=0, excuse_note=NULL WHERE id=?', l.id); break;
     case 'exempt_q': if (l.q_at && !l.no_q) fail(400, 'ملف الأسئلة اتسلم خلاص'); run('UPDATE lectures SET no_q=1, q_at=sent_at, q_ok_at=?, q_file=NULL WHERE id=?', t, l.id); break;
     case 'unexempt_q': if (!l.no_q) fail(400, 'المحاضرة مش معفية'); if (l.settlement_id) fail(400, 'المحاضرة اتحاسبت'); run('UPDATE lectures SET no_q=0, q_at=NULL, q_ok_at=NULL WHERE id=?', l.id); break;
-    case 'cancel': return ACT_.cancelLecture(u, l);
+    case 'cancel': return ACT_.cancelLecture(u, l, { force: !!body.force });
     default: fail(400, 'إجراء غير معروف');
   }
   return { ok: true };
@@ -577,7 +591,7 @@ route('GET', '/api/tickets', async ({ u, q }) => {
   ts.sort((a, b) => (!!a.closed_at - !!b.closed_at) || (a.closed_at ? b.created_at - a.created_at : (b.priority - a.priority) || ((a.due_at || 9e15) - (b.due_at || 9e15)) || b.created_at - a.created_at));
   return ts.map(({ att_path, reply_path, ...t }) => ({ ...t, has_att: !!(att_path || t.att_file_id), has_reply_file: !!(reply_path || t.reply_file_id), parts_count: (one('SELECT COUNT(*) n FROM ticket_parts WHERE ticket_id=?', t.id) || {}).n || 0, holder: L.ticketHolder(t), due_late: !!(t.due_at && !t.closed_at && n > t.due_at),
     by: { sent: nm[t.sent_by], returned: nm[t.returned_by], closed: nm[t.closed_by] }, both_late: L.returnLate(t, true), stage: t.closed_at ? 'closed' : t.kind === 'problem' ? 'problem' : t.returned_at ? 'deliver' : !t.sent_doctor_at ? 'new' : !t.reply_at ? 'doctor' : !t.returned_at ? 'return' : 'deliver',
-    coord_late: !t.closed_at || t.reply_at ? L.qLate(t) : false, cs_late: !!(t.returned_at && (t.delivered_at || t.closed_at || n) - t.returned_at > cl) }));
+    coord_late: t.paused_at ? false : !t.closed_at || t.reply_at ? L.qLate(t) : false, cs_late: !t.paused_at && !!(t.returned_at && (t.delivered_at || t.closed_at || n) - t.returned_at > cl) }));
 });
 // v2.35 remind doctors about unanswered questions — all late doctors at once, or one question
 route('POST', '/api/tickets/remind-doctors', async ({ u }) => { need(u, 'admin', 'cs', 'coordinator', 'supervisor'); const n = await jobs.doctorQDigest({ force: true, batches: L.batchIds(u) || undefined, by: u.name }); return { sent: n }; });
@@ -629,7 +643,7 @@ route('PATCH', '/api/tickets/:id', async ({ u, body, p }) => {
     case 'set_reply': if (!coordOk) fail(403, 'مش مسموح'); run('UPDATE tickets SET reply=?, reply_at=COALESCE(reply_at,?) WHERE id=?', req1(str(body.reply), 'الرد'), n, t.id); if (t.kind === 'question' && !t.returned_at) await bot.afterDoctorReply(one('SELECT * FROM tickets WHERE id=?', t.id)); break;
     case 'return': if (!coordOk || !t.reply_at) fail(400, 'لسه الدكتور مارد'); run('UPDATE tickets SET returned_at=?, returned_by=? WHERE id=? AND returned_at IS NULL', n, u.id, t.id); if (!t.returned_at) await bot.notifyCsReturn(one('SELECT * FROM tickets WHERE id=?', t.id)); break;
     case 'deliver': if (!csOk || !t.returned_at) fail(400, 'الرد لسه مارجعش'); run('UPDATE tickets SET delivered_at=?, delivered_by=?, closed_at=? WHERE id=?', n, u.id, n, t.id); break;
-    case 'delete': need(u, 'admin'); for (const f of [t.att_path, t.reply_path]) if (f) fs.rmSync(f, { force: true }); run('DELETE FROM tickets WHERE id=?', t.id); break;
+    case 'delete': if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); audit(u.id, 'ticket_delete', { id: t.id }); for (const f of [t.att_path, t.reply_path]) if (f) fs.rmSync(f, { force: true }); run('DELETE FROM tickets WHERE id=?', t.id); break;
     case 'priority': if (!(coordOk || csOk)) fail(403, 'مش مسموح'); run('UPDATE tickets SET priority=? WHERE id=?', PRI(body.priority), t.id); break;
     case 'due': if (!(coordOk || csOk)) fail(403, 'مش مسموح'); run('UPDATE tickets SET due_at=? WHERE id=?', dueFrom(body), t.id); break;
     case 'forward': {
@@ -642,6 +656,9 @@ route('PATCH', '/api/tickets/:id', async ({ u, body, p }) => {
       if (body.mode === 'back') { const note = req1(str(body.note, 4000), 'اكتب الطالب محتاج إيه'); const r = await bot.reopenTicket(t, u, { body: note }); if (r && r.ok === false) fail(400, r.msg); }
       else { const r = await bot.reopenOpen(t, u); if (!r.ok) fail(400, r.msg); }
       break; }
+    case 'pause': case 'resume': { // v2.41 customer service only: waiting for the student isn't counted on anyone
+      if (!['cs', 'admin'].includes(u.role)) fail(403, 'الإيقاف المؤقت لخدمة العملاء بس'); if (t.closed_at) fail(400, 'اتقفلت');
+      const r = body.action === 'pause' ? bot.pauseTicket(t, u) : bot.resumeTicket(t, u); if (!r.ok) fail(400, r.msg); setImmediate(() => require('./threads').touchTicket(t.id).catch(() => null)); break; }
     case 'close': if (!(coordOk || csOk)) fail(403, 'مش مسموح'); if (t.closed_at) fail(400, 'اتقفلت قبل كده'); run(`UPDATE tickets SET resolution=?, closed_at=?, closed_by=?${t.returned_at && !t.delivered_at && csOk ? ', delivered_at=?, delivered_by=?' : ''} WHERE id=?`, str(body.resolution) || `اتقفلت (${u.name})`, n, u.id, ...(t.returned_at && !t.delivered_at && csOk ? [n, u.id] : []), t.id); setImmediate(() => { try { require('./threads').touchTicket(t.id); } catch {} }); break;
     default: fail(400, 'إجراء غير معروف');
   }
@@ -733,6 +750,19 @@ route('GET', '/api/tickets/:id/reply-file', async ({ u, p, res }) => {
   res.end(Buffer.from(await r.arrayBuffer()));
 });
 
+/* v2.41 daily tasks written by hand per role (settings «✅ المهام اليومية») */
+const TK = require('./tasks');
+route('GET', '/api/task-defs', async ({ u }) => { need(u, 'admin'); return TK.list(); });
+route('POST', '/api/task-defs', async ({ u, body }) => { need(u, 'admin'); try { return TK.save(u, body || {}); } catch (e) { fail(e.status || 400, e.message); } });
+route('DELETE', '/api/task-defs/:id', async ({ u, p }) => { need(u, 'admin'); return TK.remove(u, int(p.id)); });
+route('POST', '/api/task-defs/seed', async ({ u, body }) => { need(u, 'admin'); try { return TK.seed(u, body.role); } catch (e) { fail(e.status || 400, e.message); } });
+route('GET', '/api/my-tasks', async ({ u, q }) => {
+  let id = u.id; if (q.user) { id = int(q.user); const t = one('SELECT role FROM users WHERE id=?', id) || fail(404, 'مش موجود');
+    if (!(u.role === 'admin' || (u.role === 'supervisor' && (id === u.id || one('SELECT 1 FROM batches WHERE supervisor_id=? AND coordinator_id=?', u.id, id))))) fail(403, 'مش مسموح'); void t; }
+  const role = (one('SELECT role FROM users WHERE id=?', id) || {}).role; if (!TK.has(role)) return { custom: false };
+  if (q.from && q.to) return { custom: true, history: TK.history(id, str(q.from, 10), str(q.to, 10)) };
+  return TK.forUser(id, str(q.day, 10) || L.dayStr()); });
+route('PUT', '/api/my-tasks', async ({ u, body }) => { if (!TK.has(u.role)) fail(400, 'مفيش مهام مكتوبة لدورك'); try { return TK.mark(u, body || {}); } catch (e) { fail(e.status || 400, e.message); } });
 /* checklist & reports */
 route('GET', '/api/checklist', async ({ u, q }) => {
   if (u.role === 'supervisor' && !q.user) return L.supervisorChecklist(u.id, str(q.day, 10) || L.dayStr());
@@ -1175,7 +1205,7 @@ route('POST', '/api/health/check', async ({ u }) => { need(u, 'admin'); const r 
 route('GET', '/api/settings', async ({ u }) => { need(u, 'admin'); return { ...Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'last_%' AND key NOT IN ('ai_key','nerdio_oauth','tgu_session') AND key NOT LIKE '%secret%' AND key NOT LIKE '%token%'").map(r => [r.key, r.value])), auto_pen: require('./autopen').rules(), auto_pen_kinds: require('./autopen').KINDS, weights: Object.fromEntries(Object.keys(L.DEF_W).map(r => [r, L.weights(r)])), weight_labels: L.W_LABELS }; });
 const THEMES = ['navy', 'green', 'sky', 'grape', 'rose'];
 const BOT_COMMANDS = [{ command: 'now', description: 'شغلك دلوقتي' }, { command: 'menu', description: 'كل اللي تقدر تعمله' }, { command: 'new', description: 'محاضرة جديدة (للمسؤول والمشرف)' }, { command: 'msg', description: 'ابعت رسالة' }, { command: 'tasks', description: 'المحاضرات المفتوحة (للدكتور)' }, { command: 'file', description: 'ابعتلي ملف محاضرة (للدكتور)' }, { command: 'cancel', description: 'إلغاء' }];
-const ALERT_KEYS = ['doctor_q_every_minutes', 'doctor_q_escalate_hours', 'doctor_reply_alert_hours', 'remind_before_hours', 'upload_alert_minutes', 'send_alert_minutes', 'return_alert_minutes', 'deliver_alert_minutes', 'due_alert_minutes', 'sup_grace_minutes'];
+const ALERT_KEYS = ['q_rem_minutes', 'pause_remind_hours', 'doctor_q_every_minutes', 'doctor_q_escalate_hours', 'doctor_reply_alert_hours', 'remind_before_hours', 'upload_alert_minutes', 'send_alert_minutes', 'return_alert_minutes', 'deliver_alert_minutes', 'due_alert_minutes', 'sup_grace_minutes'];
 route('PUT', '/api/settings', async ({ u, body }) => {
   need(u, 'admin');
   if (body.auto_pen !== undefined) { let v; try { v = require('./autopen').validate(body.auto_pen); } catch (e) { fail(400, e.message); } run("INSERT INTO settings(key,value) VALUES('auto_pen',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(v)); }
@@ -1212,7 +1242,7 @@ route('PUT', '/api/settings', async ({ u, body }) => {
   if ('theme' in body) { if (!THEMES.includes(body.theme)) fail(400, 'اللون غلط'); run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme); }
   if ('meet_grace_minutes' in body && body.meet_grace_minutes !== '') { const n = int(body.meet_grace_minutes); if (!(n >= 0 && n <= 60)) fail(400, 'مهلة الميتنج غلط'); run("INSERT INTO settings(key,value) VALUES('meet_grace_minutes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   if (body.rank_shift && typeof body.rank_shift === 'object') { const o = {}; for (const r of ['doctor', 'coordinator', 'supervisor']) { const x = body.rank_shift[r] || {}; o[r] = { shift: Math.max(0, Math.min(500, int(x.shift) || 0)), extra: Math.max(0, Math.min(5000, int(x.extra) || 0)) }; } run("INSERT INTO settings(key,value) VALUES('rank_shift',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(o)); }
-  for (const k of ['checklist_deadline']) if (k in body && /^([01]\d|2[0-3]):[0-5]\d$/.test(body[k] || '')) run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, body[k]);
+  for (const k of ['checklist_deadline', 'q_rem_from', 'q_rem_to']) if (k in body && /^([01]\d|2[0-3]):[0-5]\d$/.test(body[k] || '')) run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, body[k]);
   for (const [k, lo, hi] of [['cs_remind_hours', 1, 48], ['cs_autoclose_hours', 2, 168], ['issue_sla_hours', 1, 168]]) if (k in body && body[k] !== '') { const n = int(body[k]); if (!(n >= lo && n <= hi)) fail(400, 'رقم غلط'); run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, String(n)); }
   if ('meet_morning_time' in body && /^([01]\d|2[0-3]):[0-5]\d$/.test(body.meet_morning_time || '')) run("INSERT INTO settings(key,value) VALUES('meet_morning_time',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.meet_morning_time);
   for (const k of ['deadline_hours', 'upload_minutes', 'coord_reply_minutes', 'cs_reply_minutes', 'exam_alert_days', 'report_time', 'backup_time', ...ALERT_KEYS])
@@ -1511,7 +1541,7 @@ route('GET', '/api/bots', async ({ u }) => {
   const out = [
     { kind: 'team', name: 'بوت الفريق', what: 'الدكاترة والمشرفين ومتابعين الدفعات: المحاضرات والتسليم والأسئلة والتنبيهات', bot: a.bot_username || process.env.BOT_USERNAME || null, can: owner },
     { kind: 'leaders', name: 'بوت الليدرز', what: 'الليدرز (والفريق) يبعتوا المحاضرات والجداول والرسايل والفيدباك', bot: LD.botOf(D.aid()).username || null, can: true },
-    { kind: 'cs', name: 'بوت خدمة العملاء للطلبة', what: 'الطلبة: حالة المحاضرة، باسورد جديد، ريست الجهاز، الأقساط، سؤال للدكتور', bot: require('./csbot').botOf(D.aid()).username || null, can: true },
+    { kind: 'cs', name: 'بوت خدمة العملاء (للفريق)', what: 'لخدمة العملاء والمشرفين: حالة محاضرة، تعديل مستخدم على نيرديو (ريست جهاز، باسورد، إضافة لمديول، تأجيل أقساط، منع التقسيط)، لينك مديول، الرسائل الثابتة، سؤال للدكتور', bot: require('./csbot').botOf(D.aid()).username || null, can: true },
     { kind: 'feedback', name: 'بوت الفيدباك', what: 'الطلبة يبعتوا رأيهم ومشاكلهم', bot: FB.botOf(D.aid()).username || null, can: true },
   ];
   if (owner) { try { const c = require('./bank').cfg(); out.push({ kind: 'recruit', name: 'بوت التقديم للدكاترة', what: 'الدكاترة الجداد يقدّموا ويبعتوا عيناتهم (من غير اسم الأكاديمية)', bot: c.bot_username || null, can: true }); } catch { /* no bank */ } }
@@ -1530,12 +1560,23 @@ route('PUT', '/api/bots/:kind', async ({ u, p, body }) => {
 // v2.40 what each role sees + settings a supervisor may change himself
 route('GET', '/api/visibility', async ({ u }) => { need(u, 'admin'); return require('./vis').view(); });
 route('PUT', '/api/visibility', async ({ u, body }) => { need(u, 'admin'); audit(u.id, 'visibility'); return require('./vis').save(body); });
-route('GET', '/api/work-settings', async ({ u }) => { if (!require('./vis').can(u, 'set_work')) fail(403, 'مش مسموح'); return { precheck_on: setting('precheck_on') === '1', guide_review: setting('guide_review') || 'supervisor', guide_review_min: Number(setting('guide_review_min') || 60) }; });
+route('GET', '/api/work-settings', async ({ u }) => { if (!require('./vis').can(u, 'set_work')) fail(403, 'مش مسموح'); const JS = k => { try { return JSON.parse(setting(k) || '{}') || {}; } catch { return {}; } };
+  return { precheck_on: setting('precheck_on') === '1', guide_review: setting('guide_review') || 'supervisor', guide_review_min: Number(setting('guide_review_min') || 60),
+    doctor_confirm: setting('doctor_confirm') !== '0', match: { ...require('./autocoord').matchTh(), content_on: setting('ac_match_content_on') !== '0' },
+    guide_mode: ['questions', 'full'].includes(setting('guide_mode')) ? setting('guide_mode') : 'questions', guide_mode_u: JS('guide_mode_u'), guide_mode_b: JS('guide_mode_b'),
+    unis: all('SELECT id, name FROM universities ORDER BY name'), batches: all('SELECT b.id, b.code, b.university_id uni_id FROM batches b WHERE b.active=1 ORDER BY b.code') }; });
 route('PUT', '/api/work-settings', async ({ u, body }) => {
   if (!require('./vis').can(u, 'set_work')) fail(403, 'مش مسموح'); const set = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v));
   if ('precheck_on' in body) set('precheck_on', body.precheck_on ? '1' : '0');
   if ('guide_review' in body) { if (!['follower', 'supervisor', 'none'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); set('guide_review', body.guide_review); }
   if ('guide_review_min' in body) { const n = int(body.guide_review_min); if (!(n >= 5 && n <= 1440)) fail(400, 'المهلة من 5 دقايق لـ 1440'); set('guide_review_min', n); }
+  // v2.41 doctor confirmed at the start · matching % (name / content / last year) · questions only or summary + questions (academy > university > batch)
+  if ('doctor_confirm' in body) set('doctor_confirm', body.doctor_confirm ? '1' : '0');
+  if (body.match && typeof body.match === 'object') { for (const [k, key, lo, hi] of [['name', 'ac_match_name', 30, 100], ['content', 'ac_match_content', 30, 100], ['old_same', 'oy_same', 50, 100], ['old_changed', 'oy_changed', 20, 100]]) if (body.match[k] !== undefined) { const n = int(body.match[k]); if (!(n >= lo && n <= hi)) fail(400, `نسبة المطابقة لازم من ${lo} لـ ${hi}`); set(key, n); }
+    if ('content_on' in body.match) set('ac_match_content_on', body.match.content_on ? '1' : '0'); }
+  const GM = ['questions', 'full'];
+  if ('guide_mode' in body) { if (!GM.includes(body.guide_mode)) fail(400, 'اختار أسئلة بس أو تلخيص وأسئلة'); set('guide_mode', body.guide_mode); }
+  for (const k of ['guide_mode_u', 'guide_mode_b']) if (body[k] && typeof body[k] === 'object') { const o = {}; for (const [id, v] of Object.entries(body[k])) if (GM.includes(v) && Number(id) > 0) o[Number(id)] = v; set(k, JSON.stringify(o)); }
   audit(u.id, 'work_settings', body); return { ok: true };
 });
 require('./v240Routes')(route); // v2.40 guide instructions, model per university, costs

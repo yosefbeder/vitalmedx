@@ -15,6 +15,7 @@ module.exports = function register(route) {
   const owner = u => { if (!u.owner_id) fail(403, 'لمالك المنصة بس'); };
   const csOk = u => { if (!['admin', 'cs'].includes(u.role)) fail(403, 'لخدمة العملاء والأدمن بس'); };
   const boss = u => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'للأدمن والمشرف بس'); };
+  const csBoss = u => { if (!['admin', 'cs', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); };
   const staff = u => { if (!['admin', 'supervisor', 'coordinator', 'cs'].includes(u.role)) fail(403, 'مش مسموح'); };
   const wrap = async fn => { try { return await fn(); } catch (e) { if (e.status) fail(e.status, e.message); throw e; } };
   const modOk = (u, mid) => { const m = one('SELECT * FROM modules WHERE id=?', mid) || fail(404, 'المديول مش موجود'); const ids = L.batchIds(u); if (ids && !ids.includes(m.batch_id)) fail(403, 'مش مسموح'); return m; };
@@ -48,16 +49,34 @@ module.exports = function register(route) {
     if (body.daily !== undefined) { const n = int(body.daily); if (!(n >= 1 && n <= 200)) fail(400, 'العدد في اليوم من 1 لـ 200'); setS('out_daily', n); }
     for (const k of ['from', 'to']) if (body[k] !== undefined) { if (!HM.test(body[k])) fail(400, 'المواعيد لازم HH:MM'); setS('out_' + k, body[k]); }
     if (body.gap_min !== undefined || body.gap_max !== undefined) { const a = int(body.gap_min), b = int(body.gap_max); if (!(a >= 20 && b >= a && b <= 1800)) fail(400, 'الفاصل بين الرسايل غلط (من 20 ثانية)'); setS('out_gap_min', a); setS('out_gap_max', b); }
-    if (body.offer !== undefined) setS('out_offer', str(body.offer, 500)); if ('on' in body) setS('out_on', body.on ? '1' : '0'); return OR.cfg(); });
+    if (body.offer !== undefined) setS('out_offer', str(body.offer, 500)); if ('on' in body) setS('out_on', body.on ? '1' : '0');
+    if (body.wb_days !== undefined) { const n = int(body.wb_days); if (!(n >= 14 && n <= 120)) fail(400, 'أقل حاجة بين رسايل «ما جددوش» أسبوعين (14 يوم)'); setS('out_wb_days', n); }
+    if (body.od_days !== undefined) { const n = int(body.od_days); if (!(n >= 1 && n <= 60)) fail(400, 'الأيام بين رسايل الأقساط من 1 لـ 60'); setS('out_od_days', n); }
+    if (body.noreply_days !== undefined) { const n = int(body.noreply_days); if (!(n >= 1 && n <= 60)) fail(400, 'أيام عدم الرد من 1 لـ 60'); setS('out_noreply_days', n); }
+    return OR.cfg(); });
+  // v2.41 late students who don't answer: the sheet + block/allow installments on Nerdio (all or chosen)
+  route('GET', '/api/outreach-noreply', async ({ u }) => { csOk(u); return OR.noReply(); });
+  route('POST', '/api/outreach-noreply/sync', async ({ u }) => { csOk(u); return { late: await wrap(() => OR.syncLate(true)) }; });
+  route('POST', '/api/students/installments', async ({ u, body }) => { boss(u);
+    const ids = body.all ? OR.noReply().rows.map(r => r.id) : (Array.isArray(body.ids) ? body.ids.map(x => str(x, 80)).filter(Boolean) : []); if (!ids.length) fail(400, 'اختار طلبة');
+    return wrap(() => OR.setInstallments(u, ids, !!body.allowed)); });
+  // v2.41 one student: what Nerdio knows + warnings + notes + our messages + what the CS bot did (opened from the CS bot warning)
+  route('GET', '/api/students/find', async ({ u, q }) => { csBoss(u); return wrap(() => CSB.findAll(str(q.phone, 30))).then(us => us.map(x => ({ id: x.id, name: x.fullName, phone: x.mobileNumber }))); });
+  route('GET', '/api/students/:nid', async ({ u, p }) => { csBoss(u); const nu = await wrap(() => CSB.userById(str(p.nid, 80))); if (!nu) fail(404, 'الطالب مش موجود على نيرديو');
+    const x = OR.studentOf(nu); return { student: { ...x, devices: (nu.sessions || []).length }, risk: OR.risk(nu), notes: OR.notes(nu.id), history: OR.history(nu.id), cs_log: CSB.logOf(nu.id) }; });
+  route('POST', '/api/students/:nid/notes', async ({ u, p, body }) => { csBoss(u); return wrap(() => OR.addNote(u, str(p.nid, 80), body.text)); });
   route('GET', '/api/tg-inbox', async ({ u, q }) => { csOk(u); return OR.inbox({ all: q.all === '1' }).map(x => ({ ...x, tg_user: undefined })); });
   route('POST', '/api/tg-inbox/:id/reply', async ({ u, p, body }) => { csOk(u); return wrap(() => OR.answer(u, int(p.id), body.text)); });
   route('POST', '/api/tg-inbox/:id/close', async ({ u, p }) => { csOk(u); return wrap(() => OR.close(u, int(p.id))); });
 
   /* ---------- the students' CS bot ---------- */
-  route('GET', '/api/csbot', async ({ u, q }) => { csOk(u); return { ...CSB.view(), convs: CSB.convs({ all: q.all === '1' }) }; });
-  route('PUT', '/api/csbot', async ({ u, body }) => { admin(u); if (body.token !== undefined) return wrap(() => CSB.setBot(D.aid(), str(body.token, 100))); if (body.reset_days !== undefined) { const n = int(body.reset_days); if (!(n >= 1 && n <= 365)) fail(400, 'من 1 لـ 365 يوم'); setS('csb_reset_days', n); } return CSB.view(); });
-  route('POST', '/api/csbot/:id/reply', async ({ u, p, body }) => { csOk(u); return wrap(() => CSB.answer(u, int(p.id), body.text)); });
-  route('POST', '/api/csbot/:id/close', async ({ u, p }) => { csOk(u); return wrap(() => CSB.close(u, int(p.id))); });
+  route('GET', '/api/csbot', async ({ u, q }) => { csBoss(u); return { ...CSB.view(), tasks: CSB.tasks({ all: q.all === '1' }), log: CSB.log() }; });
+  // v2.41 the staff bot: fixed messages, module share links, Nerdio requests done by hand
+  route('PUT', '/api/csbot/fixed', async ({ u, body }) => { boss(u); return wrap(() => CSB.saveFixed(body.list)); });
+  route('GET', '/api/csbot/links', async ({ u }) => { csBoss(u); return CSB.links(); });
+  route('PUT', '/api/csbot/links/:mid', async ({ u, p, body }) => { boss(u); modOk(u, int(p.mid)); return wrap(() => CSB.setLink(int(p.mid), str(body.link, 500))); });
+  route('POST', '/api/csbot/tasks/:id/done', async ({ u, p, body }) => { csBoss(u); return wrap(() => CSB.taskDone(u, int(p.id), str(body.note, 500))); });
+  route('PUT', '/api/csbot', async ({ u, body }) => { admin(u); if (body.token !== undefined) return wrap(() => CSB.setBot(D.aid(), str(body.token, 100))); if ('nx_write' in body) { if (!u.owner_id) fail(403, 'لمالك المنصة بس'); setS('csb_nx_write', body.nx_write ? '1' : '0'); } return CSB.view(); });
 
   /* ---------- last year's modules + lectures only on Nerdio ---------- */
   route('GET', '/api/oldyear', async ({ u }) => { staff(u); const ids = L.batchIds(u); return OY.modulesView().filter(m => !ids || ids.includes(m.batch_id)); });

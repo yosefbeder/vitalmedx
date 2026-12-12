@@ -445,6 +445,7 @@ async function handleUpdate(u) {
 }
 async function onCallback(q) {
   const from = String(q.from.id), chat = q.message && q.message.chat.id;
+  if (/^nxw:/.test(q.data || '')) { const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user || !['admin', 'supervisor', 'coordinator'].includes(user.role)) return ans(q, 'مش مسموح'); await ans(q); const r = await require('./nerdio').onWaitCb(q.data, user).catch(e => ({ msg: '⚠️ ' + e.message })); return editMsg(q, r.msg); }
   if (/^(k|tb|tl|tto|tps|ts|tg|tga|tq|tpr|tdl|td|tr|tc|tp|tsr|tro):/.test(q.data || '')) return onTicketCallback(q, from, chat);
   if (/^(mn|nf|cm|ap|upl|ck|ex|sb|pa|lx|lxy):/.test(q.data || '')) return onFlowCallback(q, from, chat);
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
@@ -467,7 +468,7 @@ async function onCallback(q) {
   }
   if (/^ov[ms]:/.test(q.data || '')) return require('./overseer').onCallback(q, one('SELECT * FROM users WHERE tg_id=? AND active=1', from));
   if (/^rv[a-z]*:/.test(q.data || '')) return onRevCallback(q, from, chat);
-  if (/^(tho|thx|thf|tn):/.test(q.data || '')) return onThreadCallback(q, from, chat);
+  if (/^(tho|thx|thf|tn|tpa|tpb):/.test(q.data || '')) return onThreadCallback(q, from, chat);
   if (/^cq:/.test(q.data || '')) return onCsCallback(q, from, chat);
   if (/^tkq:\d+:\d+$/.test(q.data || '')) return onTkqCallback(q, from, chat);
   if (/^lf:\d+$/.test(q.data || '')) {
@@ -552,6 +553,22 @@ async function notifySelfRev(l) {
 // ---- open threads (v2.12) ----
 const TH = () => require('./threads');
 const tkFull = t => { const parts = one('SELECT COUNT(*) n FROM ticket_parts WHERE ticket_id=?', t.id).n; return `${t.kind === 'problem' ? (t.to_sup ? '📣 شكوى' : '⚠️ مشكلة') : '❓ سؤال'} #${t.id}\n${tkHead(t)}\n\n${String(t.body).slice(0, 900)}${parts ? `\n(+${parts} ${parts === 1 ? 'رسالة' : 'رسايل'} زيادة)` : ''}${t.att_file_id || t.att_path ? '\n📎 فيه مرفق' : ''}`; };
+function pauseTicket(t, user) {
+  if (t.paused_at) return { ok: false, msg: 'واقف أصلًا' };
+  run('UPDATE tickets SET paused_at=?, paused_by=?, pause_reminded_at=NULL WHERE id=?', Date.now(), user.id, t.id); audit(user.id, 'ticket_pause', { id: t.id });
+  return { ok: true, msg: `⏸ ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} واقف مؤقتًا لحد ما الطالب يرد. التأخير مش بيتحسب على حد.` };
+}
+// the paused time is taken out of every clock (doctor, batch follower, customer service) by moving the start times forward
+function resumeTicket(t, user) {
+  if (!t.paused_at) return { ok: false, msg: 'مش واقف' };
+  const dur = Math.max(0, Date.now() - t.paused_at);
+  run(`UPDATE tickets SET paused_at=NULL, paused_by=NULL, pause_total=COALESCE(pause_total,0)+?,
+    created_at=CASE WHEN sent_doctor_at IS NULL AND reply_at IS NULL THEN created_at+? ELSE created_at END,
+    sent_doctor_at=CASE WHEN sent_doctor_at IS NOT NULL AND reply_at IS NULL THEN sent_doctor_at+? ELSE sent_doctor_at END,
+    returned_at=CASE WHEN returned_at IS NOT NULL AND delivered_at IS NULL THEN returned_at+? ELSE returned_at END, cs_reminded_at=NULL WHERE id=?`, dur, dur, dur, dur, t.id);
+  audit(user.id, 'ticket_resume', { id: t.id, minutes: Math.round(dur / 60e3) });
+  return { ok: true, msg: `▶️ #${t.id} اتكمّل (كان واقف ${L.fmtDur(dur)}).` };
+}
 async function openThread(chat, user, tg, key) {
   TH().markSeen(user.id, key);
   if (key[0] === 'c') {
@@ -594,6 +611,11 @@ async function openThread(chat, user, tg, key) {
     rows.push([{ text: '💬 اسأل خدمة العملاء', callback_data: `tkq:${t.id}:${t.created_by}` }]);
   }
   if (t.att_file_id || t.att_path || one('SELECT 1 FROM ticket_parts WHERE ticket_id=? AND (file_id IS NOT NULL OR path IS NOT NULL)', t.id)) rows.push([{ text: '📎 ابعتلي المرفقات', callback_data: `thf:${t.id}` }]);
+  if (cs) { // v2.41 pause while waiting for the student + «خلصت» to move on to the next one
+    if (t.paused_at) { txt += `\n\n⏸ واقف مؤقتًا من ${L.fmtDur(Date.now() - t.paused_at)} (مستني الطالب)`; rows.push([{ text: '▶️ الطالب رد، كمّل', callback_data: `tpb:${t.id}` }]); }
+    else rows.push([{ text: '⏸ إيقاف مؤقت (مستني الطالب)', callback_data: `tpa:${t.id}` }]);
+    rows.push([{ text: '✅ خلصت، اللي بعده', callback_data: 'cq:end:0' }]);
+  }
   await send(chat, txt, rows.length ? kb(rows) : {});
   if (cs && t.returned_at && t.reply_file_id) await sendByKind(chat, t.reply_kind, t.reply_file_id, `رد على #${t.id}`);
   return TH().refresh(user, { text: `✍️ إنت دلوقتي في #${t.id}. ${hint}` });
@@ -648,6 +670,15 @@ async function onThreadCallback(q, from, chat) {
   if (k === 'thx') { TH().closeChat(user, Number(a)); endFlow(from); await ans(q, 'اتقفلت ✓'); await editMsg(q, '⏹ المحادثة اتقفلت.'); const o = one('SELECT * FROM users WHERE id=?', Number(a)); await TH().refreshIds([user.id, o && o.id]); return; }
   const t = one('SELECT * FROM tickets WHERE id=?', Number(a)); if (!t) return ans(q, 'مش موجود');
   if (k === 'thf') { await ans(q); await sendAtt(chat, t, `مرفق #${t.id}`); return sendParts(chat, t, null, false); }
+  // v2.41 customer service pauses a question while waiting for the student (the wait isn't counted on anyone), then resumes it
+  if (k === 'tpa' || k === 'tpb') {
+    if (!['cs', 'admin'].includes(user.role)) return ans(q, 'الإيقاف المؤقت لخدمة العملاء بس');
+    if (t.closed_at) return ans(q, 'اتقفل خلاص');
+    const r = k === 'tpa' ? pauseTicket(t, user) : resumeTicket(t, user); await ans(q, r.msg); if (!r.ok) return null;
+    await editMsg(q, r.msg); await TH().touchTicket(t.id);
+    if (k === 'tpb') { setFlow(from, 'th', 'followup', { key: 't' + t.id, followup: 1 }); return send(chat, `▶️ السؤال #${t.id} اتكمّل. ابعت رد الطالب دلوقتي (نص أو ريكورد) وهيرجع بنفس الكود، ولما تخلص دوس «✅ خلصت».`, endKb('✅ خلصت')); }
+    endFlow(from); return TH().refresh(user, { text: `⏸ #${t.id} واقف لحد ما الطالب يرد. هفكّرك بعد ${Number(setting('pause_remind_hours') || 24)} ساعة لو لسه.` });
+  }
   if (k === 'tn') {
     if (!['cs', 'admin'].includes(user.role)) return ans(q, 'مش مسموح');
     if (!t.reply_at && !t.closed_at) return ans(q, 'لسه مترد عليهوش');
@@ -671,7 +702,9 @@ async function onThreadInput(d, m, user, chat, tg, text, mc) {
   if (!t || (t.closed_at && !d.followup)) { endFlow(tg); return TH().refresh(user, { text: 'الحاجة دي اتقفلت خلاص. اختار من تحت.' }); }
   const csSide = ['cs', 'admin'].includes(user.role) && !canCoordT(user, t);
   if (csSide) {
-    if (d.followup || !t.reply_at) { const r = await reopenTicket(t, user, part); return send(chat, d.followup ? `↩️ رجع بنفس الكود #${t.id} ✓` : r.ok === false ? r.msg : `📎 اتضافت على #${t.id} ✓`); }
+    if (d.followup || !t.reply_at) { const r = await reopenTicket(t, user, part); if (r && r.ok === false) { endFlow(tg); return send(chat, r.msg); }
+      // v2.41 everything after this stays on the same question until «✅ خلصت» (then the next one shows)
+      return send(chat, `${d.followup ? `↩️ رجع بنفس الكود #${t.id} ✓` : `📎 اتضافت على #${t.id} ✓`}\nأي رسالة تبعتها دلوقتي هتتضاف على نفس السؤال. لما تخلص دوس «✅ خلصت».`, endKb('✅ خلصت')); }
     return send(chat, `الرد على #${t.id} وصل خلاص. لو الطالب لسه مش فاهم، دوس «↩️ الطالب لسه مش فاهم» من الكارت فوق.`, kb([[{ text: '↩️ الطالب لسه مش فاهم', callback_data: `tn:${t.id}` }], [{ text: '✅ اتبعت للطالب', callback_data: `tc:${t.id}` }]]));
   }
   if (user.role === 'doctor') {
@@ -703,7 +736,7 @@ async function onTkqCallback(q, from, chat) {
 async function onCsCallback(q, from, chat) {
   const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user) return ans(q);
   const [, a, b, c] = q.data.split(':');
-  if (a === 'end') { endFlow(from); await ans(q, 'تمام ✓'); return editMsg(q, 'تمام، اتقفلت ✓'); }
+  if (a === 'end') { endFlow(from); await ans(q, 'تمام ✓'); await editMsg(q, '✅ خلصت. الرسايل الجاية هتبقى سؤال جديد.'); if (['cs', 'admin'].includes(user.role)) { try { return await TH().refresh(user, { text: '⬇️ اللي بعده:' }); } catch { /* */ } } return null; }
   const dr = one('SELECT * FROM bot_drafts WHERE id=? AND tg_id=?', Number(b), from); if (!dr) return ans(q, 'الطلب ده انتهى');
   await ans(q);
   if (a === 'x') { run('DELETE FROM bot_drafts WHERE id=?', dr.id); return editMsg(q, '❌ اتلغى. محدش وصله حاجة.'); }
@@ -808,7 +841,10 @@ async function onTicketCallback(q, from, chat) {
   }
   if (k === 'tro') {
     const csOk = ['cs', 'admin'].includes(user.role); if (!(coordOk || csOk)) return ans(q, 'مش مسموح');
-    const r = await reopenOpen(t, user); await ans(q, r.ok ? 'اتفتح ✓' : r.msg); return r.ok ? editMsg(q, r.msg) : null;
+    const r = await reopenOpen(t, user); await ans(q, r.ok ? 'اتفتح ✓' : r.msg); if (!r.ok) return null; await editMsg(q, r.msg);
+    // v2.41 customer service reopened it: what they send next goes into this same question until «✅ خلصت»
+    if (csOk) { setFlow(from, 'th', 'followup', { key: 't' + t.id, followup: 1 }); return send(chat, `أي حاجة تبعتها دلوقتي هتتضاف على السؤال #${t.id} وترجع للي رد عليه بنفس الكود، لحد ما تدوس «✅ خلصت».`, endKb('✅ خلصت')); }
+    return null;
   }
   if (k === 'tc') {
     if (!['cs', 'admin'].includes(user.role)) return ans(q, 'مش مسموح'); if (t.closed_at) return ans(q, 'اتقفلت قبل كده');
@@ -1095,7 +1131,7 @@ async function onFlowCallback(q, from, chat) {
     if (!l) { await ans(q, 'اتمسحت خلاص'); return call('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => null); }
     if (!staff || !inScope(user, l.batch_id) || !A.canCancel(user, l)) return ans(q, l.video_at || l.q_at ? 'الدكتور سلّم حاجة فيها، المسح من المدير بس' : 'مش مسموح');
     if (k === 'lx') { await ans(q); return send(chat, `تمسح المحاضرة #${l.id}؟\n${l.name}\nهتختفي من عند الدكتور ويوصله إنها اتلغت.`, kb([[{ text: '🗑️ أيوه امسحها', callback_data: `lxy:${l.id}` }, { text: 'لأ', callback_data: 'noop' }]])); }
-    try { await A.cancelLecture(user, l); await ans(q, 'اتمسحت ✓'); return editMsg(q, `🗑️ المحاضرة #${l.id} اتمسحت، والدكتور وصله إنها اتلغت.`); } catch (e) { return ans(q, e.message); }
+    try { await A.cancelLecture(user, l, { force: true }); await ans(q, 'اتمسحت ✓'); return editMsg(q, `🗑️ المحاضرة #${l.id} اتمسحت، والدكتور وصله إنها اتلغت.`); } catch (e) { return ans(q, e.message); }
   }
   if (k === 'ap' || k === 'upl') {
     if (!staff) return ans(q, 'مش مسموح'); const l = one('SELECT * FROM lectures WHERE id=?', Number(k === 'ap' && a === 'f' ? b : a)); if (!l || !inScope(user, l.batch_id)) return ans(q, 'مش موجودة');
@@ -1184,4 +1220,4 @@ async function menuAction(a, user, chat, tg) {
   return null;
 }
 
-module.exports = { tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { pauseTicket, resumeTicket, tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };

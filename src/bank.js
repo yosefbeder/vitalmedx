@@ -212,7 +212,7 @@ const dayOf = t => L.dayStr(t);
 function memberReviews(mid, from, to) {
   const ok = x => /^\d{4}-\d{2}-\d{2}$/.test(x || '');
   let f = ok(from) ? from : null, t = ok(to) ? to : null; if (f && t && f > t) [f, t] = [t, f];
-  const r0 = f ? Date.parse(f + 'T00:00:00Z') - 3 * L.H : 0, r1 = t ? Date.parse(t + 'T00:00:00Z') - 3 * L.H + L.DAY : 9e15;
+  const r0 = f ? L.dayStart(Date.parse(f + 'T12:00:00Z')) : 0, r1 = t ? L.dayStart(Date.parse(t + 'T12:00:00Z')) + L.DAY : 9e15;
   const rv = all('SELECT r.*, d.name, d.subjects, d.status FROM bank_reviews r JOIN bank_doctors d ON d.id=r.doctor_id WHERE r.member_id=? AND r.created_at>=? AND r.created_at<? ORDER BY r.created_at DESC', mid, r0, r1);
   const per = {}; for (const r of rv) { const d = dayOf(r.created_at); per[d] = (per[d] || 0) + 1; }
   const total = one('SELECT COUNT(*) n FROM bank_reviews WHERE member_id=?', mid).n;
@@ -234,7 +234,7 @@ function applications(r0, r1) {
     list: ds.slice(0, 400).map(d => ({ id: d.id, name: d.name, subjects: J(d.subjects), status: d.status, label: ST[d.status], at: d.created_at, day: dayOf(d.created_at) })) };
 }
 function supervision(from, to) {
-  const c = cfg(), T = Date.now(), t0 = L.dayStart(T), r0 = Date.parse(from + 'T00:00:00Z') - 3 * L.H, r1 = Date.parse(to + 'T00:00:00Z') - 3 * L.H + L.DAY;
+  const c = cfg(), T = Date.now(), t0 = L.dayStart(T), r0 = L.dayStart(Date.parse(from + 'T12:00:00Z')), r1 = L.dayStart(Date.parse(to + 'T12:00:00Z')) + L.DAY; // v2.41 the academy's time zone (was fixed at +3)
   const today = { applied: one('SELECT COUNT(*) n FROM bank_doctors WHERE imported=0 AND created_at>=?', t0).n, incomplete: one("SELECT COUNT(*) n FROM bank_doctors WHERE status='inc' AND created_at>=?", t0).n,
     r1: one('SELECT COUNT(*) n FROM bank_reviews WHERE round=1 AND created_at>=?', t0).n, r2: one('SELECT COUNT(*) n FROM bank_reviews WHERE round=2 AND created_at>=?', t0).n,
     adm: all("SELECT history FROM bank_doctors WHERE status='adm'").filter(d => J(d.history).some(h => h.at >= t0 && /مستني الأدمنز/.test(h.t))).length,

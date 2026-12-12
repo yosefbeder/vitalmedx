@@ -91,8 +91,8 @@ async function compareOne(mid, ref, title) {
   let best = null, bs = 0;
   for (const o of olds) { const t = LD.similarity(title, o.title), x = text && o.text ? textSim(text, o.text) : 0, sc = o.sha1 && o.sha1 === sha1 ? 1 : Math.max(x, t * 0.9); if (sc > bs) { bs = sc; best = { o, t, x }; } }
   if (!best || bs < 0.45) { run('INSERT INTO old_cmp(module_id,ref,old_id,verdict,score,diff,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(ref) DO UPDATE SET old_id=excluded.old_id, verdict=excluded.verdict, score=excluded.score, diff=excluded.diff, at=excluded.at', mid, ref, null, 'new', bs, null, Date.now()); return { verdict: 'new' }; }
-  const same = (best.o.sha1 && best.o.sha1 === sha1) || best.x >= 0.97, d = !same && text && best.o.text ? diffLines(best.o.text, text) : null;
-  const verdict = same ? 'same' : best.x >= 0.6 || (!text && best.t >= 0.8) ? 'changed' : best.t >= 0.75 ? 'changed' : 'new';
+  const TH = require('./autocoord').matchTh(), same = (best.o.sha1 && best.o.sha1 === sha1) || best.x >= TH.old_same / 100, d = !same && text && best.o.text ? diffLines(best.o.text, text) : null;
+  const verdict = same ? 'same' : best.x >= TH.old_changed / 100 || (!text && best.t >= 0.8) ? 'changed' : best.t >= 0.75 ? 'changed' : 'new';
   run('INSERT INTO old_cmp(module_id,ref,old_id,verdict,score,diff,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(ref) DO UPDATE SET old_id=excluded.old_id, verdict=excluded.verdict, score=excluded.score, diff=excluded.diff, at=excluded.at', mid, ref, best.o.id, verdict, Math.round(bs * 100) / 100, d ? JSON.stringify(d) : null, Date.now());
   return { verdict, old: { id: best.o.id, title: best.o.title }, score: Math.round(bs * 100), diff: d };
 }
@@ -138,4 +138,4 @@ function poolItems(bid) { try { ensure(); const out = []; for (const m of all('S
 let lastSync = 0;
 async function tick() { ensure(); bankReady(); if (Date.now() - lastSync > 6 * 3600e3) { lastSync = Date.now(); await syncNerdio().catch(e => console.error('nx contents', e.message)); } }
 function reportText() { try { ensure(); const ms = all('SELECT DISTINCT module_id FROM old_items'); if (!ms.length) return ''; return '[موديولات السنة اللي فاتت] ' + ms.map(x => { const r = report(x.module_id); return `${r.module.name}: نفس القديمة ${r.counts.same} · اتغيرت ${r.counts.changed} · جديدة ${r.counts.new} · أسئلة قديمة في البنك ${r.counts.banked}`; }).join(' | '); } catch { return ''; } }
-module.exports = { ensure, addFile, pullNerdio, compareOne, compareModule, forFile, report, removeItem, modulesView, syncNerdio, nerdioOnly, nerdioOnlyAll, poolItems, tick, bankReady, reportText, textSim, diffLines };
+module.exports = { textOf, textSim, bufOfRef, ensure, addFile, pullNerdio, compareOne, compareModule, forFile, report, removeItem, modulesView, syncNerdio, nerdioOnly, nerdioOnlyAll, poolItems, tick, bankReady, reportText, textSim, diffLines };

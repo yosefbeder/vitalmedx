@@ -112,7 +112,7 @@ function batchSubjects(bid) {
   const c = {}; const add = (id, n) => { if (id) c[id] = (c[id] || 0) + n; };
   for (const r of all('SELECT subject_id, COUNT(*) n FROM lectures WHERE batch_id=? AND subject_id IS NOT NULL AND sent_at>? GROUP BY subject_id', bid, Date.now() - 120 * L.DAY)) add(r.subject_id, r.n);
   for (const r of all('SELECT subject_id, COUNT(*) n FROM lfiles WHERE batch_id=? AND subject_id IS NOT NULL GROUP BY subject_id', bid)) add(r.subject_id, r.n * 2);
-  const by = Object.fromEntries(subjectsAll().map(s => [s.id, s]));
+  const by = Object.fromEntries(subjectsAll().map(s => [s.id, s])); try { for (const h of require('./autocoord').hiddenSubjects(bid)) delete c[h]; } catch { /* */ }
   return Object.entries(c).sort((a, b) => b[1] - a[1]).map(([id]) => by[id]).filter(Boolean).slice(0, 8);
 }
 const nFiles = n => (n === 1 ? 'ملف واحد' : n === 2 ? 'ملفين' : n >= 3 && n <= 10 ? `${n} ملفات` : `${n} ملف`);
@@ -121,7 +121,9 @@ function fileDir() { const aid = D.aid(), dir = path.join(D.DATA_DIR, 'leaders',
 function storeBuf(id, name, buf) { const fp = path.join(fileDir(), `lf-${id}-${String(name || 'file').replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(fp, buf); return fp; }
 async function download(fileId) {
   const b = botOf(D.aid()); if (!b.token) return null; const f = await tg('getFile', { file_id: fileId }); if (!f || !f.file_path) return null;
-  try { const r = await fetch(`${TGAPI()}/file/bot${b.token}/${f.file_path}`); if (!r.ok) return null; return Buffer.from(await r.arrayBuffer()); } catch { return null; }
+  if (require('node:path').isAbsolute(f.file_path) && fs.existsSync(f.file_path)) return fs.readFileSync(f.file_path); // local Bot API server sharing the disk
+  for (let i = 0; i < 2; i++) { try { const r = await fetch(`${TGAPI()}/file/bot${b.token}/${f.file_path}`, { signal: AbortSignal.timeout(300e3) }); if (r.ok) return Buffer.from(await r.arrayBuffer()); } catch { /* retry once (big files) */ } }
+  return null;
 }
 async function fileBuf(f) { if (f.path && fs.existsSync(f.path)) return fs.readFileSync(f.path); if (f.file_id) { const b = await download(f.file_id); if (b) { const fp = storeBuf(f.id, f.file_name, b); run('UPDATE lfiles SET path=? WHERE id=?', fp, f.id); return b; } } return null; }
 
@@ -273,7 +275,7 @@ async function prompt(chat, d) {
 الملف ده جالك من مين؟`, ik([[{ text: '👨‍🎓 من طالب', callback_data: 'ld:o:st' }, { text: '🧑‍💼 من ليدر', callback_data: 'ld:o:ld' }]]));
   if (d.step === 'title') return d.link ? say(chat, `🔗 وصل اللينك.\nاكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle):`) : say(chat, `📄 «${d.file_name}»\nاكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle):`, ik([[{ text: '📎 استخدم اسم الملف', callback_data: `ld:t:${d.id}` }]]));
   if (d.step === 'subject') { let ms_ = []; try { if (d.module_id) ms_ = require('./modules').modSubjects(d.module_id); } catch {} let ss = [...ms_, ...batchSubjects(d.batch_id).filter(x => !ms_.some(y => y.id === x.id))].slice(0, Math.max(8, ms_.length)); if (ss.length < 2) { const all_ = subjectsAll(); ss = [...ss, ...all_.filter(x => !ss.some(y => y.id === x.id))].slice(0, all_.length <= 12 ? 12 : 8); } const rows = []; for (let i = 0; i < ss.length; i += 2) rows.push(ss.slice(i, i + 2).map(s => ({ text: s.name.slice(0, 30), callback_data: `ld:s:${s.id}` })));
-    rows.push([{ text: '🔎 مادة تانية (اكتب اسمها)', callback_data: 'ld:so' }], [{ text: '➕ ضيف مادة جديدة مش موجودة', callback_data: 'ld:sn' }]); return say(chat, `📚 «${d.title}» تبع أنهي مادة؟${ss.length ? '' : '\nاكتب اسم المادة:'}`, ik(rows)); }
+    rows.push([{ text: '🔎 مادة تانية (اكتب اسمها)', callback_data: 'ld:so' }], [{ text: '➕ ضيف مادة جديدة مش موجودة', callback_data: 'ld:sn' }], [{ text: '❔ مش عارف المادة (كمّل من غيرها)', callback_data: 'ld:sx' }]); return say(chat, `📚 «${d.title}» تبع أنهي مادة؟${ss.length ? '' : '\nاكتب اسم المادة:'}`, ik(rows)); }
   if (d.step === 'type') return say(chat, `«${d.title}» · ${subjLabel(d)}\nنوعها إيه؟`, ik([[{ text: '📘 نظري', callback_data: 'ld:y:theory' }, { text: '🔬 عملي', callback_data: 'ld:y:practical' }, { text: '🔁 مراجعة', callback_data: 'ld:y:revision' }], [{ text: '📚 تجميعات (أسئلة سنين فاتت)', callback_data: 'ld:y:collection' }]]));
   return null;
 }
@@ -323,6 +325,7 @@ async function onCb(q) {
     if (/^l\d+$/.test(v)) { const l = one('SELECT id FROM leaders WHERE id=? AND batch_id=?', Number(v.slice(1)), d.batch_id); if (!l) return prompt(chat, d); run("UPDATE lfiles SET src='leader', src_leader=?, step=? WHERE id=?", l.id, nx, d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); } }
   if (k === 't' && d.step === 'title') { run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", String(d.file_name || 'file').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
   if (k === 's' && d.step === 'subject') return pickSubject(chat, d, Number(v));
+  if (k === 'sx' && d.step === 'subject') return pickSubject(chat, d, null, null); // v2.41 no subject: the supervisor/follower picks the doctor
   if (k === 'so' && d.step === 'subject') return say(chat, 'اكتب اسم المادة:');
   if (k === 'sn' && d.step === 'subject') { setState(chat, 'newsubj'); return say(chat, 'اكتب اسم المادة الجديدة (زي: Pharmacology):'); }
   if (k === 'sa' && d.step === 'subject') { const raw = state(chat).data.raw; if (!raw) { setState(chat, 'newsubj'); return say(chat, 'اكتب اسم المادة الجديدة:'); } return addSubject(chat, ld, d, raw, true); }
@@ -376,6 +379,18 @@ function act(u, f, a, x = {}) {
     if (f.by_user && f.by_user !== u.id) { const cs = one('SELECT tg_id FROM users WHERE id=?', f.by_user); if (cs && cs.tg_id) require('./bot').send(cs.tg_id, `📝 ملاحظة على المحاضرة اللي بعتّها «${f.title}» (دفعة ${batchOf(f.batch_id).code}):\n${NOTE_KINDS[kind]}${note ? `: ${note}` : ''}${a === 'cancel' ? '\n(اتقفلت ومش هتتشرح)' : ''}\n— ${u.name}`).catch(() => null); } }
   else if (a === 'undo') { const back = { done: ['doctor', 'done_at=NULL, done_by=NULL'], doctor: [f.sup_at ? 'sup' : 'new', 'doc_at=NULL, doc_by=NULL, lecture_id=NULL'], sup: ['new', 'sup_at=NULL, sup_by=NULL'], dup: ['new', 'dup_of=NULL, dup_lecture=NULL, closed_at=NULL, closed_by=NULL'], cancel: ['new', 'closed_at=NULL, closed_by=NULL'], reused: ['new', 'closed_at=NULL, closed_by=NULL'] }[f.status];
     if (!back) throw Object.assign(new Error('مفيش خطوة ترجعها'), { status: 400 }); run(`UPDATE lfiles SET status=?, ${back[1]} WHERE id=?`, back[0], f.id); }
+  else if (a === 'edit') { // v2.41 supervisor/admin fix anything about the file: title, subject, module, type
+    if (!['admin', 'supervisor'].includes(u.role)) throw Object.assign(new Error('التعديل للمشرف والأدمن'), { status: 403 });
+    if (x.title) run('UPDATE lfiles SET title=?, norm=? WHERE id=?', String(x.title).slice(0, 200), tokens(String(x.title)).join(' '), f.id);
+    if (x.subject_id !== undefined) { const sid = Number(x.subject_id) || null; run('UPDATE lfiles SET subject_id=?, subject_name=? WHERE id=?', sid, sid ? (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name || null : null, f.id); }
+    if (x.module_id !== undefined) run('UPDATE lfiles SET module_id=? WHERE id=?', Number(x.module_id) || null, f.id);
+    if (x.type && TYPES[x.type]) run('UPDATE lfiles SET type=? WHERE id=?', x.type, f.id); }
+  else if (a === 'delete') { // v2.41 a file sent by mistake: gone, with its open decisions
+    if (!['admin', 'supervisor'].includes(u.role)) throw Object.assign(new Error('المسح للمشرف والأدمن'), { status: 403 });
+    if (f.lecture_id && one('SELECT 1 FROM lectures WHERE id=?', f.lecture_id)) throw Object.assign(new Error('الملف ده اتبعت للدكتور كمحاضرة. امسح المحاضرة الأول من صفحتها'), { status: 400 });
+    try { run("UPDATE ac_jobs SET status='skipped', decided_at=?, decided_by=?, result='الملف اتمسح' WHERE lfile_id=? AND status='pending'", n, u.id, f.id); } catch { /* */ }
+    for (const pth of [f.path, f.clean_path]) if (pth) try { require('node:fs').unlinkSync(pth); } catch { /* gone */ }
+    run('DELETE FROM lfiles WHERE id=?', f.id); D.audit && D.audit(u.id, 'lfile_delete', { id: f.id, title: f.title }); return { ...f, status: 'deleted' }; }
   else throw Object.assign(new Error('إجراء غير معروف'), { status: 400 });
   D.audit && D.audit(u.id, 'lfile_' + a, { id: f.id });
   return one('SELECT * FROM lfiles WHERE id=?', f.id);

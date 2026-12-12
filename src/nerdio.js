@@ -15,6 +15,7 @@ function ensure() {
   if (ready === D.aid()) return; ready = D.aid(); const db = D.cur();
   const cols = all('PRAGMA table_info(modules)').map(c => c.name); if (!cols.includes('nerdio_module')) db.exec('ALTER TABLE modules ADD COLUMN nerdio_module TEXT');
   if (!cols.includes('nerdio_course_id')) db.exec('ALTER TABLE modules ADD COLUMN nerdio_course_id TEXT');
+  if (!cols.includes('share_link')) db.exec('ALTER TABLE modules ADD COLUMN share_link TEXT'); // v2.41 the course share link (CS bot «🔗 لينك مديول»)
   if (!cols.includes('nerdio_ok')) { // v2.37 a module is linked only after a person confirms it; older automatic picks become suggestions
     db.exec('ALTER TABLE modules ADD COLUMN nerdio_ok INTEGER NOT NULL DEFAULT 0; ALTER TABLE modules ADD COLUMN nerdio_sug_id TEXT; ALTER TABLE modules ADD COLUMN nerdio_sug_title TEXT; ALTER TABLE modules ADD COLUMN nerdio_sug_no TEXT; ALTER TABLE modules ADD COLUMN nerdio_synced_at INTEGER; ALTER TABLE modules ADD COLUMN nerdio_sync_note TEXT');
     db.exec('UPDATE modules SET nerdio_sug_id=nerdio_course_id, nerdio_sug_title=nerdio_module, nerdio_course_id=NULL WHERE nerdio_course_id IS NOT NULL');
@@ -46,7 +47,7 @@ function payload(l) {
     part: l.type === 'practical' ? 'practical' : 'theory', // نظري / عملي
     kind: l.type === 'revision' ? 'review' : 'main',      // مراجعة / أساسي
     visible: true,                                        // يتنشر للطلبة على طول (مش مخفي)
-    guide: !!l.guide_id,
+    guide: !!l.guide_id, gkind: l.guide_id ? ((one('SELECT kind FROM guides WHERE id=?', l.guide_id) || {}).kind || 'full') : null,
     has: { video: true, questions: !!(l.q_file && !l.no_q && !l.guide_id), summary: !!l.sum_path }
   };
 }
@@ -96,6 +97,7 @@ async function link(mid, { link: lk, course_id, accept } = {}) {
   const other = one('SELECT name FROM modules WHERE nerdio_ok=1 AND nerdio_course_id=? AND id<>?', c.id, m.id);
   if (other) throw Object.assign(new Error(`الكورس «${c.title}» مربوط بموديول «${other.name}» بالفعل`), { status: 400 });
   run('UPDATE modules SET nerdio_course_id=?, nerdio_module=?, nerdio_ok=1, nerdio_sug_id=NULL, nerdio_sug_title=NULL WHERE id=?', c.id, c.title, m.id);
+  if (lk && /^https?:\/\/\S+$/i.test(String(lk).trim())) run('UPDATE modules SET share_link=? WHERE id=?', String(lk).trim(), m.id);
   D.audit && D.audit(null, 'nerdio_link', { module: m.id, course: c.id });
   let sync = null; try { sync = await syncModule(m.id); } catch (e) { sync = { error: e.message }; }
   return { course: c, sync };
@@ -138,7 +140,7 @@ async function pushMcp(j, l, p, fail, forceCourse) {
     done.course = courseId; done.section = section.id; save();
     const items = [['video', 'VIDEO', p.title, () => NX().tgToFile(l.video_file, '.mp4'), 'video/mp4', 'lecture.mp4']];
     if (p.has.questions) items.push(['questions', 'PDF', `MCQ ${p.title}`, () => NX().tgToFile(l.q_file, '.pdf'), 'application/pdf', 'mcq.pdf']);
-    if (p.has.summary && require('node:fs').existsSync(l.sum_path)) items.push(['summary', 'PDF', p.guide ? `Lecture Guide - ${p.title}` : `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', p.guide ? 'guide.pdf' : 'notes.pdf']);
+    if (p.has.summary && require('node:fs').existsSync(l.sum_path)) items.push(['summary', 'PDF', p.guide ? `${p.gkind === 'questions' ? 'Lecture + Questions' : 'Lecture Guide'} - ${p.title}` : `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', p.guide ? 'guide.pdf' : 'notes.pdf']);
     for (const [k, type, title, get, mime, fname] of items) {
       if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] || 'exists'; continue; }
       let f; try { f = await get(); } catch (e) { if (k === 'video' && (e.status === 413 || /20 ميجا|too big/i.test(e.message))) { done.video_skipped = 'الفيديو أكبر من 20 ميجا: يترفع بإيدك لحد ما سيرفر تليجرام المحلي يشتغل'; save(); continue; } throw e; }
@@ -201,7 +203,16 @@ async function push(j, opts = {}) {
   const CL = require('./claude'), fs0 = require('node:fs');
   if (!opts.force && CL.enabled() && !(l.sum_path && fs0.existsSync(l.sum_path))) {
     if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (دليل المحاضرة)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; }
-    try { await require('./autocoord').summarize(l.id); Object.assign(l, one('SELECT sum_path FROM lectures WHERE id=?', l.id)); } catch (e) { if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (دليل المحاضرة)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; } }
+    let why = null, inBatch = false;
+    try { const r = await require('./autocoord').summarize(l.id); inBatch = !!(r && r.batch); Object.assign(l, one('SELECT sum_path FROM lectures WHERE id=?', l.id)); } catch (e) { if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (دليل المحاضرة)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; } why = e.message; }
+    // v2.41 the video and its file go up next to each other: no file yet → the video waits too
+    const vo = (() => { try { return JSON.parse(j.msg_ids || '{}').video_only; } catch { return false; } })();
+    if (!(l.sum_path && fs0.existsSync(l.sum_path)) && !vo) {
+      if (inBatch) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏳ مستنية ملف المحاضرة (بيتعمل) عشان تترفع جنب الفيديو', j.id); return false; }
+      run("UPDATE nerdio_jobs SET status='hold', error=? WHERE id=?", `⏸ ملف المحاضرة ماتعملش${why ? ` (${String(why).slice(0, 120)})` : ''}: الفيديو مستني`, j.id);
+      if (!j.error || !/^⏸ ملف المحاضرة/.test(j.error)) await require('./autocoord').tell(l.batch_id, `⏸ مسؤول رفع الملفات: «${C0(l.name)}»\nملف المحاضرة (الأسئلة) ماتعملش${why ? ` (${String(why).slice(0, 150)})` : ''}، فالفيديو مستني عشان يترفعوا جنب بعض.`, { inline_keyboard: [[{ text: '🔁 جرّب تاني', callback_data: `nxw:r:${j.id}` }], [{ text: '⬆️ ارفع الفيديو لوحده', callback_data: `nxw:v:${j.id}` }]] }).catch(() => null);
+      return false;
+    }
   }
   Object.assign(p, payload(l));
   run("UPDATE nerdio_jobs SET status='working', payload=? WHERE id=?", JSON.stringify(p), j.id);
@@ -223,6 +234,15 @@ async function push(j, opts = {}) {
   run("UPDATE nerdio_jobs SET status='sent', sent_at=?, error=NULL, msg_ids=? WHERE id=?", Date.now(), JSON.stringify(ids), j.id);
   D.audit && D.audit(null, 'nerdio_push', { lecture: l.id });
   return true;
+}
+const C0 = n => require('./clean').cleanTitle(n || '');
+async function onWaitCb(data, u) {
+  ensure(); const [, a, id] = String(data).split(':'), j = one('SELECT * FROM nerdio_jobs WHERE id=?', Number(id)); if (!j) return { msg: 'الطلب ده مش موجود' };
+  if (j.status === 'sent') return { msg: '✓ اترفعت خلاص' };
+  if (a === 'v') { let d = {}; try { d = JSON.parse(j.msg_ids || '{}') || {}; } catch { /* */ } d.video_only = 1; run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL, msg_ids=? WHERE id=?", JSON.stringify(d), j.id); D.audit && D.audit(u.id, 'nerdio_video_only', { job: j.id }); }
+  else run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL WHERE id=?", j.id);
+  const ok = await push(one('SELECT * FROM nerdio_jobs WHERE id=?', j.id)).catch(() => false);
+  return { msg: ok ? `✓ اترفعت${a === 'v' ? ' (الفيديو لوحده، الملف يترفع بعدين لما يتعمل)' : ''}` : a === 'v' ? '⏳ بتترفع (الفيديو لوحده)' : '⏳ بتتجرب تاني… لو فشلت هيوصلك تاني' };
 }
 async function onApproved(l) { const j = queue(l); if (j && j.status !== 'sent') return push(j); return false; }
 // v2.37.1 big videos: once the team bots run on the local Telegram server (TG_API), the videos skipped before (> 20 MB) go up by themselves
@@ -275,4 +295,4 @@ function startTest(lid, courseId, by, subject) {
   D.withAcademy(a, () => testUpload(lid, courseId, subject)).then(r => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'done', lecture: l.name, payload: r.payload, done: r.done, at: Date.now() }))), e => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'error', lecture: l.name, error: e.message, at: Date.now() }))));
   return { started: true };
 }
-module.exports = { cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };

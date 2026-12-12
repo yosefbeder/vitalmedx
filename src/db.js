@@ -159,6 +159,10 @@ CREATE TABLE IF NOT EXISTS meeting_occ(id INTEGER PRIMARY KEY, meeting_id INTEGE
 CREATE TABLE IF NOT EXISTS meeting_att(occ_id INTEGER NOT NULL, user_id INTEGER NOT NULL, opened_at INTEGER, joined_at INTEGER, PRIMARY KEY(occ_id, user_id));`);
 for (const [c, d] of [['suspended', 'INTEGER NOT NULL DEFAULT 0'], ['suspend_reason', 'TEXT'], ['suspended_at', 'INTEGER'], ['suspended_by', 'INTEGER']]) addCol('doctors', c, d);
 for (const [c, d] of [['qa', 'TEXT'], ['qa_by', 'INTEGER'], ['qa_at', 'INTEGER'], ['subject_id', 'INTEGER'], ['forced', 'TEXT']]) addCol('lectures', c, d);
+// v2.41 pause a question while waiting for the student; files kept on the server on arrival; doctor confirmed at the start of a cycle
+for (const [c, d] of [['paused_at', 'INTEGER'], ['paused_by', 'INTEGER'], ['pause_total', 'INTEGER NOT NULL DEFAULT 0'], ['pause_reminded_at', 'INTEGER'], ['qrem_at', 'INTEGER']]) addCol('tickets', c, d);
+db.exec(`CREATE TABLE IF NOT EXISTS task_defs(id INTEGER PRIMARY KEY, role TEXT NOT NULL, title TEXT NOT NULL, freq TEXT NOT NULL DEFAULT 'daily', per_batch INTEGER NOT NULL DEFAULT 0, required INTEGER NOT NULL DEFAULT 1, need_note INTEGER NOT NULL DEFAULT 0, ord INTEGER NOT NULL DEFAULT 0, user_id INTEGER, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER);
+  CREATE TABLE IF NOT EXISTS task_done(id INTEGER PRIMARY KEY, def_id INTEGER NOT NULL, user_id INTEGER NOT NULL, batch_id INTEGER, day TEXT NOT NULL, note TEXT, at INTEGER NOT NULL, UNIQUE(def_id, user_id, batch_id, day));`);
 for (const r of db.prepare("SELECT id FROM users WHERE link_code LIKE 'OW-%'").all()) db.prepare('UPDATE users SET link_code=? WHERE id=?').run(vmCode(), r.id); // owners link to the bot like everyone
 }
 const vmCode = () => 'VM-' + Array.from(require('node:crypto').randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');

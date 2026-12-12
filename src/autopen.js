@@ -54,7 +54,7 @@ function apply() {
   }
   if (R.answer.length) for (const t of all("SELECT * FROM tickets WHERE kind='question' AND doctor_id IS NOT NULL AND sent_doctor_at IS NOT NULL AND sent_doctor_at>=?", since)) {
     cancelAuto('ticket_id=? AND user_id!=?', t.id, t.doctor_id);
-    const end = t.reply_at || t.closed_at, el = (end || now) - t.sent_doctor_at, tier = tierFor(R.answer, el); if (!tier) continue;
+    const end = t.reply_at || t.closed_at, el = (end || t.paused_at || now) - t.sent_doctor_at, /* v2.41 a paused question's clock stops */ tier = tierFor(R.answer, el); if (!tier) continue;
     const l = t.lecture_id ? one('SELECT price, name FROM lectures WHERE id=?', t.lecture_id) : null;
     upsert(`answer:${t.id}:${t.doctor_id}`, { kind: 'answer', tier, el, done: !!end, price: l ? l.price : docPrice(t.doctor_id), user: t.doctor_id, tk: t.id, lec: t.lecture_id, what: `سؤال #${t.id}${l ? ` (${l.name})` : ''}` });
   }

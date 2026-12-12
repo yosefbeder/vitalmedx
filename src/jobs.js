@@ -34,17 +34,30 @@ const fmtT = t => new Intl.DateTimeFormat('ar-EG-u-nu-latn', { timeZone: L.TZ, h
 // v2.35 questions waiting on doctors: every doctor gets ONE message with all his unanswered questions, repeated every
 // «doctor_q_every_minutes» (default 60) until he answers; a question older than «doctor_q_escalate_hours» (default 3) goes to the supervisor once.
 async function doctorQDigest(opts = {}) {
-  const T = Date.now(), evRaw = setting('doctor_q_every_minutes'), every = (evRaw == null || evRaw === '' ? 60 : Number(evRaw)) * 60e3; if (!opts.force && !(every > 0)) return 0; const minAge = Number(setting('doctor_q_min_minutes') || 20) * 60e3, esc = Number(setting('doctor_q_escalate_hours') || 3) * L.H;
-  const rows = all(`SELECT t.*, b.code, b.supervisor_id FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.closed_at IS NULL AND t.sent_doctor_at IS NOT NULL AND t.reply_at IS NULL AND t.returned_at IS NULL AND t.doctor_id IS NOT NULL${opts.batches ? ` AND t.batch_id IN (${(opts.batches.length ? opts.batches : [0]).join(',')})` : ''}`);
-  const by = {}; for (const t of rows) if (opts.force || T - t.sent_doctor_at >= minAge) (by[t.doctor_id] ||= []).push(t);
+  // v2.41 every «q_rem_minutes» (default 120) during working hours: the open questions no doctor answered yet →
+  // the doctor (his own), the batch follower and the supervisor (grouped by doctor). Paused questions are skipped.
+  const T = Date.now(), raw = setting('q_rem_minutes') ?? setting('doctor_q_every_minutes'), every = (raw == null || raw === '' ? 120 : Number(raw)) * 60e3;
+  if (!opts.force && !(every > 0)) return 0;
+  if (!opts.force) { const hm = L.localHM(T), from = setting('q_rem_from') || '09:00', to = setting('q_rem_to') || '23:00'; if (!(from <= to ? hm >= from && hm < to : hm >= from || hm < to)) return 0; }
+  const minAge = Number(setting('doctor_q_min_minutes') || 20) * 60e3;
+  const rows = all(`SELECT t.*, b.code, b.supervisor_id, b.coordinator_id FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.closed_at IS NULL AND t.paused_at IS NULL AND t.sent_doctor_at IS NOT NULL AND t.reply_at IS NULL AND t.returned_at IS NULL AND t.doctor_id IS NOT NULL${opts.batches ? ` AND t.batch_id IN (${(opts.batches.length ? opts.batches : [0]).join(',')})` : ''}`).filter(t => opts.force || T - t.sent_doctor_at >= minAge);
+  if (!rows.length) return 0;
+  const line = t => `• #${t.id}${t.priority >= 2 ? ' 🔴' : ''} ${t.kind === 'problem' ? 'مشكلة' : 'سؤال'} من ${L.fmtDur(T - t.sent_doctor_at)}${t.body ? `: ${String(t.body).replace(/\s+/g, ' ').slice(0, 60)}` : ''}`;
+  const dn = id => (one('SELECT name FROM users WHERE id=?', id) || {}).name || '';
   let sent = 0;
-  for (const [did, ts] of Object.entries(by)) {
-    const key = `dqd:${did}`, prev = Number(last(key) || 0); if (!opts.force && T - prev < every) continue;
-    const chat = tgOf(Number(did)); if (!chat) continue; mark(key, String(T));
-    ts.sort((a, b) => a.sent_doctor_at - b.sent_doctor_at);
-    const lines = ts.slice(0, 15).map(t => `• #${t.id}${t.priority >= 2 ? ' 🔴' : ''} ${t.kind === 'problem' ? 'مشكلة' : 'سؤال'} من ${L.fmtDur(T - t.sent_doctor_at)}${t.body ? `: ${String(t.body).replace(/\s+/g, ' ').slice(0, 60)}` : ''}`);
-    if (!SILENT) { await bot.send(chat, `🔔 ${opts.by ? `${opts.by} بيفكّرك` : 'تذكير'}: عندك ${ts.length} ${ts.length === 1 ? 'سؤال مستني' : 'أسئلة مستنية'} ردك\n${lines.join('\n')}${ts.length > 15 ? `\n… و ${ts.length - 15} كمان` : ''}\n\nرد على أي سؤال بالضغط على «رد» في رسالته، أو من /menu ← الأسئلة. الطالب مستنيك 🙏`); sent++; }
-    for (const t of ts) if (T - t.sent_doctor_at >= esc && once(`dqe:${t.id}`)) await sendMany(tgOf(t.supervisor_id) ? [tgOf(t.supervisor_id)] : (() => { const a = all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL").map(x => x.tg_id); return a.length ? a : [process.env.ADMIN_CHAT_ID].filter(Boolean); })(), `⏰ د. ${(one('SELECT name FROM users WHERE id=?', t.doctor_id) || {}).name || ''} مارد على ${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} (دفعة ${t.code}) من ${L.fmtDur(T - t.sent_doctor_at)}، وبيتفكّر كل ${Math.round(every / 60e3)} دقيقة.`);
+  const due = key => { if (opts.force) { mark(key, String(T)); return true; } const prev = Number(last(key) || 0); if (T - prev < every) return false; mark(key, String(T)); return true; };
+  // the doctor
+  const byDoc = {}; for (const t of rows) (byDoc[t.doctor_id] ||= []).push(t);
+  for (const [did, ts] of Object.entries(byDoc)) {
+    const chat = tgOf(Number(did)); if (!chat || !due(`dqd:${did}`)) continue; ts.sort((a, b) => a.sent_doctor_at - b.sent_doctor_at);
+    if (!SILENT) { await bot.send(chat, `🔔 ${opts.by ? `${opts.by} بيفكّرك` : 'تذكير'}: عندك ${ts.length} ${ts.length === 1 ? 'سؤال مستني' : 'أسئلة مستنية'} ردك\n${ts.slice(0, 15).map(line).join('\n')}${ts.length > 15 ? `\n… و ${ts.length - 15} كمان` : ''}\n\nرد على أي سؤال بالضغط على «رد» في رسالته، أو من /menu ← الأسئلة. الطالب مستنيك 🙏`, ts.length <= 8 ? { reply_markup: { inline_keyboard: ts.slice(0, 8).map(t => [{ text: `✍️ رد على #${t.id}`, callback_data: `tho:t${t.id}` }]) } } : {}); sent++; }
+  }
+  // the batch follower and the supervisor: everything open in their batches, grouped by doctor
+  const byBoss = {}; for (const t of rows) for (const uid of [t.coordinator_id, t.supervisor_id]) if (uid) (byBoss[uid] ||= []).push(t);
+  for (const [uid, ts] of Object.entries(byBoss)) {
+    const chat = tgOf(Number(uid)); if (!chat || !due(`dqb:${uid}`)) continue; const g = {}; for (const t of ts) (g[t.doctor_id] ||= []).push(t);
+    const parts = Object.entries(g).map(([did, xs]) => `👨‍⚕️ د. ${dn(Number(did)).replace(/^د\.?\s*/, '')} (${xs.length}):\n${xs.sort((a, b) => a.sent_doctor_at - b.sent_doctor_at).slice(0, 8).map(t => `${line(t)} · ${t.code}`).join('\n')}`);
+    if (!SILENT) { await bot.send(chat, `🔔 تذكير: ${ts.length} ${ts.length === 1 ? 'سؤال مفتوح' : 'أسئلة مفتوحة'} الدكاترة لسه ماردوش عليها\n\n${parts.join('\n\n')}\n\nتقدر تكلم الدكتور من الزرار في كارت السؤال.`); sent++; }
   }
   return sent;
 }
@@ -207,7 +220,7 @@ async function tickOne() {
     try { await require('./nerdio').tick(); } catch (e) { console.error('nerdio tick', e); }
     try { await require('./autocoord').aiWaitTick(); } catch (e) { console.error('ai wait tick', e); }
     try { L.updateDeferrals(); } catch (e) { console.error('deferrals', e); }
-    try { await supChecklistReminder(); } catch (e) { console.error('sup checklist reminder', e); }
+    try { if (!require('./tasks').has('supervisor')) await supChecklistReminder(); await require('./tasks').tick(); } catch (e) { console.error('checklist reminder', e); }
     try { await weeklySummary(); } catch (e) { console.error('weekly summary', e); }
     await autoPenalties();
     try { await require('./overseer').tick(); } catch (e) { console.error('overseer', e); }

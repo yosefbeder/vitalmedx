@@ -47,7 +47,7 @@ function ticketsFor(u) {
     const ready = isCsSide(u) && !!t.returned_at, unread = last > seenAt(u.id, key);
     const who = isCsSide(u) ? holderName(t) : short(t.student || (t.kind === 'problem' ? 'مشكلة' : 'سؤال'), 12);
     const tag = isCsSide(u) ? short(t.student || (t.kind === 'problem' ? 'مشكلة' : 'سؤال'), 12) : '';
-    const label = `${unread ? '🔴 ' : ready ? '✅ ' : ''}#${t.id}${tag ? ' ' + tag : ''} · ${who}`;
+    const label = `${t.paused_at ? '⏸ ' : unread ? '🔴 ' : ready ? '✅ ' : ''}#${t.id}${tag ? ' ' + tag : ''} · ${who}`;
     return { key, kind: 'ticket', id: t.id, label, unread, ready, last: last || t.created_at, urgent: (t.priority || 1) >= 2 || (t.due_at && t.due_at < T) };
   });
 }
@@ -125,7 +125,14 @@ function closeChat(u, otherId) { const [a, b] = [Math.min(u.id, otherId), Math.m
 /* ---------- a question coming back: reminder after 3h, closed by itself after 24h ---------- */
 async function tick(t = Date.now()) {
   const bot = require('./bot'), remindH = Number(D.setting('cs_remind_hours') ?? 3) || 3, autoH = Number(D.setting('cs_autoclose_hours') ?? 24) || 24;
-  for (const tk of all('SELECT * FROM tickets WHERE closed_at IS NULL AND returned_at IS NOT NULL AND returned_at<?', t - remindH * L.H)) {
+  // v2.41 a paused question: one reminder to customer service after N hours (default 24) if the student still hasn't answered
+  const pH = Number(D.setting('pause_remind_hours') || 24) || 24;
+  for (const tk of all('SELECT * FROM tickets WHERE closed_at IS NULL AND paused_at IS NOT NULL AND paused_at<? AND (pause_reminded_at IS NULL OR pause_reminded_at<?)', t - pH * L.H, t - pH * L.H)) {
+    run('UPDATE tickets SET pause_reminded_at=? WHERE id=?', t, tk.id);
+    const to = all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL"); const list = to.length ? to : all('SELECT tg_id FROM users WHERE id=? AND tg_id IS NOT NULL', tk.paused_by || 0);
+    for (const c of list) await bot.send(c.tg_id, `⏸ ${tk.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${tk.id}${tk.student ? ` (${tk.student})` : ''} واقف من ${L.fmtDur(t - tk.paused_at)} مستني الطالب. الطالب رد؟`, { reply_markup: { inline_keyboard: [[{ text: '▶️ الطالب رد، كمّل', callback_data: `tpb:${tk.id}` }], [{ text: '✅ اقفله', callback_data: `tc:${tk.id}` }]] } });
+  }
+  for (const tk of all('SELECT * FROM tickets WHERE closed_at IS NULL AND paused_at IS NULL AND returned_at IS NOT NULL AND returned_at<?', t - remindH * L.H)) {
     if (tk.returned_at < t - autoH * L.H) {
       run("UPDATE tickets SET closed_at=?, auto_closed=1, resolution=COALESCE(resolution,'اتقفل تلقائي (محدش دوس «اتبعت للطالب»)') WHERE id=?", t, tk.id);
       await touchTicket(tk); continue;
