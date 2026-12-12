@@ -13,7 +13,8 @@ const err = (m, status = 400) => Object.assign(new Error(m), { status });
 const b64u = b => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 const mcpUrl = () => (setting('nerdio_mcp_url') || process.env.NERDIO_MCP_URL || '').trim();
-const redirectUri = () => (process.env.PUBLIC_URL || '').replace(/\/$/, '') + '/api/nerdio/oauth/cb';
+// the address the admin is actually using (team.vitalmedx.app or another domain of the same server), so he is still logged in when Nerdio sends him back
+const redirectUri = base => String(base || process.env.PUBLIC_URL || '').replace(/\/$/, '') + '/api/nerdio/oauth/cb';
 const connected = () => { const o = getJ('nerdio_oauth'); return !!(mcpUrl() && o && o.refresh_token || o && o.access_token); };
 
 /* ---------------- OAuth (RFC 9728 / 8414 / 7591 / PKCE) ---------------- */
@@ -30,13 +31,13 @@ async function discover() {
   if (!meta || !meta.authorization_endpoint || !meta.token_endpoint) throw err('مقدرتش ألاقي صفحة تسجيل الدخول بتاعة نيرديو. اتأكد من لينك الـ MCP', 502);
   return { meta, resource };
 }
-async function start() {
-  if (!process.env.PUBLIC_URL) throw err('PUBLIC_URL مش متظبط في .env على السيرفر');
+async function start(base) {
+  if (!base && !process.env.PUBLIC_URL) throw err('PUBLIC_URL مش متظبط في .env على السيرفر'); const ru = redirectUri(base);
   const { meta, resource } = await discover(); let o = getJ('nerdio_oauth') || {};
-  if (!o.client_id || o.redirect_uri !== redirectUri() || o.token_endpoint !== meta.token_endpoint) {
+  if (!o.client_id || o.redirect_uri !== ru || o.token_endpoint !== meta.token_endpoint) {
     if (!meta.registration_endpoint) throw err('نيرديو مش بيسمح بتسجيل تطبيق جديد (dynamic registration)', 502);
-    const reg = await getJson(meta.registration_endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'VitalMedX Team Server', redirect_uris: [redirectUri()], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }) });
-    o = { client_id: reg.client_id, client_secret: reg.client_secret || null, redirect_uri: redirectUri() };
+    const reg = await getJson(meta.registration_endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'VitalMedX Team Server', redirect_uris: [ru], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }) });
+    o = { client_id: reg.client_id, client_secret: reg.client_secret || null, redirect_uri: ru };
   }
   Object.assign(o, { token_endpoint: meta.token_endpoint, resource });
   const verifier = b64u(crypto.randomBytes(32)), state = b64u(crypto.randomBytes(18));
@@ -50,7 +51,13 @@ async function tokenReq(o, params) {
   const j = await r.json().catch(() => ({})); if (!r.ok || !j.access_token) throw err('نيرديو رفض الدخول: ' + (j.error_description || j.error || r.status), 401);
   Object.assign(o, { access_token: j.access_token, refresh_token: j.refresh_token || o.refresh_token, expires_at: Date.now() + (Number(j.expires_in) || 3600) * 1000 - 60e3 }); delete o.pending; set('nerdio_oauth', o); return o;
 }
+// Nerdio sends the browser back here; the state says which academy started it (no login needed on this step)
+function academyOfState(state) {
+  for (const a of D.academies()) { const o = D.withAcademy(a.id, () => getJ('nerdio_oauth')); if (o && o.pending && state && o.pending.state === state) return a.id; }
+  return null;
+}
 async function finish(code, state) {
+  const aid = academyOfState(state); if (aid && aid !== D.aid()) return D.withAcademy(aid, () => finish(code, state));
   const o = getJ('nerdio_oauth'); if (!o || !o.pending || o.pending.state !== state || Date.now() - o.pending.at > 15 * 60e3) throw err('رابط الدخول انتهى، دوس «ربط نيرديو» تاني');
   await tokenReq(o, { grant_type: 'authorization_code', code, redirect_uri: o.redirect_uri, code_verifier: o.pending.verifier });
   sess = null; const me = await identity().catch(() => null); if (me) set('nerdio_account', me); return me;
