@@ -15,7 +15,8 @@ const STATE = { late: 'متأخرة', progress: 'عند الدكتور', review:
 const MAX_ROWS = 1500;
 
 // remove anything that looks like a phone number (Egyptian / Saudi / international)
-const noPhones = s => String(s).replace(/(?<![\d/:.-])\+?\d[\d ]{9,15}\d(?![\d/:.-])/g, m => (m.replace(/\D/g, '').length >= 10 ? '[رقم مخفي]' : m));
+const PHONE = [/(?<![\d+])(?:\+?20|0020)?\s?0?1[0125][ -]?\d{4}[ -]?\d{4}(?!\d)/g, /(?<![\d+])(?:\+?966|00966|0)\s?5\d[ -]?\d{3}[ -]?\d{4}(?!\d)/g, /\+\d[\d -]{8,15}\d(?!\d)/g];
+const noPhones = s => PHONE.reduce((t, re) => t.replace(re, '[رقم مخفي]'), String(s));
 
 function sections(a, w, P, hooks = {}) {
   const out = [];

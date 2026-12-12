@@ -392,7 +392,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     {
       const lq = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال طويل '.repeat(150), to: 'coord' });
       tgCalls.length = 0; await sup.req('PATCH', '/api/tickets/' + lq.id, { action: 'self_reply', reply: 'شرح مفصل جدا '.repeat(400) }); for (let i = 0; i < 30 && !tgCalls.some(c => String(c.body.chat_id) === '6001' && JSON.stringify(c.body.reply_markup || {}).includes(`tc:${lq.id}`)); i++) await sleep(100);
-      const toCs = tgCalls.filter(c => String(c.body.chat_id) === '6001' && c.method === 'sendMessage');
+      const toCs = tgCalls.filter(c => String(c.body.chat_id) === '6001' && c.method === 'sendMessage' && /شرح مفصل/.test(c.body.text || ''));
       ok(toCs.length >= 2 && toCs.every(c => (c.body.text || '').length <= 4096) && JSON.stringify(toCs.at(-1).body.reply_markup || {}).includes(`tc:${lq.id}`), 'long reply split for CS, buttons on last part');
       tgCalls.length = 0; await hook(msg(6001, { text: '/now' })); await sleep(80);
       const nw = tgCalls.find(c => String(c.body.chat_id) === '6001' && /ردود جاهزة/.test(c.body.text || ''));
@@ -1680,6 +1680,38 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await lc('ld:y:collection'); await sleep(300); ok(DB.one("SELECT type FROM lfiles WHERE title='تجميعات باثو 2024'").type === 'collection', 'collection saved');
       ok((await walaa.req('GET', `/api/ac/bank?batch_id=${b11.id}`)).collections.some(c => c.title === 'تجميعات باثو 2024'), 'collections listed in the bank');
       await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto: false });
+    }
+    /* ---------- v2.33 MCP (Claude connector) ---------- */
+    {
+      const mcp = (key, body, viaPath) => fetch(`http://127.0.0.1:${PORT}/mcp${viaPath ? '/' + key : ''}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(viaPath ? {} : { authorization: 'Bearer ' + key }) }, body: JSON.stringify(body) });
+      const call = async (key, name, args, viaPath) => (await (await mcp(key, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name, arguments: args || {} } }, viaPath)).json()).result;
+      ok((await admin.req('GET', '/api/me')).owner === true, 'owner flag for the settings panel');
+      await walaa.req('GET', '/api/mcp/keys').then(() => ok(false), e => ok(e.status === 403, 'only the owner makes Claude keys'));
+      const rk = await admin.req('POST', '/api/mcp/keys', { name: 'Claude قراءة', mode: 'read' }); ok(/^vmx_/.test(rk.key), 'read key created');
+      const wk = await admin.req('POST', '/api/mcp/keys', { name: 'Claude تنفيذ', mode: 'write' });
+      ok((await admin.req('GET', '/api/mcp/keys')).keys.every(k => !k.hash && k.prefix.length === 10), 'keys listed without the secret');
+      ok((await mcp('vmx_wrongwrongwrongwrongwrong', { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).status === 401, 'wrong key refused');
+      const ini = await (await mcp(rk.key, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } })).json();
+      ok(ini.result.protocolVersion === '2025-06-18' && ini.result.capabilities.tools && ini.result.serverInfo.name === 'vitalmedx', 'MCP initialize');
+      ok((await mcp(rk.key, { jsonrpc: '2.0', method: 'notifications/initialized' })).status === 202, 'notification accepted');
+      ok((await fetch(`http://127.0.0.1:${PORT}/mcp`)).status === 405, 'GET not used');
+      const tl = (await (await mcp(rk.key, { jsonrpc: '2.0', id: 2, method: 'tools/list' })).json()).result.tools;
+      ok(tl.some(t => t.name === 'dashboard_today' && t.annotations.readOnlyHint) && !tl.some(t => t.name === 'api_call'), 'read key sees read tools only');
+      ok((await (await mcp(wk.key, { jsonrpc: '2.0', id: 2, method: 'tools/list' })).json()).result.tools.some(t => t.name === 'api_call' && t.annotations.destructiveHint), 'write key sees api_call');
+      ok(/\S/.test((await call(rk.key, 'dashboard_today')).content[0].text), 'dashboard summary');
+      const acs = JSON.parse((await call(rk.key, 'list_academies')).content[0].text); ok(acs.length >= 1 && acs[0].id, 'academies listed');
+      ok((await call(rk.key, 'list_api', { filter: '/api/tickets' })).content[0].text.includes('PATCH /api/tickets/:id'), 'API map for Claude');
+      const lg = await call(rk.key, 'api_get', { path: '/api/lectures' }); ok(!lg.isError && JSON.parse(lg.content[0].text).length > 0, 'reads lectures like the dashboard');
+      ok((await call(rk.key, 'full_report', { parts: 'dash,lectures' })).content[0].text.includes('[كل المحاضرات'), 'full report through MCP');
+      ok((await call(rk.key, 'search', { q: 'Lec 21' })).content[0].text.includes('Lec 21'), 'search through MCP');
+      const ro = await (await mcp(rk.key, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'api_call', arguments: { method: 'POST', path: '/api/subjects', body: { name: 'MCP Subj' } } } })).json(); ok(ro.result.isError && /للقراءة بس/.test(ro.result.content[0].text), 'read key cannot change anything');
+      const wr = await call(wk.key, 'api_call', { method: 'POST', path: '/api/subjects', body: { name: 'MCP Subject X' } }, true); ok(!wr.isError && (await admin.req('GET', '/api/subjects')).subjects.some(x => x.name === 'MCP Subject X'), 'write key (link form) changes the dashboard');
+      ok(DB.one("SELECT 1 FROM audit WHERE action='mcp' ORDER BY id DESC"), 'Claude actions in the activity log');
+      ok((await call(wk.key, 'api_call', { method: 'POST', path: '/api/login', body: {} })).isError, 'login/password paths blocked');
+      ok((await call(wk.key, 'api_call', { method: 'PATCH', path: '/api/users/1', body: { password: 'x12345678' } })).isError, 'no password changes through Claude');
+      ok((await call(wk.key, 'api_get', { path: '/api/nope' })).isError, 'unknown path → clear error');
+      const kid = (await admin.req('GET', '/api/mcp/keys')).keys.find(k => k.name === 'Claude قراءة').id; await admin.req('DELETE', '/api/mcp/keys/' + kid);
+      ok((await mcp(rk.key, { jsonrpc: '2.0', id: 1, method: 'ping' })).status === 401, 'revoked key stops working');
     }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');

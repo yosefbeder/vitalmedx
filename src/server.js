@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.32.1';
+const VERSION = '2.33.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -151,7 +151,7 @@ route('GET', '/api/me', async ({ u, req }) => {
   const imp = x.role !== 'admin' ? A.impFromReq(req) : null;
   const ac = D.academy(D.aid());
   const bu = ac.bot_username || process.env.BOT_USERNAME || null;
-  return { ...x, accounts: !u.owner_id && req ? (accts => accts.length > 1 ? accts : undefined)(accountsOf(A.readRaw(req, 'accts', 'accts:'))) : undefined, fb: ['admin', 'supervisor', 'cs'].includes(x.role) || require('./feedback').handlers().includes(x.id), bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
+  return { ...x, owner: !!u.owner_id, accounts: !u.owner_id && req ? (accts => accts.length > 1 ? accts : undefined)(accountsOf(A.readRaw(req, 'accts', 'accts:'))) : undefined, fb: ['admin', 'supervisor', 'cs'].includes(x.role) || require('./feedback').handlers().includes(x.id), bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
     impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), pb: { sup: setting('pb_sup') === '1', on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     timing: { coordinator: L.timing('coordinator'), supervisor: L.timing('supervisor'), cs: L.timing('cs') }, timing_users: (() => { try { return JSON.parse(setting('timing_users') || '{}'); } catch { return {}; } })(),
     score_level: setting('score_level') || 'medium',
@@ -1095,6 +1095,11 @@ const ACT = {
 };
 const EVT = { login: 'سجّل دخول', impersonate: 'دخل على حساب', tg_link: 'ربط حسابه بالبوت', deliver: 'سلّم ملف محاضرة من البوت', ticket_send_doctor: 'بعت سؤال للدكتور من البوت', ticket_return: 'رجّع رد لخدمة العملاء من البوت', ticket_deliver: 'سجّل إن الرد وصل للطالب من البوت', ticket_bot_new: 'فتح تذكرة من البوت', ticket_bot_close: 'قفل مشكلة من البوت', transfer_confirm: 'أكد استلام التحويل', transfer_problem: 'بلّغ عن مشكلة في التحويل' };
 const KEEP = ['item', 'done', 'amount', 'price', 'reason', 'kind', 'note', 'period', 'name', 'role', 'priority', 'position', 'month', 'type', 'body', 'text', 'video', 'q', 'active', 'salary', 'email'];
+// v2.33 MCP: keys for Claude (platform owner only)
+const MCP = require('./mcp');
+route('GET', '/api/mcp/keys', async ({ u }) => { if (!u.owner_id) fail(403, 'للمالك بس'); const base = (process.env.PUBLIC_URL || '').replace(/\/$/, ''); return { base: base ? base + '/mcp' : null, keys: MCP.listKeys(u.owner_id) }; });
+route('POST', '/api/mcp/keys', async ({ u, body }) => { if (!u.owner_id) fail(403, 'للمالك بس'); const key = MCP.createKey(u.owner_id, str(body.name, 60) || 'Claude', body.mode === 'write' ? 'write' : 'read'); const base = (process.env.PUBLIC_URL || '').replace(/\/$/, ''); return { key, url: base ? `${base}/mcp/${key}` : null, base: base ? base + '/mcp' : null }; }, { noAudit: true });
+route('DELETE', '/api/mcp/keys/:id', async ({ u, p }) => { if (!u.owner_id) fail(403, 'للمالك بس'); if (!MCP.revokeKey(u.owner_id, int(p.id))) fail(404, 'مش موجود'); return { ok: true }; });
 function logAction(req, u, r, pathname, p, body) {
   const imp = A.impFromReq(req), b = {};
   for (const k of KEEP) if (body[k] != null && body[k] !== '') b[k] = String(body[k]).slice(0, 120);
@@ -1502,6 +1507,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(r.status, { 'content-type': 'text/html; charset=utf-8' }); return res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body dir="rtl" style="font:18px Tahoma,sans-serif;text-align:center;padding:60px 20px">${r.text}</body>`);
     }
     if (req.method === 'GET' && /^\/(manifest\.webmanifest|icon\.png|apple-touch-icon(-precomposed)?\.png)$/.test(pathname)) return appIcon(req, res, pathname);
+    if (pathname === '/mcp' || pathname.startsWith('/mcp/')) return await MCP.handle(req, res, pathname, readBody); // v2.33 Claude connector
     if (!pathname.startsWith('/api/')) return serveStatic(req, res, pathname);
     if (req.method !== 'GET' && req.headers['x-requested-with'] !== 'vm') fail(403, 'طلب غير مسموح'); // CSRF guard
     const r = routes.find(x => x.method === req.method && x.re.test(pathname)) || fail(404, 'مش موجود');
@@ -1532,6 +1538,7 @@ function fail500(res, e) {
   }
 }
 
+MCP.setup({ routes, logAction, ACT, pickAcademy, version: VERSION });
 if (require.main === module) {
   if (process.env.NODE_ENV === 'production' && (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)) { console.error('SESSION_SECRET لازم يكون 32 حرف على الأقل في ملف .env'); process.exit(1); }
   server.listen(PORT, () => {
