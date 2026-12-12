@@ -5,7 +5,7 @@
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const { execFile } = require('node:child_process');
 
-const THEMES = { navy: ['#14284b', '#c9a227'], blue: ['#1d4ed8', '#f26b5b'], coral: ['#1d4ed8', '#f26b5b'], green: ['#0f5e46', '#d6a737'], purple: ['#3b2a6b', '#e0a83b'], teal: ['#0e5a63', '#f0a13a'] };
+const THEMES = { navy: ['#14284b', '#c9a227'], blue: ['#1d4ed8', '#f26b5b'], coral: ['#1d4ed8', '#f26b5b'], green: ['#0f5e46', '#d6a737'], purple: ['#3b2a6b', '#e0a83b'], teal: ['#0e5a63', '#f0a13a'], red: ['#1d1d1f', '#d9342b'] };
 let BIN;
 function chrome() {
   if (BIN !== undefined) return BIN;
@@ -32,10 +32,20 @@ function render(html) {
 }
 
 const FONTS = `'Noto Kufi Arabic','Noto Sans Arabic','Cairo','Tajawal','Segoe UI','DejaVu Sans',Arial,sans-serif`;
-function shell({ brand, theme, kind, kindAr, title, chips = [], intro, body }) {
-  const [main, acc] = THEMES[theme] || THEMES.navy;
+// v2.39 per-academy file identity: logo (data URI), Telegram contact, a religious line that changes per file, and a style
+const VERSES = ['«وَقُل رَّبِّ زِدْنِي عِلْمًا» · طه 114', '«يَرْفَعِ اللَّهُ الَّذِينَ آمَنُوا مِنكُمْ وَالَّذِينَ أُوتُوا الْعِلْمَ دَرَجَاتٍ» · المجادلة 11', '«فَإِنَّ مَعَ الْعُسْرِ يُسْرًا» · الشرح 5', '«وَمَا تَوْفِيقِي إِلَّا بِاللَّهِ» · هود 88', '«إِنَّ اللَّهَ لَا يُضِيعُ أَجْرَ الْمُحْسِنِينَ» · التوبة 120', '«وَمَن يَتَوَكَّلْ عَلَى اللَّهِ فَهُوَ حَسْبُهُ» · الطلاق 3', '«اقْرَأْ بِاسْمِ رَبِّكَ الَّذِي خَلَقَ» · العلق 1', '«وَعَلَّمَكَ مَا لَمْ تَكُن تَعْلَمُ» · النساء 113', '«ومن سلك طريقًا يلتمس فيه علمًا سهّل الله له به طريقًا إلى الجنة» · رواه مسلم', '«إن الله يحب إذا عمل أحدكم عملًا أن يتقنه» · رواه البيهقي وحسّنه الألباني', '«اللهم انفعني بما علمتني، وعلمني ما ينفعني، وزدني علمًا» · رواه الترمذي وابن ماجه', '«احرص على ما ينفعك واستعن بالله ولا تعجز» · رواه مسلم'];
+const verseFor = seed => VERSES[[...String(seed || Date.now())].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % VERSES.length];
+const STYLE_CSS = {
+  classic: '',
+  calm: `body{background:#fbf8f3}.bg{background:linear-gradient(180deg,#fbf8f3,#f6f1e8)}.strip{height:3mm}.hero{background:#fffdf9!important;color:#2b2a28;border:1px solid #e9dfcf;box-shadow:0 1mm 4mm rgba(80,60,20,.06)}.hero:before,.hero:after{display:none}.hero .brand{color:#7a6a52}.hero h1{color:#2f3b52}.chip{background:#f3ece0!important;border-color:#e6dac6!important;color:#5c5140}.intro{background:#f7f1e6!important;color:#4a4236}.sec{border-top:none!important;border-right:1.2mm solid var(--acc);box-shadow:none;border:1px solid #efe6d8}.num{background:#f3ece0!important;color:#2f3b52!important}.sec h3{color:#2f3b52}.hy{background:#fffaf0}table.t th{background:#2f3b52}`,
+  minimal: `body{background:#fff}.bg{background:#fff}.strip{height:1.2mm}.strip:after{display:none}.hero{background:#fff!important;color:#111;border-bottom:2px solid var(--main);border-radius:0;padding:6mm 0 5mm}.hero:before,.hero:after{display:none}.hero .brand{color:#555}.hero h1{color:var(--main);font-size:24pt;letter-spacing:-.01em}.chip{background:#f2f4f7!important;border:none!important;color:#333}.intro{background:none!important;color:#333;padding:0}.sec{box-shadow:none;border:none!important;border-top:1px solid #e3e6ea!important;border-radius:0;padding:5mm 0}.num{background:none!important;color:var(--main)!important;border:1.5px solid var(--main)}.hy,.focus{border-radius:6px}.qs{border-style:solid;border-color:#e3e6ea}`,
+  playful: `.bg{background:radial-gradient(circle at 10% 10%,#fff3d6 0,transparent 35%),radial-gradient(circle at 90% 30%,#e6f0ff 0,transparent 35%),radial-gradient(circle at 30% 90%,#ffe9f0 0,transparent 35%),#f7f9fc}.hero{background:linear-gradient(120deg,var(--main),#6d5dfc 70%,#ff7aa2)!important;border-radius:22px}.sec{border-radius:20px;border-top:none!important;border-left:2mm solid var(--acc)}.sec:nth-of-type(3n+1){border-left-color:#6d5dfc}.sec:nth-of-type(3n+2){border-left-color:#ff7aa2}.num{background:linear-gradient(135deg,var(--acc),#ff7aa2)!important;color:#1c2433!important}.hy{border-radius:20px;border-style:dashed}.focus{border-radius:20px}.opt{border-radius:12px}`
+};
+function shell({ brand, theme, kind, kindAr, title, chips = [], intro, body, logo, contact, style, seed }) {
+  const [main, acc] = THEMES[theme] || THEMES.navy; const verse = verseFor(seed || title), st = STYLE_CSS[style] != null ? style : 'classic';
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 @page{size:A4;margin:0}
+:root{--main:${main};--acc:${acc}}
 *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 html,body{margin:0;padding:0}
 body{font-family:${FONTS};color:#1c2433;font-size:10.6pt;line-height:1.55}
@@ -92,12 +102,14 @@ table.t td:first-child{font-weight:700;color:${main}}
 .qcard{background:#fff;border-radius:12px;padding:3.5mm 5mm;margin:3mm 0;box-shadow:0 .4mm 1.5mm rgba(20,40,75,.07);break-inside:avoid}
 .qcard.st{border:1.5px solid #f0c75e}
 .n{display:inline-flex;align-items:center;justify-content:center;min-width:6mm;height:6mm;border-radius:6px;background:${tint(main)};color:${main};font-weight:800;font-size:9pt;margin-right:2mm}
+${STYLE_CSS[st]}
+.verse{direction:rtl;text-align:center;font-size:10pt;margin:2mm 0 0;opacity:.95}
 </style></head><body><div class="bg"></div><div class="strip"></div>
-<div class="foot"><span><b>${esc(brand)}</b> · ${esc(kind)}</span><span dir="rtl">${esc(kindAr || '')}</span></div>
+<div class="foot"><span style="display:flex;align-items:center;gap:2mm">${logo ? `<img src="${logo}" style="height:7mm;max-width:20mm;object-fit:contain">` : ''}<b>${esc(brand)}</b> · ${esc(kind)}</span><span dir="ltr">${contact ? `✈️ Telegram: ${esc(contact)}` : esc(kindAr || '')}</span></div>
 <table class="page"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>
-<div class="hero"><div class="brand"><b>${esc(brand)}</b><span class="kind">${esc(kind)}</span></div>
+<div class="hero"><div class="brand"><span style="display:flex;align-items:center;gap:3mm">${logo ? `<img src="${logo}" style="height:24mm;max-width:62mm;object-fit:contain;border-radius:3mm;background:#fff;padding:1.5mm">` : ''}<b style="font-size:14pt">${esc(brand)}</b></span><span class="kind">${esc(kind)}</span></div>
 <h1>${esc(title)}</h1>${chips.length ? `<div class="chips">${chips.map(c => `<span class="chip">${t(c)}</span>`).join('')}</div>` : ''}
-${intro ? `<div class="intro">${esc(intro)}</div>` : ''}</div>
+${intro ? `<div class="intro">${esc(intro)}</div>` : ''}<div class="verse">🤍 ${esc(verse)}</div>${contact ? `<div class="verse" style="font-size:9pt;opacity:.85">للتواصل على تليجرام: <span dir="ltr">${esc(contact)}</span></div>` : ''}</div>
 ${body}
 </td></tr></tbody></table></body></html>`;
 }
@@ -137,4 +149,4 @@ function planHtml(d, meta) {
   }
   return shell({ ...meta, kind: 'Study Plan', kindAr: 'جدول مذاكرة', body: body.join('') });
 }
-module.exports = { planHtml, available, render, summaryHtml, collectionHtml, chrome, THEMES };
+module.exports = { STYLES: Object.keys(STYLE_CSS), VERSES, planHtml, available, render, summaryHtml, collectionHtml, chrome, THEMES };

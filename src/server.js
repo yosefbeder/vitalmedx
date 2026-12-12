@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.38.0';
+const VERSION = '2.38.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1107,6 +1107,20 @@ const EVT = { login: 'سجّل دخول', impersonate: 'دخل على حساب',
 const KEEP = ['item', 'done', 'amount', 'price', 'reason', 'kind', 'note', 'period', 'name', 'role', 'priority', 'position', 'month', 'type', 'body', 'text', 'video', 'q', 'active', 'salary', 'email'];
 // v2.33 MCP: keys for Claude (platform owner only)
 const MCP = require('./mcp');
+// v2.39 how files look for students: public academy name, logo, Telegram contact, style (per academy, owner only)
+const setK = (k, v) => (v == null || v === '' ? run('DELETE FROM settings WHERE key=?', k) : run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v)));
+route('GET', '/api/file-identity', async ({ u }) => { needOwner(u); return { brand: setting('file_brand') || '', contact: setting('file_contact') || '', style: setting('file_style') || 'calm', styles: require('./htmlpdf').STYLES, logo: !!setting('file_logo'), internal: setting('brand') }; });
+route('PUT', '/api/file-identity', async ({ u, body }) => { needOwner(u); if (body.brand !== undefined) setK('file_brand', str(body.brand, 80)); if (body.contact !== undefined) setK('file_contact', str(body.contact, 120)); if (body.style !== undefined) { if (!require('./htmlpdf').STYLES.includes(body.style)) fail(400, 'شكل غير معروف'); setK('file_style', body.style); } D.audit && D.audit(u.id, 'file_identity', { brand: body.brand, style: body.style }); return { ok: true }; });
+route('POST', '/api/file-identity/logo', async ({ u, files }) => { needOwner(u); const f = files.logo || fail(400, 'اختار صورة اللوجو'); if (f.buf.length > 3e6) fail(400, 'الصورة أكبر من 3 ميجا');
+  const ext = /png/.test(f.mime) ? 'png' : /jpe?g/.test(f.mime) ? 'jpg' : /webp/.test(f.mime) ? 'webp' : /svg/.test(f.mime) ? 'svg' : fail(400, 'اللوجو لازم PNG أو JPG أو WEBP أو SVG');
+  if (ext === 'svg' && /<script|on\w+=/i.test(f.buf.toString())) fail(400, 'ملف SVG ده مش مسموح');
+  const dir = require('node:path').join(D.DATA_DIR, 'brand'); require('node:fs').mkdirSync(dir, { recursive: true }); const fp = require('node:path').join(dir, `a${D.aid()}-logo-${Date.now()}.${ext}`); require('node:fs').writeFileSync(fp, f.buf);
+  const old = setting('file_logo'); if (old && old !== fp) try { require('node:fs').unlinkSync(old); } catch { /* gone */ } setK('file_logo', fp); return { ok: true }; });
+route('DELETE', '/api/file-identity/logo', async ({ u }) => { needOwner(u); const old = setting('file_logo'); if (old) try { require('node:fs').unlinkSync(old); } catch { /* gone */ } setK('file_logo', null); return { ok: true }; });
+route('GET', '/api/file-identity/logo', async ({ u, res }) => { needOwner(u); const p = setting('file_logo'); if (!p || !require('node:fs').existsSync(p)) fail(404, 'مفيش لوجو'); const ext = p.split('.').pop(); res.writeHead(200, { 'content-type': { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', svg: 'image/svg+xml' }[ext] || 'application/octet-stream', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); res.end(require('node:fs').readFileSync(p)); });
+route('GET', '/api/file-identity/preview', async ({ u, res }) => { needOwner(u); const H = require('./htmlpdf'), AC = require('./autocoord'); if (!H.available()) fail(400, 'برنامج الـ PDF مش متسطب على السيرفر');
+  const j = { title: 'Myocardial Infarction', intro_ar: 'دي معاينة لشكل ملفات الأكاديمية: الملخص، والأسئلة، والتجميعات، والجداول.', sections: [{ heading: 'Definition', text: 'Irreversible necrosis of heart muscle secondary to prolonged ischemia.', points: ['Atherosclerosis is the most common cause', 'Subendocardium is the most vulnerable zone'], focus_ar: 'ركزوا على الـ subendocardium.' }, { heading: 'Cardiac Markers', table: { head: ['Marker', 'Rises', 'Peaks'], rows: [['Troponin', '3-4 h', '24-48 h'], ['CK-MB', '4-6 h', '24 h']] } }], high_yield: ['Troponin is the most specific marker'], mcqs: [{ q: 'Most specific marker of MI?', options: ['Myoglobin', 'Troponin I', 'LDH', 'AST'], answer: 'B' }] };
+  const b = await H.render(H.summaryHtml(j, { ...AC.brandOf(), title: j.title, chips: ['Cardiovascular', 'Pathology'], seed: String(Date.now()) })); res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': 'inline; filename="preview.pdf"' }); res.end(b); });
 // v2.38 the AI key of this academy (ChatGPT or Claude), its model, monthly limit and spend; what is waiting when it stops
 route('GET', '/api/ai/config', async ({ u }) => { needOwner(u); const CL = require('./claude'), AC = require('./autocoord'); return { ...CL.getConfig(), waiting: AC.waiting() }; });
 route('PUT', '/api/ai/config', async ({ u, body }) => { needOwner(u); const CL = require('./claude'); try { const r = CL.setConfig(body || {}); D.audit && D.audit(u.id, 'ai_config', { model: body.model, budget: body.budget, key: body.key !== undefined ? 'changed' : undefined }); return { ...r, waiting: require('./autocoord').waiting() }; } catch (e) { fail(e.status || 400, e.message); } });

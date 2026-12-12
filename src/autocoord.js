@@ -303,7 +303,9 @@ async function sendBank(u, bid, mid, what, to) {
   return { sent: n };
 }
 // v2.35 lecture summary → one fixed branded PDF, built only from the lecture's own file (no outside facts)
-const brandOf = () => ({ brand: setting('brand') || 'VitalMedX', theme: setting('theme') || 'navy' });
+// v2.39 what students see on every file: the public academy name (not the internal one), its logo, the Telegram contact and the style
+function logoData() { const p = setting('file_logo'); if (!p) return null; try { const fs = require('node:fs'); if (!fs.existsSync(p)) return null; const ext = p.split('.').pop().toLowerCase(), mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', svg: 'image/svg+xml' }[ext] || 'image/png'; return `data:${mime};base64,${fs.readFileSync(p).toString('base64')}`; } catch { return null; } }
+const brandOf = () => ({ brand: setting('file_brand') || setting('brand') || 'VitalMedX', theme: setting('theme') || 'navy', style: setting('file_style') || 'calm', contact: setting('file_contact') || '', logo: logoData() });
 // no university / college / phone ever reaches a student file
 function scrub(o) { const C = require('./clean'), re = C.termRe(); const f = v => typeof v === 'string' ? v.replace(re, ' ').replace(/(?:\+?\d[\d\s-]{8,}\d)/g, '').replace(/\s{2,}/g, ' ').replace(/\(\s*\)/g, '').trim() : Array.isArray(v) ? v.map(f) : v && typeof v === 'object' ? (Object.keys(v).forEach(k => { v[k] = f(v[k]); }), v) : v; return f(o); }
 async function summaryPdf(l, j) {

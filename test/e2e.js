@@ -1933,6 +1933,19 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       process.env.ANTHROPIC_API_KEY = 'k-a'; ok(CL.provider() === 'anthropic', 'with both keys Claude stays default'); process.env.AI_PROVIDER = 'openai'; ok(CL.provider() === 'openai', 'AI_PROVIDER=openai picks ChatGPT'); delete process.env.AI_PROVIDER;
       if (keep.a) process.env.ANTHROPIC_API_KEY = keep.a; else delete process.env.ANTHROPIC_API_KEY; if (keep.k) process.env.OPENAI_API_KEY = keep.k; else delete process.env.OPENAI_API_KEY; if (keep.u) process.env.OPENAI_API_URL = keep.u; else delete process.env.OPENAI_API_URL; OS.close();
     }
+    // v2.39 file identity per academy: public name, logo, Telegram contact, style 1 (calm) by default
+    {
+      await walaa.req('GET', '/api/file-identity').then(() => ok(false), e => ok(e.status === 403, 'file identity: owner only'));
+      const fi0 = await admin.req('GET', '/api/file-identity'); ok(fi0.style === 'calm' && fi0.styles.includes('calm'), 'style 1 (calm) is the default');
+      await admin.req('PUT', '/api/file-identity', { brand: 'Med-x Academy', contact: '@medxacademy' });
+      const fd = new FormData(); fd.append('logo', new Blob([Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex')], { type: 'image/png' }), 'logo.png'); await admin.req('POST', '/api/file-identity/logo', fd);
+      const fdb = new FormData(); fdb.append('logo', new Blob([Buffer.from('<svg onload="x()"></svg>')], { type: 'image/svg+xml' }), 'x.svg'); await admin.req('POST', '/api/file-identity/logo', fdb).then(() => ok(false), e => ok(e.status === 400, 'unsafe SVG refused'));
+      const br = DB.withAcademy(1, () => require('../src/autocoord').brandOf()); ok(br.brand === 'Med-x Academy' && br.contact === '@medxacademy' && br.style === 'calm' && /^data:image\/png;base64,/.test(br.logo), 'files use the public name, logo and contact');
+      const me = await walaa.req('GET', '/api/me'); ok(!JSON.stringify(me).includes('Med-x Academy'), 'staff never see the public name');
+      const pv = await fetch(`http://127.0.0.1:${PORT}/api/file-identity/preview`, { headers: { cookie: admin.cookie } }); const pb = Buffer.from(await pv.arrayBuffer()); require('fs').writeFileSync('/tmp/pv.pdf', pb);
+      const pt = require('child_process').execFileSync('pdftotext', ['/tmp/pv.pdf', '-']).toString(); ok(pv.status === 200 && /Med-x Academy/.test(pt) && /medxacademy/.test(pt), 'preview PDF carries the name and Telegram');
+      await admin.req('PUT', '/api/file-identity', { brand: '', contact: '' }); await admin.req('DELETE', '/api/file-identity/logo');
+    }
     // v2.38 study schedules
     {
       process.env.ANTHROPIC_API_KEY = 'k-test'; process.env.ANTHROPIC_API_URL = `http://127.0.0.1:${TGP}`;
