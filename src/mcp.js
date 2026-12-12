@@ -9,7 +9,7 @@ const C = D.core;
 C.exec(`CREATE TABLE IF NOT EXISTS mcp_keys(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'read', created_at INTEGER NOT NULL, last_used INTEGER, calls INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER)`);
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
-const BLOCK = /^\/api\/(login|logout|forgot|impersonate|me\/password|push|mcp|accounts|switch)/;
+const BLOCK = /^\/api\/(login|logout|forgot|impersonate|me\/password|push|mcp|accounts|switch|ai\/config|nerdio\/oauth)/;
 const noPhones = s => { try { return require('./fullreport').noPhones(s); } catch { return s; } };
 
 function createKey(ownerId, name, mode) {

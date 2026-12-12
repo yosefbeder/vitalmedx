@@ -193,21 +193,10 @@ function supText(s, sc, tr, ai) {
 }
 
 /* ---------------- optional AI layer (Claude API) ---------------- */
-async function claude(system, user, maxTokens = 2500) {
-  const key = process.env.ANTHROPIC_API_KEY; if (!key) return null;
-  try {
-    const r = await fetch((process.env.ANTHROPIC_API_URL || 'https://api.anthropic.com') + '/v1/messages', {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5', max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] }),
-      signal: AbortSignal.timeout(90e3),
-    });
-    const j = await r.json(); if (!r.ok) { console.error('claude', j.error && j.error.message); return null; }
-    return (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('').trim() || null;
-  } catch (e) { console.error('claude', e.message); return null; }
-}
+async function claude(system, user, maxTokens = 2500) { return require('./claude').ask(system, [{ role: 'user', content: user }], maxTokens); } // v2.38 Claude or ChatGPT key
 const SYS = 'إنت "المشرف العام" لأكاديمية بتشرح محاضرات طب، وبتشتغل لصاحب الأكاديمية. بتكتب بالعامية المصرية البسيطة، مختصر ومباشر ومحترم، من غير فصحى ومن غير مبالغة. اعتمد بس على البيانات اللي قدامك، ماتألفش أرقام أو أسماء.';
 async function aiLayer(slot, sc, tr) {
-  if (!process.env.ANTHROPIC_API_KEY) return null;
+  if (!require('./claude').enabled()) return null;
   const sups = supervisorsOf(sc).map(s => ({ id: s.id, name: s.name, batches: Object.values(sc.batches).filter(b => b.supervisor_id === s.id).map(b => ({ code: b.code, coordinator: (sc.names[b.coordinator_id] || {}).name })) }));
   const data = { academy: setting('brand'), slot, now: L.dayStr(sc.T), open_issues: tr.open.map(x => ({ text: x.text, kind: x.kind, since_hours: Math.round((sc.T - x.first_seen) / H), supervisor_id: x.sup_id })), resolved_since_last: tr.resolved.length,
     week_events: sc.events.filter(e => !String(e.ref).startsWith('ck')).map(e => ({ who: (sc.names[e.user_id] || {}).name, role: e.role, what: e.text })), supervisors: sups };
@@ -216,7 +205,7 @@ async function aiLayer(slot, sc, tr) {
   try { const j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); return typeof j.owner === 'string' ? j : null; } catch { return null; }
 }
 async function ask(question) {
-  if (!process.env.ANTHROPIC_API_KEY) return null;
+  if (!require('./claude').enabled()) return null;
   const sc = scan(), tr = { open: all('SELECT * FROM ov_issues WHERE resolved_at IS NULL') };
   const T = Date.now(), M = 30 * DAY;
   const people = all('SELECT id, name, role FROM users WHERE active=1 AND owner_id IS NULL').map(u => ({ name: u.name, role: u.role }));

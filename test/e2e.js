@@ -1400,7 +1400,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       ok(sr[0] && sr[0].title === 'Lec 3 Cardiac cycle' && sr[0].status_label === 'اتبعتت للدكتور' && (!sr[1] || sr[1].score < sr[0].score), 'customer service finds it by meaning, with where it stands');
       const F4 = (await walaa.req('GET', '/api/lfiles')).rows.find(r => r.title === 'Lec 4 cardiac cycle'), sim = await walaa.req('GET', `/api/lfiles/${F4.id}/similar`);
       ok(sim.file.id === F4.id && sim.similar.some(x => x.key === 'f' + F1.id), 'compare lists the look-alikes');
-      await cs.req('POST', '/api/lfiles/ai-search', { batch_id: b11.id, q: 'x' }).then(r => ok(Array.isArray(r), 'ai search'), e => ok(e.status === 400 && /كلود/.test(e.message), 'AI search says plainly when Claude is off'));
+      await cs.req('POST', '/api/lfiles/ai-search', { batch_id: b11.id, q: 'x' }).then(r => ok(Array.isArray(r), 'ai search'), e => ok(e.status === 400 && /AI|كلود/.test(e.message), 'AI search says plainly when Claude is off'));
       process.env.ANTHROPIC_API_KEY = 'k-test'; process.env.ANTHROPIC_API_URL = `http://127.0.0.1:${TGP}`;
       const aiR = await DB.withAcademy(1, () => LDm.aiSearch({ role: 'admin' }, { batch_id: b11.id, q: 'الدورة القلبية' })); delete process.env.ANTHROPIC_API_KEY;
       ok(Array.isArray(aiR) && claudeCalls.some(c => /الدورة القلبية/.test(c.messages[0].content) && /Lec 3 Cardiac cycle/.test(c.messages[0].content)), 'AI search sends Claude the candidates');
@@ -1671,7 +1671,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; const sb = await walaa.req('POST', '/api/ac/bank/send', { batch_id: b11.id, what: 'q', to: 'me' }); ok(sb.sent >= 1 && tgCalls.some(c => c.body.chat_id == '6002' && c.method === 'sendDocument'), 'question bank sent to me on Telegram');
       await walaa.req('POST', '/api/ac/bank/send', { batch_id: b11.id, what: 'q', to: 'chan' }).then(() => ok(false), e => ok(e.status === 403, 'only supervisor/admin post to the channel'));
       DB.run('UPDATE lectures SET lec_path=NULL, lec_file=?, q_file=? WHERE id=?', 'PDFLEC21', 'PDFGOOD1', L21.id);
-      await walaa.req('POST', '/api/ac/summary/' + L21.id).then(() => ok(false), e => ok(e.status === 400 && /مفتاح Claude/.test(e.message), 'summary says plainly when Claude is off')); const sm = await DB.withAcademy(1, () => AC.summarize(L21.id)); ok(/HIGH-YIELD/.test(sm.summary) && /HIGH-YIELD/.test(DB.one('SELECT ai_sum FROM lectures WHERE id=?', L21.id).ai_sum) && require('fs').existsSync(sm.path), 'lecture summary saved + PDF made');
+      await walaa.req('POST', '/api/ac/summary/' + L21.id).then(() => ok(false), e => ok(e.status === 400 && /مفتاح (Claude|الـ AI)/.test(e.message), 'summary says plainly when Claude is off')); const sm = await DB.withAcademy(1, () => AC.summarize(L21.id)); ok(/HIGH-YIELD/.test(sm.summary) && /HIGH-YIELD/.test(DB.one('SELECT ai_sum FROM lectures WHERE id=?', L21.id).ai_sum) && require('fs').existsSync(sm.path), 'lecture summary saved + PDF made');
       const st = require('child_process').execFileSync('pdftotext', [sm.path, '-']).toString(); ok(/HIGH-YIELD SUMMARY/.test(st) && /Troponin/.test(st) && /(->|→) peaks/.test(st) && !/KFU/.test(st) && /VitalMedX|Lecture summary/i.test(st), 'branded summary PDF reads right (no university)');
       ok(JSON.stringify(claudeCalls.filter(c => /lecture summaries/.test(c.system || '')).pop().messages).includes('Never write any university'), 'summary never names universities');
       delete process.env.ANTHROPIC_API_KEY;
@@ -1711,7 +1711,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await walaa.req('PATCH', '/api/ac/lec-plan/' + it.id, { date: '3/1' }).then(() => ok(false), e => ok(e.status === 400, 'bad date refused'));
       await walaa.req('DELETE', '/api/ac/lec-plan/' + it.id); ok(!(await walaa.req('GET', `/api/ac/lec-plan?batch_id=${b11.id}`)).some(x => x.id === it.id), 'delete a row');
       const up = new FormData(); up.append('file', new Blob([Buffer.from('%PDF-1.4 timetable')], { type: 'application/pdf' }), 'timetable.pdf'); up.append('batch_id', String(b11.id));
-      await walaa.req('POST', '/api/ac/lec-plan/upload', up).then(() => ok(false), e => ok(e.status === 400 && /مفتاح Claude/.test(e.message), 'upload says plainly when Claude is off'));
+      await walaa.req('POST', '/api/ac/lec-plan/upload', up).then(() => ok(false), e => ok(e.status === 400 && /مفتاح (Claude|الـ AI)/.test(e.message), 'upload says plainly when Claude is off'));
       process.env.ANTHROPIC_API_KEY = 'k-test'; process.env.ANTHROPIC_API_URL = `http://127.0.0.1:${TGP}`;
       const ex = await DB.withAcademy(1, () => AC.extractPlan(Buffer.from('%PDF-1.4 timetable'), 'timetable.pdf', 'application/pdf')); delete process.env.ANTHROPIC_API_KEY;
       ok(ex.length === 2 && ex[0].title === 'Lec 1 Inflammation' && ex[0].date === '2026-01-05' && ex[1].type === 'practical' && ex[1].date === null, 'Claude reads the timetable (university names removed)');
@@ -1918,6 +1918,65 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       ok((await call(wk.key, 'api_get', { path: '/api/nope' })).isError, 'unknown path → clear error');
       const kid = (await admin.req('GET', '/api/mcp/keys')).keys.find(k => k.name === 'Claude قراءة').id; await admin.req('DELETE', '/api/mcp/keys/' + kid);
       ok((await mcp(rk.key, { jsonrpc: '2.0', id: 1, method: 'ping' })).status === 401, 'revoked key stops working');
+    }
+    // v2.38 ChatGPT key works instead of Claude (same features: PDFs, images, JSON answers)
+    {
+      const http = require('http'), seen = []; const OS = http.createServer((req, res) => { const ch = []; req.on('data', d => ch.push(d)); req.on('end', () => { const b = JSON.parse(Buffer.concat(ch).toString() || '{}'); seen.push({ url: req.url, auth: req.headers.authorization, b });
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id: 'r1', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{"ok":true,"from":"gpt"}' }] }] })); }); });
+      await new Promise(r => OS.listen(0, '127.0.0.1', r));
+      const CL = require('../src/claude'), keep = { a: process.env.ANTHROPIC_API_KEY, u: process.env.OPENAI_API_URL, k: process.env.OPENAI_API_KEY };
+      delete process.env.ANTHROPIC_API_KEY; process.env.OPENAI_API_KEY = 'sk-test'; process.env.OPENAI_API_URL = `http://127.0.0.1:${OS.address().port}`;
+      ok(CL.enabled() && CL.provider() === 'openai', 'ChatGPT key alone turns the AI on');
+      const ans = await CL.ask('system rules', [{ role: 'user', content: [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: Buffer.from('%PDF-1.4 x').toString('base64') } }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBOR' } }, { type: 'text', text: 'summarize' }] }, { role: 'assistant', content: 'prev' }, { role: 'user', content: 'again' }], 500);
+      const q = seen.pop(); ok(ans === '{"ok":true,"from":"gpt"}' && q.url === '/v1/responses' && q.auth === 'Bearer sk-test', 'answer comes back from ChatGPT');
+      const c0 = q.b.input[0].content; ok(q.b.instructions === 'system rules' && c0[0].type === 'input_file' && /^data:application\/pdf;base64,/.test(c0[0].file_data) && c0[1].type === 'input_image' && /^data:image\/png;base64,/.test(c0[1].image_url) && c0[2].type === 'input_text' && q.b.input[1].content[0].type === 'output_text', 'PDFs, images and the conversation reach ChatGPT in its format');
+      process.env.ANTHROPIC_API_KEY = 'k-a'; ok(CL.provider() === 'anthropic', 'with both keys Claude stays default'); process.env.AI_PROVIDER = 'openai'; ok(CL.provider() === 'openai', 'AI_PROVIDER=openai picks ChatGPT'); delete process.env.AI_PROVIDER;
+      if (keep.a) process.env.ANTHROPIC_API_KEY = keep.a; else delete process.env.ANTHROPIC_API_KEY; if (keep.k) process.env.OPENAI_API_KEY = keep.k; else delete process.env.OPENAI_API_KEY; if (keep.u) process.env.OPENAI_API_URL = keep.u; else delete process.env.OPENAI_API_URL; OS.close();
+    }
+    // v2.38 study schedules
+    {
+      process.env.ANTHROPIC_API_KEY = 'k-test'; process.env.ANTHROPIC_API_URL = `http://127.0.0.1:${TGP}`;
+      const lecs = await walaa.req('GET', `/api/ac/plan-lectures?batch_id=${b11.id}`);
+      if (lecs.length) {
+        const sp = await walaa.req('POST', '/api/ac/plans', { batch_id: b11.id, period: 'week', start: '2026-12-13', off_days: ['5'], rev_every: 0, final_rev: 1, smart: false });
+        const ids = sp.days.flatMap(d => d.lectures.map(l => l.id)); ok(sp.days.length === 7 && ids.length === lecs.filter(l => l.type !== 'revision').length && new Set(ids).size === ids.length, 'week plan: every chosen lecture exactly once');
+        ok(sp.days.find(d => d.date === '2026-12-18').kind === 'off' && sp.days[6].kind === 'final', 'Friday off, last day final revision');
+        const subj = lecs[0].subject, sp2 = await walaa.req('POST', '/api/ac/plans', { batch_id: b11.id, period: 'custom', start: '2026-12-13', end: '2026-12-31', subjects: [subj], smart: false });
+        ok(sp2.days.flatMap(d => d.lectures).every(l => l.subject === subj) && sp2.days.length === 19, 'custom period, one subject only');
+        const pr = await fetch(`http://127.0.0.1:${PORT}/api/ac/plans/${sp.id}/pdf`, { headers: { cookie: walaa.cookie } }); ok(pr.status === 200 && (await pr.arrayBuffer()).byteLength > 1000, 'plan PDF');
+        ok((await walaa.req('GET', `/api/ac/plans?batch_id=${b11.id}`)).length >= 2, 'plans listed');
+        await walaa.req('POST', '/api/ac/plans', { batch_id: b11.id, period: 'week', subjects: ['NoSuchSubject'] }).then(() => ok(false), e => ok(e.status === 400, 'empty scope refused'));
+      }
+      delete process.env.ANTHROPIC_API_KEY;
+    }
+    // v2.38 per-academy AI key (ChatGPT), usage and cost, stop + alert when credit runs out, nothing passes half-done
+    {
+      const http = require('http'); let mode = 'ok'; const seen = [];
+      const OS = http.createServer((req, res) => { const ch = []; req.on('data', d => ch.push(d)); req.on('end', () => { const b = JSON.parse(Buffer.concat(ch).toString() || '{}'); seen.push({ auth: req.headers.authorization, model: b.model });
+        if (mode === 'quota') { res.writeHead(429, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } })); }
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }], usage: { input_tokens: 1000000, output_tokens: 100000 } })); }); });
+      await new Promise(r => OS.listen(0, '127.0.0.1', r)); process.env.OPENAI_API_URL = `http://127.0.0.1:${OS.address().port}`;
+      await walaa.req('GET', '/api/ai/config').then(() => ok(false), e => ok(e.status === 403, 'AI key settings: owner only'));
+      await admin.req('PUT', '/api/ai/config', { key: 'bad' }).then(() => ok(false), e => ok(e.status === 400, 'bad key format refused'));
+      const c1 = await admin.req('PUT', '/api/ai/config', { key: 'sk-proj-abcdefghijklmnopqrstuvwxyz123456', model: 'gpt-5.3', price_in: 2, price_out: 8 });
+      ok(c1.provider === 'openai' && c1.source === 'academy' && c1.model === 'gpt-5.3' && c1.key4 === '3456' && !JSON.stringify(c1).includes('abcdefghij'), 'academy key saved (never sent back), model by name');
+      const CLm = require('../src/claude'), inA = f => DB.withAcademy(1, f); const t1 = await inA(() => CLm.test()); const sx = seen.pop(); ok(t1.ok && sx && sx.auth === 'Bearer sk-proj-abcdefghijklmnopqrstuvwxyz123456', 'academy key used for the call ' + JSON.stringify({ t1, sx }));
+      const u1 = inA(() => CLm.usage()).month; ok(u1.calls >= 1 && u1.cost >= 2.79, 'usage counted: tokens × price = cost ' + JSON.stringify(u1));
+      await admin.req('PUT', '/api/ai/config', { budget: 5 }); await inA(() => CLm.test()); const cb = await admin.req('GET', '/api/ai/config'); ok(cb.blocked && cb.blocked.kind === 'budget', 'monthly limit reached → stopped');
+      await admin.req('PUT', '/api/ai/config', { budget: 100 }); ok(!(await admin.req('GET', '/api/ai/config')).blocked, 'raising the limit resumes by itself');
+      // the key runs out: work waits, alert with buttons, repeats; manual / retry
+      mode = 'quota'; tgCalls.length = 0; await inA(() => CLm.test()); const cq = await admin.req('GET', '/api/ai/config'); ok(cq.blocked && cq.blocked.kind === 'credit', 'out of credit → stopped');
+      const AC = require('../src/autocoord'), lf = DB.withAcademy(1, () => DB.one("SELECT * FROM lfiles WHERE batch_id=? ORDER BY id DESC LIMIT 1", b11.id));
+      if (lf) { const h = await DB.withAcademy(1, () => AC.cleanStep(lf)); ok(h && h.held, 'a new file waits instead of going to the doctor half-cleaned'); }
+      await DB.withAcademy(1, () => AC.aiWaitTick(true)); const al = tgCalls.find(c => /الشغل واقف/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes('aw:manual'));
+      ok(al && /رصيد المفتاح خلص/.test(al.body.text) && /هيتكرر كل ساعتين/.test(al.body.text), 'admin alerted with «جرّب تاني» / «كمّل يدوي» (repeats every 2 hours)');
+      tgCalls.length = 0; await DB.withAcademy(1, () => AC.aiWaitTick()); ok(!tgCalls.some(c => /الشغل واقف/.test(c.body.text || '')), 'not spammed every minute');
+      DB.withAcademy(1, () => DB.run("UPDATE settings SET value='0' WHERE key='ai_wait_reminded'")); await DB.withAcademy(1, () => AC.aiWaitTick()); ok(tgCalls.some(c => /الشغل واقف/.test(c.body.text || '')), 'reminded again after 2 hours');
+      const adminU = DB.withAcademy(1, () => DB.one("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1")); const rt = await inA(() => AC.aiWaitAction(adminU, 'retry')); ok(!rt.ok, 'retry while still out of credit → still stopped');
+      mode = 'ok'; const rt2 = await inA(() => AC.aiWaitAction(adminU, 'retry')); ok(rt2.ok && !(await admin.req('GET', '/api/ai/config')).blocked, 'credit back → «جرّب تاني» resumes');
+      await walaa.req('POST', '/api/ai/waiting/manual').then(() => ok(false), e => ok(e.status === 403, 'only the owner decides'));
+      await admin.req('PUT', '/api/ai/config', { key: '' }); delete process.env.OPENAI_API_URL; OS.close();
+      DB.withAcademy(1, () => { DB.run("DELETE FROM settings WHERE key IN ('ai_budget','ai_price_in','ai_price_out','ai_model','ai_blocked')"); DB.run('DELETE FROM ai_wait'); });
     }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');

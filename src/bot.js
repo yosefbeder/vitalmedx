@@ -368,7 +368,7 @@ async function handleUpdate(u) {
   if (text === '/menu' || text === 'menu' || text === 'القائمة') return showMenu(chat, user);
   if (user.owner_id && /^\/(ask|اسأل)\b/.test(text)) {
     const qn = text.replace(/^\/\S+\s*/, ''); if (!qn) return send(chat, 'اكتب سؤالك بعد /ask\nمثال: /ask مين أكتر دكتور اتأخر الشهر ده؟');
-    if (!process.env.ANTHROPIC_API_KEY) return send(chat, 'الأسئلة الذكية محتاجة مفتاح Claude API على السيرفر (ANTHROPIC_API_KEY).');
+    if (!require('./claude').enabled()) return send(chat, 'الأسئلة دي محتاجة مفتاح الـ AI على السيرفر.');
     await send(chat, '🤔 ثانية بشوف البيانات…'); const a = await require('./overseer').ask(qn); return send(chat, a || 'معرفتش أجاوب دلوقتي، جرّب تاني كمان شوية.');
   }
   { const mo = /^(?:\/reopen|افتح(?:ه)?(?: تاني)?)\s*#?(\d+)$/.exec(text || ''); if (mo) {
@@ -453,6 +453,7 @@ async function onCallback(q) {
   if (/^pp:(ok|no):\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u || !['admin', 'supervisor'].includes(u.role)) return ans(q, 'مش مسموح'); const [, a, id] = q.data.split(':'), PC = require('./pubchan'); PC.ensure();
     const p = one('SELECT * FROM pub_posts WHERE id=?', Number(id)); if (!p || (u.role === 'supervisor' && !(L.batchIds(u) || []).includes(p.batch_id))) return ans(q, 'مش مسموح');
     try { if (a === 'ok') await PC.publish(u, p.id); else PC.reject(u, p.id); await ans(q, a === 'ok' ? 'اتنشر ✓' : 'اترفض'); return module.exports.editKeyboard(q, []).then(() => send(from, a === 'ok' ? '✓ البوست اتنشر في القناة العامة' : '✓ البوست اترفض')); } catch (e) { return ans(q, e.message); } }
+  if (/^aw:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./autocoord').onAiCb(q, u); }
   if (/^ac:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./autocoord').onTeamCb(q, u); }
   if (/^ldf:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./leaders').onTeamCb(q, u); }
   if (/^mx:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./modules').onCallback(q, u); }

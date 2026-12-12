@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.37.1';
+const VERSION = '2.38.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1107,6 +1107,11 @@ const EVT = { login: 'سجّل دخول', impersonate: 'دخل على حساب',
 const KEEP = ['item', 'done', 'amount', 'price', 'reason', 'kind', 'note', 'period', 'name', 'role', 'priority', 'position', 'month', 'type', 'body', 'text', 'video', 'q', 'active', 'salary', 'email'];
 // v2.33 MCP: keys for Claude (platform owner only)
 const MCP = require('./mcp');
+// v2.38 the AI key of this academy (ChatGPT or Claude), its model, monthly limit and spend; what is waiting when it stops
+route('GET', '/api/ai/config', async ({ u }) => { needOwner(u); const CL = require('./claude'), AC = require('./autocoord'); return { ...CL.getConfig(), waiting: AC.waiting() }; });
+route('PUT', '/api/ai/config', async ({ u, body }) => { needOwner(u); const CL = require('./claude'); try { const r = CL.setConfig(body || {}); D.audit && D.audit(u.id, 'ai_config', { model: body.model, budget: body.budget, key: body.key !== undefined ? 'changed' : undefined }); return { ...r, waiting: require('./autocoord').waiting() }; } catch (e) { fail(e.status || 400, e.message); } });
+route('POST', '/api/ai/test', async ({ u }) => { needOwner(u); return require('./claude').test(); });
+route('POST', '/api/ai/waiting/:action', async ({ u, p }) => { needOwner(u); try { return await require('./autocoord').aiWaitAction(u, p.action); } catch (e) { fail(e.status || 400, e.message); } });
 route('GET', '/api/mcp/keys', async ({ u }) => { if (!u.owner_id) fail(403, 'للمالك بس'); const base = (process.env.PUBLIC_URL || '').replace(/\/$/, ''); return { base: base ? base + '/mcp' : null, keys: MCP.listKeys(u.owner_id) }; });
 route('POST', '/api/mcp/keys', async ({ u, body }) => { if (!u.owner_id) fail(403, 'للمالك بس'); const key = MCP.createKey(u.owner_id, str(body.name, 60) || 'Claude', body.mode === 'write' ? 'write' : 'read'); const base = (process.env.PUBLIC_URL || '').replace(/\/$/, ''); return { key, url: base ? `${base}/mcp/${key}` : null, base: base ? base + '/mcp' : null }; }, { noAudit: true });
 route('DELETE', '/api/mcp/keys/:id', async ({ u, p }) => { if (!u.owner_id) fail(403, 'للمالك بس'); if (!MCP.revokeKey(u.owner_id, int(p.id))) fail(404, 'مش موجود'); return { ok: true }; });
@@ -1343,7 +1348,7 @@ route('GET', '/api/overseer', async ({ u, q }) => {
   needOwner(u); OV();
   const rid = int(q.report) || (one('SELECT MAX(id) id FROM ov_reports') || {}).id;
   const rep = rid ? one('SELECT * FROM ov_reports WHERE id=?', rid) : null;
-  return { ai: !!process.env.ANTHROPIC_API_KEY, times: { night: setting('ov_night_time') || '23:00', noon: setting('ov_noon_time') || '11:00' }, digest: { times: setting('dg_times') ?? '10:00,16:00,22:00,04:00', silent: setting('dg_silent') ?? '04:00', roles: (setting('dg_roles') ?? 'doctor,coordinator,supervisor,cs,admin').split(',').filter(Boolean) },
+  return { ai: require('./claude').enabled(), times: { night: setting('ov_night_time') || '23:00', noon: setting('ov_noon_time') || '11:00' }, digest: { times: setting('dg_times') ?? '10:00,16:00,22:00,04:00', silent: setting('dg_silent') ?? '04:00', roles: (setting('dg_roles') ?? 'doctor,coordinator,supervisor,cs,admin').split(',').filter(Boolean) },
     report: rep, reports: all('SELECT id, slot, at, ai FROM ov_reports ORDER BY id DESC LIMIT 40'),
     msgs: rep ? all('SELECT m.*, u.name sup_name, u.tg_id IS NOT NULL linked FROM ov_msgs m JOIN users u ON u.id=m.sup_id WHERE report_id=?', rep.id) : [],
     open: all('SELECT * FROM ov_issues WHERE resolved_at IS NULL ORDER BY sev DESC, first_seen'),
@@ -1352,7 +1357,7 @@ route('GET', '/api/overseer', async ({ u, q }) => {
 route('POST', '/api/overseer/run', async ({ u }) => { needOwner(u); const r = await OV().report('now', { deliver: false }); return { id: r.id, open: r.open, ai: r.ai }; });
 route('POST', '/api/overseer/suggestions/:id', async ({ u, p, body }) => { needOwner(u); const r = await OV().decide(u, int(p.id), ['a', 'w', 'i'].includes(body.act) ? body.act : fail(400, 'قرار غلط'), body.amount != null && body.amount !== '' ? Number(body.amount) : undefined); if (r.error) fail(400, r.error); return r; });
 route('POST', '/api/overseer/msgs/:id/send', async ({ u, p }) => { needOwner(u); const r = await OV().sendSupMsg(int(p.id)); if (r.error) fail(400, r.error); return r; });
-route('POST', '/api/overseer/ask', async ({ u, body }) => { needOwner(u); if (!process.env.ANTHROPIC_API_KEY) fail(400, 'محتاج مفتاح Claude API على السيرفر'); const q = str(body.q, 800) || fail(400, 'اكتب السؤال'); return { answer: (await OV().ask(q)) || 'معرفتش أجاوب دلوقتي، جرّب تاني.' }; });
+route('POST', '/api/overseer/ask', async ({ u, body }) => { needOwner(u); if (!require('./claude').enabled()) fail(400, 'محتاج مفتاح الـ AI على السيرفر (Claude أو ChatGPT)'); const q = str(body.q, 800) || fail(400, 'اكتب السؤال'); return { answer: (await OV().ask(q)) || 'معرفتش أجاوب دلوقتي، جرّب تاني.' }; });
 route('PUT', '/api/overseer/times', async ({ u, body }) => {
   needOwner(u);
   for (const [k, key] of [['night', 'ov_night_time'], ['noon', 'ov_noon_time']]) if (k in body) { const v = String(body[k] || 'off'); if (v !== 'off' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) fail(400, 'الوقت غلط'); run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, v); }

@@ -28,7 +28,8 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS ac_jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, batch_id INTEGER, lfile_id INTEGER, lecture_id INTEGER, status TEXT NOT NULL DEFAULT 'pending', data TEXT, key TEXT UNIQUE, created_at INTEGER NOT NULL, decided_at INTEGER, decided_by INTEGER, result TEXT);
     CREATE INDEX IF NOT EXISTS ac_jobs_st ON ac_jobs(status);
     CREATE TABLE IF NOT EXISTS lec_plan(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, module_id INTEGER, subject TEXT, title TEXT NOT NULL, num INTEGER, date TEXT, type TEXT, ord INTEGER, src TEXT, created_at INTEGER NOT NULL, created_by INTEGER);
-    CREATE INDEX IF NOT EXISTS lec_plan_b ON lec_plan(batch_id, module_id);`);
+    CREATE INDEX IF NOT EXISTS lec_plan_b ON lec_plan(batch_id, module_id);
+    CREATE TABLE IF NOT EXISTS ai_wait(kind TEXT NOT NULL, ref INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(kind, ref));`);
   const cols = t => all('SELECT name FROM pragma_table_info(?)', t).map(r => r.name);
   const bc = cols('batches'); if (!bc.includes('auto')) run('ALTER TABLE batches ADD COLUMN auto INTEGER NOT NULL DEFAULT 0'); if (!bc.includes('chan_id')) run('ALTER TABLE batches ADD COLUMN chan_id TEXT'); if (!bc.includes('pub_chan_id')) run('ALTER TABLE batches ADD COLUMN pub_chan_id TEXT');
   try { const mc = cols('modules'); if (mc.length && !mc.includes('chan_id')) run('ALTER TABLE modules ADD COLUMN chan_id TEXT'); } catch {}
@@ -92,10 +93,11 @@ async function onFile(f) {
   return cleanStep(f);
 }
 // v2.34 before the doctor: remove the university / Saudi names and logos, then the supervisor approves the clean copy
-async function cleanStep(f) {
-  ensure(); const LD = require('./leaders'), CLN = require('./clean'), title = CLN.cleanTitle(f.title || f.file_name || ''), b = batch(f.batch_id);
+async function cleanStep(f, opts = {}) {
+  ensure(); if (!opts.force && aiHeld()) return aiHold('clean', f.id); const LD = require('./leaders'), CLN = require('./clean'), title = CLN.cleanTitle(f.title || f.file_name || ''), b = batch(f.batch_id);
   const buf = f.file_id || f.path ? await LD.fileBuf(f) : null;
   let res = null; if (buf) res = await CLN.cleanFile(buf, f.file_name, f.mime).catch(e => ({ buf, report: ['⚠️ حصل خطأ في التنضيف: ' + e.message], unsure: true, changed: false }));
+  if (!opts.force && aiHeld()) return aiHold('clean', f.id); // the key ran out while cleaning: nothing half-done goes on
   let cpath = null, cname = f.file_name, cmime = f.mime;
   if (res && res.changed) { const dir = require('node:path').join(D.DATA_DIR, 'clean'); require('node:fs').mkdirSync(dir, { recursive: true });
     const ext = res.ext || (String(f.file_name || '').split('.').pop() || 'bin'); cname = String(f.file_name || 'file').replace(/\.[^.]+$/, '') + '.' + ext; cname = CLN.cleanTitle(cname.replace(/\.[^.]+$/, '')) + '.' + ext;
@@ -214,7 +216,8 @@ async function reviewQ(l) {
 async function onDelivered(lid, kind) {
   ensure(); const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l || !isAuto(l.batch_id)) return;
   if (kind !== 'q') return;
-  const r = await reviewQ(l).catch(e => (console.error('ai review', e.message), null)); if (!r) return; // no key → the supervisor approves as usual
+  if (aiHeld()) return aiHold('qreview', l.id);
+  const r = await reviewQ(l).catch(e => (console.error('ai review', e.message), null)); if (!r) return aiHeld() ? aiHold('qreview', l.id) : undefined; // no key → the supervisor approves as usual
   run('UPDATE lectures SET ai_q=?, ai_q_at=? WHERE id=?', JSON.stringify(r), Date.now(), l.id);
   const b = batch(l.batch_id);
   if (r.ok) { run('UPDATE lectures SET q_ok_at=COALESCE(q_ok_at,?) WHERE id=?', Date.now(), l.id); await tell(l.batch_id, `📝 مسؤول مراجعة الأسئلة: ملف أسئلة #${l.id} «${l.name}» (${b.code}) اتراجع ومفيهوش ملاحظات → اتعتمد تلقائي ✓${r.count ? ` · ${r.count} سؤال` : ''}`); return tryUpload(one('SELECT * FROM lectures WHERE id=?', l.id)); }
@@ -225,19 +228,60 @@ async function onDelivered(lid, kind) {
 // the lecture's private channel: its module's channel, otherwise the batch's
 const privChan = l => { ensure(); const m = l.module_id ? one('SELECT chan_id FROM modules WHERE id=?', l.module_id) : null; return (m && m.chan_id) || (batch(l.batch_id) || {}).chan_id || null; };
 // approved lectures of auto batches → private channel: video, then the questions file, then the summary PDF (made now if missing)
-async function tryUpload(l) {
+async function tryUpload(l, opts = {}) {
+  if (l && !opts.force && aiHeld() && l.video_ok_at && (l.no_q || l.q_ok_at)) { aiHold('upload', l.id); return false; } // the summary is part of the upload
   if (l) await require('./nerdio').onApproved(l).catch(e => console.error('nerdio', e.message)); // v2.35: every academy, auto or not
   if (!l || l.up_chan) return false; const b = batch(l.batch_id); if (!b || !b.auto) return false; const chan = privChan(l); if (!chan) return false;
   if (!(l.video_ok_at && (l.no_q || l.q_ok_at) && l.video_file)) return false;
   run('UPDATE lectures SET up_chan=1 WHERE id=? AND COALESCE(up_chan,0)=0', l.id); // claim it (no double posting)
   const name = require('./clean').cleanTitle(l.name), mod = l.module_id ? (one('SELECT name FROM modules WHERE id=?', l.module_id) || {}).name : null, cap = `${name}${mod ? `\n📚 ${mod}` : ''}`;
+  // v2.38 the summary is made BEFORE anything is posted: if the AI key runs out now, the lecture waits (nothing half-posted)
+  const fs = require('node:fs'); let sp = l.sum_path && fs.existsSync(l.sum_path) ? l.sum_path : null;
+  if (!sp && require('./claude').enabled() && !opts.force) { try { sp = (await summarize(l.id)).path; } catch (e) { if (aiHeld()) { run('UPDATE lectures SET up_chan=0 WHERE id=?', l.id); aiHold('upload', l.id); return false; } await tell(l.batch_id, `⚠️ ملخص «${name}» ماتعملش (${e.message}). المحاضرة هتتنشر من غيره، تقدر تعمله من خدمات الطلبة ← تلخيص.`); } }
   const v = await bot().forwardFile(chan, l.video_file, 'video', cap); if (!v) { run('UPDATE lectures SET up_chan=0 WHERE id=?', l.id); return false; }
   if (l.q_file && !l.no_q) await bot().forwardFile(chan, l.q_file, 'doc', `📝 أسئلة: ${name}`);
-  const fs = require('node:fs'); let sp = l.sum_path && fs.existsSync(l.sum_path) ? l.sum_path : null;
-  if (!sp && require('./claude').enabled()) { try { sp = (await summarize(l.id)).path; } catch (e) { await tell(l.batch_id, `⚠️ ملخص «${name}» ماتعملش (${e.message}). المحاضرة اتنشرت من غيره، تقدر تعمله من خدمات الطلبة ← تلخيص.`); } }
   if (sp) await bot().sendFile('sendDocument', 'document', chan, fs.readFileSync(sp), `${name.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - summary.pdf`, `📒 ملخص: ${name}`, 'application/pdf');
   D.audit && D.audit(null, 'ac_upload', { lecture: l.id }); return true;
 }
+
+/* ---------------- v2.38 the AI key ran out / was refused: everything that needs it waits ---------------- */
+const aiHeld = () => { const CL = require('./claude'); return CL.enabled() && CL.blocked(); };
+function aiHold(kind, ref) { ensure(); run('INSERT OR IGNORE INTO ai_wait(kind,ref,at) VALUES(?,?,?)', kind, ref, Date.now()); return { held: true }; }
+const WAIT_NAMES = { clean: 'ملف مستني التنضيف', qreview: 'ملف أسئلة مستني المراجعة', upload: 'محاضرة مستنية الرفع (الملخص)', coll: 'تجميعة مستنية التنسيق', nerdio: 'محاضرة مستنية الرفع على نيرديو' };
+function waiting() { ensure(); return all('SELECT kind, COUNT(*) n, MIN(at) since FROM ai_wait GROUP BY kind'); }
+async function runWaiting(kind, ref, force) {
+  if (kind === 'clean') { const f = one('SELECT * FROM lfiles WHERE id=?', ref); if (f) await cleanStep(f, { force }); }
+  else if (kind === 'qreview') { if (force) { const l = one('SELECT * FROM lectures WHERE id=?', ref); if (l) { const j = job('qreview', l.batch_id, { issues: ['المراجعة الآلية وقفت (مفتاح الـ AI). راجع الملف بنفسك.'] }, { lecture_id: l.id, key: `qrev:${l.id}:${l.q_file}:m` }); if (j) for (const u of deciders(l.batch_id)) await bot().forwardFile(u.tg_id, l.q_file, 'doc', `#${l.id} ${l.name} · ملف الأسئلة (مراجعة يدوي)`).catch(() => null); } } else await onDelivered(ref, 'q'); }
+  else if (kind === 'upload') { const l = one('SELECT * FROM lectures WHERE id=?', ref); if (l) await tryUpload(l, { force }); }
+  else if (kind === 'coll') { if (force) run("UPDATE coll_sets SET status='error', error=? WHERE id=?", 'اتوقفت والأدمن اختار يكمّلها يدوي', ref); else await require('./collections').processSet(ref); }
+  else if (kind === 'nerdio') { const N = require('./nerdio'); const j = one('SELECT * FROM nerdio_jobs WHERE id=?', ref); if (j) await N.push(j, { force }); }
+}
+// every minute: resume when the key works again; while it doesn't, remind the admins every 2 hours (with buttons)
+async function aiWaitTick(forceRemind) {
+  ensure(); const w = waiting(), CL = require('./claude'); const total = w.reduce((a, x) => a + x.n, 0);
+  if (!aiHeld()) { if (!total) return; for (const r of all('SELECT * FROM ai_wait ORDER BY at LIMIT 10')) { run('DELETE FROM ai_wait WHERE kind=? AND ref=?', r.kind, r.ref); await runWaiting(r.kind, r.ref, false).catch(e => console.error('ai resume', e.message)); } return; }
+  const last = Number(setting('ai_wait_reminded') || 0); if (!forceRemind && Date.now() - last < 2 * 3600e3) return; set('ai_wait_reminded', Date.now());
+  const b = CL.blockedInfo() || {}, why = b.kind === 'budget' ? 'وصلنا الحد الشهري اللي انت محدده' : b.kind === 'key' ? 'المفتاح اترفض (غلط أو اتلغى)' : 'رصيد المفتاح خلص';
+  const ac = (() => { try { return (D.academy(D.aid()) || {}).name || ''; } catch { return ''; } })();
+  const text = `⛔ تنبيه مهم · ${ac}
+الشغل واقف: ${why}.
+${total ? w.map(x => `• ${x.n} ${WAIT_NAMES[x.kind] || x.kind}`).join('\n') : 'لسه مفيش حاجة مستنية، بس أي ملف جديد هيقف.'}
+
+مفيش حاجة هتعدّي من غير ما تتعمل صح لحد ما تختار:
+🔄 زوّد الرصيد/الحد أو غيّر المفتاح من الداشبورد ← الإعدادات ← مفتاح الـ AI، وبعدها «جرّب تاني».
+🛠 أو «كمّل يدوي»: المشرف يراجع/ينضّف بنفسه، والمحاضرات تترفع من غير ملخص.
+(التنبيه ده هيتكرر كل ساعتين لحد ما المشكلة تتحل.)`;
+  const kb = { inline_keyboard: [[{ text: '🔄 جرّب تاني', callback_data: 'aw:retry' }, { text: '🛠 كمّل يدوي', callback_data: 'aw:manual' }]] };
+  const chats = new Set(all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL").map(x => String(x.tg_id))); if (process.env.ADMIN_CHAT_ID) chats.add(String(process.env.ADMIN_CHAT_ID));
+  for (const c of chats) await bot().send(c, text, { reply_markup: kb }).catch(() => null);
+}
+async function aiWaitAction(u, action) {
+  ensure(); if (!u || u.role !== 'admin') throw Object.assign(new Error('للأدمن بس'), { status: 403 }); const CL = require('./claude');
+  if (action === 'retry') { CL.unblock(); const t = await CL.test(); if (!t.ok) { set('ai_wait_reminded', 0); return { ok: false, msg: 'لسه المفتاح مش شغال. زوّد الرصيد أو غيّر المفتاح من الداشبورد.' }; } await aiWaitTick(); return { ok: true, msg: 'المفتاح رجع يشتغل ✓ والشغل الواقف بيكمّل' }; }
+  if (action === 'manual') { const rows = all('SELECT * FROM ai_wait ORDER BY at'); for (const r of rows) { run('DELETE FROM ai_wait WHERE kind=? AND ref=?', r.kind, r.ref); await runWaiting(r.kind, r.ref, true).catch(e => console.error('ai manual', e.message)); } D.audit && D.audit(u.id, 'ai_manual', { n: rows.length }); return { ok: true, msg: `${rows.length} حاجة اتحولت يدوي. الجديد هيفضل يقف لحد ما المفتاح يرجع.` }; }
+  throw Object.assign(new Error('أمر غير معروف'), { status: 400 });
+}
+async function onAiCb(q, u) { const a = String(q.data).split(':')[1]; try { const r = await aiWaitAction(u, a); await bot().answer(q, r.ok ? '✓' : '⚠️'); if (r.ok) await bot().editKeyboard(q, []); return bot().send(q.message.chat.id, (r.ok ? '✓ ' : '⚠️ ') + r.msg); } catch (e) { return bot().answer(q, e.message); } }
 
 /* ---------------- student services ---------------- */
 const lecNum = t => { const m = /(?:lec(?:ture)?|lect|l|محاضرة|محاضره)\s*[#.\-_ ]*\s*(\d{1,3})\b/i.exec(String(t || '')); return m ? Number(m[1]) : null; };
@@ -276,7 +320,7 @@ function summaryDoc(l, j) {
 }
 async function summarize(lid, opts = {}) {
   ensure(); const CL = require('./claude'), l = one('SELECT l.*, m.name module_name FROM lectures l LEFT JOIN modules m ON m.id=l.module_id WHERE l.id=?', lid); if (!l) throw Object.assign(new Error('المحاضرة مش موجودة'), { status: 404 });
-  if (!CL.enabled()) throw Object.assign(new Error('مفتاح Claude مش متظبط على السيرفر'), { status: 400 });
+  if (!CL.enabled()) throw Object.assign(new Error('مفتاح الـ AI مش متظبط على السيرفر'), { status: 400 });
   const fs = require('node:fs'); let buf = l.lec_path && fs.existsSync(l.lec_path) ? fs.readFileSync(l.lec_path) : null; if (!buf && l.lec_file) buf = await download(l.lec_file); if (!buf && l.q_file) buf = await download(l.q_file);
   const blocks = contentBlocks(buf); if (!blocks) throw Object.assign(new Error('مفيش ملف للمحاضرة أقدر أقراه (PDF أو Word أو PowerPoint)'), { status: 400 });
   const ask = `Write a study summary of the lecture «${l.name}» for medical students, ONLY from the attached file. Do not add facts that are not in the file. Never write any university, college, country or doctor name. The medical content is in clear English (keep the medical terms in English). Keep every number, dose and value exactly as in the file.
@@ -309,7 +353,7 @@ function studyPlan(bid, mid) {
 }
 /* ---------- v2.35 the official lecture list / timetable of a module (from a PDF or a picture) ---------- */
 async function extractPlan(buf, name, mime) {
-  const CL = require('./claude'); if (!CL.enabled()) throw Object.assign(new Error('محتاج مفتاح Claude على السيرفر عشان أقرا الجدول. تقدر تكتب المحاضرات بإيدك تحت.'), { status: 400 });
+  const CL = require('./claude'); if (!CL.enabled()) throw Object.assign(new Error('محتاج مفتاح الـ AI على السيرفر عشان أقرا الجدول. تقدر تكتب المحاضرات بإيدك تحت.'), { status: 400 });
   const blocks = contentBlocks(buf); if (!blocks) throw Object.assign(new Error('ابعت الجدول PDF أو صورة (JPG/PNG) أو Word'), { status: 400 });
   const t = await CL.ask('إنت بتقرا جداول محاضرات كليات طب وبتطلّع منها قايمة المحاضرات. ردك JSON بس.', [{ role: 'user', content: [...blocks, { type: 'text', text: `النهارده ${L.dayStr()}. طلّع كل المحاضرات اللي في الجدول/القايمة دي بالترتيب: اسم المادة، عنوان المحاضرة زي ما هو مكتوب، رقمها لو موجود، ميعادها لو موجود (YYYY-MM-DD، ولو السنة مش مكتوبة خمّنها من السنة الدراسية الحالية)، ونوعها (theory أو practical أو revision). متطلّعش الامتحانات والإجازات والأنشطة. متكتبش أي اسم جامعة أو دكتور.\n{"items":[{"subject":"Physiology","title":"Cardiac cycle","number":1,"date":"2026-12-14","type":"theory"}]}` }] }], 8000);
   let items; try { items = JSON.parse(/\{[\s\S]*\}/.exec(t || '')[0]).items; } catch { throw Object.assign(new Error('مقدرتش أقرا الجدول، جرّب صورة أوضح أو اكتب المحاضرات بإيدك'), { status: 422 }); }
@@ -375,7 +419,7 @@ function retention(bids) {
   return out.sort((a, b) => ({ high: 0, mid: 1, low: 2, unknown: 3 })[a.risk] - ({ high: 0, mid: 1, low: 2, unknown: 3 })[b.risk]);
 }
 async function retentionIdeas(bid) {
-  const CL = require('./claude'); if (!CL.enabled()) throw Object.assign(new Error('مفتاح Claude مش متظبط على السيرفر'), { status: 400 });
+  const CL = require('./claude'); if (!CL.enabled()) throw Object.assign(new Error('مفتاح الـ AI مش متظبط على السيرفر'), { status: 400 });
   const r = retention([bid])[0], b = batch(bid), g = gaps(bid).slice(0, 8);
   const t = await CL.ask('إنت خبير نمو واحتفاظ بالعملاء في أكاديمية بتشرح محاضرات طب لطلبة الجامعات أونلاين. ردك بالعامية المصري، عملي ومختصر، نقط مرقمة.', [{ role: 'user', content: `دفعة ${b.code} (سنة ${b.year}). أرقامها:\n${JSON.stringify(r)}\nمحاضرات ناقصة أو مواد واقفة: ${g.map(x => x.text).join(' · ') || 'مفيش'}\n\nإديني 5 حاجات عملية نعملها الأسبوع ده عشان نحافظ على اشتراكات الدفعة دي ونزودها، وأول حاجة تكون أهم حاجة. ومثال لرسالة قصيرة نبعتها في جروب الدفعة.` }], 1500);
   if (!t) throw Object.assign(new Error('مقدرتش أوصل لـ Claude دلوقتي'), { status: 502 }); return { text: t };
@@ -414,4 +458,4 @@ async function tick() {
 }
 const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).map(j => ({ ...j, data: JSON.parse(j.data || '{}'), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };
 const history = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.id, j.kind, j.status, j.result, j.created_at, j.decided_at, j.decided_by, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status<>'pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 100`).map(j => ({ ...j, by: j.decided_by ? uname(j.decided_by) : 'تلقائي' })); };
-module.exports = { tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };
+module.exports = { _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };

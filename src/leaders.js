@@ -355,7 +355,7 @@ function search(u, { batch_id, module_id, q }) {
     if (f.dup_of) { const o = one('SELECT title, status FROM lfiles WHERE id=?', f.dup_of); if (o) r.status_label = `اتبعتت قبل كده: «${o.title}» (${ST[o.status]})`; } else if (f.dup_lecture) { const l = one('SELECT name, video_at FROM lectures WHERE id=?', f.dup_lecture); if (l) r.status_label = `اتبعتت قبل كده: «${l.name}» (${l.video_at ? 'اتشرحت ✅' : 'عند الدكتور'})`; } return r; });
 }
 async function aiMatch(title, extra, cands) {
-  const C = require('./claude'); if (!C.enabled || !C.enabled()) throw Object.assign(new Error('كلود مش متفعّل على السيرفر'), { status: 400 });
+  const C = require('./claude'); if (!C.enabled || !C.enabled()) throw Object.assign(new Error('مفتاح الـ AI مش متفعّل على السيرفر'), { status: 400 });
   const lines = cands.map(c => `${c.key} | ${c.title} | ${c.subject || '—'} | ${TYPES[c.type] || c.type || '—'} | ${c.status_label}`).join('\n');
   const sys = 'إنت مساعد بيطابق أسماء محاضرات طب. الليدرز بيكتبوا اسم نفس المحاضرة بطرق مختلفة (اختصارات، عربي/إنجليزي، ترقيم مختلف). رقم المحاضرة لو مختلف يبقى محاضرة تانية. ردّك JSON بس.';
   const msg = `المحاضرة: «${title}»${extra ? ` (${extra})` : ''}\nالمرشحين (key | الاسم | المادة | النوع | الحالة):\n${lines}\n\nرجّع JSON بالشكل ده بس: {"matches":[{"key":"f12","sure":true,"why":"سبب قصير"}]} — حط بس اللي غالبًا هي نفس المحاضرة (sure=true لو متأكد). لو مفيش رجّع {"matches":[]}`;

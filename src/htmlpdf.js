@@ -126,4 +126,15 @@ function collectionHtml(groups, meta) {
   }
   return shell({ ...meta, kind: 'Past-years Collection', kindAr: 'تجميعات · الإجابة الصح بالأخضر', body: body.join('') });
 }
-module.exports = { available, render, summaryHtml, collectionHtml, chrome, THEMES };
+// study plan → HTML: one card per day, colour by kind
+function planHtml(d, meta) {
+  const K = { study: ['📚', 'مذاكرة', '#ffffff'], practice: ['📝', 'حل أسئلة اللي فات', '#f4f7fb'], rev: ['🔁', 'مراجعة', '#fff8e6'], final: ['🏁', 'مراجعة نهائية', '#ffeef0'], off: ['😴', 'إجازة', '#eef2f6'] };
+  const body = [`<div class="box hy"><h2>📅 جدولك من ${esc(d.from)} لـ ${esc(d.to)}</h2><div class="rtl">${esc(d.scope)} · ${d.lectures} محاضرة. ذاكر المحاضرة وحل أسئلتها في نفس اليوم ✍️</div></div>`];
+  for (const x of d.days) {
+    const [ic, nm, bg] = K[x.kind] || K.study;
+    body.push(`<div class="qcard" style="background:${bg};display:flex;gap:4mm;align-items:flex-start"><div style="min-width:24mm;text-align:center;direction:rtl"><div style="font-weight:800;font-size:12pt">${esc(x.day)}</div><div class="mut" style="font-size:9pt;color:#6b7686" dir="ltr">${esc(x.date.slice(5).replace('-', '/'))}</div></div>
+      <div style="flex:1">${x.kind === 'study' ? `<ul class="ul" style="margin:0">${x.lectures.map(l => `<li><b>${esc(l.subject)}</b> · ${t(l.name)}</li>`).join('')}</ul>${x.tip ? `<div class="eye" style="margin-top:2mm">💡 ${esc(x.tip)}</div>` : ''}` : `<div class="rtl" style="font-weight:700">${ic} ${nm}</div>${x.covers && x.covers.length ? `<div class="rtl" style="font-size:9pt;color:#4a5566;margin-top:1mm">${x.covers.map(esc).join(' · ')}</div>` : ''}`}</div></div>`);
+  }
+  return shell({ ...meta, kind: 'Study Plan', kindAr: 'جدول مذاكرة', body: body.join('') });
+}
+module.exports = { planHtml, available, render, summaryHtml, collectionHtml, chrome, THEMES };

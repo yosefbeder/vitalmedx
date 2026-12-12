@@ -154,13 +154,20 @@ async function testUpload(lid, courseId, subject) {
   let msg = null; const jj = { id: null, msg_ids: '{}' }; const ok = await pushMcp(jj, l, p, async m => { msg = m; return false; }, courseId);
   if (!ok) throw Object.assign(new Error(msg || 'الرفع فشل'), { status: 502 }); return { ok: true, payload: p, done: jj._done || {} };
 }
-async function push(j) {
+async function push(j, opts = {}) {
   ensure(); const c = cfg(), l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) return run("UPDATE nerdio_jobs SET status='error', error=? WHERE id=?", 'المحاضرة اتمسحت', j.id);
   const fail = async msg => { run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", msg, j.id); if (j.tries + 1 === 3) await require('./autocoord').tell(l.batch_id, `⚠️ مسؤول رفع الملفات: «${l.name}» مارفعتش (${msg}). صلّحها من «🔗 نيرديو» في فريق المتابعة وهتترفع لوحدها.`).catch(() => null); return false; };
   const p = payload(l);
   if (!p.module) return fail('المحاضرة مش متسجلة على موديول');
   if (!p.subject) return fail('المحاضرة مالهاش مادة');
   if (!c.mcp && !c.chan && !c.url) return fail('اربط نيرديو الأول من «🔗 نيرديو»');
+  // v2.38 the Notes (summary) go up with the lecture: make it first; if the AI key is out, the lecture waits (no half uploads)
+  const CL = require('./claude'), fs0 = require('node:fs');
+  if (!opts.force && CL.enabled() && !(l.sum_path && fs0.existsSync(l.sum_path))) {
+    if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (الملخص)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; }
+    try { await require('./autocoord').summarize(l.id); Object.assign(l, one('SELECT sum_path FROM lectures WHERE id=?', l.id)); } catch (e) { if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (الملخص)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; } }
+  }
+  Object.assign(p, payload(l));
   run("UPDATE nerdio_jobs SET status='working', payload=? WHERE id=?", JSON.stringify(p), j.id);
   if (c.mcp) { if (!(await pushMcp(j, l, p, fail))) return false; run("UPDATE nerdio_jobs SET status='sent', sent_at=?, error=? WHERE id=?", Date.now(), j._done && j._done.video_skipped ? '⚠️ ' + j._done.video_skipped : null, j.id); D.audit && D.audit(null, 'nerdio_push', { lecture: l.id, via: 'mcp' }); return true; }
   const ids = [];

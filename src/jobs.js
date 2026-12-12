@@ -203,6 +203,7 @@ async function tickOne() {
     try { await require('./autocoord').tick(); } catch (e) { console.error('auto coordinator tick', e); }
     try { await require('./pubchan').tick(); } catch (e) { console.error('public channel tick', e); }
     try { await require('./nerdio').tick(); } catch (e) { console.error('nerdio tick', e); }
+    try { await require('./autocoord').aiWaitTick(); } catch (e) { console.error('ai wait tick', e); }
     try { L.updateDeferrals(); } catch (e) { console.error('deferrals', e); }
     try { await supChecklistReminder(); } catch (e) { console.error('sup checklist reminder', e); }
     try { await weeklySummary(); } catch (e) { console.error('weekly summary', e); }

@@ -23,7 +23,7 @@ function context(b) {
   return { year: b.year, module: mod, exams: ex.map(e => `${e.name}${e.title ? ' ' + e.title : ''} يوم ${e.date}`), lectures_this_week: up || wk };
 }
 async function suggest(bid, kind, topic, uid) {
-  ensure(); const CL = require('./claude'); if (!CL.enabled()) throw Object.assign(new Error('مفتاح Claude مش متظبط على السيرفر'), { status: 400 });
+  ensure(); const CL = require('./claude'); if (!CL.enabled()) throw Object.assign(new Error('مفتاح الـ AI مش متظبط على السيرفر'), { status: 400 });
   const b = batch(bid), brand = setting('brand') || 'الأكاديمية', ctx = context(b), k = KINDS[kind] ? kind : 'custom';
   const guide = { religious: 'رسالة دينية قصيرة ودافية تشجّع على المذاكرة والصبر والنية. استخدم آية قرآنية مشهورة بنصها الصحيح مع اسم السورة، أو دعاء عام للمذاكرة والامتحانات. ممنوع أي حديث إلا لو صحيح ومشهور جدًا (البخاري أو مسلم) مع ذكر المصدر، ولو مش متأكد متكتبش أحاديث خالص.',
     subs: 'بوست يشجّع الطلبة اللي مش مشتركين يشتركوا ويفكّر المشتركين بقيمة اللي بياخدوه: المحاضرات المشروحة، ملفات الأسئلة، الملخصات، المتابعة. من غير مبالغة ولا وعود مش حقيقية، ومن غير أسعار.',

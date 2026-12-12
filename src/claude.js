@@ -101,19 +101,103 @@ function buildReport({ from, to, parts } = {}) {
   L_.push('', 'المطلوب منك يا Claude:', '1. الدنيا رايحة بيا على فين؟ أهم 5 حاجات بالأرقام.', '2. أنهي جامعات أكمّل فيها، وأنهي أوقف فيها أو أغيّر فيها حاجة (السعر، الدكاترة، الموظفين)، وليه؟', '3. أنهي دكاترة أوقف معاهم أو أقلّل شغلهم، وأنهي أزوّدهم؟', '4. أنهي موظفين شغالين كويس وأنهي محتاجين أوقف معاهم أو أكافئهم؟ (من نقطهم وتفاصيلها وتعديلات المشرفين)', '4ج. الليدرز: مين يكمل ومين يتبدل، وأنهي دفعات محتاجة ليدرز جداد (من تقييم الليدرز وتغطيتهم والمحاضرات اللي جت من خدمة العملاء)؟', '4ب. مين الدكاترة الأحسن والأضعف (من الالتزام وتقييم الفيديوهات والأسئلة)، ومين من بنك الدكاترة أضيفه الفترة الجاية ولأنهي مادة؟', '5. المخاطر الجاية (امتحانات الموديولات وفين كل دفعة في موديولاتها، مواد مفيهاش دكاترة كفاية، أقساط متأخرة).', 'اربط أرقام الاشتراكات والفلوس بكل موديول (من «موديول الأكاديمية» في بنك الجامعات) وبمكانه دلوقتي (في أوله/نصه/آخره) وبميعاد امتحانه.', '6. خطة عملية للأسبوعين الجايين.', 'اكتب بالعامية المصرية، ومباشر، وكل رأي وراه رقم من التقرير.');
   return FR.noPhones(L_.join('\n'));
 }
-/* ---------------- Claude API ---------------- */
-async function ask(system, messages, maxTokens = 3000) {
-  const key = process.env.ANTHROPIC_API_KEY; if (!key) return null;
-  try {
-    const r = await fetch((process.env.ANTHROPIC_API_URL || 'https://api.anthropic.com') + '/v1/messages', {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5', max_tokens: maxTokens, system, messages }), signal: AbortSignal.timeout(120e3) });
-    const j = await r.json(); if (!r.ok) { console.error('claude', j.error && j.error.message); return null; }
-    return (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('').trim() || null;
-  } catch (e) { console.error('claude', e.message); return null; }
+/* ---------------- AI provider, per academy ---------------- */
+// v2.38 each academy can have its own key (ChatGPT or Claude), its own model and a monthly limit; the server key in .env is the fallback.
+// Every call is counted (tokens → estimated cost per academy). When the key runs out of credit, is refused, or the monthly
+// limit is reached, AI work STOPS for that academy (nothing is passed on half-done) and the owner is told once; it resumes
+// by itself when the key/limit changes, or from the «استأنف» button.
+const PRICES = { 'gpt-4.1': [2, 8], 'gpt-4.1-mini': [0.4, 1.6], 'gpt-4o': [2.5, 10], 'gpt-4o-mini': [0.15, 0.6], 'gpt-5': [1.25, 10], 'gpt-5-mini': [0.25, 2], 'claude-sonnet': [3, 15], 'claude-haiku': [1, 5], 'claude-opus': [5, 25] }; // USD per 1M tokens (in, out), editable
+const getS = k => { try { const r = D.one('SELECT value FROM settings WHERE key=?', k); return r ? r.value : null; } catch { return null; } }; // read fresh: other processes/academies may change it
+const setS = (k, v) => (v == null || v === '' ? D.run('DELETE FROM settings WHERE key=?', k) : D.run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v)));
+function aiCfg() {
+  const own = (getS('ai_key') || '').trim(), ownP = getS('ai_provider') || '';
+  if (own) { const p = ownP === 'anthropic' || /^sk-ant-/.test(own) ? 'anthropic' : 'openai'; return { source: 'academy', provider: p, key: own, model: (getS('ai_model') || '').trim() || (p === 'openai' ? process.env.OPENAI_MODEL || 'gpt-4.1' : process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5') }; }
+  const a = process.env.ANTHROPIC_API_KEY, o = process.env.OPENAI_API_KEY; let p = null;
+  if (a && o) p = /openai|chatgpt|gpt/i.test(process.env.AI_PROVIDER || '') ? 'openai' : 'anthropic'; else p = a ? 'anthropic' : o ? 'openai' : null;
+  if (!p) return null;
+  return { source: 'server', provider: p, key: p === 'openai' ? o : a, model: p === 'openai' ? (getS('ai_model') || '').trim() || process.env.OPENAI_MODEL || 'gpt-4.1' : (getS('ai_model') || '').trim() || process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5' };
 }
+const provider = () => { const c = aiCfg(); return c ? c.provider : null; };
+function priceOf(model) {
+  const pin = Number(getS('ai_price_in')), pout = Number(getS('ai_price_out')); if (pin > 0 && pout > 0) return [pin, pout];
+  const m = String(model || '').toLowerCase(), k = Object.keys(PRICES).sort((a, b) => b.length - a.length).find(x => m.startsWith(x) || m.includes(x)); return PRICES[k] || [3, 15];
+}
+let usageReady = 0;
+function usageTable() { if (usageReady === D.aid()) return; usageReady = D.aid(); D.cur().exec('CREATE TABLE IF NOT EXISTS ai_usage(day TEXT NOT NULL, model TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, tin INTEGER NOT NULL DEFAULT 0, tout INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0, PRIMARY KEY(day, model))'); }
+function logUsage(model, tin, tout) {
+  try { usageTable(); const [pi, po] = priceOf(model), cost = (tin * pi + tout * po) / 1e6;
+    D.run('INSERT INTO ai_usage(day,model,calls,tin,tout,cost) VALUES(?,?,1,?,?,?) ON CONFLICT(day,model) DO UPDATE SET calls=calls+1, tin=tin+excluded.tin, tout=tout+excluded.tout, cost=cost+excluded.cost', L.dayStr(), model, tin || 0, tout || 0, cost);
+    const lim = Number(getS('ai_budget') || 0); if (lim > 0 && monthSpend() >= lim) block('budget', `وصلنا الحد الشهري (${lim}$)`); } catch (e) { console.error('ai usage', e.message); }
+}
+const monthSpend = () => { usageTable(); return Number((D.one('SELECT SUM(cost) c FROM ai_usage WHERE day>=?', L.dayStr().slice(0, 8) + '01') || {}).c || 0); };
+function usage() {
+  usageTable(); const m0 = L.dayStr().slice(0, 8) + '01';
+  const month = D.one('SELECT SUM(calls) calls, SUM(tin) tin, SUM(tout) tout, SUM(cost) cost FROM ai_usage WHERE day>=?', m0) || {};
+  return { month: { calls: month.calls || 0, tin: month.tin || 0, tout: month.tout || 0, cost: Math.round((month.cost || 0) * 100) / 100 }, days: D.all('SELECT day, SUM(calls) calls, SUM(cost) cost FROM ai_usage GROUP BY day ORDER BY day DESC LIMIT 31').map(d => ({ ...d, cost: Math.round(d.cost * 1000) / 1000 })) };
+}
+const blockedInfo = () => { try { return JSON.parse(getS('ai_blocked') || 'null'); } catch { return null; } };
+const blocked = () => !!blockedInfo();
+function block(kind, msg) {
+  if (blocked()) return; const c = aiCfg() || {};
+  setS('ai_blocked', JSON.stringify({ kind, msg: String(msg || '').slice(0, 300), at: Date.now(), key4: String(c.key || '').slice(-4), budget: getS('ai_budget') || '' }));
+  let name = ''; try { name = (D.academy(D.aid()) || {}).name || ''; } catch { /* single academy */ }
+  const why = kind === 'budget' ? 'وصلنا الحد الشهري اللي انت محدده' : kind === 'key' ? 'المفتاح اترفض (غلط أو اتلغى)' : 'رصيد المفتاح خلص';
+  const text = `⛔ مفتاح الـ AI · ${name}\n${why}.\n${msg ? `(${String(msg).slice(0, 160)})\n` : ''}\nكل الشغل اللي محتاجه (التنضيف، ومراجعة الأسئلة، والملخصات، والتجميعات، والجداول) واقف ومستني، ومفيش ملف هيعدّي من غير ما يتعمل.\nزوّد الرصيد أو الحد، أو غيّر المفتاح من الداشبورد، والشغل يكمّل لوحده.`;
+  try { require('./bot').sendAdmin(text).catch(() => null); } catch { /* bot off */ }
+}
+function unblock() { setS('ai_blocked', null); }
+// unblock by itself once the key or the limit changed
+function autoUnblock() { const b = blockedInfo(); if (!b) return; const c = aiCfg(); if (!c) return; if (c.key && String(c.key).slice(-4) !== b.key4) return unblock(); if (b.kind === 'budget') { const lim = Number(getS('ai_budget') || 0); if (!lim || lim > monthSpend()) unblock(); } }
+const outOfCredit = (status, msg) => status === 402 || /insufficient_quota|exceeded your current quota|credit balance|billing|payment required|quota/i.test(msg || '');
+const badKey = (status, msg) => status === 401 || /invalid[_ ]api[_ ]key|incorrect api key|authentication/i.test(msg || '');
+async function askAnthropic(c, system, messages, maxTokens) {
+  const r = await fetch((process.env.ANTHROPIC_API_URL || 'https://api.anthropic.com') + '/v1/messages', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': c.key, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: c.model, max_tokens: maxTokens, system, messages }), signal: AbortSignal.timeout(180e3) });
+  const j = await r.json().catch(() => ({})); if (!r.ok) return { err: r.status, msg: j.error && j.error.message };
+  return { text: (j.content || []).filter(x => x.type === 'text').map(x => x.text).join('').trim() || null, tin: (j.usage || {}).input_tokens || 0, tout: (j.usage || {}).output_tokens || 0 };
+}
+// Anthropic-style blocks → OpenAI Responses API parts (PDFs and images included)
+function toOpenAI(m) {
+  const asst = m.role === 'assistant', T = asst ? 'output_text' : 'input_text';
+  if (typeof m.content === 'string') return { role: m.role, content: [{ type: T, text: m.content }] };
+  const parts = (m.content || []).map(b => {
+    if (b.type === 'text') return { type: T, text: b.text };
+    if (b.type === 'image' && b.source) return { type: 'input_image', image_url: `data:${b.source.media_type};base64,${b.source.data}` };
+    if (b.type === 'document' && b.source) return b.source.type === 'text' ? { type: 'input_text', text: b.source.data } : { type: 'input_file', filename: b.title || 'file.pdf', file_data: `data:${b.source.media_type || 'application/pdf'};base64,${b.source.data}` };
+    return null;
+  }).filter(Boolean);
+  return { role: m.role, content: parts };
+}
+async function askOpenAI(c, system, messages, maxTokens) {
+  const r = await fetch((process.env.OPENAI_API_URL || 'https://api.openai.com') + '/v1/responses', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + c.key },
+    body: JSON.stringify({ model: c.model, instructions: system, input: messages.map(toOpenAI), max_output_tokens: Math.max(maxTokens, 1024) }), signal: AbortSignal.timeout(240e3) });
+  const j = await r.json().catch(() => ({})); if (!r.ok) return { err: r.status, msg: j.error && (j.error.code + ' ' + j.error.message) };
+  const t = typeof j.output_text === 'string' ? j.output_text : (j.output || []).flatMap(o => o.content || []).filter(x => x.type === 'output_text').map(x => x.text).join('');
+  return { text: String(t || '').trim() || null, tin: (j.usage || {}).input_tokens || 0, tout: (j.usage || {}).output_tokens || 0 };
+}
+async function ask(system, messages, maxTokens = 3000) {
+  autoUnblock(); if (blocked()) return null; const c = aiCfg(); if (!c) return null;
+  try {
+    const r = c.provider === 'openai' ? await askOpenAI(c, system, messages, maxTokens) : await askAnthropic(c, system, messages, maxTokens);
+    if (r.err) { console.error('ai', c.provider, r.err, r.msg); if (outOfCredit(r.err, r.msg)) block('credit', r.msg); else if (badKey(r.err, r.msg)) block('key', r.msg); return null; }
+    logUsage(c.model, r.tin, r.tout); return r.text;
+  } catch (e) { console.error('ai', e.message); return null; }
+}
+// owner settings (the key itself is never sent back, only its last 4 characters)
+function getConfig() { const c = aiCfg(); return { provider: c ? c.provider : null, source: c ? c.source : null, model: c ? c.model : null, key_set: !!(getS('ai_key') || '').trim(), key4: (getS('ai_key') || '').trim().slice(-4) || null, server_key: !!(process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY), budget: Number(getS('ai_budget') || 0), price_in: Number(getS('ai_price_in') || 0) || priceOf(c && c.model)[0], price_out: Number(getS('ai_price_out') || 0) || priceOf(c && c.model)[1], blocked: blockedInfo(), usage: usage() }; }
+function setConfig(b) {
+  if (b.key !== undefined) { const k = String(b.key || '').trim(); if (k && !/^sk-[A-Za-z0-9_\-]{20,}$/.test(k)) throw Object.assign(new Error('المفتاح شكله غلط. لازم يبدأ بـ sk-'), { status: 400 }); setS('ai_key', k || null); if (k) setS('ai_provider', /^sk-ant-/.test(k) ? 'anthropic' : 'openai'); unblock(); }
+  if (b.model !== undefined) setS('ai_model', String(b.model || '').trim().slice(0, 60) || null);
+  if (b.budget !== undefined) { const v = Number(b.budget); if (!(v >= 0)) throw Object.assign(new Error('الحد لازم رقم'), { status: 400 }); setS('ai_budget', v || null); autoUnblock(); }
+  if (b.price_in !== undefined) setS('ai_price_in', Number(b.price_in) > 0 ? Number(b.price_in) : null);
+  if (b.price_out !== undefined) setS('ai_price_out', Number(b.price_out) > 0 ? Number(b.price_out) : null);
+  return getConfig();
+}
+async function test() { unblock(); const t = await ask('Reply with the single word: OK', [{ role: 'user', content: 'ping' }], 20); const b = blockedInfo(); return { ok: !!t, answer: t, blocked: b }; }
 const SYS = 'إنت مستشار صاحب أكاديميات بتشرح محاضرات طب لطلبة جامعات (سعودية ومصرية). قدامك تقرير شامل من السيستم بتاعه. بتكلمه بالعامية المصرية، مباشر وصريح ومحترم، وكل رأي بتقوله لازم يكون وراه رقم من التقرير. لو حاجة مش في التقرير قول إنها مش موجودة ومتألفش أرقام. ممنوع تكتب أرقام تليفونات.';
-const enabled = () => !!process.env.ANTHROPIC_API_KEY;
+const enabled = () => !!aiCfg();
 async function chat(ownerId, { thread_id, message, from, to, parts }) {
   let th = thread_id ? one('SELECT * FROM claude_threads WHERE id=? AND owner_id=?', thread_id, ownerId) : null, T = Date.now();
   if (!th) { const rep = buildReport({ from, to, parts }); const id = Number(run('INSERT INTO claude_threads(owner_id,title,from_day,to_day,parts,report,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)', ownerId, String(message).slice(0, 60), from || null, to || null, JSON.stringify(parts || []), rep, T, T).lastInsertRowid); th = one('SELECT * FROM claude_threads WHERE id=?', id); }
@@ -121,7 +205,7 @@ async function chat(ownerId, { thread_id, message, from, to, parts }) {
   const hist = all('SELECT role, content FROM claude_msgs WHERE thread_id=? ORDER BY id', th.id).map(m => ({ role: m.role, content: m.content }));
   hist[0] = { role: 'user', content: `ده التقرير الشامل:\n\n${th.report.slice(0, 400000)}\n\n----\n${hist[0].content}` };
   const ans = await ask(SYS, hist, 4000);
-  const text = ans || (enabled() ? 'مقدرتش أوصل لـ Claude دلوقتي، جرّب تاني كمان شوية.' : 'مفتاح Claude مش متظبط على السيرفر (ANTHROPIC_API_KEY). تقدر تنسخ التقرير وتبعته في شات Claude عادي.');
+  const text = ans || (enabled() ? 'مقدرتش أوصل لـ Claude دلوقتي، جرّب تاني كمان شوية.' : 'مفتاح الـ AI مش متظبط على السيرفر (ANTHROPIC_API_KEY أو OPENAI_API_KEY). تقدر تنسخ التقرير وتبعته في شات Claude عادي.');
   run('INSERT INTO claude_msgs(thread_id,role,content,at) VALUES(?,?,?,?)', th.id, 'assistant', text, Date.now()); run('UPDATE claude_threads SET updated_at=? WHERE id=?', Date.now(), th.id);
   return { thread_id: th.id, answer: text, ai: !!ans };
 }
@@ -137,4 +221,4 @@ async function dailyBrief(force) {
   return text;
 }
 async function tick() { const hm = L.localHM ? L.localHM() : ''; const at = (D.core.prepare("SELECT value FROM platform_settings WHERE key='brief_time'").get() || {}).value; const t = at ? JSON.parse(at) : '23:00'; if (t && hm >= t) await dailyBrief(false); }
-module.exports = { hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };
+module.exports = { provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };
