@@ -16,8 +16,16 @@ async function pace(token) {
   lastAt.set(token, at); if (at > now) await sleep(at - now);
 }
 
+// v2.36 local Bot API server (--local): getFile gives an absolute path on disk instead of a download link.
+// Every place that downloads «${TG}/file/bot<token>/<file_path>» keeps working: serve those from disk.
+function localFile(u, base) {
+  const m = u.startsWith(base + '/file/bot') ? /^\/file\/bot[^/]+\/(\/.+)$/.exec(u.slice(base.length)) : null; if (!m) return null;
+  const fs = require('node:fs'), p = decodeURIComponent(m[1]); if (!p.startsWith('/') || p.includes('..') || !fs.existsSync(p)) return new Response(null, { status: 404 });
+  const { Readable } = require('node:stream'); return new Response(Readable.toWeb(fs.createReadStream(p)), { status: 200, headers: { 'content-length': String(fs.statSync(p).size) } });
+}
 async function tgFetch(url, opts) {
   const u = String(url), base = TG();
+  const lf = localFile(u, base); if (lf) return lf;
   if (!u.startsWith(base + '/bot') || !opts || opts.method !== 'POST') return orig(url, opts);
   const token = u.slice(base.length + 4).split('/')[0];
   for (let attempt = 0; ; attempt++) {

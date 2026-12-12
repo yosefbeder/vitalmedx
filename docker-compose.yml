@@ -8,5 +8,21 @@ services:
       - "127.0.0.1:3100:3000"   # Nginx بيوصل له من جوه السيرفر بس
     volumes:
       - vmx-data:/app/data      # قاعدة البيانات والنسخ الاحتياطية
+      - tgapi-data:/var/lib/telegram-bot-api:ro   # ملفات سيرفر تليجرام المحلي (للفيديوهات الكبيرة لنيرديو)
+
+  # سيرفر تليجرام المحلي: بيخلي السيرفر ينزّل فيديوهات لحد 2 جيجا (بدل 20 ميجا) عشان ترفع لنيرديو لوحدها.
+  # اختياري. شغّله بـ: docker compose --profile tgapi up -d  ثم  docker compose exec app node scripts/tg-local.js
+  # محتاج TELEGRAM_API_ID و TELEGRAM_API_HASH في .env (من my.telegram.org ← API development tools)
+  tgapi:
+    image: aiogram/telegram-bot-api:latest
+    container_name: vitalmedx-tgapi
+    restart: unless-stopped
+    profiles: ["tgapi"]
+    env_file: .env
+    environment:
+      TELEGRAM_LOCAL: "1"
+    volumes:
+      - tgapi-data:/var/lib/telegram-bot-api
 volumes:
   vmx-data:
+  tgapi-data:

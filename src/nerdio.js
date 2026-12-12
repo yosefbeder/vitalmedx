@@ -14,10 +14,12 @@ let ready = 0;
 function ensure() {
   if (ready === D.aid()) return; ready = D.aid(); const db = D.cur();
   const cols = all('PRAGMA table_info(modules)').map(c => c.name); if (!cols.includes('nerdio_module')) db.exec('ALTER TABLE modules ADD COLUMN nerdio_module TEXT');
+  if (!cols.includes('nerdio_course_id')) db.exec('ALTER TABLE modules ADD COLUMN nerdio_course_id TEXT');
   db.exec(`CREATE TABLE IF NOT EXISTS nerdio_subj(module_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, nerdio_subject TEXT NOT NULL, PRIMARY KEY(module_id, subject_id));
     CREATE TABLE IF NOT EXISTS nerdio_jobs(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'pending', tries INTEGER NOT NULL DEFAULT 0, error TEXT, payload TEXT, msg_ids TEXT, created_at INTEGER NOT NULL, sent_at INTEGER);`);
 }
-const cfg = () => ({ on: setting('nerdio_on') === '1', chan: setting('nerdio_chan') || '', url: process.env.NERDIO_URL || setting('nerdio_url') || '', since: Number(setting('nerdio_since') || 0) });
+const NX = () => require('./nerdiomcp');
+const cfg = () => ({ on: setting('nerdio_on') === '1', chan: setting('nerdio_chan') || '', url: process.env.NERDIO_URL || setting('nerdio_url') || '', since: Number(setting('nerdio_since') || 0), mcp: NX().connected() });
 const ready4 = l => !!(l && l.video_file && l.video_ok_at && (l.no_q || l.q_ok_at));
 const noPhones = s => String(s || '').replace(/(?:\+?\d[\d\s-]{8,}\d)/g, '').trim();
 
@@ -51,14 +53,43 @@ function queue(l) {
   run('INSERT OR IGNORE INTO nerdio_jobs(lecture_id,created_at) VALUES(?,?)', l.id, Date.now());
   return one('SELECT * FROM nerdio_jobs WHERE lecture_id=?', l.id);
 }
+// v2.36 direct upload through Nerdio's MCP: course → (نظري/عملي/مراجعة) → subject → video + MCQ + Notes, visible to students
+async function courseFor(m) {
+  if (m.nerdio_course_id) return m.nerdio_course_id;
+  const LD = require('./leaders'), want = m.nerdio_module || require('./clean').cleanTitle(m.name), cs = await NX().courses();
+  const exact = cs.filter(c => NX().norm(c.title) === NX().norm(want)); let pick = exact.length === 1 ? exact[0] : null;
+  if (!pick) { const r = cs.map(c => ({ ...c, s: LD.similarity(want, c.title) })).sort((a, b) => b.s - a.s); if (r[0] && r[0].s >= 0.8 && (!r[1] || r[1].s < r[0].s - 0.1)) pick = r[0]; }
+  if (!pick) throw Object.assign(new Error(`اختار كورس نيرديو لموديول «${m.name}» مرة واحدة من «🔗 نيرديو»`), { mapping: true });
+  run('UPDATE modules SET nerdio_course_id=?, nerdio_module=COALESCE(nerdio_module,?) WHERE id=?', pick.id, pick.title, m.id); return pick.id;
+}
+async function pushMcp(j, l, p, fail) {
+  const m = one('SELECT * FROM modules WHERE id=?', l.module_id), done = (() => { try { return JSON.parse(j.msg_ids || '{}') || {}; } catch { return {}; } })(), tmp = [];
+  const save = () => run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(done), j.id);
+  try {
+    const courseId = await courseFor(m), kind = p.kind === 'review' ? 'review' : p.part;
+    const { section } = await ensureSec(courseId, kind, p.subject), have = new Set(((section.content || []).map(x => `${x.type}:${x.title}`)));
+    done.course = courseId; done.section = section.id; save();
+    const items = [['video', 'VIDEO', p.title, () => NX().tgToFile(l.video_file, '.mp4'), 'video/mp4', 'lecture.mp4']];
+    if (p.has.questions) items.push(['questions', 'PDF', `MCQ ${p.title}`, () => NX().tgToFile(l.q_file, '.pdf'), 'application/pdf', 'mcq.pdf']);
+    if (p.has.summary && require('node:fs').existsSync(l.sum_path)) items.push(['summary', 'PDF', `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', 'notes.pdf']);
+    for (const [k, type, title, get, mime, fname] of items) {
+      if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] || 'exists'; continue; }
+      const f = await get(); if (f !== l.sum_path) tmp.push(f);
+      done[k] = await NX().uploadContent({ courseId, sectionId: section.id, title, type, file: f, mime, filename: `${p.title.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - ${fname}` }); save();
+    }
+    return true;
+  } catch (e) { return fail(e.message); } finally { for (const f of tmp) try { require('node:fs').unlinkSync(f); } catch { /* gone */ } }
+}
+const ensureSec = (...a) => NX().ensureSection(...a);
 async function push(j) {
   ensure(); const c = cfg(), l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) return run("UPDATE nerdio_jobs SET status='error', error=? WHERE id=?", 'المحاضرة اتمسحت', j.id);
   const fail = async msg => { run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", msg, j.id); if (j.tries + 1 === 3) await require('./autocoord').tell(l.batch_id, `⚠️ نيرديو: «${l.name}» مارفعتش (${msg}). صلّحها من «🔗 نيرديو» في المنسق الذكي وهتترفع لوحدها.`).catch(() => null); return false; };
   const p = payload(l);
   if (!p.module) return fail('المحاضرة مش متسجلة على موديول');
   if (!p.subject) return fail('المحاضرة مالهاش مادة');
-  if (!c.chan && !c.url) return fail('اكتب قناة استلام نيرديو الأول');
+  if (!c.mcp && !c.chan && !c.url) return fail('اربط نيرديو الأول من «🔗 نيرديو»');
   run("UPDATE nerdio_jobs SET status='working', payload=? WHERE id=?", JSON.stringify(p), j.id);
+  if (c.mcp) { if (!(await pushMcp(j, l, p, fail))) return false; run("UPDATE nerdio_jobs SET status='sent', sent_at=?, error=NULL WHERE id=?", Date.now(), j.id); D.audit && D.audit(null, 'nerdio_push', { lecture: l.id, via: 'mcp' }); return true; }
   const ids = [];
   if (c.chan) {
     const v = await bot().forwardFile(c.chan, l.video_file, 'video', caption(p)); if (!v) return fail('البوت مقدرش ينشر في قناة نيرديو (اتأكد إنه أدمن)');
@@ -78,25 +109,31 @@ async function push(j) {
   return true;
 }
 async function onApproved(l) { const j = queue(l); if (j && j.status !== 'sent') return push(j); return false; }
+const busy = new Set();
 async function tick() {
-  ensure(); const c = cfg(); if (!c.on) return;
+  ensure(); const c = cfg(); if (!c.on) return; const a = D.aid(); if (busy.has(a)) return; busy.add(a);
+  try {
   for (const l of all(`SELECT l.* FROM lectures l LEFT JOIN nerdio_jobs j ON j.lecture_id=l.id WHERE j.id IS NULL AND l.video_ok_at IS NOT NULL AND l.video_ok_at>=? AND l.video_file IS NOT NULL AND (COALESCE(l.no_q,0)=1 OR l.q_ok_at IS NOT NULL) LIMIT 20`, c.since || 0)) queue(l);
+  run("UPDATE nerdio_jobs SET status='error', error='اتقطع في النص، هيتعاد' WHERE status='working' AND created_at<?", Date.now() - 6 * 3600e3);
   for (const j of all("SELECT * FROM nerdio_jobs WHERE status IN ('pending','error') AND tries<6 ORDER BY id LIMIT 10")) await push(j).catch(e => run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", e.message, j.id));
+  } finally { busy.delete(a); }
 }
 function overview(bids) {
   ensure(); const c = cfg(), inB = (bids.length ? bids : [0]).join(',');
-  const modules = all(`SELECT m.id, m.batch_id, m.name, m.nerdio_module, m.status FROM modules m WHERE m.batch_id IN (${inB}) ORDER BY m.batch_id, m.id`);
+  const modules = all(`SELECT m.id, m.batch_id, m.name, m.nerdio_module, m.nerdio_course_id, m.status FROM modules m WHERE m.batch_id IN (${inB}) ORDER BY m.batch_id, m.id`);
   const subjects = all(`SELECT DISTINCT l.module_id, s.id subject_id, s.name, ns.nerdio_subject FROM lectures l JOIN subjects s ON s.id=l.subject_id LEFT JOIN nerdio_subj ns ON ns.module_id=l.module_id AND ns.subject_id=s.id WHERE l.batch_id IN (${inB}) AND l.module_id IS NOT NULL ORDER BY s.name`);
   const jobs = all(`SELECT j.*, l.name lecture, l.batch_id FROM nerdio_jobs j JOIN lectures l ON l.id=j.lecture_id WHERE l.batch_id IN (${inB}) ORDER BY j.id DESC LIMIT 60`).map(j => ({ ...j, payload: j.payload ? JSON.parse(j.payload) : null }));
-  return { on: c.on, chan: c.chan, url: !!c.url, modules, subjects, jobs };
+  let account = null; try { account = JSON.parse(setting('nerdio_account') || 'null'); } catch { /* none */ }
+  return { on: c.on, chan: c.chan, url: !!c.url, mcp: c.mcp, mcp_url: NX().mcpUrl(), account, redirect: NX().redirectUri(), modules, subjects, jobs };
 }
 function configure(b) {
   ensure();
   if (b.chan !== undefined) { const v = String(b.chan || '').trim(); if (v && !/^(-100\d{6,}|@[A-Za-z0-9_]{5,})$/.test(v)) throw Object.assign(new Error('رقم القناة لازم يبدأ بـ -100 أو @'), { status: 400 }); set('nerdio_chan', v); }
+  if (b.mcp_url !== undefined) { const v = String(b.mcp_url || '').trim(); if (v && !/^https:\/\/[^\s]+$/.test(v)) throw Object.assign(new Error('لينك الـ MCP لازم يبدأ بـ https://'), { status: 400 }); if (v !== NX().mcpUrl()) { set('nerdio_mcp_url', v); NX().disconnect(); } }
   if (b.on !== undefined) { const on = !!b.on; if (on && setting('nerdio_on') !== '1') set('nerdio_since', Date.now()); set('nerdio_on', on ? '1' : '0'); }
   return cfg();
 }
-function mapModule(id, name) { ensure(); run('UPDATE modules SET nerdio_module=? WHERE id=?', String(name || '').trim().slice(0, 120) || null, id); }
+function mapModule(id, name, courseId) { ensure(); if (courseId !== undefined) run('UPDATE modules SET nerdio_course_id=? WHERE id=?', courseId || null, id); if (name !== undefined) run('UPDATE modules SET nerdio_module=? WHERE id=?', String(name || '').trim().slice(0, 120) || null, id); }
 function mapSubject(mid, sid, name) { ensure(); const n = String(name || '').trim().slice(0, 120); if (n) run('INSERT INTO nerdio_subj(module_id,subject_id,nerdio_subject) VALUES(?,?,?) ON CONFLICT(module_id,subject_id) DO UPDATE SET nerdio_subject=excluded.nerdio_subject', mid, sid, n); else run('DELETE FROM nerdio_subj WHERE module_id=? AND subject_id=?', mid, sid); }
 async function retry(id) { ensure(); run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL WHERE id=?", id); const j = one('SELECT * FROM nerdio_jobs WHERE id=?', id); if (!j) throw Object.assign(new Error('مش موجود'), { status: 404 }); return push(j); }
 async function sendNow(lectureId) { ensure(); const l = one('SELECT * FROM lectures WHERE id=?', lectureId); if (!ready4(l)) throw Object.assign(new Error('المحاضرة لسه متعتمدتش (الفيديو والأسئلة)'), { status: 400 }); run('INSERT OR IGNORE INTO nerdio_jobs(lecture_id,created_at) VALUES(?,?)', l.id, Date.now()); return retry(one('SELECT id FROM nerdio_jobs WHERE lecture_id=?', l.id).id); }

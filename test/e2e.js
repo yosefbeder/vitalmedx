@@ -1774,6 +1774,60 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         tgCalls.length = 0; const NJ = require('../src/nerdio'); await DB.withAcademy(1, () => NJ.tick()); ok(!tgCalls.some(c => c.body.chat_id === '-1009999999999' && c.method === 'sendVideo' && (c.body.caption || '').includes(`vm-1-${NL.id}"`)), 'never pushed twice');
         await admin.req('PATCH', '/api/nerdio', { on: false });
       }
+      // v2.36 direct upload through Nerdio's MCP (mock Nerdio: OAuth + MCP + presigned PUT)
+      {
+        const http = require('http'), NXS = { puts: [], contents: [], sections: [], calls: [], tokens: 0 };
+        const C1 = { id: 'c1', title: 'Cvs 3.2.2', sections: [{ id: 't', title: 'القسم النظري', parentSectionId: null, content: [] }, { id: 'tp', title: 'Pathology', parentSectionId: 't', content: [] }, { id: 'r', title: 'قسم المراجعه', parentSectionId: null, content: [] }] };
+        const NS = http.createServer((req, res) => { const ch = []; req.on('data', d => ch.push(d)); req.on('end', () => {
+          const raw = Buffer.concat(ch), u = new URL(req.url, 'http://x'), J = (o, h = {}) => { res.writeHead(200, { 'content-type': 'application/json', ...h }); res.end(JSON.stringify(o)); }, base = `http://127.0.0.1:${NS.address().port}`;
+          if (u.pathname === '/.well-known/oauth-protected-resource/mcp' || u.pathname === '/.well-known/oauth-protected-resource') return J({ resource: base + '/mcp', authorization_servers: [base] });
+          if (u.pathname === '/.well-known/oauth-authorization-server') return J({ authorization_endpoint: base + '/authorize', token_endpoint: base + '/token', registration_endpoint: base + '/register', scopes_supported: ['dashboard:read', 'dashboard:write'] });
+          if (u.pathname === '/register') return J({ client_id: 'cli-1' });
+          if (u.pathname === '/authorize') { NXS.auth = Object.fromEntries(u.searchParams); res.writeHead(302, { location: `${u.searchParams.get('redirect_uri')}?code=abc&state=${u.searchParams.get('state')}` }); return res.end(); }
+          if (u.pathname === '/token') { const f = new URLSearchParams(raw.toString()); NXS.tokens++; if (f.get('grant_type') === 'authorization_code' && (f.get('code') !== 'abc' || !f.get('code_verifier'))) { res.writeHead(400); return res.end('{}'); } return J({ access_token: 'tok' + NXS.tokens, refresh_token: 'ref', expires_in: 3600 }); }
+          if (u.pathname.startsWith('/put/')) { NXS.puts.push({ path: u.pathname, size: raw.length, type: req.headers['content-type'] }); res.writeHead(200); return res.end(); }
+          if (u.pathname === '/mcp') {
+            if (!/^Bearer tok/.test(req.headers.authorization || '')) { res.writeHead(401, { 'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` }); return res.end(); }
+            const m = JSON.parse(raw.toString() || '{}'); if (!m.id) { res.writeHead(202); return res.end(); }
+            if (m.method === 'initialize') return J({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'nerdio' } } }, { 'mcp-session-id': 'S1' });
+            const a = m.params.arguments || {}, out = o => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify(o) }] } })}\n\n`); };
+            NXS.calls.push(m.params.name + ' ' + (a.action || ''));
+            if (m.params.name === 'dashboard_identity') return out({ user: { fullName: 'MEDX ACADEMY', role: 'TEACHER' } });
+            if (a.action === 'get:courses/dashboard') return out({ status: 200, body: { courses: [{ id: 'c1', title: 'Cvs 3.2.2' }, { id: 'c2', title: 'GIT 4.3.3' }], pagination: { totalPages: 1 } } });
+            if (a.action === 'get:courses/dashboard/[courseId]') return out({ status: 200, body: C1 });
+            if (a.action === 'post:courses/dashboard/[courseId]') { const sec = { id: 's' + (C1.sections.length + 1), title: a.body.title, parentSectionId: a.body.parentSectionId, content: [] }; C1.sections.push(sec); NXS.sections.push(sec.title); return out({ status: 201, body: { id: sec.id } }); }
+            if (a.action === 'post:courses/[courseId]/sections/[sectionId]/uploads') return out({ status: 200, body: { uploadUrl: `${base}/put/${a.body.filename.replace(/\W+/g, '_')}`, key: 'k/' + a.body.filename } });
+            if (a.action === 'post:sections/[id]/contents') { const sec = C1.sections.find(x => x.id === a.parameters.id); sec.content.push({ title: a.body.title, type: a.body.type }); NXS.contents.push({ sec: sec.title, ...a.body }); return out({ status: 201, body: { id: 'ct' + NXS.contents.length } }); }
+            return out({ status: 404, body: { error: 'unknown action ' + a.action } });
+          }
+          res.writeHead(404); res.end();
+        }); });
+        await new Promise(r => NS.listen(0, '127.0.0.1', r)); const NB = `http://127.0.0.1:${NS.address().port}`;
+        const oldPub = process.env.PUBLIC_URL; process.env.PUBLIC_URL = `http://127.0.0.1:${PORT}`;
+        await admin.req('PATCH', '/api/nerdio', { mcp_url: 'http://bad' }).then(() => ok(false), e => ok(e.status === 400, 'MCP link must be https'));
+        DB.withAcademy(1, () => DB.run("INSERT INTO settings(key,value) VALUES('nerdio_mcp_url',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", NB + '/mcp'));
+        await walaa.req('POST', '/api/nerdio/oauth/start').then(() => ok(false), e => ok(e.status === 403, 'only admin connects Nerdio'));
+        const st = await admin.req('POST', '/api/nerdio/oauth/start'); ok(st.url.startsWith(NB + '/authorize') && /code_challenge_method=S256/.test(st.url) && /client_id=cli-1/.test(st.url), 'OAuth start: discovery + client registration + PKCE');
+        const az = await fetch(st.url, { redirect: 'manual' }), back = new URL(az.headers.get('location'));
+        const cb = await fetch(`http://127.0.0.1:${PORT}${back.pathname}${back.search}`, { redirect: 'manual', headers: { cookie: admin.cookie } }); ok(cb.status === 302 && /#nerdio=ok/.test(cb.headers.get('location')), 'OAuth callback stores the token');
+        const ov2 = await admin.req('GET', '/api/nerdio'); ok(ov2.mcp && ov2.account && ov2.account.name === 'MEDX ACADEMY', 'connected as the Nerdio account');
+        const cl = await admin.req('GET', '/api/nerdio/courses'); ok(cl.courses.length === 2 && cl.courses[0].title === 'Cvs 3.2.2', 'Nerdio courses listed for mapping');
+        const ML = DB.withAcademy(1, () => DB.one("SELECT * FROM lectures WHERE video_ok_at IS NOT NULL AND video_file IS NOT NULL AND (COALESCE(no_q,0)=1 OR q_ok_at IS NOT NULL) AND module_id IS NOT NULL AND subject_id IS NOT NULL ORDER BY id DESC LIMIT 1"));
+        await admin.req('PATCH', '/api/nerdio/modules/' + ML.module_id, { nerdio_course_id: 'c1', nerdio_module: 'Cvs 3.2.2' });
+        DB.withAcademy(1, () => DB.run("UPDATE lectures SET type='practical' WHERE id=?", ML.id));
+        const r1 = await admin.req('POST', `/api/nerdio/lectures/${ML.id}/send`); const ovm = await admin.req('GET', '/api/nerdio'), jm = ovm.jobs.find(j => j.lecture_id === ML.id);
+        ok(r1.ok && jm.status === 'sent', 'uploaded straight to Nerdio through MCP' + (jm.error ? ' (' + jm.error + ')' : ''));
+        ok(NXS.sections.join('|') === 'القسم العملي|Pathology', 'practical lecture → «القسم العملي» → Pathology (created because missing)');
+        const vids = NXS.contents.filter(c => c.type === 'VIDEO'), pdfs = NXS.contents.filter(c => c.type === 'PDF');
+        ok(vids.length === 1 && pdfs.some(c => /^MCQ /.test(c.title)) && pdfs.some(c => /^Notes /.test(c.title)) && NXS.contents.every(c => c.isHidden === false && c.key && c.sec === 'Pathology'), 'video + MCQ + Notes created visible in the right section');
+        ok(NXS.puts.length === NXS.contents.length && NXS.puts.every(p => p.size > 0), 'bytes PUT server-to-server to the presigned links');
+        ok(!NXS.calls.some(c => /change_dashboard (delete|patch)/.test(c)), 'nothing deleted or changed on Nerdio');
+        const n0 = NXS.contents.length; await admin.req('POST', `/api/nerdio/jobs/${jm.id}/retry`); ok(NXS.contents.length === n0, 'retry never duplicates');
+        DB.withAcademy(1, () => DB.run("UPDATE settings SET value=? WHERE key='nerdio_oauth'", JSON.stringify({ ...JSON.parse(DB.withAcademy(1, () => DB.one("SELECT value FROM settings WHERE key='nerdio_oauth'")).value), access_token: 'old', expires_at: 0 })));
+        const tk0 = NXS.tokens; await admin.req('GET', '/api/nerdio/courses'); ok(NXS.tokens === tk0 + 1, 'expired token refreshed automatically');
+        await admin.req('POST', '/api/nerdio/disconnect'); ok(!(await admin.req('GET', '/api/nerdio')).mcp, 'disconnect');
+        process.env.PUBLIC_URL = oldPub || ''; if (!oldPub) delete process.env.PUBLIC_URL; NS.close();
+      }
       // doctors: one reminder with all waiting questions, repeated; CS can remind now
       const Q1 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال مستني الدكتور 1', student: 'ط1' });
       const Q2 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال مستني الدكتور 2', student: 'ط2' });

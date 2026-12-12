@@ -1,4 +1,10 @@
-# Vital Med → Nerdio: automatic lecture hand-off (v2.35)
+# Vital Med → Nerdio: automatic lecture hand-off
+
+> **v2.36: the main route is now direct through Nerdio's MCP.** The admin connects once from «المنسق الذكي ← 🔗 نيرديو», signing in with OAuth.
+> The server then creates the content itself: course → القسم النظري / العملي / المراجعه → subject → VIDEO + «MCQ …» + «Notes …», all visible to students.
+> For videos over 20 MB, run the local Telegram server (`docker compose --profile tgapi up -d`, then `node scripts/tg-local.js`).
+> The channel hand-off below is the fallback, for when the MCP is not connected.
+
 
 When a lecture is fully approved on Vital Med, the team bot posts it in a private **Nerdio inbox channel**. Approved means:
 
