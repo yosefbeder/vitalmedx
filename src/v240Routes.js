@@ -18,6 +18,15 @@ module.exports = function register(route) {
   route('POST', '/api/guide/rules/props/:id', async ({ u, p, body }) => { admin(u); return wrap(() => G.decideProp(u, int(p.id), !!body.ok, body.text)); });
   route('POST', '/api/guide/rules/props', async ({ u, body }) => { admin(u); const t = String(body.text || '').trim(); if (!t) fail(400, 'اكتب التعليمة'); G.ensure(); return wrap(() => G.decideProp(u, Number(run('INSERT INTO rule_props(text,src,by_id,at) VALUES(?,?,?,?)', t.slice(0, 300), 'owner', u.id, Date.now()).lastInsertRowid), true)); });
 
+  // how hard the guide questions are: % easy / medium / hard for the academy, and per university if different
+  route('GET', '/api/guide/qmix', async ({ u }) => { admin(u); let per = {}; try { per = JSON.parse(D.setting('q_mix_u') || '{}') || {}; } catch { /* */ }
+    return { academy: G.mixFor(null), per, unis: all('SELECT id, name FROM universities ORDER BY name').map(x => ({ ...x, mix: per[x.id] || null })) }; });
+  route('PUT', '/api/guide/qmix', async ({ u, body }) => { admin(u);
+    const ok = m => { const e = int(m.easy), md = int(m.medium), h = int(m.hard); if ([e, md, h].some(x => x == null || x < 0 || x > 100) || e + md + h !== 100) fail(400, 'النسب لازم مجموعها 100'); return { easy: e, medium: md, hard: h }; };
+    if (body.uni_id) { let per = {}; try { per = JSON.parse(D.setting('q_mix_u') || '{}') || {}; } catch { /* */ } const id = int(body.uni_id); if (!one('SELECT 1 FROM universities WHERE id=?', id)) fail(400, 'الجامعة مش موجودة');
+      if (body.mix) per[id] = ok(body.mix); else delete per[id]; setS('q_mix_u', JSON.stringify(per)); }
+    else setS('q_mix', JSON.stringify(ok(body.mix || {})));
+    return { ok: true, academy: G.mixFor(null) }; });
   // the models on the key, each with the approximate cost of a 40-slide lecture
   const modelsMap = () => { try { return JSON.parse(D.setting('guide_models') || '{}') || {}; } catch { return {}; } };
   route('GET', '/api/ai/models', async ({ u, q }) => {

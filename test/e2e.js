@@ -2101,6 +2101,15 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await admin.req('POST', `/api/guide/rules/props/${prop}`, { ok: true, text: 'متكتبش أسماء دكاترة' }); ok(/متكتبش أسماء دكاترة/.test((await admin.req('GET', '/api/guide/rules')).text), 'approved rule added to the instructions file');
       await walaa.req('GET', '/api/guide/rules').then(() => ok(false), e => ok(e.status === 403, 'instructions file: admin only'));
       await admin.req('PUT', '/api/guide/rules', { text: 'x'.repeat(7000) }).then(() => ok(false), e => ok(e.status === 400, 'instructions file has a size cap'));
+      // question difficulty: a mix per academy / university, graded easy → hard
+      await admin.req('PUT', '/api/guide/qmix', { mix: { easy: 50, medium: 30, hard: 10 } }).then(() => ok(false), e => ok(e.status === 400, 'difficulty mix must add up to 100'));
+      await admin.req('PUT', '/api/guide/qmix', { mix: { easy: 20, medium: 40, hard: 40 } }); await admin.req('PUT', '/api/guide/qmix', { uni_id: ga.uni_id, mix: { easy: 60, medium: 30, hard: 10 } });
+      const qm = await admin.req('GET', '/api/guide/qmix'); ok(qm.academy.hard === 40 && qm.unis.find(x => x.id === ga.uni_id).mix.easy === 60, 'difficulty mix saved for the academy and one university');
+      const gq = G.gradeQs([{ q: 'a', level: 'hard' }, { q: 'b', level: 'easy' }, { q: 'c' }, { q: 'd', level: 'easy' }]); ok(gq.map(x => x.q).join('') === 'bdca' && gq[2].level === 'medium', 'questions ordered easy → medium → hard');
+      const c4 = claudeCalls.length; await A1(() => G.build({ buf: Buffer.concat([deckA, Buffer.from('\n%q')]), name: 'q.pdf', title: 'Mix deck', batch_id: b11.id }));
+      ok(claudeCalls.slice(c4).some(q => /exam questions/.test(q.system || '') && /Difficulty: 5 easy .* 2 medium .* 1 hard/.test(JSON.stringify(q.messages))), 'the university\'s mix goes into the request (8 MCQs → 5 easy, 2 medium, 1 hard)');
+      const lvH = H.bookHtml({ title: 'x', slides: [], mcqs: [{ q: 'e1', options: ['a', 'b'], answer: 'A', level: 'easy' }, { q: 'h1', options: ['a', 'b'], answer: 'B', level: 'hard' }] }, { title: 'x' }); ok(/Easy · 1/.test(lvH) && /Hard · 1/.test(lvH), 'the file shows the levels');
+      await admin.req('PUT', '/api/guide/qmix', { uni_id: ga.uni_id }); await admin.req('PUT', '/api/guide/qmix', { mix: { easy: 30, medium: 50, hard: 20 } });
       const est = A1(() => G.estimate(40, 'gpt-4.1')); ok(est.explain_model === 'gpt-4.1' && est.explain_usd < A1(() => G.estimate(40, 'gpt-6.3-astra')).explain_usd && est.questions_usd > 0, 'cost of a 40-slide file per model (explanation) + questions on the academy model');
       A1(() => DB.run("INSERT INTO settings(key,value) VALUES('guide_models',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify({ [ga.uni_id]: 'gpt-4.1-mini' }))); const c3 = claudeCalls.length;
       await A1(() => G.build({ buf: Buffer.concat([deckB, Buffer.from('\n%y')]), name: 'd.pdf', title: 'Cheap uni', batch_id: b11.id, fresh: true })).catch(() => null);
