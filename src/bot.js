@@ -457,6 +457,8 @@ async function onCallback(q) {
   if (/^ac:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./autocoord').onTeamCb(q, u); }
   if (/^ldf:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./leaders').onTeamCb(q, u); }
   if (/^mx:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./modules').onCallback(q, u); }
+  if (/^gx:\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); const id = Number(q.data.split(':')[1]);
+    setFlow(from, 'gfx', 'note', { id }); await ans(q); return send(chat, `🧾 اكتب الغلطة اللي لقيتها في دليل المحاضرة #${id} (رقم السلايد أو السؤال وإيه الصح) في رسالة واحدة:`); }
   if (/^fr:/.test(q.data || '')) {
     const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from), [, id, v] = q.data.split(':');
     if (!u) return ans(q);
@@ -1003,6 +1005,7 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
     const r = await require('./actions').sendChat(user, to, { body: text || m.caption || '', file: mc ? { file_id: mc[1], kind: mc[0] } : null });
     return send(chat, r.delivered ? `↗️ اتبعتت لـ ${to.name} ✓` : `↗️ اتسجلت لـ ${to.name}، بس هو مش رابط البوت (هيشوفها في اللوحة).`, endKb('⏹ إنهاء المحادثة'));
   }
+  if (fl.kind === 'gfx' && text) { endFlow(tg); try { await require('./guide').reportFix(user, d.id, text.slice(0, 1500)); return send(chat, '✓ شكرًا، الغلطة وصلت للمشرف وهتتصلح قبل ما الملف يتنشر للطلبة.'); } catch (e) { return send(chat, '⚠️ ' + e.message); } }
   if (fl.kind === 'frn' && text) { const l = await fileReviewed(user, d.id, false, text.slice(0, 1000)); endFlow(tg); return send(chat, l ? '✓ اتسجل، والغلط وصل لماسك الدفعة.' : 'مش مسموح'); }
   if (fl.kind === 'th') return onThreadInput(d, m, user, chat, tg, text, mc);
   if (fl.kind === 'new' && fl.step === 'subject' && text) {

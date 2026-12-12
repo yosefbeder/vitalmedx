@@ -39,12 +39,56 @@ const STYLE_CSS = {
   classic: '',
   calm: `body{background:#fbf8f3}.bg{background:linear-gradient(180deg,#fbf8f3,#f6f1e8)}.strip{height:3mm}.hero{background:#fffdf9!important;color:#2b2a28;border:1px solid #e9dfcf;box-shadow:0 1mm 4mm rgba(80,60,20,.06)}.hero:before,.hero:after{display:none}.hero .brand{color:#7a6a52}.hero h1{color:#2f3b52}.chip{background:#f3ece0!important;border-color:#e6dac6!important;color:#5c5140}.intro{background:#f7f1e6!important;color:#4a4236}.sec{border-top:none!important;border-right:1.2mm solid var(--acc);box-shadow:none;border:1px solid #efe6d8}.num{background:#f3ece0!important;color:#2f3b52!important}.sec h3{color:#2f3b52}.hy{background:#fffaf0}table.t th{background:#2f3b52}`,
   minimal: `body{background:#fff}.bg{background:#fff}.strip{height:1.2mm}.strip:after{display:none}.hero{background:#fff!important;color:#111;border-bottom:2px solid var(--main);border-radius:0;padding:6mm 0 5mm}.hero:before,.hero:after{display:none}.hero .brand{color:#555}.hero h1{color:var(--main);font-size:24pt;letter-spacing:-.01em}.chip{background:#f2f4f7!important;border:none!important;color:#333}.intro{background:none!important;color:#333;padding:0}.sec{box-shadow:none;border:none!important;border-top:1px solid #e3e6ea!important;border-radius:0;padding:5mm 0}.num{background:none!important;color:var(--main)!important;border:1.5px solid var(--main)}.hy,.focus{border-radius:6px}.qs{border-style:solid;border-color:#e3e6ea}`,
+  paper: `.bg{background:#faf7f1}.strip{height:1.2mm;background:#8a9a7b}.strip:after{display:none}body{color:#2f3437;background:#faf7f1}
+.hero{background:#fff!important;color:#2f3437;border:1px solid #e6e1d6;border-radius:12px;box-shadow:none}.hero:before,.hero:after{display:none}.hero .brand{color:#3e4a3d}.hero h1{color:#3e4a3d;font-weight:700}.kind{background:#eef0e6!important;color:#3e4a3d!important;font-weight:600}
+.chip{background:#eef0e6!important;border:none!important;color:#3e4a3d}.intro{background:#faf7f1!important;color:#2f3437;border-radius:8px}.verse{color:#7b8591}
+.box{border-radius:12px}.hy{background:#fff;border:1px solid #e6e1d6;border-right:1.2mm solid #d8b46a}.hy h2{color:#3e4a3d}.focus{background:#fff;border:1px solid #e6e1d6;border-right:1.2mm solid #c9867a}.focus h2{color:#9a5146}
+.sec{border:1px solid #e6e1d6!important;border-top:1px solid #e6e1d6!important;border-radius:12px;box-shadow:none;background:#fff}.sec h3{color:#3e4a3d;font-weight:700}.num{background:#eef0e6!important;color:#3e4a3d!important;font-weight:700}.sec .ul li:before{background:#8a9a7b;width:1.6mm;height:1.6mm;top:2.4mm}.ul li:before{background:#8a9a7b}.rtl li:before{background:#c9867a}
+.eye{background:#faf7f1;border-right:1mm solid #d8b46a;border-radius:6px;color:#2f3437;font-weight:500}table.t{border:1px solid #e6e1d6;border-radius:8px}table.t th{background:#eef0e6;color:#3e4a3d}table.t td:first-child{color:#3e4a3d}table.t tr:nth-child(even) td{background:#faf7f1}
+.slide{box-shadow:none!important;border:1px solid #e6e1d6}.qs{border:1px solid #e6e1d6;background:#fff;border-radius:12px}.qs h2{color:#3e4a3d}.opt{border:1px solid #e6e1d6;background:#fff;border-radius:6px}.opt b{color:#8a9a7b}.key{background:#faf7f1}.qcard{box-shadow:none;border:1px solid #e6e1d6}.n{background:#eef0e6;color:#3e4a3d}.subj span{background:#eef0e6;color:#3e4a3d}
+.foot{background:#fff;border-top:1px solid #e6e1d6;color:#8a929c}.foot b{color:#3e4a3d}`,
+  serene: `.bg{background:#f4f7fa}.strip{height:1.2mm;background:#5b86a8}.strip:after{display:none}body{color:#29323b;background:#f4f7fa}
+.hero{background:#fff!important;color:#29323b;border:1px solid #dde5ec;border-radius:12px;box-shadow:none}.hero:before,.hero:after{display:none}.hero .brand{color:#2f5675}.hero h1{color:#2f5675;font-weight:700}.kind{background:#e8f0f6!important;color:#2f5675!important;font-weight:600}
+.chip{background:#e8f0f6!important;border:none!important;color:#2f5675}.intro{background:#f4f7fa!important;color:#29323b;border-radius:8px}.verse{color:#7b8591}
+.box{border-radius:12px}.hy{background:#fff;border:1px solid #dde5ec;border-right:1.2mm solid #e2b66b}.hy h2{color:#2f5675}.focus{background:#fff;border:1px solid #dde5ec;border-right:1.2mm solid #c9867a}.focus h2{color:#9a5146}
+.sec{border:1px solid #dde5ec!important;border-top:1px solid #dde5ec!important;border-radius:12px;box-shadow:none;background:#fff}.sec h3{color:#2f5675;font-weight:700}.num{background:#e8f0f6!important;color:#2f5675!important;font-weight:700}.sec .ul li:before{background:#5b86a8;width:1.6mm;height:1.6mm;top:2.4mm}.ul li:before{background:#5b86a8}.rtl li:before{background:#c9867a}
+.eye{background:#f4f7fa;border-right:1mm solid #e2b66b;border-radius:6px;color:#29323b;font-weight:500}table.t{border:1px solid #dde5ec;border-radius:8px}table.t th{background:#e8f0f6;color:#2f5675}table.t td:first-child{color:#2f5675}table.t tr:nth-child(even) td{background:#f4f7fa}
+.slide{box-shadow:none!important;border:1px solid #dde5ec}.qs{border:1px solid #dde5ec;background:#fff;border-radius:12px}.qs h2{color:#2f5675}.opt{border:1px solid #dde5ec;background:#fff;border-radius:6px}.opt b{color:#5b86a8}.key{background:#f4f7fa}.qcard{box-shadow:none;border:1px solid #dde5ec}.n{background:#e8f0f6;color:#2f5675}.subj span{background:#e8f0f6;color:#2f5675}
+.foot{background:#fff;border-top:1px solid #dde5ec;color:#8a929c}.foot b{color:#2f5675}
+.pair{gap:7mm;margin:7mm 0}.pair .sec{border:none!important;background:transparent;padding:1mm 0}.pair .sec h3{font-size:12.5pt;margin-bottom:2mm}.pair .num{min-width:6.5mm;height:6.5mm;font-size:9pt}
+.eye{background:transparent;border-right:.8mm solid #e2b66b;border-radius:0;padding:.5mm 3mm;margin-top:2.5mm;font-weight:500;color:#4a5560}.sec .ul li{margin:1.6mm 0}.slide .tag{background:transparent;color:#9aa6b2;font-weight:500}
+.hy,.focus{border:none;border-right:1mm solid #e2b66b;background:#fff}.focus{border-right-color:#c9867a}.chip{font-size:8pt}`,
+  sage: `.bg{background:#f6f8f5}.strip{height:1.2mm;background:#6f9480}.strip:after{display:none}body{color:#2c3330;background:#f6f8f5}
+.hero{background:#fff!important;color:#2c3330;border:1px solid #dbe4dd;border-radius:12px;box-shadow:none}.hero:before,.hero:after{display:none}.hero .brand{color:#355446}.hero h1{color:#355446;font-weight:700}.kind{background:#e7efe9!important;color:#355446!important;font-weight:600}
+.chip{background:#e7efe9!important;border:none!important;color:#355446}.intro{background:#f6f8f5!important;color:#2c3330;border-radius:8px}.verse{color:#7b8591}
+.box{border-radius:12px}.hy{background:#fff;border:1px solid #dbe4dd;border-right:1.2mm solid #d9a86c}.hy h2{color:#355446}.focus{background:#fff;border:1px solid #dbe4dd;border-right:1.2mm solid #c9867a}.focus h2{color:#9a5146}
+.sec{border:1px solid #dbe4dd!important;border-top:1px solid #dbe4dd!important;border-radius:12px;box-shadow:none;background:#fff}.sec h3{color:#355446;font-weight:700}.num{background:#e7efe9!important;color:#355446!important;font-weight:700}.sec .ul li:before{background:#6f9480;width:1.6mm;height:1.6mm;top:2.4mm}.ul li:before{background:#6f9480}.rtl li:before{background:#c9867a}
+.eye{background:#f6f8f5;border-right:1mm solid #d9a86c;border-radius:6px;color:#2c3330;font-weight:500}table.t{border:1px solid #dbe4dd;border-radius:8px}table.t th{background:#e7efe9;color:#355446}table.t td:first-child{color:#355446}table.t tr:nth-child(even) td{background:#f6f8f5}
+.slide{box-shadow:none!important;border:1px solid #dbe4dd}.qs{border:1px solid #dbe4dd;background:#fff;border-radius:12px}.qs h2{color:#355446}.opt{border:1px solid #dbe4dd;background:#fff;border-radius:6px}.opt b{color:#6f9480}.key{background:#f6f8f5}.qcard{box-shadow:none;border:1px solid #dbe4dd}.n{background:#e7efe9;color:#355446}.subj span{background:#e7efe9;color:#355446}
+.foot{background:#fff;border-top:1px solid #dbe4dd;color:#8a929c}.foot b{color:#355446}`,
+  breeze: `body{background:#f7fbfa;color:#2c3a3a}.bg{background:radial-gradient(circle at 92% 6%,#dff3ee 0,transparent 30%),radial-gradient(circle at 6% 40%,#e7f1fb 0,transparent 32%),radial-gradient(circle at 88% 88%,#fdf0e6 0,transparent 30%),#f7fbfa}.strip{height:2mm;background:linear-gradient(90deg,#8fd3c1,#9cc7ee,#f5c6a5)}.strip:after{display:none}
+.hero{background:linear-gradient(135deg,#e6f6f1,#eaf3fc 60%,#fdf3ea)!important;color:#2c3a3a;border:none;border-radius:26px;box-shadow:0 1.5mm 5mm rgba(80,140,130,.10)}.hero:before{background:#ffffff;opacity:.55;width:44mm;height:44mm;right:-10mm;top:-16mm}.hero:after{border-color:#8fd3c1;opacity:.25}.hero .brand{color:#4f6f6a}.hero h1{color:#24544c}.kind{background:#ffffff!important;color:#3a7c70!important;box-shadow:0 .5mm 1.5mm rgba(0,0,0,.05)}
+.chip{background:#ffffff!important;border:none!important;color:#3a7c70;box-shadow:0 .4mm 1.2mm rgba(0,0,0,.05)}.intro{background:rgba(255,255,255,.7)!important;color:#3b4b4a;border-radius:14px}.verse{color:#4f6f6a}
+.box{border-radius:22px}.hy{background:#fff8ec;border:none;box-shadow:0 .6mm 2mm rgba(214,160,90,.12)}.hy h2{color:#b07b2c}.focus{background:#fdeff2;border:none}.focus h2{color:#c0506a}
+.sec{border:none!important;border-radius:22px;box-shadow:0 .8mm 3mm rgba(60,120,110,.08);padding:5.5mm 6.5mm}.sec:nth-of-type(4n+1){background:#ffffff}.sec:nth-of-type(4n+2){background:#fbfdff}.sec:nth-of-type(4n+3){background:#fffdfa}.sec h3{color:#24544c}.num{background:#dff3ee!important;color:#2f7d6e!important}.sec .ul li:before{background:#8fd3c1}
+.eye{background:#eef8f5;border-right:none;border-radius:14px;color:#2f5f57}table.t{border:none;border-radius:14px;box-shadow:0 .4mm 1.5mm rgba(0,0,0,.05)}table.t th{background:#dff3ee;color:#24544c}table.t td:first-child{color:#2f7d6e}table.t tr:nth-child(even) td{background:#f6fbfa}
+.qs{border:none;background:#f4f8ff;border-radius:22px}.qs h2{color:#3b6ea8}.opt{border:none;background:#ffffff;border-radius:12px;box-shadow:0 .3mm 1mm rgba(0,0,0,.05)}.opt b{color:#3b6ea8}.key{background:#ffffff;border-radius:12px}
+.foot{background:rgba(255,255,255,.9);border-top:none;color:#6f8a86}.foot b{color:#2f7d6e}`,
+  sunny: `body{background:#fffaf5;color:#3a3340}.bg{background:radial-gradient(circle at 90% 8%,#ffe9d6 0,transparent 30%),radial-gradient(circle at 8% 35%,#efe8ff 0,transparent 30%),radial-gradient(circle at 85% 85%,#e5f6ff 0,transparent 30%),#fffaf5}.strip{height:2mm;background:linear-gradient(90deg,#ffb38a,#c9b6ff,#8fd0ff)}.strip:after{display:none}
+.hero{background:linear-gradient(135deg,#fff1e6,#f3edff 60%,#e9f6ff)!important;color:#3a3340;border:none;border-radius:28px;box-shadow:0 1.5mm 5mm rgba(160,120,200,.12)}.hero:before{background:#ffd8bf;opacity:.5;width:36mm;height:36mm;right:-8mm;top:-12mm}.hero:after{border-color:#c9b6ff;opacity:.35}.hero .brand{color:#6b5a7a}.hero h1{color:#4a3a6a}.kind{background:#ffffff!important;color:#7a5ab8!important}
+.chip{background:#ffffff!important;border:none!important;color:#7a5ab8}.intro{background:rgba(255,255,255,.75)!important;border-radius:16px;color:#4a4256}
+.box{border-radius:24px}.hy{background:#fff4e8;border:none}.hy h2{color:#d0783c}.focus{background:#fff0f5;border:none}.focus h2{color:#cc4f7f}
+.sec{border:none!important;border-radius:24px;box-shadow:0 .8mm 3mm rgba(140,110,190,.09)}.sec h3{color:#4a3a6a}.num{background:linear-gradient(135deg,#ffd2b8,#e3d6ff)!important;color:#4a3a6a!important}.sec .ul li:before{background:#c9b6ff}
+.eye{background:#f6f1ff;border-right:none;border-radius:16px;color:#4a3a6a}table.t{border:none;border-radius:16px}table.t th{background:#efe8ff;color:#4a3a6a}table.t td:first-child{color:#7a5ab8}table.t tr:nth-child(even) td{background:#fbf9ff}
+.qs{border:none;background:#eef8ff;border-radius:24px}.qs h2{color:#2f78b5}.opt{border:none;background:#fff;border-radius:14px;box-shadow:0 .3mm 1mm rgba(0,0,0,.05)}.opt b{color:#2f78b5}
+.foot{background:rgba(255,255,255,.9);border-top:none;color:#8a7f96}.foot b{color:#7a5ab8}`,
   playful: `.bg{background:radial-gradient(circle at 10% 10%,#fff3d6 0,transparent 35%),radial-gradient(circle at 90% 30%,#e6f0ff 0,transparent 35%),radial-gradient(circle at 30% 90%,#ffe9f0 0,transparent 35%),#f7f9fc}.hero{background:linear-gradient(120deg,var(--main),#6d5dfc 70%,#ff7aa2)!important;border-radius:22px}.sec{border-radius:20px;border-top:none!important;border-left:2mm solid var(--acc)}.sec:nth-of-type(3n+1){border-left-color:#6d5dfc}.sec:nth-of-type(3n+2){border-left-color:#ff7aa2}.num{background:linear-gradient(135deg,var(--acc),#ff7aa2)!important;color:#1c2433!important}.hy{border-radius:20px;border-style:dashed}.focus{border-radius:20px}.opt{border-radius:12px}`
 };
-function shell({ brand, theme, kind, kindAr, title, chips = [], intro, body, logo, contact, style, seed }) {
+function shell({ brand, theme, kind, kindAr, title, chips = [], intro, body, logo, contact, style, seed, landscape, clean }) {
+  if (clean) { brand = ''; logo = null; contact = null; }
   const [main, acc] = THEMES[theme] || THEMES.navy; const verse = verseFor(seed || title), st = STYLE_CSS[style] != null ? style : 'classic';
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-@page{size:A4;margin:0}
+@page{size:A4${landscape ? ' landscape' : ''};margin:0}
 :root{--main:${main};--acc:${acc}}
 *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 html,body{margin:0;padding:0}
@@ -104,12 +148,22 @@ table.t td:first-child{font-weight:700;color:${main}}
 .n{display:inline-flex;align-items:center;justify-content:center;min-width:6mm;height:6mm;border-radius:6px;background:${tint(main)};color:${main};font-weight:800;font-size:9pt;margin-right:2mm}
 ${STYLE_CSS[st]}
 .verse{direction:rtl;text-align:center;font-size:10pt;margin:2mm 0 0;opacity:.95}
-</style></head><body><div class="bg"></div><div class="strip"></div>
-<div class="foot"><span style="display:flex;align-items:center;gap:2mm">${logo ? `<img src="${logo}" style="height:7mm;max-width:20mm;object-fit:contain">` : ''}<b>${esc(brand)}</b> · ${esc(kind)}</span><span dir="ltr">${contact ? `✈️ Telegram: ${esc(contact)}` : esc(kindAr || '')}</span></div>
+.slide{margin:0 0 4mm;border-radius:14px;overflow:hidden;background:#fff;box-shadow:0 .6mm 2.4mm rgba(20,40,75,.12);break-inside:avoid;position:relative}
+.slide img{display:block;width:100%;max-height:105mm;object-fit:contain;background:#fff}
+.slide .tag{position:absolute;bottom:2mm;right:2mm;background:rgba(255,255,255,.92);color:#3b4656;border-radius:20px;padding:.4mm 2.6mm;font-size:7.5pt;font-weight:700;direction:ltr}
+.slides2{display:grid;grid-template-columns:1fr 1fr;gap:3mm;margin:0 0 4mm}.slides2 .slide{margin:0}.slides2 .slide img{max-height:62mm}
+.sec.hasimg{break-inside:auto}
+.pair{display:grid;grid-template-columns:1.3fr 1fr;gap:5mm;align-items:start;break-inside:avoid;margin:5mm 0}
+.pair .slide{margin:0}.pair .slide img{max-height:165mm}.pair .sec{margin:0;padding:4mm 5mm}.pair .sec h3{font-size:12pt}.pair .sec{font-size:9.8pt}
+.cases .case{background:#fff;border-radius:14px;padding:4mm 5mm;margin:3mm 0;break-inside:avoid;direction:ltr;text-align:left}
+.ans{direction:ltr;text-align:left;font-size:9.4pt}.ans div{margin:1.2mm 0}.qcols{columns:2;column-gap:7mm}.qcols .q{break-inside:avoid}.keep{break-inside:avoid}.qs{break-inside:avoid}
+.wm{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:50;pointer-events:none}.wm img{width:${landscape ? 120 : 130}mm;max-height:120mm;object-fit:contain;opacity:.055;transform:rotate(-18deg);filter:grayscale(30%)}
+</style></head><body><div class="bg"></div><div class="strip"></div>${logo ? `<div class="wm"><img src="${logo}"></div>` : ''}
+<div class="foot"><span style="display:flex;align-items:center;gap:2mm">${logo ? `<img src="${logo}" style="height:7mm;max-width:20mm;object-fit:contain">` : ''}${brand ? `<b>${esc(brand)}</b> · ` : ''}${esc(kind)}</span><span dir="ltr">${contact ? `✈️ Telegram: ${esc(contact)}` : esc(kindAr || '')}</span></div>
 <table class="page"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>
 <div class="hero"><div class="brand"><span style="display:flex;align-items:center;gap:3mm">${logo ? `<img src="${logo}" style="height:24mm;max-width:62mm;object-fit:contain;border-radius:3mm;background:#fff;padding:1.5mm">` : ''}<b style="font-size:14pt">${esc(brand)}</b></span><span class="kind">${esc(kind)}</span></div>
 <h1>${esc(title)}</h1>${chips.length ? `<div class="chips">${chips.map(c => `<span class="chip">${t(c)}</span>`).join('')}</div>` : ''}
-${intro ? `<div class="intro">${esc(intro)}</div>` : ''}<div class="verse">🤍 ${esc(verse)}</div>${contact ? `<div class="verse" style="font-size:9pt;opacity:.85">للتواصل على تليجرام: <span dir="ltr">${esc(contact)}</span></div>` : ''}</div>
+${intro ? `<div class="intro">${esc(intro)}</div>` : ''}<div class="verse">🤍 ${esc(verse)}</div>${contact && !clean ? `<div class="verse" style="font-size:9pt;opacity:.85">للتواصل على تليجرام: <span dir="ltr">${esc(contact)}</span></div>` : ''}</div>
 ${body}
 </td></tr></tbody></table></body></html>`;
 }
@@ -123,11 +177,37 @@ const table = tb => `<table class="t"><tr>${tb.head.map(h => `<th>${t(h)}</th>`)
 function summaryHtml(j, meta) {
   const parts = [];
   if ((j.high_yield || []).length) parts.push(`<div class="box hy"><h2>🔥 أهم النقط في المحاضرة</h2>${ul(j.high_yield)}</div>`);
-  (j.sections || []).forEach((s, i) => parts.push(`<div class="sec"><h3><span class="num">${i + 1}</span>${t(s.heading || '')}</h3>${s.text ? `<p>${t(s.text)}</p>` : ''}${(s.points || []).length ? ul(s.points) : ''}${s.table && (s.table.head || []).length ? table(s.table) : ''}${s.focus_ar ? `<div class="eye">👀 ${esc(s.focus_ar)}</div>` : ''}</div>`));
+  const slideImg = (s) => { const xs = (s.slides || []).filter(x => x && x.img); if (!xs.length) return ''; const one = x => `<div class="slide"><img src="${x.img}">${x.n ? `<span class="tag">Slide ${esc(String(x.n))}</span>` : ''}</div>`; return xs.length === 1 ? one(xs[0]) : `<div class="slides2">${xs.map(one).join('')}</div>`; };
+  (j.sections || []).forEach((s, i) => parts.push(`<div class="sec${(s.slides || []).length ? ' hasimg' : ''}"><div class="keep">${slideImg(s)}<h3><span class="num">${i + 1}</span>${t(s.heading || '')}</h3></div>${s.text ? `<p>${t(s.text)}</p>` : ''}${(s.points || []).length ? ul(s.points) : ''}${s.table && (s.table.head || []).length ? table(s.table) : ''}${s.focus_ar ? `<div class="eye">👀 ${esc(s.focus_ar)}</div>` : ''}</div>`));
   if ((j.focus_ar || []).length) parts.push(`<div class="box focus"><h2>⚠️ ركزوا على الحاجات دي كويس</h2>${ul(j.focus_ar, 'rtl')}</div>`);
   if ((j.mnemonics || []).length) parts.push(`<div class="box hy" style="background:#eef7ff;border-color:#9cc3ee"><h2 style="color:#1d4f8a">💡 عشان تحفظها بسهولة</h2>${ul(j.mnemonics)}</div>`);
   if ((j.mcqs || []).length) parts.push(`<div class="qs"><h2 class="rtl" style="margin:0 0 4mm">📝 اختبر نفسك</h2>${j.mcqs.map((q, i) => `<div class="q"><div class="qt"><span class="n">${i + 1}</span>${t(q.q)}</div><div class="opts">${(q.options || []).map((o, k) => `<div class="opt"><b>${L8[k]}</b>${t(o)}</div>`).join('')}</div></div>`).join('')}<div class="key"><b>Answers:</b> ${j.mcqs.map((q, i) => `${i + 1}-${esc(q.answer || '?')}`).join(' · ')}</div></div>`);
   return shell({ ...meta, kind: 'Lecture Summary', kindAr: 'ملخص المذاكرة · من المحاضرة نفسها', intro: j.intro_ar, body: parts.join('') });
+}
+// lecture book: every slide on the left, its explanation on the right, then MCQs + cases + answers. meta.clean → no brand/logo (doctor copy)
+function bookHtml(j, meta) {
+  const parts = [];
+  if ((j.high_yield || []).length) parts.push(`<div class="box hy"><h2>🔥 أهم النقط في المحاضرة</h2>${ul(j.high_yield)}</div>`);
+  (j.slides || []).forEach((s, i) => parts.push(`<div class="pair"><div class="slide"><img src="${s.img}"><span class="tag">Slide ${s.n || i + 1}</span></div><div class="sec"><h3><span class="num">${i + 1}</span>${t(s.heading || '')}</h3>${s.text ? `<p>${t(s.text)}</p>` : ''}${(s.points || []).length ? ul(s.points) : ''}${s.table && (s.table.head || []).length ? table(s.table) : ''}${s.focus_ar ? `<div class="eye">👀 ${esc(s.focus_ar)}</div>` : ''}</div></div>`));
+  if (!(j.slides || []).length) (j.sections || []).forEach((s, i) => parts.push(`<div class="sec"><h3><span class="num">${i + 1}</span>${t(s.heading || '')}</h3>${s.text ? `<p>${t(s.text)}</p>` : ''}${(s.points || []).length ? ul(s.points) : ''}${s.table && (s.table.head || []).length ? table(s.table) : ''}${s.focus_ar ? `<div class="eye">👀 ${esc(s.focus_ar)}</div>` : ''}</div>`));
+  if ((j.focus_ar || []).length) parts.push(`<div class="box focus"><h2>⚠️ ركزوا على الحاجات دي كويس</h2>${ul(j.focus_ar, 'rtl')}</div>`);
+  const mcq = j.mcqs || [], cases = j.cases || [];
+  if (mcq.length) parts.push(`<div class="qs" style="break-before:page;break-inside:auto"><h2 class="rtl" style="margin:0 0 4mm">📝 أسئلة MCQ · ${mcq.length} سؤال</h2><div class="qcols">${mcq.map((q, i) => `<div class="q"><div class="qt"><span class="n">${i + 1}</span>${t(q.q)}</div><div class="opts">${(q.options || []).map((o, k) => `<div class="opt"><b>${L8[k]}</b>${t(o)}</div>`).join('')}</div></div>`).join('')}</div></div>`);
+  if (cases.length) parts.push(`<div class="box hy cases"><h2>🩺 Case${cases.length > 1 ? 's' : ''}</h2>${cases.map((c, i) => `<div class="case"><b>Case ${i + 1}:</b> ${t(c.scenario)}<ol style="margin:2mm 0 0">${(c.questions || []).map(q => `<li>${t(q)}</li>`).join('')}</ol></div>`).join('')}</div>`);
+  if (mcq.length || cases.length) parts.push(`<div class="box focus" style="break-inside:auto"><h2>✅ الإجابات</h2><div class="ans">${mcq.map((q, i) => `<div><b>${i + 1}. ${esc(q.answer || '?')}</b>${q.why ? ` — ${t(q.why)}` : ''}</div>`).join('')}${cases.map((c, i) => `<div style="margin-top:2mm"><b>Case ${i + 1}:</b> ${(c.answers || []).map((a, k) => `${k + 1}) ${t(a)}`).join(' · ')}</div>`).join('')}</div></div>`);
+  return shell({ ...meta, landscape: !!(j.slides || []).length, kind: 'Lecture Guide', kindAr: 'السلايدات + الشرح + الأسئلة', intro: j.intro_ar, body: parts.join('') });
+}
+// v2.39 question bank: subject → questions (lecture name small), answers + cases answers at the end of each subject
+function bankHtml(groups, meta) {
+  const body = [];
+  for (const g of groups) {
+    const mcq = g.items.filter(x => x.kind === 'mcq'), cs = g.items.filter(x => x.kind === 'case');
+    body.push(`<div class="subj"><span>${t(g.subject)} · ${mcq.length} MCQ${cs.length ? ` · ${cs.length} Case` : ''}</span><i></i></div>`);
+    mcq.forEach((x, i) => body.push(`<div class="qcard"><div class="q" style="margin:0"><div class="qt"><span class="n">${i + 1}</span>${t(x.q)} <span style="font-weight:400;color:#8a94a3;font-size:8pt">· ${t(x.lecture)}</span></div><div class="opts">${(x.options || []).map((o, k) => `<div class="opt"><b>${L8[k]}</b>${t(o)}</div>`).join('')}</div></div></div>`));
+    cs.forEach((c, i) => body.push(`<div class="qcard" style="direction:ltr;text-align:left"><b>🩺 Case ${i + 1}</b> <span style="color:#8a94a3;font-size:8pt">· ${t(c.lecture)}</span><div style="margin-top:1.5mm">${t(c.scenario)}</div><ol style="margin:2mm 0 0">${(c.questions || []).map(q => `<li>${t(q)}</li>`).join('')}</ol></div>`));
+    body.push(`<div class="box focus" style="break-inside:auto"><h2>✅ الإجابات · ${t(g.subject)}</h2><div class="ans">${mcq.map((x, i) => `<div><b>${i + 1}. ${esc(x.answer || '?')}</b>${x.why ? ` — ${t(x.why)}` : ''}</div>`).join('')}${cs.map((c, i) => `<div style="margin-top:2mm"><b>Case ${i + 1}:</b> ${(c.answers || []).map((a, k) => `${k + 1}) ${t(a)}`).join(' · ')}</div>`).join('')}</div></div>`);
+  }
+  return shell({ ...meta, kind: 'Question Bank', kindAr: 'بنك الأسئلة', body: body.join('') });
 }
 // past-years collection → HTML
 function collectionHtml(groups, meta) {
@@ -149,4 +229,4 @@ function planHtml(d, meta) {
   }
   return shell({ ...meta, kind: 'Study Plan', kindAr: 'جدول مذاكرة', body: body.join('') });
 }
-module.exports = { STYLES: Object.keys(STYLE_CSS), VERSES, planHtml, available, render, summaryHtml, collectionHtml, chrome, THEMES };
+module.exports = { bankHtml, bookHtml, STYLES: Object.keys(STYLE_CSS), VERSES, planHtml, available, render, summaryHtml, collectionHtml, chrome, THEMES };

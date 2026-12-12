@@ -168,6 +168,8 @@ function weeklySummaryText(T = Date.now()) {
   if (lbs.length) out.push(`🐢 أكتر دفعات فيها تأخير: ${lbs.join('، ')}`);
   const tk = all('SELECT * FROM tickets WHERE created_at>=? AND created_at<?', w.from, w.to), openP = one("SELECT COUNT(*) n FROM tickets WHERE kind='problem' AND closed_at IS NULL").n, openQ = one("SELECT COUNT(*) n FROM tickets WHERE kind='question' AND closed_at IS NULL").n;
   out.push(`❓ أسئلة ${tk.filter(t => t.kind === 'question').length} · مشاكل ${tk.filter(t => t.kind === 'problem').length} · لسه مفتوح دلوقتي: ${openQ} سؤال و ${openP} مشكلة`);
+  try { const e = require('./health').summary(w.from, w.to); if (e.length) out.push(`🐞 أخطاء الأسبوع:\n${e.map(x => '• ' + x).join('\n')}`); } catch {}
+  try { require('./guide').ensure(); const g = one("SELECT COUNT(*) n, SUM(cost) c FROM guides WHERE created_at>=? AND created_at<? AND status='done' AND reused_from IS NULL", w.from, w.to); if (g && g.n) out.push(`📘 أدلة محاضرات اتعملت: ${g.n}`); } catch {}
   try { const LD = require('./leaders'), A = LD.assess(), idle = [], need = [];
     for (const a of Object.values(A)) { for (const x of a.leaders) if (['none', 'low'].includes(x.k)) idle.push(`${x.name} (${a.code})`); if (a.needs) need.push(a.code); }
     if (idle.length) out.push(`📥 ليدرز وقفوا أو بيبعتوا قليل: ${idle.slice(0, 8).join('، ')}${idle.length > 8 ? ` و ${idle.length - 8} كمان` : ''}`);
@@ -213,6 +215,7 @@ async function tickOne() {
     try { await require('./monthly').tick(); } catch (e) { console.error('monthly', e); }
     try { await require('./meetings').tick(); } catch (e) { console.error('meetings', e); }
     try { await require('./threads').tick(); } catch (e) { console.error('threads', e); }
+    try { await require('./health').tick(); } catch (e) { console.error('health', e); }
     const hm = L.localHM(), today = L.dayStr();
     if (hm >= setting('report_time') && last('last_report') !== today) { mark('last_report', today); await bot.sendAdmin(dailySummaryText()); }
     if (hm >= setting('backup_time') && last('last_backup') !== today) { mark('last_backup', today); await backup(); }

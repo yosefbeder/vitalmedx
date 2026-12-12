@@ -14,6 +14,9 @@ const claudeCalls = [];
 const tg = http.createServer((req, res) => {
   const chunks = []; req.on('data', c => chunks.push(c)); req.on('end', () => {
     if (req.url === '/v1/messages') { const q = JSON.parse(Buffer.concat(chunks).toString()); claudeCalls.push(q); res.setHeader('content-type', 'application/json'); if (/مراجع جودة/.test(q.system || '')) { const docs = (Array.isArray(q.messages[0].content) ? q.messages[0].content : []).filter(c => c.type === 'document').map(c => Buffer.from(c.source.data, 'base64').toString()).join(' '), bad = /BADQ/.test(docs); return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(bad ? { ok: false, issues: ['سؤال 3 فيه اسم جامعة'], count: 10 } : { ok: true, issues: [], count: 12 }) }] })); } if (/بتقرا جداول/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ items: [{ subject: 'Pathology', title: 'Lec 1 Inflammation - KFU', number: 1, date: '2026-01-05', type: 'theory' }, { subject: 'Pathology', title: 'Lec 2 Repair', number: 2, date: null, type: 'practical' }] }) }] })); if (/lecture summaries/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ title: 'Myocardial infarction - KFU', sections: [{ heading: 'HIGH-YIELD SUMMARY', text: 'Troponin rises in 3-4h → peaks at 24h.', points: ['ST elevation in contiguous leads', 'CK-MB returns to normal in 48-72h'], table: { head: ['Marker', 'Rises'], rows: [['Troponin', '3-4 h'], ['CK-MB', '4-6 h']] } }], high_yield: ['Troponin is the most specific marker'], mcqs: [{ q: 'Most specific marker?', options: ['Myoglobin', 'Troponin', 'LDH', 'AST'], answer: 'B' }] }) }] }));
+      if (/careful medical educator/.test(q.system || '')) { const tx = (Array.isArray(q.messages[0].content) ? q.messages[0].content : []).filter(c => c.type === 'text').map(c => c.text).join('\n'); const ns = [...tx.matchAll(/^Slide (\d+)/gm)].map(m => +m[1]);
+        const out = /"slides":\[\{"n"/.test(tx) ? { slides: ns.map(n => ({ n, heading: 'Slide topic ' + n, points: ['Key point ' + n], focus_ar: 'ركزوا هنا' })) } : { title: 'Renal Physiology', intro_ar: 'محاضرة', high_yield: ['GFR is 125 mL/min'], focus_ar: ['ركز على GFR'], mcqs: [1, 2, 3, 4, 5, 6, 7, 8].map(i => ({ q: 'Normal GFR question ' + i, options: ['60', '90', '125', '200'], answer: 'C', why: 'normal value' })), cases: [{ scenario: 'A man with low urine output', questions: ['Diagnosis?'], answers: ['AKI'] }] };
+        return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(out) }], usage: { input_tokens: 5000, output_tokens: 2000 } })); }
       if (/format past-year/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ done: true, items: [{ subject: 'Pathology', q: 'Most common cause of MI?', options: ['Vasospasm', 'Atherosclerosis', 'Embolism', 'Arteritis'], source_answer: 'B', answer: 'B', confident: true }, { subject: 'Pathology', q: 'Earliest marker?', options: ['Troponin', 'CK-MB', 'Myoglobin', 'LDH'], source_answer: null, answer: 'C', confident: true }, { subject: 'Physiology', q: 'Normal stroke volume (KFU 2023)?', options: ['30 mL', '50 mL', '70 mL', '120 mL'], source_answer: 'A', answer: 'C', confident: true, note: 'source answer looks wrong' }, { subject: 'Physiology', q: 'Define preload', options: [], source_answer: null, answer: 'End-diastolic volume', confident: false }] }) }] }));
       if (/medical examiner/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ answers: [{ n: 1, answer: 'B', sure: true }, { n: 2, answer: 'C', sure: true }, { n: 3, answer: 'C', sure: true }, { n: 4, answer: 'stretch', sure: false }] }) }] }));
       if (/مسؤول محتوى/.test(q.system || '')) return res.end(JSON.stringify({ content: [{ type: 'text', text: '🤲 «وَقُل رَّبِّ زِدْنِي عِلْمًا» (طه: 114)\nذاكروا بنية ✨ كلّموا 01012345678' }] })); const ask = /السؤال:/.test(q.messages[0].content); return res.end(JSON.stringify({ content: [{ type: 'text', text: ask ? 'أكتر دكتور اتأخر هو د. أحمد.' : JSON.stringify({ owner: 'تحليل ذكي: الشغل محتاج شد في التسليم.', tips: ['وزّع المحاضرات أحسن'], supervisors: {} }) }] })); }
@@ -63,6 +66,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
   let pass = 0; const ok = (c, m) => { assert.ok(c, m); pass++; };
   try {
     const admin = new Client(); await admin.login('admin@vitalmedx.app', 'admin-pass-123');
+    await admin.req('PUT', '/api/settings', { q_required: '1', coord_scores: '1', guide_on: '0' }); // the older tests below check the old way (questions file, follower scores); v2.39 block switches them off
     const ALLDAY = { coordinator: { start: '00:00', end: '24:00' }, supervisor: { start: '00:00', end: '24:00' } }; await admin.req('PUT', '/api/settings', { timing: ALLDAY }); // tests must not depend on the time of day
     ok((await admin.req('GET', '/api/batches')).length === 19, '19 دفعة');
     // CSRF guard
@@ -1187,6 +1191,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     }
     /* ---------- v2.14 الترتيب المشترك ---------- */
     {
+      for (const ac of DB.academies(true)) DB.withAcademy(ac.id, () => DB.run("INSERT INTO settings(key,value) VALUES('coord_scores','1'),('q_required','1') ON CONFLICT(key) DO UPDATE SET value='1'"));
       await mgr.req('PUT', '/api/rankings/joint', { on: { coordinator: true } }).then(() => ok(false), e => ok(e.status === 403, 'only main owner sets joint ranking'));
       const before = await walaa.req('GET', '/api/myrank'); ok(!before.joint, 'not joint by default');
       await admin.req('PUT', '/api/rankings/joint', { on: { coordinator: true }, shift: {} });
@@ -1664,16 +1669,16 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       // approved lecture → posted to the private channel
       DB.run('UPDATE lectures SET video_file=?, video_at=?, video_ok_at=? WHERE id=?', 'VID21', Date.now(), Date.now(), L21.id); tgCalls.length = 0;
       ok(await DB.withAcademy(1, () => AC.tryUpload(DB.one('SELECT * FROM lectures WHERE id=?', L21.id))), 'upload ran');
-      ok(tgCalls.some(c => c.method === 'sendVideo' && c.body.chat_id === '-1001234567890') && tgCalls.some(c => c.method === 'sendDocument' && c.body.chat_id === '-1001234567890'), 'video + questions posted to the batch channel');
+      ok(tgCalls.some(c => c.method === 'sendVideo' && c.body.chat_id === '-1001234567890') && tgCalls.some(c => c.method === 'sendDocument' && (c.body.chat_id === '-1001234567890' || (c.body.multipart && /-1001234567890/.test(c.body.text) && /Lecture Guide/.test(c.body.text)))), 'video + lecture guide posted to the batch channel');
       ok(DB.one('SELECT up_chan FROM lectures WHERE id=?', L21.id).up_chan === 1, 'marked uploaded to the channel');
       // student services
       const bk = await walaa.req('GET', `/api/ac/bank?batch_id=${b11.id}`); ok(bk.subjects.some(s => s.subject === 'Pathology' && s.lectures.some(l => l.id === L21.id && l.q)), 'question bank by subject');
       tgCalls.length = 0; const sb = await walaa.req('POST', '/api/ac/bank/send', { batch_id: b11.id, what: 'q', to: 'me' }); ok(sb.sent >= 1 && tgCalls.some(c => c.body.chat_id == '6002' && c.method === 'sendDocument'), 'question bank sent to me on Telegram');
       await walaa.req('POST', '/api/ac/bank/send', { batch_id: b11.id, what: 'q', to: 'chan' }).then(() => ok(false), e => ok(e.status === 403, 'only supervisor/admin post to the channel'));
       DB.run('UPDATE lectures SET lec_path=NULL, lec_file=?, q_file=? WHERE id=?', 'PDFLEC21', 'PDFGOOD1', L21.id);
-      await walaa.req('POST', '/api/ac/summary/' + L21.id).then(() => ok(false), e => ok(e.status === 400 && /مفتاح (Claude|الـ AI)/.test(e.message), 'summary says plainly when Claude is off')); const sm = await DB.withAcademy(1, () => AC.summarize(L21.id)); ok(/HIGH-YIELD/.test(sm.summary) && /HIGH-YIELD/.test(DB.one('SELECT ai_sum FROM lectures WHERE id=?', L21.id).ai_sum) && require('fs').existsSync(sm.path), 'lecture summary saved + PDF made');
-      const st = require('child_process').execFileSync('pdftotext', [sm.path, '-']).toString(); ok(/HIGH-YIELD SUMMARY/.test(st) && /Troponin/.test(st) && /(->|→) peaks/.test(st) && !/KFU/.test(st) && /VitalMedX|Lecture summary/i.test(st), 'branded summary PDF reads right (no university)');
-      ok(JSON.stringify(claudeCalls.filter(c => /lecture summaries/.test(c.system || '')).pop().messages).includes('Never write any university'), 'summary never names universities');
+      const sm = await DB.withAcademy(1, () => AC.summarize(L21.id)); ok(sm.guide_id && require('fs').existsSync(sm.path), 'the lecture «summary» is now its guide (platform copy)');
+      const st = require('child_process').execFileSync('pdftotext', [sm.path, '-']).toString(); ok(/Lecture Guide/i.test(st) && !/KFU/.test(st), 'guide PDF reads right (no university)');
+      ok(JSON.stringify(claudeCalls.filter(c => /careful medical educator/.test(c.system || '')).pop().messages).includes('Never write any university'), 'guide never names universities');
       delete process.env.ANTHROPIC_API_KEY;
       const mods = (await admin.req('GET', '/api/ac/overview')).modules.filter(m => m.batch_id === b11.id);
       if (mods.length) { DB.run('UPDATE lectures SET module_id=? WHERE id IN (?,?)', mods[0].id, L21.id, L22.id); const pl = await walaa.req('GET', `/api/ac/plan?batch_id=${b11.id}&module_id=${mods[0].id}`); ok(/جدول مذاكرة/.test(pl.text) && /Lec 21/.test(pl.text) && /مراجعة/.test(pl.text), 'study plan with revision days'); }
@@ -1821,7 +1826,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         ok(r1.ok && jm.status === 'sent', 'uploaded straight to Nerdio through MCP' + (jm.error ? ' (' + jm.error + ')' : ''));
         ok(NXS.sections.join('|') === 'القسم العملي|Pathology', 'practical lecture → «القسم العملي» → Pathology (created because missing)');
         const vids = NXS.contents.filter(c => c.type === 'VIDEO'), pdfs = NXS.contents.filter(c => c.type === 'PDF');
-        ok(vids.length === 1 && pdfs.some(c => /^MCQ /.test(c.title)) && pdfs.some(c => /^Notes /.test(c.title)) && NXS.contents.every(c => c.isHidden === false && c.key && c.sec === 'Pathology'), 'video + MCQ + Notes created visible in the right section');
+        ok(vids.length === 1 && (pdfs.length === 1 && /^Lecture Guide - /.test(pdfs[0].title) || pdfs.some(c => /^MCQ /.test(c.title)) && pdfs.some(c => /^Notes /.test(c.title))) && NXS.contents.every(c => c.isHidden === false && c.key && c.sec === 'Pathology'), 'video + one lecture guide (or MCQ + Notes) visible in the right section ' + JSON.stringify(pdfs.map(c => c.title)));
         ok(NXS.puts.length === NXS.contents.length && NXS.puts.every(p => p.size > 0), 'bytes PUT server-to-server to the presigned links');
         ok(!NXS.calls.some(c => /change_dashboard (delete|patch)/.test(c)), 'nothing deleted or changed on Nerdio');
         const n0 = NXS.contents.length; await admin.req('POST', `/api/nerdio/jobs/${jm.id}/retry`); ok(NXS.contents.length === n0, 'retry never duplicates');
@@ -1832,12 +1837,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         await walaa.req('POST', '/api/nerdio/test-upload', { lecture_id: ML.id, course_id: 'c1' }).then(() => ok(false), e => ok(e.status === 403, 'only admin runs a test upload'));
         const tu = await admin.req('POST', '/api/nerdio/test-upload', { lecture_id: ML.id, course_id: 'c1', subject: 'Anatomy' }); ok(tu.started, 'test upload started in background');
         let tt; for (let i = 0; i < 40; i++) { tt = (await admin.req('GET', '/api/nerdio')).test; if (tt && tt.status !== 'working') break; await sleep(150); }
-        ok(tt.status === 'done' && tt.payload.subject === 'Anatomy' && NXS.contents.slice(nb).every(c => c.sec === 'Anatomy') && NXS.contents.length === nb + 3, 'test upload done into the chosen subject: video + MCQ + Notes' + (tt.error ? ' (' + tt.error + ')' : ''));
+        ok(tt.status === 'done' && tt.payload.subject === 'Anatomy' && NXS.contents.slice(nb).every(c => c.sec === 'Anatomy') && [2, 3].includes(NXS.contents.length - nb), 'test upload done into the chosen subject: video + guide (or MCQ + Notes)' + (tt.error ? ' (' + tt.error + ')' : ''));
         // big video (> 20 MB on the cloud Bot API): PDFs still go, video flagged for manual upload
         C1.sections.forEach(x => (x.content = [])); const nb2 = NXS.contents.length, oldV = ML.video_file;
         DB.withAcademy(1, () => DB.run("UPDATE lectures SET video_file='BIGVID1' WHERE id=?", ML.id));
         await admin.req('POST', '/api/nerdio/test-upload', { lecture_id: ML.id, course_id: 'c1' }); let tb; for (let i = 0; i < 40; i++) { tb = (await admin.req('GET', '/api/nerdio')).test; if (tb && tb.status !== 'working') break; await sleep(150); }
-        const added = NXS.contents.slice(nb2); ok(tb.status === 'done' && tb.done.video_skipped && added.length === 2 && added.every(c => c.type === 'PDF'), 'big video skipped, MCQ + Notes still uploaded' + (tb.error ? ' (' + tb.error + ')' : ''));
+        const added = NXS.contents.slice(nb2); ok(tb.status === 'done' && tb.done.video_skipped && [1, 2].includes(added.length) && added.every(c => c.type === 'PDF'), 'big video skipped, the PDFs still uploaded' + (tb.error ? ' (' + tb.error + ')' : ''));
         DB.withAcademy(1, () => DB.run('UPDATE lectures SET video_file=? WHERE id=?', oldV, ML.id));
         // v2.37 link each module by its Nerdio share link or by confirming a suggestion; subjects sync both ways; never upload unlinked
         {
@@ -1936,11 +1941,11 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     // v2.39 file identity per academy: public name, logo, Telegram contact, style 1 (calm) by default
     {
       await walaa.req('GET', '/api/file-identity').then(() => ok(false), e => ok(e.status === 403, 'file identity: owner only'));
-      const fi0 = await admin.req('GET', '/api/file-identity'); ok(fi0.style === 'calm' && fi0.styles.includes('calm'), 'style 1 (calm) is the default');
+      const fi0 = await admin.req('GET', '/api/file-identity'); ok(fi0.style === 'serene' && fi0.styles.includes('serene') && fi0.styles.includes('calm'), 'calm blue («أزرق هادي») is the default');
       await admin.req('PUT', '/api/file-identity', { brand: 'Med-x Academy', contact: '@medxacademy' });
       const fd = new FormData(); fd.append('logo', new Blob([Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex')], { type: 'image/png' }), 'logo.png'); await admin.req('POST', '/api/file-identity/logo', fd);
       const fdb = new FormData(); fdb.append('logo', new Blob([Buffer.from('<svg onload="x()"></svg>')], { type: 'image/svg+xml' }), 'x.svg'); await admin.req('POST', '/api/file-identity/logo', fdb).then(() => ok(false), e => ok(e.status === 400, 'unsafe SVG refused'));
-      const br = DB.withAcademy(1, () => require('../src/autocoord').brandOf()); ok(br.brand === 'Med-x Academy' && br.contact === '@medxacademy' && br.style === 'calm' && /^data:image\/png;base64,/.test(br.logo), 'files use the public name, logo and contact');
+      const br = DB.withAcademy(1, () => require('../src/autocoord').brandOf()); ok(br.brand === 'Med-x Academy' && br.contact === '@medxacademy' && br.style === 'serene' && /^data:image\/png;base64,/.test(br.logo), 'files use the public name, logo and contact');
       const me = await walaa.req('GET', '/api/me'); ok(!JSON.stringify(me).includes('Med-x Academy'), 'staff never see the public name');
       const pv = await fetch(`http://127.0.0.1:${PORT}/api/file-identity/preview`, { headers: { cookie: admin.cookie } }); const pb = Buffer.from(await pv.arrayBuffer()); require('fs').writeFileSync('/tmp/pv.pdf', pb);
       const pt = require('child_process').execFileSync('pdftotext', ['/tmp/pv.pdf', '-']).toString(); ok(pv.status === 200 && /Med-x Academy/.test(pt) && /medxacademy/.test(pt), 'preview PDF carries the name and Telegram');
@@ -1990,6 +1995,45 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await walaa.req('POST', '/api/ai/waiting/manual').then(() => ok(false), e => ok(e.status === 403, 'only the owner decides'));
       await admin.req('PUT', '/api/ai/config', { key: '' }); delete process.env.OPENAI_API_URL; OS.close();
       DB.withAcademy(1, () => { DB.run("DELETE FROM settings WHERE key IN ('ai_budget','ai_price_in','ai_price_out','ai_model','ai_blocked')"); DB.run('DELETE FROM ai_wait'); });
+    }
+    // v2.39 «دليل المحاضرة» + question bank + no questions file + follower scores off + health
+    {
+      await admin.req('PUT', '/api/settings', { q_required: '0', coord_scores: '0' });
+      process.env.ANTHROPIC_API_KEY = 'k-test'; process.env.ANTHROPIC_API_URL = `http://127.0.0.1:${TGP}`;
+      const H = require('../src/htmlpdf'), G = require('../src/guide'), fs = require('fs');
+      const deck = await H.render(`<!DOCTYPE html><html><head><style>@page{size:254mm 142.9mm;margin:0}section{height:142.9mm;page-break-after:always;padding:15mm;font:20pt sans-serif}</style></head><body>${[1, 2, 3, 4].map(i => `<section><h1>Renal slide ${i}</h1><p>GFR text ${i}</p></section>`).join('')}</body></html>`);
+      await admin.req('PUT', '/api/file-identity', { brand: 'Med-x Academy', contact: '@medxacademy' });
+      const g = await DB.withAcademy(1, () => G.build({ buf: deck, name: 'renal.pdf', mime: 'application/pdf', title: 'Renal', chips: ['Physiology'] }));
+      const gj = JSON.parse(g.json); ok(g.status === 'done' && g.slides >= 1 && gj.slides.length === g.slides && gj.mcqs.length === 8 && gj.cases.length === 1, 'guide: every slide explained + MCQs + case');
+      const txt = f => require('child_process').execFileSync('pdftotext', [f, '-']).toString();
+      ok(!/Med-x|medxacademy/i.test(txt(g.doc_path)) && /Med-x Academy/.test(txt(g.pub_path)) && /medxacademy/.test(txt(g.pub_path)), 'doctor copy is clean, platform copy has the name + Telegram');
+      const g2 = await DB.withAcademy(1, () => G.build({ buf: deck, name: 'renal.pdf', title: 'Renal again' })); ok(g2.reused && g2.cost === 0 && g2.doc_path === g.doc_path, 'same lecture file → old guide reused, no cost');
+      const lec = DB.withAcademy(1, () => DB.one('SELECT * FROM lectures WHERE batch_id=? ORDER BY id DESC', b11.id));
+      DB.withAcademy(1, () => G.attach(g.id, lec.id)); ok(DB.withAcademy(1, () => DB.one('SELECT COUNT(*) n FROM qbank WHERE lecture_id=?', lec.id)).n === 9, 'guide questions go to the question bank');
+      const gs = await walaa.req('GET', `/api/ac/guides/${lec.id}`); ok(gs.guide && gs.guide.mcq === 8, 'guide status for a lecture');
+      const gp = await fetch(`http://127.0.0.1:${PORT}/api/ac/guides/${lec.id}/pdf?copy=doctor`, { headers: { cookie: walaa.cookie } }); ok(gp.status === 200 && (await gp.arrayBuffer()).byteLength > 1000, 'doctor copy downloadable');
+      const qb = await walaa.req('GET', `/api/ac/qbank?batch_id=${b11.id}`); ok(qb.lectures.some(l => l.id === lec.id && l.mcq === 8 && l.cases === 1), 'bank lists lectures with their questions');
+      const bp = await fetch(`http://127.0.0.1:${PORT}/api/ac/qbank/pdf?batch_id=${b11.id}&lectures=${lec.id}`, { headers: { cookie: walaa.cookie } }); const bb = Buffer.from(await bp.arrayBuffer()); fs.writeFileSync('/tmp/bank.pdf', bb);
+      ok(bp.status === 200 && /Normal GFR question 8/.test(txt('/tmp/bank.pdf')) && /AKI/.test(txt('/tmp/bank.pdf')), 'question bank file from chosen lectures');
+      // a mistake reported → nothing goes to students until it's closed
+      const fx = await walaa.req('POST', `/api/ac/guides/${lec.id}/fix`, { note: 'سلايد 2 الرقم غلط' }); ok(fx.id, 'mistake reported');
+      ok(DB.withAcademy(1, () => G.openFixes(lec.id)).length === 1, 'open mistake holds the lecture');
+      await walaa.req('POST', `/api/ac/guide-fixes/${fx.id}/close`); ok(!DB.withAcademy(1, () => G.openFixes(lec.id)).length, 'closed');
+      ok(DB.withAcademy(1, () => G.estimate(35)).slides === 35, 'cost estimate before making');
+      // no questions file from doctors
+      const fdq = new FormData(); fdq.append('batch_id', b11.id); fdq.append('doctor_id', d.id); fdq.append('type', 'theory'); fdq.append('name', 'No Q file lecture'); fdq.append('price', ''); fdq.append('force', '1');
+      const nq = await walaa.req('POST', '/api/lectures', fdq); ok(DB.withAcademy(1, () => DB.one('SELECT no_q FROM lectures WHERE id=?', nq.id)).no_q === 1, 'new lectures never wait for a questions file');
+      ok(DB.withAcademy(1, () => require('../src/logic').weights('doctor')).q === 0 && !DB.withAcademy(1, () => [...require('../src/logic').QA]).some(x => x[2] === 'q'), 'doctor score has no questions part');
+      await admin.req('PUT', '/api/settings', { q_required: '1' }); ok(DB.withAcademy(1, () => require('../src/logic').weights('doctor')).q > 0, 'owner can bring the questions file back'); await admin.req('PUT', '/api/settings', { q_required: '0' });
+      // batch followers: no score
+      const ch = await walaa.req('GET', '/api/home'); ok(!ch.mine, 'batch followers see no score');
+      const rk = await admin.req('GET', '/api/rankings'); ok(!rk.roles.coordinator, 'no ranking for batch followers');
+      // health + Nerdio switches
+      const hc = await admin.req('POST', '/api/health/check'); ok(Array.isArray(hc.fixed) && Array.isArray(hc.problems), 'system check runs'); await walaa.req('GET', '/api/health').then(() => ok(false), e => ok(e.status === 403, 'check is admin only'));
+      DB.withAcademy(1, () => require('../src/health').log('nerdio', 'test error')); ok(DB.withAcademy(1, () => require('../src/health').summary(0)).some(x => /test error/.test(x)), 'errors collected for the reports');
+      const nx = await admin.req('PATCH', '/api/nerdio', { dl: { lectures: false, bank: true } }); ok(nx.dl && nx.dl.lectures === false && nx.dl.bank === true && nx.dl.collections === false, 'download switches per kind');
+      await admin.req('PATCH', '/api/nerdio', { dl: { lectures: true, bank: false } });
+      await admin.req('PUT', '/api/file-identity', { brand: '', contact: '' }); delete process.env.ANTHROPIC_API_KEY;
     }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');

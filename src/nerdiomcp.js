@@ -181,14 +181,14 @@ async function tgToFile(fileId, ext) {
   const r = await fetch(url, { signal: AbortSignal.timeout(30 * 60e3) }); if (!r.ok || !r.body) throw err('مقدرتش أنزّل الملف من تليجرام', 502);
   const { Readable } = require('node:stream'), { pipeline } = require('node:stream/promises'); await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(tmp)); return tmp;
 }
-async function uploadContent({ courseId, sectionId, title, type, file, mime, filename }) {
+async function uploadContent({ courseId, sectionId, title, type, file, mime, filename, shareable }) {
   const p = await change('post:courses/[courseId]/sections/[sectionId]/uploads', { courseId, sectionId }, { filename, contentType: mime });
   const u = p && (p.uploadUrl || p.url || p.presignedUrl || p.signedUrl || (p.upload && (p.upload.url || p.upload.uploadUrl)));
   const key = p && (p.key || p.objectKey || p.fileKey || (p.upload && p.upload.key) || (p.fields && p.fields.key));
   if (!u || !key) throw err('نيرديو مادانيش لينك الرفع', 502);
   if (p.fields && typeof p.fields === 'object') await postForm(u, p.fields, file, mime, filename); else await putFile(u, file, mime, p.headers || {});
   const size = fs.statSync(file).size;
-  const c = await change('post:sections/[id]/contents', { id: sectionId }, { title, type, key, isHidden: false, hideUntilProcessed: true, fileSize: size });
+  const c = await change('post:sections/[id]/contents', { id: sectionId }, { title, type, key, isHidden: false, hideUntilProcessed: true, fileSize: size, ...(type === 'PDF' ? { isShareable: !!shareable } : {}) });
   return idOf(c) || true;
 }
 module.exports = { canon, cleanName, subjectSections, courseFromLink, KIND_TITLE, KIND_RE, mcpUrl, redirectUri, connected, start, finish, token, disconnect, tool, read, change, identity, courses, course, ensureSection, uploadContent, tgToFile, putFile, norm, pickParent, findSubject, _reset: () => { sess = null; } };

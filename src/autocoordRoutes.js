@@ -61,7 +61,8 @@ module.exports = function register(route) {
     boss(u); AC.ensure(); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); canB(u, j.batch_id);
     const f = one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) || fail(404, 'الملف مش موجود'), fs = require('node:fs');
     let buf = null, name = f.file_name || 'file', mime = f.mime || 'application/octet-stream';
-    if (q.which === 'clean' && f.clean_path && fs.existsSync(f.clean_path)) { buf = fs.readFileSync(f.clean_path); name = f.clean_name || name; mime = f.clean_mime || mime; } else buf = await require('./leaders').fileBuf(f);
+    let gd = null; try { gd = JSON.parse(j.data || '{}').guide_id; } catch { /* */ } const gg = q.which === 'guide' && gd ? require('./guide').get(gd) : null;
+    if (gg && gg.doc_path && fs.existsSync(gg.doc_path)) { buf = fs.readFileSync(gg.doc_path); name = 'Lecture Guide.pdf'; mime = 'application/pdf'; } else if (q.which === 'clean' && f.clean_path && fs.existsSync(f.clean_path)) { buf = fs.readFileSync(f.clean_path); name = f.clean_name || name; mime = f.clean_mime || mime; } else buf = await require('./leaders').fileBuf(f);
     if (!buf) fail(404, 'الملف مش متاح'); res.writeHead(200, { 'content-type': mime, 'content-disposition': `attachment; filename="file"; filename*=UTF-8''${encodeURIComponent(name)}`, 'cache-control': 'no-store' }); res.end(buf);
   });
   route('POST', '/api/ac/jobs/:id/file', async ({ u, p, files }) => {
@@ -76,7 +77,7 @@ module.exports = function register(route) {
   // student services
   route('GET', '/api/ac/bank', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return AC.bank(b.id, int(q.module_id)); });
   route('POST', '/api/ac/bank/send', async ({ u, body }) => { staff(u); const b = canB(u, int(body.batch_id)); if (body.to === 'chan') boss(u); return wrap(() => AC.sendBank(u, b.id, int(body.module_id), body.what === 'all' ? 'all' : 'q', body.to === 'chan' ? 'chan' : 'me')); });
-  route('POST', '/api/ac/summary/:id', async ({ u, p: params }) => { staff(u); const l = one('SELECT batch_id FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); canB(u, l.batch_id); return wrap(() => AC.summarize(int(params.id))); });
+  route('POST', '/api/ac/summary/:id', async ({ u, p: params }) => { staff(u); const l = one('SELECT batch_id FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); canB(u, l.batch_id); const a = D.aid(); const pr = D.withAcademy(a, () => AC.summarize(int(params.id))); pr.catch(() => null); const r = await wrap(() => Promise.race([pr, new Promise(ok => setTimeout(() => ok(null), 25e3))])); if (r) return r; return { started: true, msg: 'الدليل بيتعمل (بياخد دقايق). افتحه كمان شوية' }; });
   route('GET', '/api/ac/summary/:id', async ({ u, p: params }) => { staff(u); AC.ensure(); const l = one('SELECT id, name, batch_id, ai_sum, sum_path FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); canB(u, l.batch_id); return { id: l.id, name: l.name, summary: l.ai_sum ? AC.summaryText(l.ai_sum) : null, pdf: !!l.sum_path }; });
   route('GET', '/api/ac/summary/:id/pdf', async ({ u, p: params, res }) => {
     staff(u); AC.ensure(); const l = one('SELECT id, name, batch_id, sum_path FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); canB(u, l.batch_id); const fs = require('node:fs');
@@ -86,6 +87,53 @@ module.exports = function register(route) {
     staff(u); AC.ensure(); const l = one('SELECT id, name, batch_id, module_id, sum_path FROM lectures WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); const b = canB(u, l.batch_id), fs = require('node:fs'); if (!l.sum_path || !fs.existsSync(l.sum_path)) fail(400, 'اعمل الملخص الأول');
     const chat = body.to === 'chan' ? (boss(u), AC.privChan(l)) : (one('SELECT tg_id FROM users WHERE id=?', u.id) || {}).tg_id; if (!chat) fail(400, body.to === 'chan' ? 'اكتب رقم القناة الخاصة للموديول أو الدفعة الأول' : 'اربط حسابك بالبوت الأول');
     await require('./bot').sendFile('sendDocument', 'document', chat, fs.readFileSync(l.sum_path), `${require('./clean').cleanTitle(l.name).replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - summary.pdf`, `📒 ملخص: ${require('./clean').cleanTitle(l.name)}`, 'application/pdf'); return { ok: true };
+  });
+  // v2.39 «دليل المحاضرة» per lecture: status, make it (in the background: it takes minutes), the two copies, mistakes, edits
+  const G = require('./guide'), busy = new Map();
+  const lecOf = (u, id) => { staff(u); AC.ensure(); const l = one('SELECT * FROM lectures WHERE id=?', int(id)) || fail(404, 'المحاضرة مش موجودة'); canB(u, l.batch_id); return l; };
+  const slidesCount = async l => { const fs = require('node:fs'); if (!(l.lec_path && fs.existsSync(l.lec_path))) return null; try { const buf = fs.readFileSync(l.lec_path); if (buf.slice(0, 4).toString() !== '%PDF') return null; const os = require('node:os'), path = require('node:path'), f = path.join(os.tmpdir(), `vmx-cnt-${l.id}.pdf`); fs.writeFileSync(f, buf); const out = await new Promise(ok => require('node:child_process').execFile('pdfinfo', [f], (e, o) => ok(e ? '' : o))); fs.unlinkSync(f); return Number((/Pages:\s+(\d+)/.exec(out) || [])[1]) || null; } catch { return null; } };
+  route('GET', '/api/ac/guides/:id', async ({ u, p: params }) => {
+    const l = lecOf(u, params.id), g = l.guide_id ? G.get(l.guide_id) : one('SELECT * FROM guides WHERE lecture_id=? ORDER BY id DESC', l.id), j = g && g.json ? JSON.parse(g.json) : null;
+    const n = g && g.slides ? g.slides : await slidesCount(l), key = `${D.aid()}:${l.id}`;
+    return { lecture: { id: l.id, name: l.name, delivered: !!l.video_at }, working: busy.has(key), error: !busy.has(key) && g && g.status === 'error' ? g.error : null,
+      guide: g && g.status === 'done' ? { id: g.id, slides: g.slides, mcq: (j.mcqs || []).length, cases: (j.cases || []).length, cost: g.cost, reused: !!g.reused_from, json: u.role === 'coordinator' ? undefined : j } : null,
+      big: g && g.status === 'big', estimate: n ? G.estimate(n) : null, fixes: G.openFixes(l.id) };
+  });
+  route('POST', '/api/ac/guides/:id/build', async ({ u, p: params, body }) => {
+    const l = lecOf(u, params.id), key = `${D.aid()}:${l.id}`; if (busy.has(key)) return { started: true };
+    if (body && body.big && u.role !== 'admin') fail(403, 'الأدمن بس اللي يوافق على تكلفة الملف الكبير');
+    const a = D.aid(); busy.set(key, Date.now());
+    D.withAcademy(a, () => AC.summarize(l.id, { fresh: !!(body && body.fresh), bigOk: !!(body && body.big) })).catch(e => D.withAcademy(a, () => { try { require('./health').log('guide', `#${l.id}: ${e.message}`); } catch { /* */ } })).finally(() => busy.delete(key));
+    return { started: true };
+  });
+  route('GET', '/api/ac/guides/:id/pdf', async ({ u, p: params, q, res }) => {
+    const l = lecOf(u, params.id), g = l.guide_id && G.get(l.guide_id), fs = require('node:fs'); if (!g || g.status !== 'done') fail(404, 'الدليل لسه ماتعملش');
+    const fp = q.copy === 'doctor' ? g.doc_path : g.pub_path; if (!fp || !fs.existsSync(fp)) fail(404, 'الملف مش موجود');
+    res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="guide.pdf"; filename*=UTF-8''${encodeURIComponent(require('./clean').cleanTitle(l.name) + ' - Lecture Guide.pdf')}`, 'cache-control': 'no-store' }); res.end(fs.readFileSync(fp));
+  });
+  route('POST', '/api/ac/guides/:id/send', async ({ u, p: params, body }) => {
+    const l = lecOf(u, params.id), g = l.guide_id && G.get(l.guide_id), fs = require('node:fs'); if (!g || g.status !== 'done') fail(400, 'اعمل الدليل الأول');
+    const to = body.to === 'doctor' ? (one('SELECT tg_id FROM users WHERE id=?', l.doctor_id) || {}).tg_id : body.to === 'chan' ? (boss(u), AC.privChan(l)) : (one('SELECT tg_id FROM users WHERE id=?', u.id) || {}).tg_id;
+    if (!to) fail(400, body.to === 'doctor' ? 'الدكتور مش رابط البوت' : body.to === 'chan' ? 'اكتب رقم القناة الخاصة للموديول أو الدفعة الأول' : 'اربط حسابك بالبوت الأول');
+    const doc = body.to === 'doctor', name = `${require('./clean').cleanTitle(l.name).replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} - Lecture Guide.pdf`;
+    await require('./bot').sendFile('sendDocument', 'document', to, fs.readFileSync(doc ? g.doc_path : g.pub_path), name, doc ? `📘 دليل المحاضرة #${l.id}: اشرح منه 🙏` : `📘 دليل المحاضرة: ${require('./clean').cleanTitle(l.name)}`, 'application/pdf', null, doc ? { inline_keyboard: [[{ text: '🧾 فيه غلطة في الدليل', callback_data: `gx:${l.id}` }]] } : undefined);
+    return { ok: true };
+  });
+  route('POST', '/api/ac/guides/:id/fix', async ({ u, p: params, body }) => { const l = lecOf(u, params.id); if (!str(body.note, 1500)) fail(400, 'اكتب الغلطة'); return wrap(() => G.reportFix(u, l.id, str(body.note, 1500))); });
+  route('POST', '/api/ac/guide-fixes/:id/close', async ({ u, p: params }) => { staff(u); G.ensure(); const f = one('SELECT * FROM guide_fixes WHERE id=?', int(params.id)) || fail(404, 'مش موجود'); const l = lecOf(u, f.lecture_id); G.closeFix(u, f.id);
+    if (!G.openFixes(l.id).length) { const x = one('SELECT * FROM lectures WHERE id=?', l.id); AC.tryUpload && AC.tryUpload(x).catch(() => null); } return { ok: true }; });
+  route('PUT', '/api/ac/guides/:id/json', async ({ u, p: params, body }) => { boss(u); const l = lecOf(u, params.id); if (!l.guide_id) fail(400, 'مفيش دليل'); return wrap(async () => { const g = await G.editGuide(l.guide_id, body.json); return { ok: true, id: g.id }; }); });
+  // v2.39 question bank: every MCQ / case of every guide; any lectures or a whole module → one file
+  route('GET', '/api/ac/qbank', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return { lectures: G.bankList(b.id, int(q.module_id)) }; });
+  const bankArgs = (u, x) => { const b = canB(u, int(x.batch_id)); return { batch_id: b.id, module_id: int(x.module_id), lectures: String(x.lectures || '').split(',').map(Number).filter(Boolean), cases: x.cases !== '0' && x.cases !== false }; };
+  route('GET', '/api/ac/qbank/pdf', async ({ u, q, res }) => { staff(u); const r = await wrap(() => G.bankPdf(bankArgs(u, q))); res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="bank.pdf"; filename*=UTF-8''${encodeURIComponent(r.name)}`, 'cache-control': 'no-store' }); res.end(r.buf); });
+  route('POST', '/api/ac/qbank/send', async ({ u, body }) => {
+    staff(u); const a = bankArgs(u, body), r = await wrap(() => G.bankPdf(a));
+    if (body.to === 'nerdio') { boss(u); if (!a.module_id) fail(400, 'اختار الموديول'); const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), f = path.join(os.tmpdir(), `vmx-bank-${Date.now()}.pdf`); fs.writeFileSync(f, r.buf);
+      try { return await wrap(() => require('./nerdio').uploadPdf({ module_id: a.module_id, title: r.name.replace(/\.pdf$/, ''), file: f, kind: 'bank' })); } finally { try { fs.unlinkSync(f); } catch { /* */ } } }
+    const chat = body.to === 'chan' ? (boss(u), a.module_id ? AC.privChan({ module_id: a.module_id, batch_id: a.batch_id }) : AC.batch(a.batch_id).chan_id) : (one('SELECT tg_id FROM users WHERE id=?', u.id) || {}).tg_id;
+    if (!chat) fail(400, body.to === 'chan' ? 'اكتب رقم القناة الخاصة الأول' : 'اربط حسابك بالبوت الأول');
+    await require('./bot').sendFile('sendDocument', 'document', chat, r.buf, r.name, `📝 ${r.name.replace(/\.pdf$/, '')} · ${r.count} سؤال`, 'application/pdf'); return { ok: true, count: r.count };
   });
   // v2.38 «جداول مذاكرة»
   const SP = require('./studyplans'), planOf = (u, id) => { const p = SP.get(int(id)); canB(u, p.batch_id); return p; };
@@ -128,6 +176,9 @@ module.exports = function register(route) {
   route('GET', '/api/ac/collections/:id/items', async ({ u, p: params }) => { staff(u); setOf(u, int(params.id)); return COL.items(int(params.id)); });
   route('PATCH', '/api/ac/collection-items/:id', async ({ u, p: params, body }) => { boss(u); COL.ensure(); const it = one('SELECT * FROM coll_items WHERE id=?', int(params.id)) || fail(404, 'مش موجود'); setOf(u, it.set_id); return wrap(() => COL.solve(u, it.id, body)); });
   route('GET', '/api/ac/collections/:id/filters', async ({ u, p: params }) => { staff(u); setOf(u, int(params.id)); COL.ensure(); return { subjects: all('SELECT subject, COUNT(*) n FROM coll_items WHERE set_id=? GROUP BY subject ORDER BY subject', int(params.id)), lectures: all('SELECT l.id, l.name, COUNT(*) n FROM coll_items ci JOIN lectures l ON l.id=ci.lecture_id WHERE ci.set_id=? GROUP BY l.id ORDER BY l.sent_at', int(params.id)) }; });
+  route('POST', '/api/ac/collections/:id/nerdio', async ({ u, p: params }) => { boss(u); const COL0 = require('./collections'); COL0.ensure && COL0.ensure(); const c = one('SELECT * FROM coll_sets WHERE id=?', int(params.id)) || fail(404, 'مش موجودة'); canB(u, c.batch_id); if (!c.module_id) fail(400, 'التجميعة مش على موديول');
+    const r = await wrap(() => COL0.pdf(c.id, {})), fs = require('node:fs'), os = require('node:os'), path = require('node:path'), f = path.join(os.tmpdir(), `vmx-col-${c.id}-${Date.now()}.pdf`); fs.writeFileSync(f, r.buf);
+    try { return await wrap(() => require('./nerdio').uploadPdf({ module_id: c.module_id, title: require('./clean').cleanTitle(c.title), file: f, kind: 'collections' })); } finally { try { fs.unlinkSync(f); } catch { /* */ } } });
   route('GET', '/api/ac/collections/:id/doubtful.pdf', async ({ u, p: params, res }) => { staff(u); setOf(u, int(params.id)); const r = await wrap(() => COL.doubtfulPdf(int(params.id))); res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="to-confirm.pdf"; filename*=UTF-8''${encodeURIComponent(r.name)}` }); res.end(r.buf); });
   route('GET', '/api/ac/collections/:id/pdf', async ({ u, p: params, res, q }) => { staff(u); setOf(u, int(params.id)); const sp = v => String(v || '').split(',').map(x => x.trim()).filter(Boolean); const r = await wrap(async () => COL.pdf(int(params.id), { subjects: sp(q.subjects), lectures: sp(q.lectures).map(Number).filter(Boolean), from: str(q.from, 10) || null, to: str(q.to, 10) || null })); res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="collection.pdf"; filename*=UTF-8''${encodeURIComponent(r.name)}`, 'cache-control': 'no-store' }); res.end(r.buf); });
   route('POST', '/api/ac/collections/:id/publish', async ({ u, p: params }) => { boss(u); setOf(u, int(params.id)); return wrap(() => COL.publish(u, int(params.id))); });

@@ -34,6 +34,8 @@ function ensure() {
   const bc = cols('batches'); if (!bc.includes('auto')) run('ALTER TABLE batches ADD COLUMN auto INTEGER NOT NULL DEFAULT 0'); if (!bc.includes('chan_id')) run('ALTER TABLE batches ADD COLUMN chan_id TEXT'); if (!bc.includes('pub_chan_id')) run('ALTER TABLE batches ADD COLUMN pub_chan_id TEXT');
   try { const mc = cols('modules'); if (mc.length && !mc.includes('chan_id')) run('ALTER TABLE modules ADD COLUMN chan_id TEXT'); } catch {}
   const fc = cols('lfiles'); for (const c of ['clean_path', 'clean_name', 'clean_mime', 'clean_title']) if (fc.length && !fc.includes(c)) run(`ALTER TABLE lfiles ADD COLUMN ${c} TEXT`);
+  try { const fc = cols('lfiles'); if (fc.length && !fc.includes('clean_report')) run('ALTER TABLE lfiles ADD COLUMN clean_report TEXT'); if (fc.length && !fc.includes('guide_id')) run('ALTER TABLE lfiles ADD COLUMN guide_id INTEGER'); } catch { /* no lfiles */ }
+  try { require('./guide').ensure(); } catch (e) { console.error('guide ensure', e.message); }
   const lc = cols('lectures'); for (const c of ['ai_q', 'ai_sum', 'sum_path']) if (!lc.includes(c)) run(`ALTER TABLE lectures ADD COLUMN ${c} TEXT`); if (!lc.includes('ai_q_at')) run('ALTER TABLE lectures ADD COLUMN ai_q_at INTEGER');
 }
 const batch = bid => { ensure(); return one('SELECT b.*, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id WHERE b.id=?', bid); };
@@ -93,8 +95,10 @@ async function onFile(f) {
   return cleanStep(f);
 }
 // v2.34 before the doctor: remove the university / Saudi names and logos, then the supervisor approves the clean copy
+// v2.39 then «دليل المحاضرة» is made from the clean copy (slides + explanation + questions) and THAT is what the doctor gets
+const guideOn = () => setting('guide_on') !== '0' && require('./claude').enabled();
 async function cleanStep(f, opts = {}) {
-  ensure(); if (!opts.force && aiHeld()) return aiHold('clean', f.id); const LD = require('./leaders'), CLN = require('./clean'), title = CLN.cleanTitle(f.title || f.file_name || ''), b = batch(f.batch_id);
+  ensure(); if (!opts.force && aiHeld()) return aiHold('clean', f.id); const LD = require('./leaders'), CLN = require('./clean'), title = CLN.cleanTitle(f.title || f.file_name || '');
   const buf = f.file_id || f.path ? await LD.fileBuf(f) : null;
   let res = null; if (buf) res = await CLN.cleanFile(buf, f.file_name, f.mime).catch(e => ({ buf, report: ['⚠️ حصل خطأ في التنضيف: ' + e.message], unsure: true, changed: false }));
   if (!opts.force && aiHeld()) return aiHold('clean', f.id); // the key ran out while cleaning: nothing half-done goes on
@@ -102,13 +106,42 @@ async function cleanStep(f, opts = {}) {
   if (res && res.changed) { const dir = require('node:path').join(D.DATA_DIR, 'clean'); require('node:fs').mkdirSync(dir, { recursive: true });
     const ext = res.ext || (String(f.file_name || '').split('.').pop() || 'bin'); cname = String(f.file_name || 'file').replace(/\.[^.]+$/, '') + '.' + ext; cname = CLN.cleanTitle(cname.replace(/\.[^.]+$/, '')) + '.' + ext;
     cpath = require('node:path').join(dir, `a${D.aid()}-f${f.id}-${Date.now()}.${ext}`); require('node:fs').writeFileSync(cpath, res.buf); if (res.mime) cmime = res.mime; }
-  run('UPDATE lfiles SET clean_path=?, clean_name=?, clean_mime=?, clean_title=? WHERE id=?', cpath, cname, cmime, title, f.id);
   const report = res ? res.report : f.link ? ['🔗 لينك: مقدرش أنضّف اللي جواه، اتأكد إن مفيهوش اسم الجامعة'] : ['مفيش ملف'];
   if (title !== String(f.title || '').trim()) report.unshift(`العنوان: «${f.title}» ← «${title}»`);
-  const j = job('clean', f.batch_id, { title, report, unsure: !!(res && res.unsure), changed: !!(res && res.changed) }, { lfile_id: f.id, key: `clean:${f.id}` }); if (!j) return;
-  for (const u of deciders(f.batch_id)) { const send = cpath ? require('node:fs').readFileSync(cpath) : buf;
-    if (send) await bot().sendFile('sendDocument', 'document', u.tg_id, send, cname || f.file_name || 'file', `🧽 ${cpath ? 'النسخة النضيفة' : 'الملف (مكانش فيه حاجة تتشال)'}: «${title}»`, cmime).catch(() => null); else if (f.link) await bot().send(u.tg_id, `🔗 «${title}»\n${f.link}`).catch(() => null); }
-  return tell(f.batch_id, `🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, { inline_keyboard: [[{ text: '✅ تمام، ابعتها للدكتور', callback_data: `ac:cl:${j.id}` }], ...(cpath ? [[{ text: '📄 ابعت الملف الأصلي بدلها', callback_data: `ac:co:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] });
+  run('UPDATE lfiles SET clean_path=?, clean_name=?, clean_mime=?, clean_title=?, clean_report=?, guide_id=NULL WHERE id=?', cpath, cname, cmime, title, JSON.stringify({ report, unsure: !!(res && res.unsure), changed: !!(res && res.changed) }), f.id);
+  if (buf && guideOn() && !opts.force) return guideStep(one('SELECT * FROM lfiles WHERE id=?', f.id));
+  return approveStep(one('SELECT * FROM lfiles WHERE id=?', f.id));
+}
+const cleanBuf = async f => { const fs = require('node:fs'); return f.clean_path && fs.existsSync(f.clean_path) ? fs.readFileSync(f.clean_path) : f.file_id || f.path ? require('./leaders').fileBuf(f) : null; };
+async function guideStep(f, opts = {}) {
+  const G = require('./guide'); G.ensure(); if (aiHeld()) return aiHold('guide', f.id);
+  const buf = await cleanBuf(f); if (!buf) return approveStep(f);
+  const chips = [f.subject_name || (f.subject_id ? subjName(f.subject_id) : null), f.type === 'practical' ? 'Practical' : f.type === 'revision' ? 'Revision' : null].filter(Boolean);
+  try {
+    const g = await G.build({ buf, name: f.clean_name || f.file_name, mime: f.clean_mime || f.mime, title: f.clean_title || f.title, chips, lfile_id: f.id, bigOk: !!opts.bigOk });
+    if (g.big) { const e = g.estimate, j = job('gbig', f.batch_id, { guide_id: g.id, est: e }, { lfile_id: f.id, key: `gbig:${f.id}:${g.id}` }); if (!j) return;
+      const text = `📘 مسؤول التلخيص · «${f.clean_title || f.title}»\nالملف كبير: ${e.slides} سلايد. الدليل هيكلّف حوالي ${e.usd}$ (≈ ${e.egp} جنيه).\nأعمله؟`, kb = { inline_keyboard: [[{ text: '✅ اعمل الدليل', callback_data: `ac:gb:${j.id}` }], [{ text: '📄 ابعت الملف من غير دليل', callback_data: `ac:gn:${j.id}` }]] };
+      await tell(f.batch_id, text, kb); for (const a of all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL")) if (!deciders(f.batch_id).some(d => String(d.tg_id) === String(a.tg_id))) await bot().send(a.tg_id, text, { reply_markup: kb }).catch(() => null);
+      return; }
+    run('UPDATE lfiles SET guide_id=? WHERE id=?', g.id, f.id);
+    return approveStep(one('SELECT * FROM lfiles WHERE id=?', f.id), g);
+  } catch (e) {
+    if (e.held || aiHeld()) return aiHold('guide', f.id);
+    return approveStep(f, null, `⚠️ دليل المحاضرة ماتعملش (${e.message}). هيروح الملف النضيف بس.`);
+  }
+}
+// the supervisor sees exactly what the doctor will get (the clean guide, or the clean file) and approves
+async function approveStep(f, g = null, warn = null) {
+  const fs = require('node:fs'), b = batch(f.batch_id), title = f.clean_title || require('./clean').cleanTitle(f.title || f.file_name || ''); let cr = {}; try { cr = JSON.parse(f.clean_report || '{}'); } catch { /* old */ }
+  const report = [...(cr.report || [])]; if (warn) report.push(warn);
+  if (g) report.push(`📘 دليل المحاضرة جاهز: ${g.slides || 0} سلايد · ${(JSON.parse(g.json || '{}').mcqs || []).length} MCQ · ${(JSON.parse(g.json || '{}').cases || []).length} كيس${g.reused_from ? ' · نفس ملف قديم، اتاخد دليله من غير تكلفة' : g.cost ? ` · التكلفة ≈ ${Math.round(g.cost * 100) / 100}$` : ''}`);
+  const j = job('clean', f.batch_id, { title, report, unsure: !!cr.unsure, changed: !!cr.changed, guide_id: g ? g.id : null }, { lfile_id: f.id, key: `clean:${f.id}${g ? ':g' + g.id : ''}` }); if (!j) return;
+  const gname = `${title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} - Lecture Guide.pdf`;
+  for (const u of deciders(f.batch_id)) {
+    if (g && fs.existsSync(g.doc_path)) await bot().sendFile('sendDocument', 'document', u.tg_id, fs.readFileSync(g.doc_path), gname, `📘 دليل المحاضرة (نسخة الدكتور، نضيفة): «${title}»`, 'application/pdf').catch(() => null);
+    else { const send = await cleanBuf(f); if (send) await bot().sendFile('sendDocument', 'document', u.tg_id, send, (f.clean_path && f.clean_name) || f.file_name || 'file', `🧽 ${f.clean_path ? 'النسخة النضيفة' : 'الملف (مكانش فيه حاجة تتشال)'}: «${title}»`, (f.clean_path && f.clean_mime) || f.mime).catch(() => null); else if (f.link) await bot().send(u.tg_id, `🔗 «${title}»\n${f.link}`).catch(() => null); }
+  }
+  return tell(f.batch_id, `🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, { inline_keyboard: [[{ text: `✅ تمام، ابعت${g ? ' الدليل' : 'ها'} للدكتور`, callback_data: `ac:cl:${j.id}` }], ...(g ? [[{ text: '📄 ابعت الملف النضيف من غير دليل', callback_data: `ac:cg:${j.id}` }]] : f.clean_path ? [[{ text: '📄 ابعت الملف الأصلي بدلها', callback_data: `ac:co:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] });
 }
 async function sendCompare(f, x) {
   const LD = require('./leaders');
@@ -138,9 +171,14 @@ async function assign(f, opts = {}) {
 }
 async function sendTo(f, did, x = {}) {
   const LD = require('./leaders'), A = require('./actions'), u = actor(f.batch_id), fs = require('node:fs'); f = one('SELECT * FROM lfiles WHERE id=?', f.id) || f;
-  const buf = f.clean_path && fs.existsSync(f.clean_path) ? fs.readFileSync(f.clean_path) : f.file_id || f.path ? await LD.fileBuf(f) : null;
+  const G = require('./guide'), g = f.guide_id ? G.get(f.guide_id) : null, useG = g && g.status === 'done' && g.doc_path && fs.existsSync(g.doc_path);
+  const title = f.clean_title || require('./clean').cleanTitle(f.title || f.file_name);
+  const buf = useG ? fs.readFileSync(g.doc_path) : f.clean_path && fs.existsSync(f.clean_path) ? fs.readFileSync(f.clean_path) : f.file_id || f.path ? await LD.fileBuf(f) : null;
+  const lec = !buf ? null : useG ? { buf, name: `${title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} - Lecture Guide.pdf`, mime: 'application/pdf' } : { buf, name: (f.clean_path && f.clean_name) || f.file_name || 'lecture', mime: (f.clean_path && f.clean_mime) || f.mime };
   const sid = f.subject_id || null;
-  const r = await A.createLecture(u, { batch_id: f.batch_id, doctor_id: did, type: lectureType(f), name: f.clean_title || require('./clean').cleanTitle(f.title || f.file_name), subject_id: sid, module_id: f.module_id || null, force: true }, buf ? { lec: { buf, name: (f.clean_path && f.clean_name) || f.file_name || 'lecture', mime: (f.clean_path && f.clean_mime) || f.mime } } : {});
+  const r = await A.createLecture(u, { batch_id: f.batch_id, doctor_id: did, type: lectureType(f), name: title, subject_id: sid, module_id: f.module_id || null, force: true }, lec ? { lec } : {});
+  if (useG) { G.attach(g.id, r.id); const du = one('SELECT tg_id FROM users WHERE id=?', did); if (du && du.tg_id) await bot().send(du.tg_id, `📘 ده دليل المحاضرة #${r.id}: السلايدات على الشمال وشرحها قصادها، والأسئلة في الآخر. اشرح منه على طول 🙏
+لو لقيت أي غلطة في الشرح أو الأسئلة دوس الزرار وابعتها.`, { reply_markup: { inline_keyboard: [[{ text: '🧾 فيه غلطة في الدليل', callback_data: `gx:${r.id}` }]] } }).catch(() => null); }
   if (f.link) { const du = one('SELECT tg_id FROM users WHERE id=?', did); if (du && du.tg_id) await bot().send(du.tg_id, `🔗 لينك المحاضرة #${r.id}:\n${f.link}`); }
   const cj = one("SELECT * FROM ac_jobs WHERE kind='clean' AND lfile_id=? AND status='done' ORDER BY id DESC", f.id); if (cj) run('UPDATE lectures SET fr_sent_at=?, fr_at=?, fr_ok=1, fr_by=? WHERE id=?', cj.created_at, cj.decided_at || Date.now(), cj.decided_by, r.id); // the supervisor's approval of the clean copy = his file review
   LD.act(u, f, 'doctor', { lecture_id: r.id });
@@ -159,8 +197,14 @@ async function decide(u, j, a, x = {}) {
   }
   if (j.kind === 'clean') {
     if (a === 'ok') { close(j, 'done', u.id, 'اتوافق على النسخة النضيفة'); await assign(f); return { ok: true, msg: 'تمام، اتبعتت للتوزيع على الدكتور' }; }
-    if (a === 'orig') { run('UPDATE lfiles SET clean_path=NULL WHERE id=?', f.id); close(j, 'done', u.id, 'الملف الأصلي'); await assign(f); return { ok: true, msg: 'الملف الأصلي اتبعت للتوزيع (بالعنوان النضيف)' }; }
+    if (a === 'noguide') { run('UPDATE lfiles SET guide_id=NULL WHERE id=?', f.id); close(j, 'done', u.id, 'الملف النضيف من غير دليل'); await assign(one('SELECT * FROM lfiles WHERE id=?', f.id)); return { ok: true, msg: 'الملف النضيف اتبعت للتوزيع من غير دليل' }; }
+    if (a === 'orig') { run('UPDATE lfiles SET clean_path=NULL, guide_id=NULL WHERE id=?', f.id); close(j, 'done', u.id, 'الملف الأصلي'); await assign(f); return { ok: true, msg: 'الملف الأصلي اتبعت للتوزيع (بالعنوان النضيف)' }; }
     if (a === 'skip') { close(j, 'skipped', u.id, 'المشرف هيتعامل'); return { ok: true, msg: 'تمام، سيبتهالك' }; }
+  }
+  if (j.kind === 'gbig') {
+    if (u.role !== 'admin' && a === 'build') throw Object.assign(new Error('الأدمن بس اللي يوافق على تكلفة الملف الكبير'), { status: 403 });
+    if (a === 'build') { close(j, 'done', u.id, 'اتوافق على الدليل'); guideStep(f, { bigOk: true }).catch(e => console.error('guide', e.message)); return { ok: true, msg: 'تمام، الدليل بيتعمل وهيوصلك للمراجعة' }; }
+    if (a === 'skip') { close(j, 'done', u.id, 'من غير دليل'); await approveStep(f, null, 'اتقرر يتبعت من غير دليل (ملف كبير)'); return { ok: true, msg: 'هيتبعت الملف النضيف من غير دليل' }; }
   }
   if (j.kind === 'assign') { const did = Number(x.doctor_id); if (!did) throw Object.assign(new Error('اختار الدكتور'), { status: 400 }); const r = await sendTo(f, did, { why: `بقرار ${u.name}` }); close(j, 'done', u.id, `اتبعتت لـ ${r.doctor}`); return { ok: true, msg: `اتبعتت لـ ${dr(r.doctor)}`, lecture_id: r.id }; }
   if (j.kind === 'qreview') {
@@ -181,7 +225,7 @@ async function decide(u, j, a, x = {}) {
 }
 async function onTeamCb(q, u) {
   const [, k, id, did, force] = String(q.data).split(':'), j = one('SELECT * FROM ac_jobs WHERE id=?', Number(id));
-  const map = { cl: ['ok'], co: ['orig'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
+  const map = { cl: ['ok'], co: ['orig'], cg: ['noguide'], gb: ['build'], gn: ['skip'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
   if (!map) return bot().answer(q);
   try { const r = await decide(u, j, map[0], map[1] || {}); await bot().answer(q, '✓'); await bot().editKeyboard(q, []); return bot().send(q.message.chat.id, `✓ ${r.msg}`); }
   catch (e) { return bot().answer(q, e.message); }
@@ -230,6 +274,7 @@ const privChan = l => { ensure(); const m = l.module_id ? one('SELECT chan_id FR
 // approved lectures of auto batches → private channel: video, then the questions file, then the summary PDF (made now if missing)
 async function tryUpload(l, opts = {}) {
   if (l && !opts.force && aiHeld() && l.video_ok_at && (l.no_q || l.q_ok_at)) { aiHold('upload', l.id); return false; } // the summary is part of the upload
+  if (l && !opts.force) { try { if (require('./guide').openFixes(l.id).length) return false; } catch { /* no guides */ } } // v2.39 a reported mistake in the guide: nothing goes to students until it's fixed
   if (l) await require('./nerdio').onApproved(l).catch(e => console.error('nerdio', e.message)); // v2.35: every academy, auto or not
   if (!l || l.up_chan) return false; const b = batch(l.batch_id); if (!b || !b.auto) return false; const chan = privChan(l); if (!chan) return false;
   if (!(l.video_ok_at && (l.no_q || l.q_ok_at) && l.video_file)) return false;
@@ -239,18 +284,20 @@ async function tryUpload(l, opts = {}) {
   const fs = require('node:fs'); let sp = l.sum_path && fs.existsSync(l.sum_path) ? l.sum_path : null;
   if (!sp && require('./claude').enabled() && !opts.force) { try { sp = (await summarize(l.id)).path; } catch (e) { if (aiHeld()) { run('UPDATE lectures SET up_chan=0 WHERE id=?', l.id); aiHold('upload', l.id); return false; } await tell(l.batch_id, `⚠️ ملخص «${name}» ماتعملش (${e.message}). المحاضرة هتتنشر من غيره، تقدر تعمله من خدمات الطلبة ← تلخيص.`); } }
   const v = await bot().forwardFile(chan, l.video_file, 'video', cap); if (!v) { run('UPDATE lectures SET up_chan=0 WHERE id=?', l.id); return false; }
-  if (l.q_file && !l.no_q) await bot().forwardFile(chan, l.q_file, 'doc', `📝 أسئلة: ${name}`);
-  if (sp) await bot().sendFile('sendDocument', 'document', chan, fs.readFileSync(sp), `${name.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - summary.pdf`, `📒 ملخص: ${name}`, 'application/pdf');
+  const gl = one('SELECT guide_id FROM lectures WHERE id=?', l.id) || {};
+  if (l.q_file && !l.no_q && !gl.guide_id) await bot().forwardFile(chan, l.q_file, 'doc', `📝 أسئلة: ${name}`);
+  if (sp) await bot().sendFile('sendDocument', 'document', chan, fs.readFileSync(sp), `${name.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80) || 'lecture'} - ${gl.guide_id ? 'Lecture Guide' : 'summary'}.pdf`, `${gl.guide_id ? '📘 دليل المحاضرة' : '📒 ملخص'}: ${name}`, 'application/pdf');
   D.audit && D.audit(null, 'ac_upload', { lecture: l.id }); return true;
 }
 
 /* ---------------- v2.38 the AI key ran out / was refused: everything that needs it waits ---------------- */
 const aiHeld = () => { const CL = require('./claude'); return CL.enabled() && CL.blocked(); };
 function aiHold(kind, ref) { ensure(); run('INSERT OR IGNORE INTO ai_wait(kind,ref,at) VALUES(?,?,?)', kind, ref, Date.now()); return { held: true }; }
-const WAIT_NAMES = { clean: 'ملف مستني التنضيف', qreview: 'ملف أسئلة مستني المراجعة', upload: 'محاضرة مستنية الرفع (الملخص)', coll: 'تجميعة مستنية التنسيق', nerdio: 'محاضرة مستنية الرفع على نيرديو' };
+const WAIT_NAMES = { guide: 'محاضرة مستنية دليل المحاضرة', clean: 'ملف مستني التنضيف', qreview: 'ملف أسئلة مستني المراجعة', upload: 'محاضرة مستنية الرفع (الملخص)', coll: 'تجميعة مستنية التنسيق', nerdio: 'محاضرة مستنية الرفع على نيرديو' };
 function waiting() { ensure(); return all('SELECT kind, COUNT(*) n, MIN(at) since FROM ai_wait GROUP BY kind'); }
 async function runWaiting(kind, ref, force) {
   if (kind === 'clean') { const f = one('SELECT * FROM lfiles WHERE id=?', ref); if (f) await cleanStep(f, { force }); }
+  else if (kind === 'guide') { const f = one('SELECT * FROM lfiles WHERE id=?', ref); if (f) { if (force) await approveStep(f, null, 'الدليل ماتعملش (مفتاح الـ AI واقف واتختار «كمّل يدوي»)'); else await guideStep(f); } }
   else if (kind === 'qreview') { if (force) { const l = one('SELECT * FROM lectures WHERE id=?', ref); if (l) { const j = job('qreview', l.batch_id, { issues: ['المراجعة الآلية وقفت (مفتاح الـ AI). راجع الملف بنفسك.'] }, { lecture_id: l.id, key: `qrev:${l.id}:${l.q_file}:m` }); if (j) for (const u of deciders(l.batch_id)) await bot().forwardFile(u.tg_id, l.q_file, 'doc', `#${l.id} ${l.name} · ملف الأسئلة (مراجعة يدوي)`).catch(() => null); } } else await onDelivered(ref, 'q'); }
   else if (kind === 'upload') { const l = one('SELECT * FROM lectures WHERE id=?', ref); if (l) await tryUpload(l, { force }); }
   else if (kind === 'coll') { if (force) run("UPDATE coll_sets SET status='error', error=? WHERE id=?", 'اتوقفت والأدمن اختار يكمّلها يدوي', ref); else await require('./collections').processSet(ref); }
@@ -305,7 +352,7 @@ async function sendBank(u, bid, mid, what, to) {
 // v2.35 lecture summary → one fixed branded PDF, built only from the lecture's own file (no outside facts)
 // v2.39 what students see on every file: the public academy name (not the internal one), its logo, the Telegram contact and the style
 function logoData() { const p = setting('file_logo'); if (!p) return null; try { const fs = require('node:fs'); if (!fs.existsSync(p)) return null; const ext = p.split('.').pop().toLowerCase(), mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', svg: 'image/svg+xml' }[ext] || 'image/png'; return `data:${mime};base64,${fs.readFileSync(p).toString('base64')}`; } catch { return null; } }
-const brandOf = () => ({ brand: setting('file_brand') || setting('brand') || 'VitalMedX', theme: setting('theme') || 'navy', style: setting('file_style') || 'calm', contact: setting('file_contact') || '', logo: logoData() });
+const brandOf = () => ({ brand: setting('file_brand') || setting('brand') || 'VitalMedX', theme: setting('theme') || 'navy', style: setting('file_style') || 'serene', contact: setting('file_contact') || '', logo: logoData() });
 // no university / college / phone ever reaches a student file
 function scrub(o) { const C = require('./clean'), re = C.termRe(); const f = v => typeof v === 'string' ? v.replace(re, ' ').replace(/(?:\+?\d[\d\s-]{8,}\d)/g, '').replace(/\s{2,}/g, ' ').replace(/\(\s*\)/g, '').trim() : Array.isArray(v) ? v.map(f) : v && typeof v === 'object' ? (Object.keys(v).forEach(k => { v[k] = f(v[k]); }), v) : v; return f(o); }
 async function summaryPdf(l, j) {
@@ -320,24 +367,23 @@ function summaryDoc(l, j) {
   if ((j.mcqs || []).length) { blocks.push({ h: 'Self-check questions' }); j.mcqs.forEach((q, i) => blocks.push({ mcq: { n: i + 1, q: q.q, options: q.options || [], answer: q.answer } })); }
   return { ...brandOf(), kind: 'Lecture summary', title: require('./clean').cleanTitle(j.title || l.name), subtitle: l.module_name ? `Module: ${l.module_name}` : '', blocks };
 }
+// v2.39 «الملخص» of a lecture is now its guide (platform copy): made from the lecture file if the lecture has none yet
 async function summarize(lid, opts = {}) {
-  ensure(); const CL = require('./claude'), l = one('SELECT l.*, m.name module_name FROM lectures l LEFT JOIN modules m ON m.id=l.module_id WHERE l.id=?', lid); if (!l) throw Object.assign(new Error('المحاضرة مش موجودة'), { status: 404 });
+  ensure(); const CL = require('./claude'), G = require('./guide'), l = one('SELECT l.*, m.name module_name FROM lectures l LEFT JOIN modules m ON m.id=l.module_id WHERE l.id=?', lid); if (!l) throw Object.assign(new Error('المحاضرة مش موجودة'), { status: 404 });
+  const fs = require('node:fs');
+  if (l.guide_id && !opts.fresh) { const g = G.get(l.guide_id); if (g && g.status === 'done' && fs.existsSync(g.pub_path)) { G.attach(g.id, l.id); return { id: l.id, name: l.name, summary: summaryText(g.json), path: g.pub_path, guide_id: g.id }; } }
   if (!CL.enabled()) throw Object.assign(new Error('مفتاح الـ AI مش متظبط على السيرفر'), { status: 400 });
-  const fs = require('node:fs'); let buf = l.lec_path && fs.existsSync(l.lec_path) ? fs.readFileSync(l.lec_path) : null; if (!buf && l.lec_file) buf = await download(l.lec_file); if (!buf && l.q_file) buf = await download(l.q_file);
-  const blocks = contentBlocks(buf); if (!blocks) throw Object.assign(new Error('مفيش ملف للمحاضرة أقدر أقراه (PDF أو Word أو PowerPoint)'), { status: 400 });
-  const ask = `Write a study summary of the lecture «${l.name}» for medical students, ONLY from the attached file. Do not add facts that are not in the file. Never write any university, college, country or doctor name. The medical content is in clear English (keep the medical terms in English). Keep every number, dose and value exactly as in the file.
-Add short coaching notes in Egyptian Arabic, like a good tutor talking to his students (e.g. «ركزوا كويس على ...», «دي بتيجي في الامتحان كتير», «متلخبطوش بين ... و ...»), keeping the medical terms in English inside the Arabic sentence. The notes must only point at things that are in the file.
-Return JSON only:
-{"title":"lecture title","intro_ar":"one Egyptian Arabic sentence: what this lecture is about","sections":[{"heading":"...","text":"optional short paragraph","points":["...","..."],"table":{"head":["..",".."],"rows":[["..",".."]]},"focus_ar":"optional one-line Egyptian Arabic tip for this section, only when it really matters"}],"high_yield":["the most important points, English"],"focus_ar":["3 to 5 Egyptian Arabic lines: what to focus on and common confusions"],"mnemonics":["optional short memory tricks, only if they fit"],"mcqs":[{"q":"...","options":["..","..","..",".."],"answer":"A"}]}
-4 to 8 sections, tables wherever the file compares or classifies things, 5 MCQs whose answers are clearly stated in the file.`;
-  const t = await CL.ask('You are a careful medical educator who writes accurate, well-structured lecture summaries. Output JSON only.', [{ role: 'user', content: [...blocks, { type: 'text', text: ask }] }], 6000);
-  let j; try { j = JSON.parse(/\{[\s\S]*\}/.exec(t || '')[0]); } catch { throw Object.assign(new Error('مقدرتش أعمل الملخص دلوقتي، جرّب تاني'), { status: 502 }); }
-  if (!(j.sections || []).length) throw Object.assign(new Error('الملخص طلع فاضي، جرّب تاني'), { status: 502 });
-  scrub(j);
-  const pdf = await summaryPdf(l, j), dir = require('node:path').join(D.DATA_DIR, 'summaries'); fs.mkdirSync(dir, { recursive: true });
-  const fp = require('node:path').join(dir, `a${D.aid()}-l${l.id}.pdf`); fs.writeFileSync(fp, pdf);
-  run('UPDATE lectures SET ai_sum=?, sum_path=? WHERE id=?', JSON.stringify(j), fp, l.id);
-  return { id: l.id, name: l.name, summary: summaryText(j), path: fp };
+  let buf = null, name = l.lec_name, mime = l.lec_mime;
+  // the doctor got a guide as his file? use the clean lecture file behind it, not the guide itself
+  let lf = null; try { lf = one('SELECT * FROM lfiles WHERE id=(SELECT lfile_id FROM guides WHERE id=?)', l.guide_id || 0); } catch { /* no lfiles */ }
+  if (lf) { buf = await cleanBuf(lf); name = lf.clean_name || lf.file_name; mime = lf.clean_mime || lf.mime; }
+  if (!buf) buf = l.lec_path && fs.existsSync(l.lec_path) ? fs.readFileSync(l.lec_path) : null; if (!buf && l.lec_file) buf = await download(l.lec_file);
+  if (!buf) throw Object.assign(new Error('مفيش ملف للمحاضرة أقدر أقراه (PDF أو PowerPoint أو Word)'), { status: 400 });
+  const chips = [l.module_name && require('./clean').cleanTitle(l.module_name), (one('SELECT name FROM subjects WHERE id=?', l.subject_id) || {}).name, l.type === 'practical' ? 'Practical' : l.type === 'revision' ? 'Revision' : null].filter(Boolean);
+  const g = await G.build({ buf, name, mime, title: require('./clean').cleanTitle(l.name), chips, lecture_id: l.id, bigOk: opts.bigOk !== false });
+  if (g.big) throw Object.assign(new Error(`الملف كبير (${g.estimate.slides} سلايد ≈ ${g.estimate.usd}$). وافق عليه من «دليل المحاضرة»`), { status: 409, big: g.estimate });
+  G.attach(g.id, l.id);
+  return { id: l.id, name: l.name, summary: summaryText(g.json), path: g.pub_path, guide_id: g.id, cost: g.cost, reused: !!g.reused };
 }
 const summaryText = j => { try { j = typeof j === 'string' ? JSON.parse(j) : j; } catch { return String(j || ''); } if (!j || !j.sections) return String(j || '');
   return [j.title, '', ...j.sections.flatMap(s => [s.heading ? '■ ' + s.heading : '', s.text || '', ...(s.points || []).map(p => '• ' + p), ...(s.table ? [s.table.head.join(' | '), ...(s.table.rows || []).map(r => r.join(' | '))] : []), '']), ...(j.high_yield || []).length ? ['■ High-yield', ...j.high_yield.map(p => '• ' + p), ''] : [], ...(j.mcqs || []).map((q, i) => `${i + 1}. ${q.q}\n${(q.options || []).map((o, k) => `   ${'ABCDE'[k]}. ${o}`).join('\n')}\n   → ${q.answer}`)].join('\n'); };
@@ -460,4 +506,4 @@ async function tick() {
 }
 const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).map(j => ({ ...j, data: JSON.parse(j.data || '{}'), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };
 const history = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.id, j.kind, j.status, j.result, j.created_at, j.decided_at, j.decided_by, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status<>'pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 100`).map(j => ({ ...j, by: j.decided_by ? uname(j.decided_by) : 'تلقائي' })); };
-module.exports = { _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };
+module.exports = { docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };

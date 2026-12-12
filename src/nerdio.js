@@ -24,6 +24,9 @@ function ensure() {
 }
 const NX = () => require('./nerdiomcp');
 const cfg = () => ({ on: setting('nerdio_on') === '1', chan: setting('nerdio_chan') || '', url: process.env.NERDIO_URL || setting('nerdio_url') || '', since: Number(setting('nerdio_since') || 0), mcp: NX().connected() });
+// v2.39 may students download the PDFs we put on Nerdio? one switch per kind (lectures on, collections / question banks off by default)
+const DL_DEF = { lectures: '1', collections: '0', bank: '0' };
+const dlOn = kind => (setting('nerdio_dl_' + kind) ?? DL_DEF[kind]) === '1';
 const ready4 = l => !!(l && l.video_file && l.video_ok_at && (l.no_q || l.q_ok_at));
 const noPhones = s => String(s || '').replace(/(?:\+?\d[\d\s-]{8,}\d)/g, '').trim();
 
@@ -43,7 +46,8 @@ function payload(l) {
     part: l.type === 'practical' ? 'practical' : 'theory', // نظري / عملي
     kind: l.type === 'revision' ? 'review' : 'main',      // مراجعة / أساسي
     visible: true,                                        // يتنشر للطلبة على طول (مش مخفي)
-    has: { video: true, questions: !!(l.q_file && !l.no_q), summary: !!l.sum_path }
+    guide: !!l.guide_id,
+    has: { video: true, questions: !!(l.q_file && !l.no_q && !l.guide_id), summary: !!l.sum_path }
   };
 }
 const PART = { theory: 'نظري', practical: 'عملي' }, KIND = { main: 'أساسي', review: 'مراجعة' };
@@ -134,18 +138,49 @@ async function pushMcp(j, l, p, fail, forceCourse) {
     done.course = courseId; done.section = section.id; save();
     const items = [['video', 'VIDEO', p.title, () => NX().tgToFile(l.video_file, '.mp4'), 'video/mp4', 'lecture.mp4']];
     if (p.has.questions) items.push(['questions', 'PDF', `MCQ ${p.title}`, () => NX().tgToFile(l.q_file, '.pdf'), 'application/pdf', 'mcq.pdf']);
-    if (p.has.summary && require('node:fs').existsSync(l.sum_path)) items.push(['summary', 'PDF', `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', 'notes.pdf']);
+    if (p.has.summary && require('node:fs').existsSync(l.sum_path)) items.push(['summary', 'PDF', p.guide ? `Lecture Guide - ${p.title}` : `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', p.guide ? 'guide.pdf' : 'notes.pdf']);
     for (const [k, type, title, get, mime, fname] of items) {
       if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] || 'exists'; continue; }
       let f; try { f = await get(); } catch (e) { if (k === 'video' && (e.status === 413 || /20 ميجا|too big/i.test(e.message))) { done.video_skipped = 'الفيديو أكبر من 20 ميجا: يترفع بإيدك لحد ما سيرفر تليجرام المحلي يشتغل'; save(); continue; } throw e; }
       if (f !== l.sum_path) tmp.push(f);
-      done[k] = await NX().uploadContent({ courseId, sectionId: section.id, title, type, file: f, mime, filename: `${p.title.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - ${fname}` }); save();
+      done[k] = await NX().uploadContent({ courseId, sectionId: section.id, title, type, file: f, mime, shareable: dlOn('lectures'), filename: `${p.title.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - ${fname}` }); save();
     }
     if (done.video_skipped) run('UPDATE nerdio_jobs SET error=? WHERE id=?', '⚠️ ' + done.video_skipped, j.id);
     j._done = done; return true;
   } catch (e) { return fail(e.message); } finally { for (const f of tmp) try { require('node:fs').unlinkSync(f); } catch { /* gone */ } }
 }
 const ensureSec = (...a) => NX().ensureSection(...a);
+// v2.39 «شيت نيرديو» for Claude's report: every course (= module) with its students, price, pending payments and how much content it has.
+//  read once every 6 hours at most (cached), linked to our modules by nerdio_course_id
+async function sheet({ fresh = false } = {}) {
+  ensure(); let c = null; try { c = JSON.parse(setting('nerdio_sheet') || 'null'); } catch { /* */ }
+  if (!fresh && c && Date.now() - c.at < 6 * 3600e3) return c;
+  if (!NX().connected()) return c ? { ...c, stale: true } : null;
+  try {
+    const b0 = await NX().read('get:courses/board'), users = (b0 && b0.users) || [], rows = [];
+    for (const us of users.slice(0, 10)) {
+      const b = await NX().read('get:courses/board', null, { userId: us.id }), cats = new Map(((b && b.categories) || []).map(x => [x.id, x.title]));
+      for (const x of (b && b.courses) || []) { if (x.isDeleted) continue; const sec = x.sections || [];
+        rows.push({ id: x.id, title: x.title, owner: us.fullName, year: cats.get(x.categoryId) || x.year || null, published: !!x.isPublished, price: x.priceCent != null ? x.priceCent / 100 : null, currency: x.currency || '',
+          students: (x._count || {}).enrollments || 0, pending_payments: x.pendingPaymentsCount || 0, contents: sec.reduce((a, s) => a + ((s._count || {}).content || 0), 0), quizzes: sec.reduce((a, s) => a + ((s._count || {}).quizzes || 0), 0) }); }
+    }
+    const mods = all('SELECT m.id, m.name, m.nerdio_course_id, b.code FROM modules m JOIN batches b ON b.id=m.batch_id WHERE m.nerdio_course_id IS NOT NULL');
+    for (const r of rows) { const m = mods.find(x => x.nerdio_course_id === r.id); if (m) { r.module = m.name; r.batch = m.code; r.our_lectures = (one('SELECT COUNT(*) n FROM lectures WHERE module_id=?', m.id) || {}).n || 0; } }
+    c = { at: Date.now(), rows }; set('nerdio_sheet', JSON.stringify(c)); return c;
+  } catch (e) { try { require('./health').log('nerdio', 'الشيت: ' + e.message); } catch { /* */ } return c ? { ...c, stale: true, error: e.message } : { error: e.message, rows: [] }; }
+}
+const cachedSheet = () => { try { return JSON.parse(setting('nerdio_sheet') || 'null'); } catch { return null; } };
+const sheetText = c => !c || !c.rows ? [] : [`[شيت نيرديو] ${c.rows.length} كورس · ${c.rows.reduce((a, r) => a + r.students, 0)} طالب مشترك · ${c.rows.reduce((a, r) => a + r.pending_payments, 0)} دفعة مستنية مراجعة${c.stale ? ` · (آخر قراءة ${new Date(c.at).toISOString().slice(0, 16).replace('T', ' ')})` : ''}`,
+  'الكورس | السنة | منشور | السعر | المشتركين | مدفوعات مستنية | محتوى | كويزات | الموديول عندنا (الدفعة) | محاضراتنا',
+  ...c.rows.map(r => `${r.title} | ${r.year || '—'} | ${r.published ? 'أيوه' : 'لأ'} | ${r.price != null ? r.price + ' ' + r.currency : '—'} | ${r.students} | ${r.pending_payments} | ${r.contents} | ${r.quizzes} | ${r.module ? `${r.module} (${r.batch})` : 'مش مربوط'} | ${r.our_lectures ?? '—'}`)];
+// v2.39 a question bank / collection PDF → the module's course on Nerdio (قسم المراجعة ← the subject), download as the owner set it
+async function uploadPdf({ module_id, subject, title, file, kind }) {
+  ensure(); if (!NX().connected()) throw Object.assign(new Error('اربط نيرديو الأول'), { status: 400 });
+  const m = one('SELECT * FROM modules WHERE id=?', module_id); const courseId = await courseFor(m);
+  const { section } = await ensureSec(courseId, 'review', subject || (kind === 'bank' ? 'Question Bank' : 'Collections'));
+  const id = await NX().uploadContent({ courseId, sectionId: section.id, title, type: 'PDF', file, mime: 'application/pdf', shareable: dlOn(kind), filename: `${String(title).replace(/[^\w\- ]+/g, '').slice(0, 60) || 'file'}.pdf` });
+  D.audit && D.audit(null, 'nerdio_pdf', { module: module_id, kind, title }); return { ok: true, id, downloadable: dlOn(kind) };
+}
 // 🧪 test: push one approved lecture to a chosen course (e.g. «اختبار الداشبورد») without touching the module mapping
 async function testUpload(lid, courseId, subject) {
   ensure(); if (!NX().connected()) throw Object.assign(new Error('اربط نيرديو الأول'), { status: 400 });
@@ -157,6 +192,7 @@ async function testUpload(lid, courseId, subject) {
 async function push(j, opts = {}) {
   ensure(); const c = cfg(), l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) return run("UPDATE nerdio_jobs SET status='error', error=? WHERE id=?", 'المحاضرة اتمسحت', j.id);
   const fail = async msg => { run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", msg, j.id); if (j.tries + 1 === 3) await require('./autocoord').tell(l.batch_id, `⚠️ مسؤول رفع الملفات: «${l.name}» مارفعتش (${msg}). صلّحها من «🔗 نيرديو» في فريق المتابعة وهتترفع لوحدها.`).catch(() => null); return false; };
+  try { if (!opts.force && require('./guide').openFixes(l.id).length) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية تصليح غلطة في دليل المحاضرة', j.id); return false; } } catch { /* no guides */ }
   const p = payload(l);
   if (!p.module) return fail('المحاضرة مش متسجلة على موديول');
   if (!p.subject) return fail('المحاضرة مالهاش مادة');
@@ -164,8 +200,8 @@ async function push(j, opts = {}) {
   // v2.38 the Notes (summary) go up with the lecture: make it first; if the AI key is out, the lecture waits (no half uploads)
   const CL = require('./claude'), fs0 = require('node:fs');
   if (!opts.force && CL.enabled() && !(l.sum_path && fs0.existsSync(l.sum_path))) {
-    if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (الملخص)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; }
-    try { await require('./autocoord').summarize(l.id); Object.assign(l, one('SELECT sum_path FROM lectures WHERE id=?', l.id)); } catch (e) { if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (الملخص)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; } }
+    if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (دليل المحاضرة)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; }
+    try { await require('./autocoord').summarize(l.id); Object.assign(l, one('SELECT sum_path FROM lectures WHERE id=?', l.id)); } catch (e) { if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (دليل المحاضرة)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; } }
   }
   Object.assign(p, payload(l));
   run("UPDATE nerdio_jobs SET status='working', payload=? WHERE id=?", JSON.stringify(p), j.id);
@@ -198,6 +234,7 @@ function requeueSkippedVideos() {
 }
 const busy = new Set();
 async function tick() {
+  try { const c = cachedSheet(); if (NX().connected() && (!c || Date.now() - c.at > 6 * 3600e3)) await sheet({ fresh: true }); } catch (e) { console.error('nerdio sheet', e.message); }
   ensure(); const c = cfg(); const a = D.aid(); if (busy.has(a)) return; busy.add(a);
   try {
   await syncAll().catch(e => console.error('nerdio sync', e.message));
@@ -217,14 +254,15 @@ function overview(bids) {
   const recent = all(`SELECT l.id, l.name, l.batch_id, l.type, d.name doctor, s.name subject, l.video_ok_at FROM lectures l LEFT JOIN users d ON d.id=l.doctor_id LEFT JOIN subjects s ON s.id=l.subject_id WHERE l.batch_id IN (${inB}) AND l.video_file IS NOT NULL ORDER BY COALESCE(l.video_at, l.sent_at) DESC LIMIT 60`);
   let test = null; try { test = JSON.parse(setting('nerdio_test') || 'null'); } catch { /* none */ }
   const accounts = D.academies().map(a => D.withAcademy(a.id, () => { let acc = null; try { acc = JSON.parse(setting('nerdio_account') || 'null'); } catch { /* none */ } return { academy: a.name, current: a.id === D.aid(), connected: NX().connected(), account: acc && acc.name || null }; }));
-  return { big_files: bigFiles(), accounts, test, recent, on: c.on, chan: c.chan, url: !!c.url, mcp: c.mcp, mcp_url: NX().mcpUrl(), account, redirect: NX().redirectUri(), modules, subjects, jobs };
+  return { dl: Object.fromEntries(Object.keys(DL_DEF).map(k => [k, dlOn(k)])), big_files: bigFiles(), accounts, test, recent, on: c.on, chan: c.chan, url: !!c.url, mcp: c.mcp, mcp_url: NX().mcpUrl(), account, redirect: NX().redirectUri(), modules, subjects, jobs };
 }
 function configure(b) {
   ensure();
   if (b.chan !== undefined) { const v = String(b.chan || '').trim(); if (v && !/^(-100\d{6,}|@[A-Za-z0-9_]{5,})$/.test(v)) throw Object.assign(new Error('رقم القناة لازم يبدأ بـ -100 أو @'), { status: 400 }); set('nerdio_chan', v); }
   if (b.mcp_url !== undefined) { const v = String(b.mcp_url || '').trim(); if (v && !/^https:\/\/[^\s]+$/.test(v)) throw Object.assign(new Error('لينك الـ MCP لازم يبدأ بـ https://'), { status: 400 }); if (v !== NX().mcpUrl()) { set('nerdio_mcp_url', v); NX().disconnect(); } }
   if (b.on !== undefined) { const on = !!b.on; if (on && setting('nerdio_on') !== '1') set('nerdio_since', Date.now()); set('nerdio_on', on ? '1' : '0'); }
-  return cfg();
+  if (b.dl && typeof b.dl === 'object') for (const k of Object.keys(DL_DEF)) if (b.dl[k] !== undefined) set('nerdio_dl_' + k, b.dl[k] ? '1' : '0');
+  return { ...cfg(), dl: Object.fromEntries(Object.keys(DL_DEF).map(k => [k, dlOn(k)])) };
 }
 function mapModule(id, name, courseId) { ensure(); if (courseId !== undefined) run('UPDATE modules SET nerdio_course_id=?, nerdio_ok=? WHERE id=?', courseId || null, courseId ? 1 : 0, id); if (name !== undefined) run('UPDATE modules SET nerdio_module=? WHERE id=?', String(name || '').trim().slice(0, 120) || null, id); }
 function mapSubject(mid, sid, name) { ensure(); const n = String(name || '').trim().slice(0, 120); if (n) run('INSERT INTO nerdio_subj(module_id,subject_id,nerdio_subject) VALUES(?,?,?) ON CONFLICT(module_id,subject_id) DO UPDATE SET nerdio_subject=excluded.nerdio_subject', mid, sid, n); else run('DELETE FROM nerdio_subj WHERE module_id=? AND subject_id=?', mid, sid); }
@@ -237,4 +275,4 @@ function startTest(lid, courseId, by, subject) {
   D.withAcademy(a, () => testUpload(lid, courseId, subject)).then(r => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'done', lecture: l.name, payload: r.payload, done: r.done, at: Date.now() }))), e => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'error', lecture: l.name, error: e.message, at: Date.now() }))));
   return { started: true };
 }
-module.exports = { requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };

@@ -1,3 +1,5 @@
+# اسم المشروع ثابت: «docker compose up» من غير -p بيشتغل على نفس الحاوية وقاعدة البيانات
+name: vitalmedx
 services:
   app:
     build: .
@@ -6,6 +8,7 @@ services:
     env_file: .env
     ports:
       - "127.0.0.1:3100:3000"   # Nginx بيوصل له من جوه السيرفر بس
+    group_add: ["101"]          # يقرا ملفات سيرفر تليجرام المحلي (الفيديوهات الكبيرة)
     volumes:
       - vmx-data:/app/data      # قاعدة البيانات والنسخ الاحتياطية
       - tgapi-data:/var/lib/telegram-bot-api:ro   # ملفات سيرفر تليجرام المحلي (للفيديوهات الكبيرة لنيرديو)
@@ -21,6 +24,16 @@ services:
     env_file: .env
     environment:
       TELEGRAM_LOCAL: "1"
+    volumes:
+      - tgapi-data:/var/lib/telegram-bot-api
+
+  # بيمسح الفيديوهات اللي سيرفر تليجرام المحلي نزّلها بعد 3 أيام (بتكون اترفعت على نيرديو والقناة خلاص) عشان المساحة متتملاش
+  tgclean:
+    image: alpine:3
+    container_name: vitalmedx-tgclean
+    restart: unless-stopped
+    profiles: ["tgapi"]
+    command: ["sh", "-c", "while true; do find /var/lib/telegram-bot-api -type f -mmin +4320 \\( -path '*/videos/*' -o -path '*/documents/*' -o -path '*/temp/*' \\) -delete; sleep 21600; done"]
     volumes:
       - tgapi-data:/var/lib/telegram-bot-api
 volumes:

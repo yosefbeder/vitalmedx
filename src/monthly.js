@@ -21,7 +21,7 @@ function perfBonus(score, c = bonusCfg()) {
 function scoreOf(u, month) {
   const w = L.monthWin(month);
   if (u.role === 'doctor') { const s = L.doctorStats(u.id, w); return { score: s.assigned ? s.score.total : null, s }; }
-  if (u.role === 'coordinator') { const s = L.coordinatorStats(u.id, w); return { score: s.score.total, s }; }
+  if (u.role === 'coordinator') { if (!L.coordScoresOn()) return { score: null, s: {} }; const s = L.coordinatorStats(u.id, w); return { score: s.score.total, s }; }
   if (u.role === 'supervisor') { const s = L.supervisorStats(u.id, w); return { score: s.score.total, s }; }
   if (u.role === 'cs') { const s = L.csStats(u.id, w); return { score: s.handled ? s.score : null, s }; }
   return { score: null, s: {} };

@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.38.1';
+const VERSION = '2.39.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -226,7 +226,7 @@ route('GET', '/api/home', async ({ u }) => {
   const out = { summary: u.role === 'doctor' ? null : L.daySummary(u), alerts: L.alerts(u).slice(0, 60) };
   if (u.role !== 'doctor') out.batches = L.batchRows(u);
   if (u.role === 'doctor') out.stats = L.doctorStats(u.id);
-  if (u.role === 'coordinator') out.mine = L.coordinatorStats(u.id);
+  if (u.role === 'coordinator' && L.coordScoresOn()) out.mine = L.coordinatorStats(u.id);
   if (u.role === 'supervisor') out.mine = L.supervisorStats(u.id);
   if (u.role === 'cs') out.mine = L.csStats(u.id);
   if (u.role === 'admin' || u.role === 'supervisor') {
@@ -803,10 +803,10 @@ route('POST', '/api/shift', async ({ u, body }) => { need(u, 'cs'); run('INSERT 
 /* team */
 route('GET', '/api/team', async ({ u }) => {
   need(u, 'admin', 'supervisor');
-  if (u.role === 'supervisor') return { coordinators: all('SELECT DISTINCT u.id, u.name FROM batches b JOIN users u ON u.id=b.coordinator_id WHERE b.supervisor_id=?', u.id).map(c => ({ ...c, stats: L.coordinatorStats(c.id), batches: all('SELECT code FROM batches WHERE coordinator_id=? AND supervisor_id=?', c.id, u.id).map(b => b.code) })) };
+  if (u.role === 'supervisor') return { coord_scores: L.coordScoresOn(), coordinators: all('SELECT DISTINCT u.id, u.name FROM batches b JOIN users u ON u.id=b.coordinator_id WHERE b.supervisor_id=?', u.id).map(c => ({ ...c, stats: L.coordinatorStats(c.id), batches: all('SELECT code FROM batches WHERE coordinator_id=? AND supervisor_id=?', c.id, u.id).map(b => b.code) })) };
   return {
     supervisors: all("SELECT id,name FROM users WHERE role='supervisor' AND active=1").map(s => ({ ...s, stats: L.supervisorStats(s.id) })),
-    coordinators: all("SELECT id,name FROM users WHERE role='coordinator' AND active=1").map(c => ({ ...c, stats: L.coordinatorStats(c.id), batches: all('SELECT code FROM batches WHERE coordinator_id=?', c.id).map(b => b.code) })),
+    coord_scores: L.coordScoresOn(), coordinators: all("SELECT id,name FROM users WHERE role='coordinator' AND active=1").map(c => ({ ...c, stats: L.coordinatorStats(c.id), batches: all('SELECT code FROM batches WHERE coordinator_id=?', c.id).map(b => b.code) })),
     cs: all("SELECT id,name FROM users WHERE role='cs' AND active=1").map(c => ({ ...c, stats: L.csStats(c.id) })),
   };
 });
@@ -992,6 +992,7 @@ const RANK_ROLES = { doctor: 'الدكاترة', coordinator: 'مسؤولين ا
 function rankings(month) {
   const w = L.monthWin(month), out = {};
   for (const role of Object.keys(RANK_ROLES)) {
+    if (role === 'coordinator' && !L.coordScoresOn()) { out[role] = []; continue; }
     const users = all('SELECT id, name FROM users WHERE role=? AND active=1', role);
     const rows = users.map(x => {
       let score, detail;
@@ -1046,7 +1047,8 @@ route('GET', '/api/rankings', async ({ u, q }) => {
     const pos = Object.fromEntries(all_.filter(r => r.aid === here).map(r => [r.id, r.rank]));
     for (const x of lists[role]) { x.joint_rank = pos[x.id] ?? null; x.joint_of = all_.length; }
   }
-  return { month: m, roles: RANK_ROLES, lists, joint_on: J, joint: u.owner_id ? joint : undefined, joint_shift: u.owner_id ? pget('joint_shift', {}) : undefined, academies: u.owner_id ? D.academies().map(a => a.name) : undefined };
+  const roles = L.coordScoresOn() ? RANK_ROLES : Object.fromEntries(Object.entries(RANK_ROLES).filter(([k]) => k !== 'coordinator'));
+  return { month: m, roles, lists, joint_on: J, joint: u.owner_id ? joint : undefined, joint_shift: u.owner_id ? pget('joint_shift', {}) : undefined, academies: u.owner_id ? D.academies().map(a => a.name) : undefined };
 });
 route('PUT', '/api/rankings/joint', async ({ u, body }) => {
   need(u, 'admin'); needOwner(u);
@@ -1109,7 +1111,7 @@ const KEEP = ['item', 'done', 'amount', 'price', 'reason', 'kind', 'note', 'peri
 const MCP = require('./mcp');
 // v2.39 how files look for students: public academy name, logo, Telegram contact, style (per academy, owner only)
 const setK = (k, v) => (v == null || v === '' ? run('DELETE FROM settings WHERE key=?', k) : run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v)));
-route('GET', '/api/file-identity', async ({ u }) => { needOwner(u); return { brand: setting('file_brand') || '', contact: setting('file_contact') || '', style: setting('file_style') || 'calm', styles: require('./htmlpdf').STYLES, logo: !!setting('file_logo'), internal: setting('brand') }; });
+route('GET', '/api/file-identity', async ({ u }) => { needOwner(u); return { brand: setting('file_brand') || '', contact: setting('file_contact') || '', style: setting('file_style') || 'serene', styles: require('./htmlpdf').STYLES, logo: !!setting('file_logo'), internal: setting('brand') }; });
 route('PUT', '/api/file-identity', async ({ u, body }) => { needOwner(u); if (body.brand !== undefined) setK('file_brand', str(body.brand, 80)); if (body.contact !== undefined) setK('file_contact', str(body.contact, 120)); if (body.style !== undefined) { if (!require('./htmlpdf').STYLES.includes(body.style)) fail(400, 'شكل غير معروف'); setK('file_style', body.style); } D.audit && D.audit(u.id, 'file_identity', { brand: body.brand, style: body.style }); return { ok: true }; });
 route('POST', '/api/file-identity/logo', async ({ u, files }) => { needOwner(u); const f = files.logo || fail(400, 'اختار صورة اللوجو'); if (f.buf.length > 3e6) fail(400, 'الصورة أكبر من 3 ميجا');
   const ext = /png/.test(f.mime) ? 'png' : /jpe?g/.test(f.mime) ? 'jpg' : /webp/.test(f.mime) ? 'webp' : /svg/.test(f.mime) ? 'svg' : fail(400, 'اللوجو لازم PNG أو JPG أو WEBP أو SVG');
@@ -1164,6 +1166,10 @@ route('GET', '/api/audit', async ({ u, q }) => {
   });
   return { rows: out, more: rows.length === 150 ? rows.at(-1).id : null, users: all('SELECT id, name, role FROM users ORDER BY role, name') };
 });
+route('POST', '/api/nerdio/sheet', async ({ u }) => { need(u, 'admin'); const c = await require('./nerdio').sheet({ fresh: true }); if (c && c.error && !c.rows.length) fail(502, c.error); return { at: c && c.at, courses: (c && c.rows || []).length, students: (c && c.rows || []).reduce((a, r) => a + r.students, 0) }; });
+// v2.39 «فحص النظام»
+route('GET', '/api/health', async ({ u }) => { need(u, 'admin'); const HL = require('./health'); return { last: HL.last(), log: HL.recent(Date.now() - 7 * 86400e3).slice(0, 80) }; });
+route('POST', '/api/health/check', async ({ u }) => { need(u, 'admin'); const r = await require('./health').check({ fix: true }); return r; });
 route('GET', '/api/settings', async ({ u }) => { need(u, 'admin'); return { ...Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'last_%'").map(r => [r.key, r.value])), auto_pen: require('./autopen').rules(), auto_pen_kinds: require('./autopen').KINDS, weights: Object.fromEntries(Object.keys(L.DEF_W).map(r => [r, L.weights(r)])), weight_labels: L.W_LABELS }; });
 const THEMES = ['navy', 'green', 'sky', 'grape', 'rose'];
 const BOT_COMMANDS = [{ command: 'now', description: 'شغلك دلوقتي' }, { command: 'menu', description: 'كل اللي تقدر تعمله' }, { command: 'new', description: 'محاضرة جديدة (للمسؤول والمشرف)' }, { command: 'msg', description: 'ابعت رسالة' }, { command: 'tasks', description: 'المحاضرات المفتوحة (للدكتور)' }, { command: 'file', description: 'ابعتلي ملف محاضرة (للدكتور)' }, { command: 'cancel', description: 'إلغاء' }];
@@ -1191,6 +1197,10 @@ route('PUT', '/api/settings', async ({ u, body }) => {
   for (const k of ALERT_KEYS) if (k in body && String(body[k]).trim() === '' && k !== 'sup_grace_minutes') run("INSERT INTO settings(key,value) VALUES(?,'0') ON CONFLICT(key) DO UPDATE SET value='0'", k);
   if (str(body.brand, 60)) D.core.prepare('UPDATE academies SET name=? WHERE id=?').run(str(body.brand, 60), D.aid());
   for (const [k, lo, hi] of [['pb_base', 0, 100], ['pb_step', 1, 100], ['pb_amount', 0, 1e6]]) if (k in body && body[k] !== '') { const n = Number(body[k]); if (!(n >= lo && n <= hi)) fail(400, 'أرقام البونص غلط'); run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(n)); }
+  // v2.39 the new way of working (owner switches): questions file from doctors, batch-follower scores, the lecture guide, dollar rate
+  for (const k of ['q_required', 'coord_scores', 'guide_on']) if (k in body) run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, body[k] === true || body[k] === '1' || body[k] === 'on' ? '1' : '0');
+  if ('usd_egp' in body) { const n = Number(body.usd_egp); if (!(n > 1 && n < 1000)) fail(400, 'سعر الدولار غلط'); run("INSERT INTO settings(key,value) VALUES('usd_egp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
+  if ('guide_big' in body) { const n = int(body.guide_big); if (!(n >= 10 && n <= 250)) fail(400, 'حد الملف الكبير من 10 لـ 250'); run("INSERT INTO settings(key,value) VALUES('guide_big',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   if ('pb_sup' in body) run("INSERT INTO settings(key,value) VALUES('pb_sup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.pb_sup === '1' ? '1' : '0');
   if ('pb_on' in body) run("INSERT INTO settings(key,value) VALUES('pb_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.pb_on === '1' || body.pb_on === true || body.pb_on === 'on' ? '1' : '0');
   if ('dhikr_minutes' in body) { const n = int(body.dhikr_minutes); if (!(n >= 0 && n <= 600)) fail(400, 'المدة غلط'); run("INSERT INTO settings(key,value) VALUES('dhikr_minutes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }

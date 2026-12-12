@@ -103,13 +103,19 @@ function ticketHolder(t) {
 /* ---------- score weights (admin-editable), meetings, manual adjustment ---------- */
 const DEF_W = { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, vol: 10, meet: 0 }, coordinator: { org: 15, upload: 15, rate: 10, reviews: 15, urge: 15, meet: 10, channels: 10, checklist: 5, subs: 5 }, supervisor: { team: 35, files: 15, dash: 15, problems: 15, reports: 10, meet: 10 }, cs: { ontime: 100, meet: 0 } };
 const W_LABELS = { dl: 'الالتزام بالمهلة', video: 'جودة الفيديو', q: 'ملف الأسئلة', instr: 'الالتزام بالتعليمات', comm: 'التواصل', subs: 'الاشتراكات مقابل المتوقع', deadlines: 'المهل', problems: 'المشاكل', checklist: 'مهام اليوم', delays: 'التأخيرات', reports: 'التقرير اليومي', ontime: 'الردود في معادها', vol: 'حجم الشغل (عدد المحاضرات)', meet: 'الالتزام بالميتينج' };
+// v2.39 the batch followers' score is off (their work is light now); the owner can turn it back on
+const coordScoresOn = () => { try { return setting('coord_scores') === '1'; } catch { return false; } };
+const qReq2 = () => { try { return setting('q_required') === '1'; } catch { return false; } };
 function weights(role) {
   let w = {}; try { w = JSON.parse(setting('score_weights') || '{}')[role] || {}; } catch {}
   // weights saved before v2.8 have no "vol": make room for it (others scaled to 90)
   if (role === 'coordinator' && ('deadlines' in w || 'problems' in w)) w = {};
   if (role === 'supervisor' && ('subs' in w || 'delays' in w)) w = {}; // v2.19 supervisors on points too // v2.17 new points system replaces the old split
   if (role === 'doctor' && Object.keys(w).length && w.vol == null) { const k = 0.9; for (const x of Object.keys(w)) w[x] = Math.round(w[x] * k * 10) / 10; w.vol = 10; }
-  return { ...DEF_W[role], ...w };
+  const out = { ...DEF_W[role], ...w };
+  // v2.39 doctors don't send a questions file any more: its points go to the video quality
+  if (role === 'doctor' && !qReq2() && out.q) { out.video = (out.video || 0) + out.q; out.q = 0; }
+  return out;
 }
 const scoreMonth = w => dayStr(w ? Math.min(w.to - 1, now()) : now()).slice(0, 7);
 function scoreExtra(id, month) { return one('SELECT meet_pct, adj FROM score_extra WHERE user_id=? AND month=?', id, month) || {}; }
@@ -264,7 +270,7 @@ function supervisorStats(id, w = defWin()) {
   const bids = all('SELECT id FROM batches WHERE supervisor_id=?', id).map(r => r.id), W = weights('supervisor'), month = scoreMonth(w), adj = itemAdj(id, month);
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
   const coords = all(`SELECT DISTINCT coordinator_id id FROM batches WHERE supervisor_id=? AND coordinator_id IS NOT NULL`, id).map(r => r.id).filter(c => one("SELECT 1 FROM users WHERE id=? AND active=1 AND role='coordinator'", c));
-  const team = coords.length ? coords.reduce((s, c) => s + coordinatorStats(c, w).score.total, 0) / coords.length / 100 : 0.6;
+  const team = !coordScoresOn() ? null : coords.length ? coords.reduce((s, c) => s + coordinatorStats(c, w).score.total, 0) / coords.length / 100 : 0.6;
   const fr = ls.filter(l => l.fr_sent_at), frOk = fr.filter(l => bizMs('supervisor', l.fr_sent_at, l.fr_at || now(), id) <= timing('supervisor', id).review * 6e4);
   // v2.27 leader files the coordinator missed: the supervisor had sla_esc more minutes to send them to the doctor
   let escDue = 0, escOk = 0; try { const LD = require('./leaders'); LD.ensure(); const c = LD.cfg();
@@ -274,7 +280,7 @@ function supervisorStats(id, w = defWin()) {
   let days = Math.min(winDays(w), 31); if (w.from <= now() && now() < w.to && !ckDue(dayStr())) days = Math.max(1, days - 1);
   const d0 = dayStr(w.from), d1 = dayStr(Math.min(w.to - 1, now()));
   const reps = (one('SELECT COUNT(*) n FROM reports WHERE user_id=? AND day>=? AND day<=?', id, d0, d1) || {}).n, dash = (one("SELECT COUNT(*) n FROM sup_checks WHERE user_id=? AND kind='dash' AND day>=? AND day<=?", id, d0, d1) || {}).n;
-  const auto = { team: W.team * clamp(team, 0, 1), files: W.files * strictN(frOk.length + escOk, fr.length + escDue), dash: W.dash * clamp((dash / days + (one(`SELECT COUNT(*) n FROM checklist WHERE user_id=? AND done=1 AND period>=? AND period<=? AND period NOT LIKE 'W%' AND item IN (${Object.keys(SUP_DAILY).map(k => `'${k}'`).join(',')})`, id, d0, d1) || {}).n / (Object.keys(SUP_DAILY).length * days)) / 2, 0, 1), problems: W.problems * strictN(pOk.length, probs.length), reports: W.reports * clamp(reps / days, 0, 1) };
+  const auto = { team: team == null ? null : W.team * clamp(team, 0, 1), files: W.files * strictN(frOk.length + escOk, fr.length + escDue), dash: W.dash * clamp((dash / days + (one(`SELECT COUNT(*) n FROM checklist WHERE user_id=? AND done=1 AND period>=? AND period<=? AND period NOT LIKE 'W%' AND item IN (${Object.keys(SUP_DAILY).map(k => `'${k}'`).join(',')})`, id, d0, d1) || {}).n / (Object.keys(SUP_DAILY).length * days)) / 2, 0, 1), problems: W.problems * strictN(pOk.length, probs.length), reports: W.reports * clamp(reps / days, 0, 1) };
   const sc = {}; for (const k of Object.keys(auto)) sc[k] = clamp(auto[k] + (adj[k] || 0), 0, W[k]);
   sc.auto = auto;
   const s = finishScore(sc, 'supervisor', id, w);
@@ -549,7 +555,9 @@ function coordinatorReport(id, day = dayStr()) {
 }
 
 // quality criteria rated 0..10 with sliders; an untouched slider is "not rated", never zero
-const QA = [['sound', 'جودة الصوت', 'v'], ['image', 'جودة الصورة', 'v'], ['clarity', 'وضوح الشرح', 'v'], ['complete', 'اكتمال المحتوى', 'v'], ['instr', 'الالتزام بالتعليمات', 'i'], ['qq', 'جودة الأسئلة', 'q'], ['qmatch', 'تطابق الأسئلة مع المحاضرة', 'q'], ['qans', 'صحة الإجابات', 'q'], ['comm', 'التواصل والتعاون', 'c']];
+const QA_ALL = [['sound', 'جودة الصوت', 'v'], ['image', 'جودة الصورة', 'v'], ['clarity', 'وضوح الشرح', 'v'], ['complete', 'اكتمال المحتوى', 'v'], ['instr', 'الالتزام بالتعليمات', 'i'], ['qq', 'جودة الأسئلة', 'q'], ['qmatch', 'تطابق الأسئلة مع المحاضرة', 'q'], ['qans', 'صحة الإجابات', 'q'], ['comm', 'التواصل والتعاون', 'c']];
+const qReq = () => { try { return setting('q_required') === '1'; } catch { return false; } };
+const QA = new Proxy([], { get: (_, k) => { const a = qReq() ? QA_ALL : QA_ALL.filter(x => x[2] !== 'q'); const v = a[k]; return typeof v === 'function' ? v.bind(a) : v; } }); // v2.39 no questions-file criteria
 function qaScores(qa) {
   const g = { v: [], q: [], i: [], c: [] };
   for (const [k, , grp] of QA) { const x = qa[k]; if (x != null && x !== '' && isFinite(Number(x))) g[grp].push(Math.max(0, Math.min(10, Number(x)))); }
@@ -567,5 +575,5 @@ function docAvail(did, t = now()) {
   return { day, suspended: d.suspended ? { reason: d.suspend_reason } : null, leave, reduced: red, cap, baseCap: d.capacity, today, open: open.length, late: open.filter(x => t - x.sent_at > D).length, full: today >= cap };
 }
 const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} مش باقي له محاضرات النهارده${a.late ? ` (ومتأخر عنده ${a.late})` : ''}` : null); // v2.19: the daily rate itself is shown only to the main owner
-module.exports = { SCORE_LV, strictN, SUP_DAILY, NOTE_MIN, checklistItems, supervisorChecklist, uniRank, queueSort, updateDeferrals, followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+module.exports = { coordScoresOn, SCORE_LV, strictN, SUP_DAILY, NOTE_MIN, checklistItems, supervisorChecklist, uniRank, queueSort, updateDeferrals, followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

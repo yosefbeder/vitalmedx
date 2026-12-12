@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS claude_msgs(id INTEGER PRIMARY KEY, thread_id INTEGER
 CREATE TABLE IF NOT EXISTS platform_settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS claude_briefs(day TEXT PRIMARY KEY, text TEXT NOT NULL, ai INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);`);
 const one = (s, ...a) => C.prepare(s).get(...a), all = (s, ...a) => C.prepare(s).all(...a), run = (s, ...a) => C.prepare(s).run(...a);
-const PARTS = { dash: '🏠 لوحة التحكم والمشرف العام', unis: '🎓 الجامعات وبنك الجامعات والفلوس', ops: '📊 ملخص التشغيل والدفعات والموديولات', lectures: '🎬 كل المحاضرات بالتفصيل', tickets: '❓ الأسئلة والمشاكل بالتفصيل', leaders: '📥 الليدرز وملفاتهم', exams: '📅 الامتحانات', feedback: '💬 الفيدباك', doctors: '🩺 الدكاترة', subjects: '📚 المواد والإجازات', staff: '👥 نقط الموظفين', team: '📝 الفريق: مهام اليوم والتقارير', ranking: '🏆 الترتيب', finance: '💰 الحسابات والعقوبات', subs: '📈 الاشتراكات', meetings: '🎥 الميتنجات', bank: '🏦 بنك الدكاترة', settings: '⚙️ الإعدادات', audit: '🕓 سجل النشاط' };
+const PARTS = { dash: '🏠 لوحة التحكم والمشرف العام', unis: '🎓 الجامعات وبنك الجامعات والفلوس', ops: '📊 ملخص التشغيل والدفعات والموديولات', lectures: '🎬 كل المحاضرات بالتفصيل', tickets: '❓ الأسئلة والمشاكل بالتفصيل', leaders: '📥 الليدرز وملفاتهم', exams: '📅 الامتحانات', feedback: '💬 الفيدباك', doctors: '🩺 الدكاترة', subjects: '📚 المواد والإجازات', staff: '👥 نقط الموظفين', team: '📝 الفريق: مهام اليوم والتقارير', ranking: '🏆 الترتيب', finance: '💰 الحسابات والعقوبات', subs: '📈 الاشتراكات', nerdio: '🔗 شيت نيرديو (الكورسات والمشتركين والمحتوى)', meetings: '🎥 الميتنجات', bank: '🏦 بنك الدكاترة', settings: '⚙️ الإعدادات', audit: '🕓 سجل النشاط' };
 const FR = require('./fullreport');
 const hooks = {}; // server.js gives rankings()
 const pct = (a, b) => (b ? Math.round(a / b * 100) + '%' : '—');
@@ -29,6 +29,8 @@ function academyPart(a, w, parts) {
         out.push(`${b.code} | ${b.uni} ${b.year} | ${b.coord || '—'} | ${bl.length} | ${late.filter(l => l.batch_id === b.id).length} | ${pr.filter(p => p.batch_id === b.id).length} | ${s ? s.count : '—'}/${b.expected_subs || '—'} | ${b.exam_date || '—'}`);
       }
     }
+    if (parts.ops) { try { const HL = require('./health'), e = HL.summary(w.from, w.to), lh = HL.last(); out.push(`[الأخطاء وفحص النظام] ${e.length ? e.join(' ؛ ') : 'مفيش أخطاء متسجلة في الفترة دي'}${lh ? ` · آخر فحص ${L.dayStr(lh.at)}: اتصلّح ${lh.fixed.length}، محتاج تدخل ${lh.problems.length}${lh.problems.length ? ' (' + lh.problems.slice(0, 5).join(' | ') + ')' : ''}` : ''}`); } catch (er) { out.push('[الأخطاء] ' + er.message); } }
+    if (parts.nerdio || parts.subs) { try { const NR = require('./nerdio'); NR.ensure && NR.ensure(); const c = NR.cachedSheet(); out.push(...(c ? NR.sheetText(c) : ['[شيت نيرديو] لسه متسحبش (نيرديو مش مربوط للأكاديمية دي أو لسه أول مرة)'])); } catch (er) { out.push('[شيت نيرديو] ' + er.message); } }
     if (parts.ops || parts.unis || parts.exams) {
       try { const MOD = require('./modules'), U = require('./unis'); MOD.ensure(); const T = L.dayStr();
         out.push('[الموديولات والامتحانات] الدفعة | الموديول (الكود) | الترتيب | الترم | البداية → النهاية | فين دلوقتي | محاضرات اتبعتت فيه | الامتحانات (والمراجعات)');
@@ -60,7 +62,7 @@ function academyPart(a, w, parts) {
       const mon = L.dayStr(w.to - 1).slice(0, 7), adjTxt = id => { const r = A('SELECT item, delta, reason FROM score_items WHERE user_id=? AND month=?', id, mon); return r.length ? ' | تعديلات المشرف/الأدمن: ' + r.map(x => `${x.item} ${x.delta > 0 ? '+' : ''}${x.delta} (${x.reason || ''})`).join('، ') : ''; };
       for (const u of A("SELECT id, name FROM users WHERE role='supervisor' AND active=1")) { const s = L.supervisorStats(u.id, w), sc = s.score;
         out.push(`مشرف ${u.name}: ${sc.total} نقطة — ${Object.entries(L.SUP_ITEMS).map(([k, l]) => `${l} ${Math.round(sc[k] || 0)}/${(sc.max || {})[k]}`).join('، ')} | ${s.batches} دفعة، متوسط نقط تيمه ${s.team_avg}، ملفات اتأخر في مراجعتها ${s.filesLate}، أيام راجع فيها الداشبورد ${s.dashDays}، مشاكل مفتوحة ${s.openProblems}${adjTxt(u.id)}`); }
-      for (const u of A("SELECT id, name FROM users WHERE role='coordinator' AND active=1")) { const s = L.coordinatorStats(u.id, w), sc = s.score;
+      for (const u of A("SELECT id, name FROM users WHERE role='coordinator' AND active=1").filter(() => L.coordScoresOn())) { const s = L.coordinatorStats(u.id, w), sc = s.score;
         out.push(`ماسك دفعات ${u.name}: ${sc.total} نقطة — ${Object.entries(L.COORD_ITEMS).map(([k, l]) => `${l} ${Math.round(sc[k] || 0)}/${(sc.max || {})[k]}`).join('، ')} | ${s.batches} دفعة، ردود اتأخرت ${s.replyLate}، رفع ناقص/متأخر ${s.uploadLate}، محاضرات ما قيّمهاش ${s.unrated}، ملفات فيها غلط ${s.wrongFiles}، مشاكل مفتوحة ${s.openProblems}${adjTxt(u.id)}`); }
       for (const u of A("SELECT id, name FROM users WHERE role='cs' AND active=1")) { const s = L.csStats(u.id, w), fb = (() => { try { require('./feedback').ensure(); return (q('SELECT COUNT(*) n FROM feedback WHERE by=? AND created_at>=? AND created_at<?', u.id, w.from, w.to) || {}).n; } catch { return 0; } })();
         out.push(`خدمة عملاء ${u.name}: التزام ${typeof s.score === 'object' ? s.score.total : s.score}% | ${s.handled} رد وصّلته · اتأخر ${s.late} · سجّلت ${s.created} سؤال/مشكلة · بعتت ${fb} فيدباك`); }
@@ -106,7 +108,7 @@ function buildReport({ from, to, parts } = {}) {
 // Every call is counted (tokens → estimated cost per academy). When the key runs out of credit, is refused, or the monthly
 // limit is reached, AI work STOPS for that academy (nothing is passed on half-done) and the owner is told once; it resumes
 // by itself when the key/limit changes, or from the «استأنف» button.
-const PRICES = { 'gpt-4.1': [2, 8], 'gpt-4.1-mini': [0.4, 1.6], 'gpt-4o': [2.5, 10], 'gpt-4o-mini': [0.15, 0.6], 'gpt-5': [1.25, 10], 'gpt-5-mini': [0.25, 2], 'claude-sonnet': [3, 15], 'claude-haiku': [1, 5], 'claude-opus': [5, 25] }; // USD per 1M tokens (in, out), editable
+const PRICES = { 'gpt-4.1': [2, 8], 'gpt-4.1-mini': [0.4, 1.6], 'gpt-4o': [2.5, 10], 'gpt-4o-mini': [0.15, 0.6], 'gpt-5': [1.25, 10], 'gpt-5-mini': [0.25, 2], 'claude-sonnet': [3, 15], 'claude-haiku': [1, 5], 'claude-opus': [5, 25], 'gpt-6.3-astra': [10, 50], 'gpt-6-astra': [10, 50], 'astra': [10, 50] }; // USD per 1M tokens (in, out), editable
 const getS = k => { try { const r = D.one('SELECT value FROM settings WHERE key=?', k); return r ? r.value : null; } catch { return null; } }; // read fresh: other processes/academies may change it
 const setS = (k, v) => (v == null || v === '' ? D.run('DELETE FROM settings WHERE key=?', k) : D.run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v)));
 function aiCfg() {
@@ -127,7 +129,7 @@ function usageTable() { if (usageReady === D.aid()) return; usageReady = D.aid()
 function logUsage(model, tin, tout) {
   try { usageTable(); const [pi, po] = priceOf(model), cost = (tin * pi + tout * po) / 1e6;
     D.run('INSERT INTO ai_usage(day,model,calls,tin,tout,cost) VALUES(?,?,1,?,?,?) ON CONFLICT(day,model) DO UPDATE SET calls=calls+1, tin=tin+excluded.tin, tout=tout+excluded.tout, cost=cost+excluded.cost', L.dayStr(), model, tin || 0, tout || 0, cost);
-    const lim = Number(getS('ai_budget') || 0); if (lim > 0 && monthSpend() >= lim) block('budget', `وصلنا الحد الشهري (${lim}$)`); } catch (e) { console.error('ai usage', e.message); }
+    const lim = Number(getS('ai_budget') || 0); if (lim > 0 && monthSpend() >= lim) block('budget', `وصلنا الحد الشهري (${lim}$)`); return cost; } catch (e) { console.error('ai usage', e.message); return 0; }
 }
 const monthSpend = () => { usageTable(); return Number((D.one('SELECT SUM(cost) c FROM ai_usage WHERE day>=?', L.dayStr().slice(0, 8) + '01') || {}).c || 0); };
 function usage() {
@@ -150,10 +152,10 @@ function unblock() { setS('ai_blocked', null); }
 function autoUnblock() { const b = blockedInfo(); if (!b) return; const c = aiCfg(); if (!c) return; if (c.key && String(c.key).slice(-4) !== b.key4) return unblock(); if (b.kind === 'budget') { const lim = Number(getS('ai_budget') || 0); if (!lim || lim > monthSpend()) unblock(); } }
 const outOfCredit = (status, msg) => status === 402 || /insufficient_quota|exceeded your current quota|credit balance|billing|payment required|quota/i.test(msg || '');
 const badKey = (status, msg) => status === 401 || /invalid[_ ]api[_ ]key|incorrect api key|authentication/i.test(msg || '');
-async function askAnthropic(c, system, messages, maxTokens) {
+async function askAnthropic(c, system, messages, maxTokens, tmo = 180e3) {
   const r = await fetch((process.env.ANTHROPIC_API_URL || 'https://api.anthropic.com') + '/v1/messages', {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': c.key, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: c.model, max_tokens: maxTokens, system, messages }), signal: AbortSignal.timeout(180e3) });
+    body: JSON.stringify({ model: c.model, max_tokens: maxTokens, system, messages }), signal: AbortSignal.timeout(tmo) });
   const j = await r.json().catch(() => ({})); if (!r.ok) return { err: r.status, msg: j.error && j.error.message };
   return { text: (j.content || []).filter(x => x.type === 'text').map(x => x.text).join('').trim() || null, tin: (j.usage || {}).input_tokens || 0, tout: (j.usage || {}).output_tokens || 0 };
 }
@@ -169,21 +171,22 @@ function toOpenAI(m) {
   }).filter(Boolean);
   return { role: m.role, content: parts };
 }
-async function askOpenAI(c, system, messages, maxTokens) {
+async function askOpenAI(c, system, messages, maxTokens, tmo = 240e3) {
   const r = await fetch((process.env.OPENAI_API_URL || 'https://api.openai.com') + '/v1/responses', {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + c.key },
-    body: JSON.stringify({ model: c.model, instructions: system, input: messages.map(toOpenAI), max_output_tokens: Math.max(maxTokens, 1024) }), signal: AbortSignal.timeout(240e3) });
+    body: JSON.stringify({ model: c.model, instructions: system, input: messages.map(toOpenAI), max_output_tokens: Math.max(maxTokens, 1024) }), signal: AbortSignal.timeout(tmo) });
   const j = await r.json().catch(() => ({})); if (!r.ok) return { err: r.status, msg: j.error && (j.error.code + ' ' + j.error.message) };
   const t = typeof j.output_text === 'string' ? j.output_text : (j.output || []).flatMap(o => o.content || []).filter(x => x.type === 'output_text').map(x => x.text).join('');
   return { text: String(t || '').trim() || null, tin: (j.usage || {}).input_tokens || 0, tout: (j.usage || {}).output_tokens || 0 };
 }
-async function ask(system, messages, maxTokens = 3000) {
+// opts.timeout (ms) for long jobs; opts.meter {cost, tin, tout, calls} adds this call's usage (per-file cost)
+async function ask(system, messages, maxTokens = 3000, opts = {}) {
   autoUnblock(); if (blocked()) return null; const c = aiCfg(); if (!c) return null;
   try {
-    const r = c.provider === 'openai' ? await askOpenAI(c, system, messages, maxTokens) : await askAnthropic(c, system, messages, maxTokens);
-    if (r.err) { console.error('ai', c.provider, r.err, r.msg); if (outOfCredit(r.err, r.msg)) block('credit', r.msg); else if (badKey(r.err, r.msg)) block('key', r.msg); return null; }
-    logUsage(c.model, r.tin, r.tout); return r.text;
-  } catch (e) { console.error('ai', e.message); return null; }
+    const r = c.provider === 'openai' ? await askOpenAI(c, system, messages, maxTokens, opts.timeout) : await askAnthropic(c, system, messages, maxTokens, opts.timeout);
+    if (r.err) { console.error('ai', c.provider, r.err, r.msg); if (outOfCredit(r.err, r.msg)) block('credit', r.msg); else if (badKey(r.err, r.msg)) block('key', r.msg); try { require('./health').log('ai', `${c.provider} ${r.err}: ${String(r.msg || '').slice(0, 160)}`); } catch {} return null; }
+    const cost = logUsage(c.model, r.tin, r.tout); if (opts.meter) { const m = opts.meter; m.cost = (m.cost || 0) + (cost || 0); m.tin = (m.tin || 0) + (r.tin || 0); m.tout = (m.tout || 0) + (r.tout || 0); m.calls = (m.calls || 0) + 1; } return r.text;
+  } catch (e) { console.error('ai', e.message); try { require('./health').log('ai', e.message); } catch {} return null; }
 }
 // owner settings (the key itself is never sent back, only its last 4 characters)
 function getConfig() { const c = aiCfg(); return { provider: c ? c.provider : null, source: c ? c.source : null, model: c ? c.model : null, key_set: !!(getS('ai_key') || '').trim(), key4: (getS('ai_key') || '').trim().slice(-4) || null, server_key: !!(process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY), budget: Number(getS('ai_budget') || 0), price_in: Number(getS('ai_price_in') || 0) || priceOf(c && c.model)[0], price_out: Number(getS('ai_price_out') || 0) || priceOf(c && c.model)[1], blocked: blockedInfo(), usage: usage() }; }
@@ -212,7 +215,7 @@ async function chat(ownerId, { thread_id, message, from, to, parts }) {
 // every evening: «الأكاديمية النهارده»
 async function dailyBrief(force) {
   const day = L.dayStr(); if (!force && one('SELECT 1 FROM claude_briefs WHERE day=?', day)) return null;
-  const rep = buildReport({ from: day, to: day, parts: ['ops', 'doctors', 'staff', 'unis'] });
+  const rep = buildReport({ from: day, to: day, parts: ['ops', 'doctors', 'staff', 'unis', 'nerdio'] });
   const ai = await ask(SYS, [{ role: 'user', content: `${rep}\n\n----\nاكتب لي «الأكاديمية النهارده» في رسالة تليجرام قصيرة (أقل من 15 سطر): إيه اللي حصل، إيه اللي محتاج قرار مني بكرة، ومين محتاج أكلمه. كل سطر فيه رقم.` }], 1500);
   const text = ai || rep.split('\n').filter(l => /^\[التشغيل\]|^##########/.test(l)).join('\n');
   run('INSERT INTO claude_briefs(day,text,ai,at) VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET text=excluded.text, ai=excluded.ai, at=excluded.at', day, text, ai ? 1 : 0, Date.now());
@@ -221,4 +224,4 @@ async function dailyBrief(force) {
   return text;
 }
 async function tick() { const hm = L.localHM ? L.localHM() : ''; const at = (D.core.prepare("SELECT value FROM platform_settings WHERE key='brief_time'").get() || {}).value; const t = at ? JSON.parse(at) : '23:00'; if (t && hm >= t) await dailyBrief(false); }
-module.exports = { provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };
+module.exports = { priceOf, provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };
