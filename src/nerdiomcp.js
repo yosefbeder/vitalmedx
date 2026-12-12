@@ -110,13 +110,17 @@ async function identity() { const r = await tool('dashboard_identity', {}); cons
 async function courses() {
   const out = []; for (let page = 1; page <= 30; page++) {
     const b = await read('get:courses/dashboard', null, { page: String(page), limit: '50' }); const cs = (b && b.courses) || [];
-    out.push(...cs.filter(c => !c.isDeleted).map(c => ({ id: c.id, title: c.title })));
+    out.push(...cs.filter(c => !c.isDeleted).map(c => ({ id: c.id, title: c.title, slug: c.slug || null })));
     const pg = b && b.pagination; if (!pg || page >= pg.totalPages || !cs.length) break;
   }
   return out;
 }
 async function course(id) { const b = await read('get:courses/dashboard/[courseId]', { courseId: id }); return (b && (b.course || b)) || null; }
 const norm = s => String(s || '').toLowerCase().replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').replace(/[ًٌٍَُِّْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ه\b/g, 'ة').replace(/[^\p{L}\p{N}.]+/gu, ' ').trim();
+const SUBJ_AR = { 'اناتومي': 'anatomy', 'تشريح': 'anatomy', 'فسيولوجي': 'physiology', 'فيسيولوجي': 'physiology', 'فسيو': 'physiology', 'باثولوجي': 'pathology', 'باثو': 'pathology', 'فارما': 'pharmacology', 'فارماكولوجي': 'pharmacology', 'بيوكيميستري': 'biochemistry', 'بيوكيمستري': 'biochemistry', 'بيوكيميا': 'biochemistry', 'ميكرو': 'microbiology', 'ميكروبيولوجي': 'microbiology', 'هستولوجي': 'histology', 'هستو': 'histology', 'امبريولوجي': 'embryology', 'امبريو': 'embryology', 'باراسيتولوجي': 'parasitology', 'بارا': 'parasitology', 'راديولوجي': 'radiology', 'جينيتكس': 'genetics', 'جيناتكس': 'genetics' };
+const SUBJ_EN = { physio: 'physiology', phys: 'physiology', patho: 'pathology', path: 'pathology', pharma: 'pharmacology', biochem: 'biochemistry', bio: 'biochemistry', micro: 'microbiology', histo: 'histology', embryo: 'embryology', emberyo: 'embryology', para: 'parasitology', ana: 'anatomy' };
+// one name for the same subject whatever language/emoji/abbreviation is used on either side
+const canon = s => { const n = norm(s).replace(/\s+/g, ' ').trim(); if (SUBJ_AR[n]) return SUBJ_AR[n]; if (SUBJ_EN[n]) return SUBJ_EN[n]; return n; };
 const KIND_RE = { theory: /نظري|theor/i, practical: /عملي|practical|\blab\b/i, review: /مراجع|revision|review/i }, KIND_TITLE = { theory: 'القسم النظري', practical: 'القسم العملي', review: 'قسم المراجعه' };
 function pickParent(c, kind) {
   const tops = (c.sections || []).filter(s => !s.parentSectionId);
@@ -125,8 +129,23 @@ function pickParent(c, kind) {
   return headed ? { create: KIND_TITLE[kind] } : { parent: null }; // flat course: subjects at the top level
 }
 function findSubject(c, parentId, subject) {
-  const xs = (c.sections || []).filter(s => (s.parentSectionId || null) === (parentId || null)), n = norm(subject);
-  return xs.find(s => norm(s.title) === n) || xs.find(s => n && (norm(s.title).startsWith(n) || n.startsWith(norm(s.title)) && norm(s.title).length >= 4)) || null;
+  const xs = (c.sections || []).filter(s => (s.parentSectionId || null) === (parentId || null)), n = canon(subject);
+  return xs.find(s => canon(s.title) === n) || null; // exact (after language/emoji folding) only: never a «close enough» subject
+}
+function subjectSections(c) {
+  const secs = c.sections || [], tops = secs.filter(s => !s.parentSectionId), heads = tops.filter(s => Object.values(KIND_RE).some(re => re.test(s.title)));
+  const kids = secs.filter(s => s.parentSectionId), headed = heads.some(h => kids.some(k => k.parentSectionId === h.id));
+  return headed ? kids.filter(k => heads.some(h => h.id === k.parentSectionId)) : tops.filter(t => !heads.includes(t));
+}
+const cleanName = s => String(s || '').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').replace(/\s+/g, ' ').trim();
+// a course share link (or its id / slug) → the course
+function courseFromLink(link, list) {
+  const t = String(link || '').trim(); if (!t) return null;
+  const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.exec(t); if (uuid) return list.find(c => c.id.toLowerCase() === uuid[0].toLowerCase()) || null;
+  let parts = []; try { const u = new URL(/^https?:/i.test(t) ? t : 'https://x/' + t); parts = [...u.pathname.split('/'), ...u.searchParams.values()]; } catch { parts = [t]; }
+  parts = parts.map(x => decodeURIComponent(x || '').trim().toLowerCase()).filter(Boolean);
+  for (const p of parts.reverse()) { const c = list.find(x => x.slug && x.slug.toLowerCase() === p); if (c) return c; }
+  return null;
 }
 const idOf = r => r && (r.id || (r.section && r.section.id) || (r.data && r.data.id) || (r.content && r.content.id));
 async function ensureSection(courseId, kind, subject) {
@@ -172,4 +191,4 @@ async function uploadContent({ courseId, sectionId, title, type, file, mime, fil
   const c = await change('post:sections/[id]/contents', { id: sectionId }, { title, type, key, isHidden: false, hideUntilProcessed: true, fileSize: size });
   return idOf(c) || true;
 }
-module.exports = { mcpUrl, redirectUri, connected, start, finish, token, disconnect, tool, read, change, identity, courses, course, ensureSection, uploadContent, tgToFile, putFile, norm, pickParent, findSubject, _reset: () => { sess = null; } };
+module.exports = { canon, cleanName, subjectSections, courseFromLink, KIND_TITLE, KIND_RE, mcpUrl, redirectUri, connected, start, finish, token, disconnect, tool, read, change, identity, courses, course, ensureSection, uploadContent, tgToFile, putFile, norm, pickParent, findSubject, _reset: () => { sess = null; } };

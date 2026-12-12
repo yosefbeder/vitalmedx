@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 
 const DATA = fs.mkdtempSync('/tmp/vmx-');
 const PORT = 3911, TGP = 3912, SECRET = 'testsecret';
-const tgCalls = [];
+const tgCalls = [], allTg = [];
 let msgId = 1000;
 const claudeCalls = [];
 const tg = http.createServer((req, res) => {
@@ -22,7 +22,7 @@ const tg = http.createServer((req, res) => {
     const method = req.url.split('/').pop(); const raw = Buffer.concat(chunks);
     let body = {}; try { body = JSON.parse(raw.toString()); } catch { body = { multipart: true, size: raw.length, text: raw.toString('latin1').slice(0, 3000) }; }
     const token = (req.url.split('/')[1] || '').replace(/^bot/, '');
-    tgCalls.push({ method, body, token });
+    tgCalls.push({ method, body, token }); allTg.push(JSON.stringify(body).slice(0, 4000));
     let result = true;
     if (method === 'getMe') { if (/BAD/.test(token)) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ ok: false, description: 'Unauthorized' })); } result = { id: 1, username: token.startsWith('7777') ? 'drs_team_bot' : 'main_team_bot' }; }
     if (['sendMessage', 'sendDocument', 'sendVideo', 'sendVoice', 'sendAudio', 'sendPhoto'].includes(method)) result = { message_id: ++msgId, document: { file_id: 'FILE' + msgId } };
@@ -1779,6 +1779,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       {
         const http = require('http'), NXS = { puts: [], contents: [], sections: [], calls: [], tokens: 0 };
         const C1 = { id: 'c1', title: 'Cvs 3.2.2', sections: [{ id: 't', title: 'القسم النظري', parentSectionId: null, content: [] }, { id: 'tp', title: 'Pathology', parentSectionId: 't', content: [] }, { id: 'r', title: 'قسم المراجعه', parentSectionId: null, content: [] }] };
+        const C3 = { id: 'c3', title: 'Endo 1.3.6', sections: [{ id: 'h', title: 'القسم النظري', parentSectionId: null, content: [] }, { id: 'h1', title: 'Physiology 🩸', parentSectionId: 'h', content: [] }, { id: 'h2', title: 'Histology', parentSectionId: 'h', content: [] }] };
         const NS = http.createServer((req, res) => { const ch = []; req.on('data', d => ch.push(d)); req.on('end', () => {
           const raw = Buffer.concat(ch), u = new URL(req.url, 'http://x'), J = (o, h = {}) => { res.writeHead(200, { 'content-type': 'application/json', ...h }); res.end(JSON.stringify(o)); }, base = `http://127.0.0.1:${NS.address().port}`;
           if (u.pathname === '/.well-known/oauth-protected-resource/mcp' || u.pathname === '/.well-known/oauth-protected-resource') return J({ resource: base + '/mcp', authorization_servers: [base] });
@@ -1794,11 +1795,11 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
             const a = m.params.arguments || {}, out = o => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify(o) }] } })}\n\n`); };
             NXS.calls.push(m.params.name + ' ' + (a.action || ''));
             if (m.params.name === 'dashboard_identity') return out({ user: { fullName: 'MEDX ACADEMY', role: 'TEACHER' } });
-            if (a.action === 'get:courses/dashboard') return out({ status: 200, body: { courses: [{ id: 'c1', title: 'Cvs 3.2.2' }, { id: 'c2', title: 'GIT 4.3.3' }], pagination: { totalPages: 1 } } });
-            if (a.action === 'get:courses/dashboard/[courseId]') return out({ status: 200, body: C1 });
-            if (a.action === 'post:courses/dashboard/[courseId]') { const sec = { id: 's' + (C1.sections.length + 1), title: a.body.title, parentSectionId: a.body.parentSectionId, content: [] }; C1.sections.push(sec); NXS.sections.push(sec.title); return out({ status: 201, body: { id: sec.id } }); }
+            if (a.action === 'get:courses/dashboard') return out({ status: 200, body: { courses: [{ id: 'c1', title: 'Cvs 3.2.2', slug: 'cvs-3-2-2' }, { id: 'c2', title: 'GIT 4.3.3', slug: 'git-4-3-3' }, { id: 'c3', title: 'Endo 1.3.6', slug: 'endo-1-3-6' }], pagination: { totalPages: 1 } } });
+            if (a.action === 'get:courses/dashboard/[courseId]') return out({ status: 200, body: a.parameters.courseId === 'c3' ? C3 : C1 });
+            if (a.action === 'post:courses/dashboard/[courseId]') { const CC = a.parameters.courseId === 'c3' ? C3 : C1; const sec = { id: 's' + (CC.sections.length + 1) + CC.id, title: a.body.title, parentSectionId: a.body.parentSectionId, content: [] }; CC.sections.push(sec); NXS.sections.push(sec.title); return out({ status: 201, body: { id: sec.id } }); }
             if (a.action === 'post:courses/[courseId]/sections/[sectionId]/uploads') return out({ status: 200, body: { uploadUrl: `${base}/put/${a.body.filename.replace(/\W+/g, '_')}`, key: 'k/' + a.body.filename } });
-            if (a.action === 'post:sections/[id]/contents') { const sec = C1.sections.find(x => x.id === a.parameters.id); sec.content.push({ title: a.body.title, type: a.body.type }); NXS.contents.push({ sec: sec.title, ...a.body }); return out({ status: 201, body: { id: 'ct' + NXS.contents.length } }); }
+            if (a.action === 'post:sections/[id]/contents') { const sec = [...C1.sections, ...C3.sections].find(x => x.id === a.parameters.id); sec.content.push({ title: a.body.title, type: a.body.type }); NXS.contents.push({ sec: sec.title, ...a.body }); return out({ status: 201, body: { id: 'ct' + NXS.contents.length } }); }
             return out({ status: 404, body: { error: 'unknown action ' + a.action } });
           }
           res.writeHead(404); res.end();
@@ -1812,7 +1813,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         const az = await fetch(st.url, { redirect: 'manual' }), back = new URL(az.headers.get('location'));
         const cb = await fetch(`http://127.0.0.1:${PORT}${back.pathname}${back.search}`, { redirect: 'manual', headers: { cookie: admin.cookie } }); ok(cb.status === 302 && /#nerdio=ok/.test(cb.headers.get('location')), 'OAuth callback stores the token');
         const ov2 = await admin.req('GET', '/api/nerdio'); ok(ov2.mcp && ov2.account && ov2.account.name === 'MEDX ACADEMY', 'connected as the Nerdio account');
-        const cl = await admin.req('GET', '/api/nerdio/courses'); ok(cl.courses.length === 2 && cl.courses[0].title === 'Cvs 3.2.2', 'Nerdio courses listed for mapping');
+        const cl = await admin.req('GET', '/api/nerdio/courses'); ok(cl.courses.length === 3 && cl.courses[0].title === 'Cvs 3.2.2', 'Nerdio courses listed for mapping');
         const ML = DB.withAcademy(1, () => DB.one("SELECT * FROM lectures WHERE video_ok_at IS NOT NULL AND video_file IS NOT NULL AND (COALESCE(no_q,0)=1 OR q_ok_at IS NOT NULL) AND module_id IS NOT NULL AND subject_id IS NOT NULL ORDER BY id DESC LIMIT 1"));
         await admin.req('PATCH', '/api/nerdio/modules/' + ML.module_id, { nerdio_course_id: 'c1', nerdio_module: 'Cvs 3.2.2' });
         DB.withAcademy(1, () => DB.run("UPDATE lectures SET type='practical' WHERE id=?", ML.id));
@@ -1838,6 +1839,34 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         await admin.req('POST', '/api/nerdio/test-upload', { lecture_id: ML.id, course_id: 'c1' }); let tb; for (let i = 0; i < 40; i++) { tb = (await admin.req('GET', '/api/nerdio')).test; if (tb && tb.status !== 'working') break; await sleep(150); }
         const added = NXS.contents.slice(nb2); ok(tb.status === 'done' && tb.done.video_skipped && added.length === 2 && added.every(c => c.type === 'PDF'), 'big video skipped, MCQ + Notes still uploaded' + (tb.error ? ' (' + tb.error + ')' : ''));
         DB.withAcademy(1, () => DB.run('UPDATE lectures SET video_file=? WHERE id=?', oldV, ML.id));
+        // v2.37 link each module by its Nerdio share link or by confirming a suggestion; subjects sync both ways; never upload unlinked
+        {
+          const MD = require('../src/modules'), MB = ML.batch_id;
+          const mE = DB.withAcademy(1, () => { MD.ensure(); const r = DB.run("INSERT INTO modules(batch_id,name,code,status,created_at) VALUES(?,?,?,'open',?)", MB, 'Endocrine 1.3.6', '1.3.6', Date.now()); return Number(r.lastInsertRowid); });
+          const mX = DB.withAcademy(1, () => Number(DB.run("INSERT INTO modules(batch_id,name,status,created_at) VALUES(?,?,'open',?)", MB, 'Ophthalmology', Date.now()).lastInsertRowid));
+          DB.withAcademy(1, () => { DB.run("INSERT OR IGNORE INTO subjects(name,active,created_at) VALUES('اناتومي',1,?)", Date.now()); const sa = DB.one("SELECT id FROM subjects WHERE name='اناتومي'"); const sp = DB.one("SELECT id FROM subjects WHERE name='فسيولوجي'") || { id: Number(DB.run("INSERT INTO subjects(name,active,created_at) VALUES('فسيولوجي',1,?)", Date.now()).lastInsertRowid) }; DB.run('DELETE FROM module_subjects WHERE module_id=?', mE); DB.run('INSERT OR IGNORE INTO module_subjects(module_id,subject_id) VALUES(?,?),(?,?)', mE, sa.id, mE, sp.id); });
+          const sg = await admin.req('GET', '/api/nerdio/suggest?batch_id=' + MB), sE = sg.modules.find(m => m.id === mE), sX = sg.modules.find(m => m.id === mX);
+          ok(sE.suggest && sE.suggest.id === 'c3' && !sE.linked, 'suggests the matching Nerdio course (same code 1.3.6), not linked yet');
+          ok(!sX.suggest, 'no wild guess when nothing fits');
+          // an unlinked module never uploads, even with auto upload on
+          const LE = DB.withAcademy(1, () => { DB.run('UPDATE lectures SET module_id=? WHERE id=?', mE, ML.id); return DB.one('SELECT * FROM lectures WHERE id=?', ML.id); });
+          const NERm = require('../src/nerdio'); const blocked = await DB.withAcademy(1, () => NERm.sendNow(ML.id).catch(e => e)); const jb = (await admin.req('GET', '/api/nerdio')).jobs.find(j => j.lecture_id === ML.id);
+          ok(jb && jb.status === 'error' && /مش مربوط/.test(jb.error), 'unlinked module → nothing uploaded, clear message');
+          await admin.req('POST', `/api/nerdio/modules/${mE}/reject`); ok(!(await admin.req('GET', '/api/nerdio/suggest?batch_id=' + MB)).modules.find(m => m.id === mE).suggest, '«لأ» drops the suggestion and it is not offered again');
+          await admin.req('POST', `/api/nerdio/modules/${mE}/link`, { link: 'https://nerdio.app/courses/not-a-course' }).then(() => ok(false), e => ok(e.status === 400, 'unknown link refused'));
+          await admin.req('POST', `/api/nerdio/modules/${mE}/link`, { link: 'https://nerdio.app/courses/cvs-3-2-2' }).then(() => ok(false), e => ok(e.status === 400 && /مربوط بموديول/.test(e.message), 'a course already linked to another module is refused'));
+          const lk = await admin.req('POST', `/api/nerdio/modules/${mE}/link`, { link: 'https://nerdio.app/courses/endo-1-3-6?ref=share' });
+          ok(lk.course.id === 'c3', 'linked by the share link');
+          ok(lk.sync && lk.sync.added_here.includes('Histology') && !lk.sync.added_here.includes('Physiology'), 'Nerdio subjects added here (Histology); Physiology 🩸 matched فسيولوجي ' + JSON.stringify(lk.sync));
+          ok(lk.sync.added_there.length === 1 && lk.sync.added_there[0] === 'اناتومي' && C3.sections.some(x => x.title === 'اناتومي' && x.parentSectionId === 'h'), 'a subject added here is created on Nerdio under القسم النظري');
+          const subsE = DB.withAcademy(1, () => MD.modSubjects(mE).map(x => x.name)); ok(subsE.includes('Histology') && subsE.length === 3, 'module now has 3 subjects');
+          const again = await admin.req('POST', `/api/nerdio/modules/${mE}/sync`); ok(!again.added_here.length && !again.added_there.length, 'sync again: nothing duplicated');
+          C3.sections.push({ id: 'h9', title: 'Pharmacology', parentSectionId: 'h', content: [] }); const s3 = await admin.req('POST', `/api/nerdio/modules/${mE}/sync`); ok(s3.added_here.join() === 'Pharmacology', 'a subject added later on Nerdio shows up here');
+          DB.withAcademy(1, () => DB.run('UPDATE lectures SET type=\'theory\', module_id=?, subject_id=(SELECT id FROM subjects WHERE name=\'فسيولوجي\') WHERE id=?', mE, ML.id));
+          await admin.req('POST', `/api/nerdio/jobs/${jb.id}/retry`); const jr = (await admin.req('GET', '/api/nerdio')).jobs.find(j => j.lecture_id === ML.id);
+          ok(jr.status === 'sent' && C3.sections.find(x => x.id === 'h1' || x.title === 'Physiology 🩸') && NXS.contents.slice(-1)[0].sec === 'Physiology 🩸', 'after linking: uploaded into the existing «Physiology 🩸» (no new section) ' + JSON.stringify({ st: jr.status, e: jr.error, last: NXS.contents.slice(-2), secs: C3.sections.map(x => x.title) }));
+          DB.withAcademy(1, () => DB.run('UPDATE lectures SET module_id=? WHERE id=?', LE.module_id === mE ? ML.module_id : ML.module_id, ML.id));
+        }
         await admin.req('POST', '/api/nerdio/disconnect'); ok(!(await admin.req('GET', '/api/nerdio')).mcp, 'disconnect');
         process.env.PUBLIC_URL = oldPub || ''; if (!oldPub) delete process.env.PUBLIC_URL; NS.close();
       }
@@ -1888,6 +1917,9 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');
+    // v2.37 no Telegram message or caption, to anyone, says Claude / AI / المنسق الذكي
+    const leak = allTg.filter(t => /Claude|كلود|🤖|المنسق الذكي|الذكاء الاصطناعي/.test(t)); ok(!leak.length, 'bots never mention AI to staff' + (leak.length ? ' → ' + leak[0].slice(0, 160) : ''));
+    const appjs = await fetch(`http://127.0.0.1:${PORT}/app.js`).then(r => r.text()); ok(/function hideAI/.test(appjs) && /if \(!ME\.owner\) hideAI\(\)/.test(appjs), 'dashboard hides AI words from everyone but the main owner');
     console.log(`\n✓ ${pass} اختبار نجحوا`);
   } catch (e) { console.error('\n✗', e); process.exitCode = 1; }
   finally { srv.kill(); tg.close(); }

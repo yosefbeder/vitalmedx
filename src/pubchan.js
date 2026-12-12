@@ -37,7 +37,7 @@ async function suggest(bid, kind, topic, uid) {
 }
 async function notify(p) {
   const b = batch(p.batch_id);
-  await tellSup(b, `📢 بوست مقترح للقناة العامة · دفعة ${b.code} · ${KINDS[p.kind] || ''}\n\n${p.text}\n\n— محتاج موافقتك قبل النشر. تقدر تعدّل النص أو تضيف صورة من الداشبورد ← المنسق الذكي ← القناة العامة.`,
+  await tellSup(b, `📢 بوست مقترح للقناة العامة · دفعة ${b.code} · ${KINDS[p.kind] || ''}\n\n${p.text}\n\n— محتاج موافقتك قبل النشر. تقدر تعدّل النص أو تضيف صورة من الداشبورد ← فريق المتابعة ← القناة العامة.`,
     { inline_keyboard: [[{ text: '✅ انشره زي ما هو', callback_data: `pp:ok:${p.id}` }], [{ text: '❌ ارفضه', callback_data: `pp:no:${p.id}` }]] });
 }
 async function publish(u, id) {

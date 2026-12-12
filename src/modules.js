@@ -11,7 +11,7 @@ function ensure() {
       start_date TEXT, end_date TEXT, status TEXT NOT NULL DEFAULT 'open', done_at INTEGER, created_by INTEGER, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS module_exams(id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL, date TEXT NOT NULL, title TEXT, coord_done_at INTEGER, coord_by INTEGER, sup_ok_at INTEGER, sup_by INTEGER, sup_note TEXT, notified_at INTEGER, created_at INTEGER NOT NULL);`);
   for (const [c, d] of [['module_id', 'INTEGER'], ['show_module', 'INTEGER NOT NULL DEFAULT 0']]) { try { D.cur().exec(`ALTER TABLE lectures ADD COLUMN ${c} ${d}`); } catch {} }
-  D.cur().exec('CREATE TABLE IF NOT EXISTS module_subjects(module_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, PRIMARY KEY(module_id, subject_id))'); // v2.29 the subjects of each module (leaders pick from them)
+  D.cur().exec('CREATE TABLE IF NOT EXISTS module_subjects(module_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, PRIMARY KEY(module_id, subject_id))'); try { D.cur().exec('DELETE FROM module_subjects WHERE module_id NOT IN (SELECT id FROM modules)'); } catch { /* first run */ } // v2.29 the subjects of each module (leaders pick from them)
 }
 const modSubjects = mid => all('SELECT s.id, s.name FROM module_subjects ms JOIN subjects s ON s.id=ms.subject_id WHERE ms.module_id=? ORDER BY s.name', mid);
 function setSubjects(mid, ids, names) {
@@ -61,7 +61,7 @@ function setStatus(u, id, done) {
 function remove(u, id) {
   ensure(); const m = one('SELECT * FROM modules WHERE id=?', id) || fail(404, 'مش موجود'); if (!canManage(u, m.batch_id)) fail(403, 'مش مسموح');
   if ((one('SELECT COUNT(*) n FROM lectures WHERE module_id=?', id) || {}).n) fail(400, 'الموديول ده عليه محاضرات، اعمله «انتهى» بدل ما تمسحه');
-  run('DELETE FROM module_exams WHERE module_id=?', id); run('DELETE FROM modules WHERE id=?', id); return { ok: true };
+  run('DELETE FROM module_exams WHERE module_id=?', id); run('DELETE FROM module_subjects WHERE module_id=?', id); try { run('DELETE FROM nerdio_subj WHERE module_id=?', id); } catch { /* table not there yet */ } run('DELETE FROM modules WHERE id=?', id); return { ok: true };
 }
 // open modules a lecture can be sent under
 const openFor = bid => { ensure(); return all("SELECT id, name, code, term, ord FROM modules WHERE batch_id=? AND status='open' ORDER BY term, ord", bid); };

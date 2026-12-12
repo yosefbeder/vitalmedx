@@ -79,7 +79,7 @@ async function cleanOffice(buf, kind) {
   const cand = media.filter(t => [...useBy[t]].some(n => /Master|Layout|header|footer/i.test(n)) || [...useBy[t]].filter(n => slides.includes(n)).length >= Math.max(2, Math.ceil(slides.length * 0.3)) || files[t].length < 60e3).sort((a, b) => useBy[b].size - useBy[a].size).slice(0, 8);
   let logos = cand.length ? await askLogos(cand.map(n => ({ name: n, buf: files[n] }))).catch(() => null) : [];
   let unsure = false;
-  if (logos === null) { unsure = cand.length > 0; logos = []; if (unsure) report.push(`⚠️ فيه ${cand.length} صورة ممكن تكون لوجو ومقدرتش أتأكد (Claude مش متاح) — بص عليها`); }
+  if (logos === null) { unsure = cand.length > 0; logos = []; if (unsure) report.push(`⚠️ فيه ${cand.length} صورة ممكن تكون لوجو ومقدرتش أتأكد (مسؤول المراجعة مش متاح) — بص عليها`); }
   if (logos.length) {
     let removed = 0;
     for (const n of containers) { let x = files[n].toString('utf8'); const rid = Object.entries(rels[n] || {}).filter(([, t]) => logos.includes(t)).map(([id]) => id); if (!rid.length) continue;
@@ -137,7 +137,7 @@ async function cleanPdf(buf, isImage) {
     const boxes = await askBoxes(small).catch(() => null); let logoN = 0;
     if (boxes) for (const b of boxes) { const pagesFor = b.every ? Array.from({ length: nPages }, (_, i) => i + 1) : [Number(b.page)]; for (const p of pagesFor) { const [W, H] = sizes[p] || sizes[1] || [595, 842]; (rects[p] ||= []).push([b.x * W - 3, b.y * H - 3, b.w * W + 6, b.h * H + 6]); } logoN++; }
     const report = []; if (words) report.push(`غطيت اسم الجامعة/السعودية ${words} مرة في ${Object.keys(rects).length} صفحة`); if (logoN) report.push(`غطيت ${logoN} لوجو${boxes.some(b => b.every) ? ' (متكرر في كل الصفحات)' : ''}`);
-    if (boxes === null) report.push('⚠️ مقدرتش أدوّر على اللوجوهات (Claude مش متاح) — بص عليه');
+    if (boxes === null) report.push('⚠️ مقدرتش أدوّر على اللوجوهات (مسؤول المراجعة مش متاح) — بص عليه');
     if (!words && !logoN) return { buf, report: report.length ? report : ['مالقيتش أي اسم جامعة أو لوجو'], unsure: boxes === null, changed: false };
     // redraw every page as a clean picture
     await run('pdftoppm', ['-jpeg', '-jpegopt', 'quality=82', '-r', '110', src, path.join(dir, 'p')]);

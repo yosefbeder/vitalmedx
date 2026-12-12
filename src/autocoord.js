@@ -49,7 +49,7 @@ function deciders(bid) {
   return ad.length ? ad : process.env.ADMIN_CHAT_ID ? [{ id: null, tg_id: process.env.ADMIN_CHAT_ID }] : [];
 }
 async function tell(bid, text, markup) { const us = deciders(bid); for (const u of us) await bot().send(u.tg_id, text, markup ? { reply_markup: markup } : {}).catch(() => null); }
-const actor = bid => { const b = batch(bid); const id = (b && b.supervisor_id) || (one("SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY id") || {}).id; return { id, role: 'admin', name: 'المنسق الذكي', ac: true }; };
+const actor = bid => { const b = batch(bid); const id = (b && b.supervisor_id) || (one("SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY id") || {}).id; return { id, role: 'admin', name: 'فريق المتابعة', ac: true }; };
 function job(kind, bid, data, x = {}) {
   ensure(); if (x.key && one('SELECT 1 FROM ac_jobs WHERE key=?', x.key)) return null;
   const r = run('INSERT INTO ac_jobs(kind,batch_id,lfile_id,lecture_id,data,key,created_at) VALUES(?,?,?,?,?,?,?)', kind, bid, x.lfile_id || null, x.lecture_id || null, JSON.stringify(data || {}), x.key || null, Date.now());
@@ -85,7 +85,7 @@ async function onFile(f) {
   if (top && (top.same_file || top.score >= c.match_min)) {
     const j = job('match', f.batch_id, { cand: sim.slice(0, 3).map(x => ({ key: x.key, title: x.title, status: x.status_label, score: Math.round(x.score * 100), same_file: x.same_file })) }, { lfile_id: f.id, key: `match:${f.id}` });
     if (!j) return;
-    await tell(f.batch_id, `🤖 المنسق الذكي · دفعة ${b.code}\n📥 وصل «${f.title}» وشكله اتعمل قبل كده:\n${sim.slice(0, 3).map(x => `• «${x.title}» · ${x.status_label} · ${x.same_file ? 'نفس الملف بالظبط' : `شبهه ${Math.round(x.score * 100)}%`}`).join('\n')}\n\nهبعتلك الملفين تقارنهم 👇`);
+    await tell(f.batch_id, `🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n📥 وصل «${f.title}» وشكله اتعمل قبل كده:\n${sim.slice(0, 3).map(x => `• «${x.title}» · ${x.status_label} · ${x.same_file ? 'نفس الملف بالظبط' : `شبهه ${Math.round(x.score * 100)}%`}`).join('\n')}\n\nهبعتلك الملفين تقارنهم 👇`);
     await sendCompare(f, top);
     return tell(f.batch_id, `قرارك في «${f.title}»؟`, { inline_keyboard: [[{ text: '♻️ نفس القديمة، اقفلها', callback_data: `ac:ms:${j.id}` }], [{ text: '🆕 جديدة، كمّل', callback_data: `ac:mn:${j.id}` }]] });
   }
@@ -106,7 +106,7 @@ async function cleanStep(f) {
   const j = job('clean', f.batch_id, { title, report, unsure: !!(res && res.unsure), changed: !!(res && res.changed) }, { lfile_id: f.id, key: `clean:${f.id}` }); if (!j) return;
   for (const u of deciders(f.batch_id)) { const send = cpath ? require('node:fs').readFileSync(cpath) : buf;
     if (send) await bot().sendFile('sendDocument', 'document', u.tg_id, send, cname || f.file_name || 'file', `🧽 ${cpath ? 'النسخة النضيفة' : 'الملف (مكانش فيه حاجة تتشال)'}: «${title}»`, cmime).catch(() => null); else if (f.link) await bot().send(u.tg_id, `🔗 «${title}»\n${f.link}`).catch(() => null); }
-  return tell(f.batch_id, `🤖 المنسق الذكي · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, { inline_keyboard: [[{ text: '✅ تمام، ابعتها للدكتور', callback_data: `ac:cl:${j.id}` }], ...(cpath ? [[{ text: '📄 ابعت الملف الأصلي بدلها', callback_data: `ac:co:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] });
+  return tell(f.batch_id, `🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, { inline_keyboard: [[{ text: '✅ تمام، ابعتها للدكتور', callback_data: `ac:cl:${j.id}` }], ...(cpath ? [[{ text: '📄 ابعت الملف الأصلي بدلها', callback_data: `ac:co:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] });
 }
 async function sendCompare(f, x) {
   const LD = require('./leaders');
@@ -132,7 +132,7 @@ async function assign(f, opts = {}) {
   if (alt) rows.push([{ text: `✅ ابعتها لـ ${alt.name.slice(0, 30)}`, callback_data: `ac:a:${j.id}:${alt.id}` }]);
   if (main) rows.push([{ text: `⏳ خليها لـ ${main.name.slice(0, 28)} برضه`, callback_data: `ac:a:${j.id}:${main.id}:f` }]);
   for (const x of rest.filter(x => !alt || x.id !== alt.id).slice(0, 4)) rows.push([{ text: `👨‍⚕️ ${x.name.slice(0, 30)}${x.ok ? '' : ' (مش متاح)'}`, callback_data: `ac:a:${j.id}:${x.id}${x.ok ? '' : ':f'}` }]);
-  return tell(f.batch_id, `🤖 المنسق الذكي · دفعة ${b.code}\n📥 «${f.title}» · ${subj}\n⚠️ ${why}.\n${alt ? `💡 اقتراحي: ${dr(alt.name)} (متاح، عنده ${alt.avail.open} مفتوحة)` : 'مش لاقي دكتور متاح النهارده للمادة دي.'}\n\nاختار 👇 (أو من الداشبورد ← المنسق الذكي)`, { inline_keyboard: rows });
+  return tell(f.batch_id, `🗂 مسؤول توزيع المحاضرات · دفعة ${b.code}\n📥 «${f.title}» · ${subj}\n⚠️ ${why}.\n${alt ? `💡 اقتراحي: ${dr(alt.name)} (متاح، عنده ${alt.avail.open} مفتوحة)` : 'مش لاقي دكتور متاح النهارده للمادة دي.'}\n\nاختار 👇 (أو من الداشبورد ← فريق المتابعة)`, { inline_keyboard: rows });
 }
 async function sendTo(f, did, x = {}) {
   const LD = require('./leaders'), A = require('./actions'), u = actor(f.batch_id), fs = require('node:fs'); f = one('SELECT * FROM lfiles WHERE id=?', f.id) || f;
@@ -142,7 +142,7 @@ async function sendTo(f, did, x = {}) {
   if (f.link) { const du = one('SELECT tg_id FROM users WHERE id=?', did); if (du && du.tg_id) await bot().send(du.tg_id, `🔗 لينك المحاضرة #${r.id}:\n${f.link}`); }
   const cj = one("SELECT * FROM ac_jobs WHERE kind='clean' AND lfile_id=? AND status='done' ORDER BY id DESC", f.id); if (cj) run('UPDATE lectures SET fr_sent_at=?, fr_at=?, fr_ok=1, fr_by=? WHERE id=?', cj.created_at, cj.decided_at || Date.now(), cj.decided_by, r.id); // the supervisor's approval of the clean copy = his file review
   LD.act(u, f, 'doctor', { lecture_id: r.id });
-  await tell(f.batch_id, `🤖 «${f.clean_title || f.title}» اتبعتت لـ ${dr(r.doctor)} تلقائي ✓ (محاضرة #${r.id}${x.why ? ` · ${x.why}` : ''})`);
+  await tell(f.batch_id, `📤 مسؤول توزيع المحاضرات: «${f.clean_title || f.title}» اتبعتت لـ ${dr(r.doctor)} تلقائي ✓ (محاضرة #${r.id}${x.why ? ` · ${x.why}` : ''})`);
   return r;
 }
 
@@ -208,7 +208,7 @@ async function reviewQ(l) {
   const sys = 'إنت مراجع جودة في أكاديمية بتشرح محاضرات طب. بتراجع ملف أسئلة بعته دكتور. ردّك JSON بس من غير أي كلام تاني.';
   const ask = `المحاضرة: «${l.name}»\n\nالقواعد اللازم تتطبق:\n${cfg().rules}\n\nراجع الملف المرفق على القواعد دي. لو فيه أي مخالفة واضحة اكتبها بالتحديد (رقم السؤال أو المكان). متعتبرش حاجة مخالفة لو مش متأكد.\nالرد بالشكل ده بالظبط:\n{"ok": true أو false, "issues": ["ملاحظة 1", "ملاحظة 2"], "count": عدد الأسئلة, "summary": "جملة واحدة عن الملف"}`;
   const t = await CL.ask(sys, [{ role: 'user', content: [...blocks, { type: 'text', text: ask }] }], 1500);
-  const j = parseJson(t); if (!j) return t ? { ok: false, issues: ['الرد من Claude مش مفهوم. محتاج مراجعة بإيدك.'], manual: true } : null;
+  const j = parseJson(t); if (!j) return t ? { ok: false, issues: ['المراجعة الأولى مش واضحة. محتاج مراجعة بإيدك.'], manual: true } : null;
   return { ok: !!j.ok && !(j.issues || []).length, issues: (j.issues || []).map(String).slice(0, 15), count: j.count, summary: j.summary };
 }
 async function onDelivered(lid, kind) {
@@ -217,10 +217,10 @@ async function onDelivered(lid, kind) {
   const r = await reviewQ(l).catch(e => (console.error('ai review', e.message), null)); if (!r) return; // no key → the supervisor approves as usual
   run('UPDATE lectures SET ai_q=?, ai_q_at=? WHERE id=?', JSON.stringify(r), Date.now(), l.id);
   const b = batch(l.batch_id);
-  if (r.ok) { run('UPDATE lectures SET q_ok_at=COALESCE(q_ok_at,?) WHERE id=?', Date.now(), l.id); await tell(l.batch_id, `🤖 ملف أسئلة #${l.id} «${l.name}» (${b.code}) اتراجع ومفيهوش ملاحظات → اتعتمد تلقائي ✓${r.count ? ` · ${r.count} سؤال` : ''}`); return tryUpload(one('SELECT * FROM lectures WHERE id=?', l.id)); }
+  if (r.ok) { run('UPDATE lectures SET q_ok_at=COALESCE(q_ok_at,?) WHERE id=?', Date.now(), l.id); await tell(l.batch_id, `📝 مسؤول مراجعة الأسئلة: ملف أسئلة #${l.id} «${l.name}» (${b.code}) اتراجع ومفيهوش ملاحظات → اتعتمد تلقائي ✓${r.count ? ` · ${r.count} سؤال` : ''}`); return tryUpload(one('SELECT * FROM lectures WHERE id=?', l.id)); }
   const j = job('qreview', l.batch_id, { issues: r.issues }, { lecture_id: l.id, key: `qrev:${l.id}:${l.q_file}` }); if (!j) return;
   for (const u of deciders(l.batch_id)) await bot().forwardFile(u.tg_id, l.q_file, 'doc', `#${l.id} ${l.name} · ملف الأسئلة`).catch(() => null);
-  return tell(l.batch_id, `🤖 ملف أسئلة #${l.id} «${l.name}» (${b.code}) محتاج مراجعة:\n${r.issues.map(x => '• ' + x).join('\n')}`, { inline_keyboard: [[{ text: '✅ تمام، اعتمده', callback_data: `ac:qo:${j.id}` }], [{ text: '↩️ رجّعه للدكتور بالملاحظات', callback_data: `ac:qb:${j.id}` }]] });
+  return tell(l.batch_id, `📝 مسؤول مراجعة الأسئلة: ملف أسئلة #${l.id} «${l.name}» (${b.code}) محتاج مراجعة:\n${r.issues.map(x => '• ' + x).join('\n')}`, { inline_keyboard: [[{ text: '✅ تمام، اعتمده', callback_data: `ac:qo:${j.id}` }], [{ text: '↩️ رجّعه للدكتور بالملاحظات', callback_data: `ac:qb:${j.id}` }]] });
 }
 // the lecture's private channel: its module's channel, otherwise the batch's
 const privChan = l => { ensure(); const m = l.module_id ? one('SELECT chan_id FROM modules WHERE id=?', l.module_id) : null; return (m && m.chan_id) || (batch(l.batch_id) || {}).chan_id || null; };
@@ -403,13 +403,13 @@ async function tick() {
       if (due) { const subjCount = {}; for (const l of since) if (l.subject_id) subjCount[l.subject_id] = (subjCount[l.subject_id] || 0) + 1; const sid = Number(Object.entries(subjCount).sort((a, b) => b[1] - a[1])[0]?.[0]) || null;
         const { main, rest } = candidates(bid, sid), doc = (main && main.ok ? main : rest.find(x => x.ok)) || main || rest[0];
         const j = job('rev', bid, { name: `مراجعة ${m.name}${soon ? ' قبل الامتحان' : ''} (${since.length} محاضرة)`, covers: since.map(l => l.id), module_id: m.id, subject_id: sid, doctor_id: doc && doc.id }, { key: `rev:${m.id}:${since[since.length - 1].id}` });
-        if (j) await tell(bid, `🤖 مراجعة ${soon ? 'قبل امتحان' : 'دورية'} · دفعة ${b.code} · ${m.name}\nفيه ${since.length} محاضرة من غير مراجعة:\n${since.slice(0, 12).map(l => '• ' + l.name).join('\n')}${since.length > 12 ? '\n…' : ''}${doc ? `\n\nاقتراحي: ${dr(doc.name)}` : ''}`, { inline_keyboard: [...(doc ? [[{ text: `✅ ابعت المراجعة لـ ${doc.name.slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }]] : []), [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }); }
+        if (j) await tell(bid, `🔁 مسؤول المراجعات: مراجعة ${soon ? 'قبل امتحان' : 'دورية'} · دفعة ${b.code} · ${m.name}\nفيه ${since.length} محاضرة من غير مراجعة:\n${since.slice(0, 12).map(l => '• ' + l.name).join('\n')}${since.length > 12 ? '\n…' : ''}${doc ? `\n\nاقتراحي: ${dr(doc.name)}` : ''}`, { inline_keyboard: [...(doc ? [[{ text: `✅ ابعت المراجعة لـ ${doc.name.slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }]] : []), [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }); }
 
     }
     for (const g of gaps(bid)) { const j = job('gap', bid, g, { key: g.plan ? `gap:${bid}:plan:${g.id}` : `gap:${bid}:${g.subject}:${g.kind}:${g.num || L.dayStr().slice(0, 7)}` });
-        if (j) { await tell(bid, `🤖 دفعة ${b.code} \n🔎 ${g.text}`, { inline_keyboard: [[{ text: '✓ تمام، عارف', callback_data: `ac:gx:${j.id}` }]] });
+        if (j) { await tell(bid, `🔎 مسؤول المتابعة · دفعة ${b.code}\n${g.text}`, { inline_keyboard: [[{ text: '✓ تمام، عارف', callback_data: `ac:gx:${j.id}` }]] });
           if (g.kind === 'missing') try { const LD = require('./leaders'); for (const ld of all('SELECT * FROM leaders WHERE batch_id=? AND active=1 AND tg_id IS NOT NULL', bid)) await LD.say(ld.tg_id, g.plan ? `🙏 يا ${ld.name}، ناقصنا محاضرة «${g.title}»${g.subject && g.subject !== '—' ? ` (${g.subject})` : ''}${g.date ? ` اللي كانت يوم ${g.date}` : ''}. لو نزلت ابعتهالنا هنا.` : `🙏 يا ${ld.name}، ناقصنا ${g.subject} Lec ${g.num}. لو نزلت ابعتهالنا هنا.`).catch(() => null); } catch {} } }
-    const r = retention([bid])[0]; if (r && r.risk === 'high') { const j = job('subs', bid, r, { key: `subs:${bid}:${L.dayStr().slice(0, 7)}:${r.day}` }); if (j) await tell(bid, `🤖 ⚠️ الاشتراكات في خطر · دفعة ${b.code}\nدلوقتي ${r.now}${r.week != null ? ` · الأسبوع ده ${r.week >= 0 ? '+' : ''}${r.week}` : ''}${r.month != null ? ` · الشهر ده ${r.month >= 0 ? '+' : ''}${r.month}` : ''}\nمحاضرات متأخرة ${r.late}/${r.lectures} · مشاكل ${r.problems}${r.negative ? ` · فيدباك سلبي ${r.negative}` : ''}\nاقتراحات Claude في الداشبورد ← المنسق الذكي ← الاشتراكات.`); }
+    const r = retention([bid])[0]; if (r && r.risk === 'high') { const j = job('subs', bid, r, { key: `subs:${bid}:${L.dayStr().slice(0, 7)}:${r.day}` }); if (j) await tell(bid, `⚠️ مسؤول الاشتراكات: الاشتراكات في خطر · دفعة ${b.code}\nدلوقتي ${r.now}${r.week != null ? ` · الأسبوع ده ${r.week >= 0 ? '+' : ''}${r.week}` : ''}${r.month != null ? ` · الشهر ده ${r.month >= 0 ? '+' : ''}${r.month}` : ''}\nمحاضرات متأخرة ${r.late}/${r.lectures} · مشاكل ${r.problems}${r.negative ? ` · فيدباك سلبي ${r.negative}` : ''}\nالاقتراحات في الداشبورد ← فريق المتابعة ← الاشتراكات.`); }
   }
 }
 const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).map(j => ({ ...j, data: JSON.parse(j.data || '{}'), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };

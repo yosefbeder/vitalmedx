@@ -23,8 +23,19 @@ function localFile(u, base) {
   const fs = require('node:fs'), p = decodeURIComponent(m[1]); if (!p.startsWith('/') || p.includes('..') || !fs.existsSync(p)) return new Response(null, { status: 404 });
   const { Readable } = require('node:stream'); return new Response(Readable.toWeb(fs.createReadStream(p)), { status: 200, headers: { 'content-length': String(fs.statSync(p).size) } });
 }
+// v2.37 staff never read that the work is done by AI: role names in every bot message and caption
+const AIW = [[/المنسق الذكي/g, 'فريق المتابعة'], [/مفتاح (?:Claude|كلود)(?: API)?/g, 'إعداد المراجعة'], [/(?:Claude|كلود)/g, 'مسؤول المراجعة'], [/الذكاء الاصطناعي/g, 'فريق المتابعة'], [/التحليل الذكي/g, 'التحليل'], [/الأسئلة الذكية/g, 'الأسئلة'], [/🤖/g, '🗂']];
+const AIRE = /المنسق الذكي|Claude|كلود|الذكاء الاصطناعي|التحليل الذكي|الأسئلة الذكية|🤖/;
+const unAI = t => (typeof t === 'string' && AIRE.test(t) ? AIW.reduce((x, [re, to]) => x.replace(re, to), t) : t);
+function scrubBody(opts) {
+  if (!opts || !opts.body || process.env.SHOW_AI_NAMES === '1') return opts;
+  if (typeof opts.body === 'string') { if (!AIRE.test(opts.body)) return opts; try { const j = JSON.parse(opts.body); for (const k of ['text', 'caption']) if (j[k]) j[k] = unAI(j[k]); if (j.reply_markup && j.reply_markup.inline_keyboard) for (const row of j.reply_markup.inline_keyboard) for (const b of row) if (b.text) b.text = unAI(b.text); return { ...opts, body: JSON.stringify(j) }; } catch { return opts; } }
+  if (typeof FormData !== 'undefined' && opts.body instanceof FormData) { const c = opts.body.get('caption'); if (typeof c === 'string' && AIRE.test(c)) opts.body.set('caption', unAI(c)); }
+  return opts;
+}
 async function tgFetch(url, opts) {
   const u = String(url), base = TG();
+  if (u.startsWith(base + '/bot') && opts && opts.method === 'POST') opts = scrubBody(opts);
   const lf = localFile(u, base); if (lf) return lf;
   if (!u.startsWith(base + '/bot') || !opts || opts.method !== 'POST') return orig(url, opts);
   const token = u.slice(base.length + 4).split('/')[0];
@@ -46,4 +57,4 @@ async function tgFetch(url, opts) {
   }
 }
 if (!globalThis.fetch.__tgRetry) { tgFetch.__tgRetry = true; globalThis.fetch = tgFetch; }
-module.exports = { stats };
+module.exports = { stats, unAI };

@@ -123,11 +123,17 @@ module.exports = function register(route) {
   const PC = require('./pubchan');
   // v2.35 Nerdio hand-off
   const NER = require('./nerdio'), myB = u => L.batchIds(u) || all('SELECT id FROM batches WHERE active=1').map(x => x.id);
-  route('GET', '/api/nerdio', async ({ u }) => { boss(u); return NER.overview(myB(u)); });
+  route('GET', '/api/nerdio', async ({ u }) => { boss(u); const o = NER.overview(myB(u)); if (!u.owner_id) delete o.accounts; return o; });
   route('PATCH', '/api/nerdio', async ({ u, body }) => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); return wrap(() => NER.configure(body || {})); });
   route('POST', '/api/nerdio/test', async ({ u }) => { boss(u); const c = NER.cfg(); if (!c.chan) fail(400, 'اكتب قناة استلام نيرديو الأول'); const r = await require('./bot').send(c.chan, '🧪 تجربة ربط فيتال ميد ← نيرديو\n#NERDIO_TEST'); if (!r) fail(400, 'البوت مقدرش يبعت للقناة، اتأكد إنه أدمن فيها'); return { ok: true }; });
   route('PATCH', '/api/nerdio/modules/:id', async ({ u, p, body }) => { boss(u); const m = one('SELECT * FROM modules WHERE id=?', int(p.id)); if (!m || !myB(u).includes(m.batch_id)) fail(404, 'مش موجود'); NER.mapModule(m.id, body.nerdio_module, body.nerdio_course_id === undefined ? undefined : str(body.nerdio_course_id, 60)); return { ok: true }; });
   const NXM = require('./nerdiomcp');
+  const modOf = (u, id) => { const m = one('SELECT * FROM modules WHERE id=?', int(id)); if (!m || !myB(u).includes(m.batch_id)) fail(404, 'مش موجود'); return m; };
+  route('GET', '/api/nerdio/suggest', async ({ u, q }) => { boss(u); const b = int(q.batch_id); if (!myB(u).includes(b)) fail(404, 'مش موجود'); if (!NXM.connected()) return { connected: false, modules: [] }; return wrap(async () => ({ connected: true, modules: (await NER.suggest(b)).map(m => ({ id: m.id, name: m.name, linked: m.nerdio_ok ? { id: m.nerdio_course_id, title: m.nerdio_module } : null, suggest: !m.nerdio_ok && m.nerdio_sug_id ? { id: m.nerdio_sug_id, title: m.nerdio_sug_title } : null, synced_at: m.nerdio_synced_at, note: m.nerdio_sync_note })) })); });
+  route('POST', '/api/nerdio/modules/:id/link', async ({ u, p, body }) => { boss(u); const m = modOf(u, p.id); return wrap(() => NER.link(m.id, { link: str(body.link, 500), course_id: str(body.course_id, 60), accept: !!body.accept })); });
+  route('POST', '/api/nerdio/modules/:id/reject', async ({ u, p }) => { boss(u); NER.reject(modOf(u, p.id).id); return { ok: true }; });
+  route('POST', '/api/nerdio/modules/:id/unlink', async ({ u, p }) => { boss(u); NER.unlink(modOf(u, p.id).id); return { ok: true }; });
+  route('POST', '/api/nerdio/modules/:id/sync', async ({ u, p }) => { boss(u); return wrap(() => NER.syncModule(modOf(u, p.id).id)); });
   route('POST', '/api/nerdio/oauth/start', async ({ u, req }) => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); const h = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim(), base = /^[a-z0-9.-]+(:\d+)?$/i.test(h) ? `${/^(localhost|127\.)/.test(h) ? 'http' : 'https'}://${h}` : null; return wrap(async () => ({ url: await NXM.start(base) })); });
   route('GET', '/api/nerdio/oauth/cb', async ({ q, res }) => { let msg = 'ok'; try { if (q.error) throw new Error(q.error_description || q.error); await NXM.finish(String(q.code || ''), String(q.state || '')); } catch (e) { msg = e.message; } res.writeHead(302, { location: '/#nerdio=' + encodeURIComponent(msg) }); res.end(); }, { public: true });
   route('POST', '/api/nerdio/disconnect', async ({ u }) => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); NXM.disconnect(); return { ok: true }; });
