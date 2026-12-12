@@ -26,6 +26,7 @@ const tg = http.createServer((req, res) => {
     let result = true;
     if (method === 'getMe') { if (/BAD/.test(token)) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ ok: false, description: 'Unauthorized' })); } result = { id: 1, username: token.startsWith('7777') ? 'drs_team_bot' : 'main_team_bot' }; }
     if (['sendMessage', 'sendDocument', 'sendVideo', 'sendVoice', 'sendAudio', 'sendPhoto'].includes(method)) result = { message_id: ++msgId, document: { file_id: 'FILE' + msgId } };
+    if (method === 'getFile' && /^BIG/.test(body.file_id || '')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: file is too big' })); }
     if (method === 'getFile') result = { file_path: /^PDF/.test(body.file_id || '') ? `docs/${body.file_id}.pdf` : 'voice/file.ogg' };
     res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, result }));
   });
@@ -1828,9 +1829,15 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         // 🧪 test upload to a chosen course (background, then polled)
         C1.sections.forEach(x => (x.content = [])); const nb = NXS.contents.length;
         await walaa.req('POST', '/api/nerdio/test-upload', { lecture_id: ML.id, course_id: 'c1' }).then(() => ok(false), e => ok(e.status === 403, 'only admin runs a test upload'));
-        const tu = await admin.req('POST', '/api/nerdio/test-upload', { lecture_id: ML.id, course_id: 'c1' }); ok(tu.started, 'test upload started in background');
+        const tu = await admin.req('POST', '/api/nerdio/test-upload', { lecture_id: ML.id, course_id: 'c1', subject: 'Anatomy' }); ok(tu.started, 'test upload started in background');
         let tt; for (let i = 0; i < 40; i++) { tt = (await admin.req('GET', '/api/nerdio')).test; if (tt && tt.status !== 'working') break; await sleep(150); }
-        ok(tt.status === 'done' && tt.payload.subject && NXS.contents.length === nb + 3, 'test upload done: video + MCQ + Notes' + (tt.error ? ' (' + tt.error + ')' : ''));
+        ok(tt.status === 'done' && tt.payload.subject === 'Anatomy' && NXS.contents.slice(nb).every(c => c.sec === 'Anatomy') && NXS.contents.length === nb + 3, 'test upload done into the chosen subject: video + MCQ + Notes' + (tt.error ? ' (' + tt.error + ')' : ''));
+        // big video (> 20 MB on the cloud Bot API): PDFs still go, video flagged for manual upload
+        C1.sections.forEach(x => (x.content = [])); const nb2 = NXS.contents.length, oldV = ML.video_file;
+        DB.withAcademy(1, () => DB.run("UPDATE lectures SET video_file='BIGVID1' WHERE id=?", ML.id));
+        await admin.req('POST', '/api/nerdio/test-upload', { lecture_id: ML.id, course_id: 'c1' }); let tb; for (let i = 0; i < 40; i++) { tb = (await admin.req('GET', '/api/nerdio')).test; if (tb && tb.status !== 'working') break; await sleep(150); }
+        const added = NXS.contents.slice(nb2); ok(tb.status === 'done' && tb.done.video_skipped && added.length === 2 && added.every(c => c.type === 'PDF'), 'big video skipped, MCQ + Notes still uploaded' + (tb.error ? ' (' + tb.error + ')' : ''));
+        DB.withAcademy(1, () => DB.run('UPDATE lectures SET video_file=? WHERE id=?', oldV, ML.id));
         await admin.req('POST', '/api/nerdio/disconnect'); ok(!(await admin.req('GET', '/api/nerdio')).mcp, 'disconnect');
         process.env.PUBLIC_URL = oldPub || ''; if (!oldPub) delete process.env.PUBLIC_URL; NS.close();
       }

@@ -1,6 +1,6 @@
 {
   "name": "vitalmedx",
-  "version": "2.36.1",
+  "version": "2.36.2",
   "private": true,
   "description": "VitalMedX – نظام متابعة الفريق والدكاترة مع بوت تليجرام",
   "main": "src/server.js",

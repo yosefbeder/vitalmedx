@@ -74,20 +74,22 @@ async function pushMcp(j, l, p, fail, forceCourse) {
     if (p.has.summary && require('node:fs').existsSync(l.sum_path)) items.push(['summary', 'PDF', `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', 'notes.pdf']);
     for (const [k, type, title, get, mime, fname] of items) {
       if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] || 'exists'; continue; }
-      const f = await get(); if (f !== l.sum_path) tmp.push(f);
+      let f; try { f = await get(); } catch (e) { if (k === 'video' && (e.status === 413 || /20 ميجا|too big/i.test(e.message))) { done.video_skipped = 'الفيديو أكبر من 20 ميجا: يترفع بإيدك لحد ما سيرفر تليجرام المحلي يشتغل'; save(); continue; } throw e; }
+      if (f !== l.sum_path) tmp.push(f);
       done[k] = await NX().uploadContent({ courseId, sectionId: section.id, title, type, file: f, mime, filename: `${p.title.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - ${fname}` }); save();
     }
-    return true;
+    if (done.video_skipped) run('UPDATE nerdio_jobs SET error=? WHERE id=?', '⚠️ ' + done.video_skipped, j.id);
+    j._done = done; return true;
   } catch (e) { return fail(e.message); } finally { for (const f of tmp) try { require('node:fs').unlinkSync(f); } catch { /* gone */ } }
 }
 const ensureSec = (...a) => NX().ensureSection(...a);
 // 🧪 test: push one approved lecture to a chosen course (e.g. «اختبار الداشبورد») without touching the module mapping
-async function testUpload(lid, courseId) {
+async function testUpload(lid, courseId, subject) {
   ensure(); if (!NX().connected()) throw Object.assign(new Error('اربط نيرديو الأول'), { status: 400 });
   const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l || !l.video_file) throw Object.assign(new Error('المحاضرة مالهاش فيديو'), { status: 400 });
-  const p = payload(l); if (!p.subject) throw Object.assign(new Error('المحاضرة مالهاش مادة'), { status: 400 });
-  let msg = null; const ok = await pushMcp({ id: null, msg_ids: '{}' }, l, p, async m => { msg = m; return false; }, courseId);
-  if (!ok) throw Object.assign(new Error(msg || 'الرفع فشل'), { status: 502 }); return { ok: true, payload: p };
+  const p = payload(l); if (subject) p.subject = String(subject).trim().slice(0, 120); if (!p.subject) throw Object.assign(new Error('المحاضرة مالهاش مادة'), { status: 400 });
+  let msg = null; const jj = { id: null, msg_ids: '{}' }; const ok = await pushMcp(jj, l, p, async m => { msg = m; return false; }, courseId);
+  if (!ok) throw Object.assign(new Error(msg || 'الرفع فشل'), { status: 502 }); return { ok: true, payload: p, done: jj._done || {} };
 }
 async function push(j) {
   ensure(); const c = cfg(), l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) return run("UPDATE nerdio_jobs SET status='error', error=? WHERE id=?", 'المحاضرة اتمسحت', j.id);
@@ -97,7 +99,7 @@ async function push(j) {
   if (!p.subject) return fail('المحاضرة مالهاش مادة');
   if (!c.mcp && !c.chan && !c.url) return fail('اربط نيرديو الأول من «🔗 نيرديو»');
   run("UPDATE nerdio_jobs SET status='working', payload=? WHERE id=?", JSON.stringify(p), j.id);
-  if (c.mcp) { if (!(await pushMcp(j, l, p, fail))) return false; run("UPDATE nerdio_jobs SET status='sent', sent_at=?, error=NULL WHERE id=?", Date.now(), j.id); D.audit && D.audit(null, 'nerdio_push', { lecture: l.id, via: 'mcp' }); return true; }
+  if (c.mcp) { if (!(await pushMcp(j, l, p, fail))) return false; run("UPDATE nerdio_jobs SET status='sent', sent_at=?, error=? WHERE id=?", Date.now(), j._done && j._done.video_skipped ? '⚠️ ' + j._done.video_skipped : null, j.id); D.audit && D.audit(null, 'nerdio_push', { lecture: l.id, via: 'mcp' }); return true; }
   const ids = [];
   if (c.chan) {
     const v = await bot().forwardFile(c.chan, l.video_file, 'video', caption(p)); if (!v) return fail('البوت مقدرش ينشر في قناة نيرديو (اتأكد إنه أدمن)');
@@ -148,10 +150,10 @@ function mapSubject(mid, sid, name) { ensure(); const n = String(name || '').tri
 async function retry(id) { ensure(); run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL WHERE id=?", id); const j = one('SELECT * FROM nerdio_jobs WHERE id=?', id); if (!j) throw Object.assign(new Error('مش موجود'), { status: 404 }); return push(j); }
 async function sendNow(lectureId) { ensure(); const l = one('SELECT * FROM lectures WHERE id=?', lectureId); if (!ready4(l)) throw Object.assign(new Error('المحاضرة لسه متعتمدتش (الفيديو والأسئلة)'), { status: 400 }); run('INSERT OR IGNORE INTO nerdio_jobs(lecture_id,created_at) VALUES(?,?)', l.id, Date.now()); return retry(one('SELECT id FROM nerdio_jobs WHERE lecture_id=?', l.id).id); }
 // runs in the background (a video can take minutes, longer than the browser waits)
-function startTest(lid, courseId, by) {
+function startTest(lid, courseId, by, subject) {
   const a = D.aid(), l = one('SELECT name FROM lectures WHERE id=?', lid) || {};
   set('nerdio_test', JSON.stringify({ status: 'working', lecture: l.name, at: Date.now() }));
-  D.withAcademy(a, () => testUpload(lid, courseId)).then(r => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'done', lecture: l.name, payload: r.payload, at: Date.now() }))), e => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'error', lecture: l.name, error: e.message, at: Date.now() }))));
+  D.withAcademy(a, () => testUpload(lid, courseId, subject)).then(r => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'done', lecture: l.name, payload: r.payload, done: r.done, at: Date.now() }))), e => D.withAcademy(a, () => set('nerdio_test', JSON.stringify({ status: 'error', lecture: l.name, error: e.message, at: Date.now() }))));
   return { started: true };
 }
 module.exports = { startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
