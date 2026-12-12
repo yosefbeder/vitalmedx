@@ -1,6 +1,6 @@
 FROM node:22-alpine
 ENV NODE_ENV=production TZ=Africa/Cairo DATA_DIR=/app/data
-RUN apk add --no-cache tzdata
+RUN apk add --no-cache tzdata poppler-utils
 WORKDIR /app
 COPY package.json ./
 COPY src ./src

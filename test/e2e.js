@@ -1614,10 +1614,15 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       DB.run('UPDATE doctors SET capacity=50, suspended=0 WHERE user_id=?', d.id); DB.run("DELETE FROM leave_requests WHERE doctor_id=?", d.id);
       // a new file → straight to the main doctor
       const before = DB.one('SELECT COUNT(*) n FROM lectures').n;
-      tgCalls.length = 0; await lm({ document: { file_id: 'ACF1', file_name: 'mi.pdf', mime_type: 'application/pdf' }, caption: 'Lec 21 Myocardial infarction zeta' }); await lm({ text: 'pathology' }); await lc('ld:y:theory'); await sleep(600);
-      const L21 = DB.one("SELECT * FROM lectures WHERE name='Lec 21 Myocardial infarction zeta'");
+      tgCalls.length = 0; await lm({ document: { file_id: 'ACF1', file_name: 'mi.pdf', mime_type: 'application/pdf' }, caption: 'Lec 21 Myocardial infarction zeta - KFU' }); await lm({ text: 'pathology' }); await lc('ld:y:theory'); await sleep(600);
+      const jc1 = DB.one("SELECT * FROM ac_jobs WHERE kind='clean' AND status='pending' ORDER BY id DESC"); ok(jc1 && JSON.parse(jc1.data).title === 'Lec 21 Myocardial infarction zeta' && !DB.one("SELECT 1 FROM lectures WHERE name LIKE 'Lec 21 Myocardial%'"), 'cleaned title, waits for the supervisor before the doctor');
+      ok(tgCalls.some(c => /جاهزة للدكتور بعد التنضيف/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes('ac:cl:' + jc1.id)) && tgCalls.some(c => /KFU/.test(c.body.text || '') && /←/.test(c.body.text || '')), 'supervisor sees the clean copy + what was removed');
+      const ofile = await fetch(`http://127.0.0.1:${PORT}/api/ac/jobs/${jc1.id}/file?which=orig`, { headers: { cookie: admin.cookie } }); ok(ofile.ok, 'original file downloadable for comparison');
+      await walaa.req('POST', '/api/ac/jobs/' + jc1.id, { action: 'ok' }).then(() => ok(false), e => ok(e.status === 403, 'coordinators cannot approve'));
+      await admin.req('POST', '/api/ac/jobs/' + jc1.id, { action: 'ok' }); await sleep(300);
+      const L21 = DB.one("SELECT * FROM lectures WHERE name='Lec 21 Myocardial infarction zeta'"); ok(L21 && !/KFU/.test(L21.name), 'doctor never sees the university in the name');
       ok(L21 && L21.doctor_id === d.id && L21.subject_id === pathoId && DB.one('SELECT COUNT(*) n FROM lectures').n === before + 1, 'new file sent to the main doctor automatically');
-      const F21 = DB.one("SELECT * FROM lfiles WHERE title='Lec 21 Myocardial infarction zeta'"); ok(F21.status === 'doctor' && F21.lecture_id === L21.id, 'file marked «sent to doctor» and linked');
+      const F21 = DB.one("SELECT * FROM lfiles WHERE title='Lec 21 Myocardial infarction zeta - KFU'"); ok(F21.status === 'doctor' && F21.lecture_id === L21.id, 'file marked «sent to doctor» and linked');
       ok(tgCalls.some(c => /اتبعتت لـ د\..*تلقائي/.test(c.body.text || '')), 'supervisor told it was sent automatically');
       // the same lecture again → the supervisor compares old and new
       tgCalls.length = 0; await lm({ document: { file_id: 'ACF2', file_name: 'mi2.pdf', mime_type: 'application/pdf' }, caption: 'Lec 21 Myocardial infarction zeta' }); await lm({ text: 'pathology' }); await lc('ld:y:theory'); await sleep(600);
@@ -1629,6 +1634,9 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       // main doctor full today → suggestion, the supervisor decides
       DB.run('UPDATE doctors SET capacity=0 WHERE user_id=?', d.id);
       tgCalls.length = 0; await lm({ document: { file_id: 'ACF3', file_name: 'hf.pdf', mime_type: 'application/pdf' }, caption: 'Lec 22 Heart failure omega' }); await lm({ text: 'pathology' }); await lc('ld:y:theory'); await sleep(600);
+      const jc2 = DB.one("SELECT * FROM ac_jobs WHERE kind='clean' AND status='pending' ORDER BY id DESC"); const up = new FormData(); up.append('file', new Blob([Buffer.from('%PDF-1.4 supervisor edited')], { type: 'application/pdf' }), 'Lec22 KFU edited.pdf');
+      await admin.req('POST', `/api/ac/jobs/${jc2.id}/file`, up); ok(/نسخة متعدلة/.test(DB.one('SELECT data FROM ac_jobs WHERE id=?', jc2.id).data) && /edited\.pdf$/.test(DB.one('SELECT clean_name FROM lfiles WHERE id=?', jc2.lfile_id).clean_name) && !/KFU/.test(DB.one('SELECT clean_name FROM lfiles WHERE id=?', jc2.lfile_id).clean_name), 'supervisor can upload his own edited copy');
+      tgCalls.length = 0; await admin.req('POST', '/api/ac/jobs/' + jc2.id, { action: 'ok' }); await sleep(300);
       const ja = DB.one("SELECT * FROM ac_jobs WHERE kind='assign' AND status='pending' ORDER BY id DESC"); ok(ja && /ريته خلص/.test(JSON.parse(ja.data).why), 'main doctor full → a suggestion with the reason');
       ok(!DB.one("SELECT 1 FROM lectures WHERE name='Lec 22 Heart failure omega'"), 'nothing sent before the supervisor approves');
       ok(tgCalls.some(c => /ريته خلص/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes('ac:a:' + ja.id)), 'suggestion on the bot with buttons');

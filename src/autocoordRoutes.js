@@ -47,12 +47,28 @@ module.exports = function register(route) {
     if (u.role !== 'admin') fail(403, 'للأدمن بس');
     if (body.rules !== undefined) AC.set('ac_rules', String(body.rules || '').trim().slice(0, 4000) || AC.DEF_RULES);
     if (body.video_auto !== undefined) AC.set('ac_video_auto', body.video_auto ? '1' : '0');
+    if (body.clean_terms !== undefined) AC.set('clean_terms', String(body.clean_terms || '').slice(0, 4000));
     for (const k of ['rev_days', 'rev_before', 'gap_days']) if (body[k] !== undefined) { const n = int(body[k]); if (n == null || n < 1 || n > 60) fail(400, 'رقم الأيام لازم من 1 لـ 60'); AC.set('ac_' + k, n); }
     D.audit(u.id, 'ac_config'); return AC.cfg();
   });
   route('POST', '/api/ac/jobs/:id', async ({ u, p: params, body }) => {
     boss(u); AC.ensure(); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(params.id)) || fail(404, 'مش موجود');
     return wrap(() => AC.decide(u, j, String(body.action || ''), { doctor_id: int(body.doctor_id), note: body.note }));
+  });
+  // v2.34 the file before / after cleaning, and the supervisor's own edited copy
+  route('GET', '/api/ac/jobs/:id/file', async ({ u, p, q, res }) => {
+    boss(u); AC.ensure(); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); canB(u, j.batch_id);
+    const f = one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) || fail(404, 'الملف مش موجود'), fs = require('node:fs');
+    let buf = null, name = f.file_name || 'file', mime = f.mime || 'application/octet-stream';
+    if (q.which === 'clean' && f.clean_path && fs.existsSync(f.clean_path)) { buf = fs.readFileSync(f.clean_path); name = f.clean_name || name; mime = f.clean_mime || mime; } else buf = await require('./leaders').fileBuf(f);
+    if (!buf) fail(404, 'الملف مش متاح'); res.writeHead(200, { 'content-type': mime, 'content-disposition': `attachment; filename="file"; filename*=UTF-8''${encodeURIComponent(name)}`, 'cache-control': 'no-store' }); res.end(buf);
+  });
+  route('POST', '/api/ac/jobs/:id/file', async ({ u, p, files }) => {
+    boss(u); AC.ensure(); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); canB(u, j.batch_id); if (j.kind !== 'clean' || j.status !== 'pending') fail(400, 'الملف ده مش مستني مراجعة');
+    const fl = files.file || fail(400, 'اختار الملف'), path = require('node:path'), fs = require('node:fs'), dir = path.join(D.DATA_DIR, 'clean'); fs.mkdirSync(dir, { recursive: true });
+    const ext = (String(fl.name || '').split('.').pop() || 'bin').replace(/[^\w]/g, '').slice(0, 8) || 'bin', fp = path.join(dir, `a${D.aid()}-f${j.lfile_id}-sup-${Date.now()}.${ext}`); fs.writeFileSync(fp, fl.buf);
+    run('UPDATE lfiles SET clean_path=?, clean_name=?, clean_mime=? WHERE id=?', fp, require('./clean').cleanTitle(String(fl.name || 'file').replace(/\.[^.]+$/, '')) + '.' + ext, fl.mime || null, j.lfile_id);
+    const d = JSON.parse(j.data || '{}'); (d.report ||= []).push(`المشرف ${u.name} رفع نسخة متعدلة بإيده`); run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify(d), j.id); return { ok: true };
   });
   route('GET', '/api/ac/candidates', async ({ u, q }) => { boss(u); const b = canB(u, int(q.batch_id)); const r = AC.candidates(b.id, int(q.subject_id)); return [r.main, ...r.rest].filter(Boolean).map(x => ({ id: x.id, name: x.name, ok: x.ok, main: x === r.main, why: x.ok ? '' : (x.avail.leave ? 'إجازة' : x.avail.suspended ? 'متعلّق' : 'ريته خلص'), open: x.avail.open, today: x.avail.today, cap: x.avail.cap })); });
 

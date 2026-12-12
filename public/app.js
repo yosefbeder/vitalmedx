@@ -229,7 +229,7 @@ async function boot() {
   const h = location.hash.slice(1); view = nav().some(n => n[0] === h) ? h : nav()[0][0];
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.33.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.34.0</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -1022,7 +1022,7 @@ const PUSH = {
 };
 /* ================= v2.32 المنسق الذكي ================= */
 let ACT = 'decide', ACB = null, ACM = null, ACS = 'bank';
-const AC_KIND = { match: '♻️ شبه محاضرة قديمة', assign: '👨‍⚕️ اختيار دكتور', qreview: '📝 مراجعة ملف أسئلة', rev: '🔁 مراجعة دورية', gap: '🔎 محاضرة ناقصة', subs: '📉 الاشتراكات' };
+const AC_KIND = { clean: '🧽 ملف اتنضّف ومستني موافقتك', match: '♻️ شبه محاضرة قديمة', assign: '👨‍⚕️ اختيار دكتور', qreview: '📝 مراجعة ملف أسئلة', rev: '🔁 مراجعة دورية', gap: '🔎 محاضرة ناقصة', subs: '📉 الاشتراكات' };
 V.auto = async () => {
   const o = await api('GET', '/api/ac/overview'); const boss = o.can_decide, isAdmin = ME.role === 'admin';
   if (!boss) ACT = 'services';
@@ -1035,12 +1035,14 @@ V.auto = async () => {
   if (ACT === 'decide') {
     body = `${o.ai ? '' : '<div class="panel" style="border-color:var(--warn,#d6a737)">⚠️ مفتاح Claude مش متظبط على السيرفر، فمراجعة ملفات الأسئلة والملخصات مش هتشتغل. الباقي شغال.</div>'}
     ${o.pending.length ? o.pending.map(j => { const d = j.data || {};
-      const what = j.kind === 'match' ? `«${esc(j.file ? j.file.title : '')}» شبه: ${(d.cand || []).map(c => `«${esc(c.title)}» (${esc(c.status)} · ${c.same_file ? 'نفس الملف' : c.score + '%'})`).join('، ')}`
+      const what = j.kind === 'clean' ? `«${esc(d.title || (j.file ? j.file.title : ''))}»<ul style="margin:6px 0">${(d.report || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul><div class="row" style="gap:6px;flex-wrap:wrap">${d.changed ? `<a class="btn g sm" href="/api/ac/jobs/${j.id}/file?which=clean">⬇️ النسخة النضيفة</a>` : ''}<a class="btn g sm" href="/api/ac/jobs/${j.id}/file?which=orig">⬇️ الأصلي</a><label class="btn g sm" style="cursor:pointer">⬆️ ارفع نسخة متعدلة<input type="file" data-acup="${j.id}" hidden></label></div>`
+        : j.kind === 'match' ? `«${esc(j.file ? j.file.title : '')}» شبه: ${(d.cand || []).map(c => `«${esc(c.title)}» (${esc(c.status)} · ${c.same_file ? 'نفس الملف' : c.score + '%'})`).join('، ')}`
         : j.kind === 'assign' ? `«${esc(j.file ? j.file.title : '')}» · ${esc(d.why || '')}${d.alt ? ` · اقتراح: د. ${esc(dn(d.alt))}` : ''}`
         : j.kind === 'qreview' ? `#${j.lecture ? j.lecture.id : ''} «${esc(j.lecture ? j.lecture.name : '')}»<ul style="margin:6px 0">${(d.issues || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
         : j.kind === 'rev' ? `${esc(d.name || '')}${d.doctor_id ? ` · اقتراح: د. ${esc(dn(d.doctor_id))}` : ''}`
         : esc(d.text || (j.kind === 'subs' ? `الاشتراكات ${d.now} · الأسبوع ${d.week ?? '—'} · الشهر ${d.month ?? '—'}` : ''));
-      const btns = j.kind === 'match' ? `<button class="btn a sm" data-acj="${j.id}" data-a="same">♻️ نفس القديمة، اقفلها</button><button class="btn g sm" data-acj="${j.id}" data-a="new">🆕 جديدة، ابعتها</button>`
+      const btns = j.kind === 'clean' ? `<button class="btn a sm" data-acj="${j.id}" data-a="ok">✅ تمام، ابعتها للدكتور</button>${d.changed ? `<button class="btn g sm" data-acj="${j.id}" data-a="orig">📄 ابعت الأصلي</button>` : ''}<button class="btn g sm" data-acj="${j.id}" data-a="skip">✋ هتعامل بنفسي</button>`
+        : j.kind === 'match' ? `<button class="btn a sm" data-acj="${j.id}" data-a="same">♻️ نفس القديمة، اقفلها</button><button class="btn g sm" data-acj="${j.id}" data-a="new">🆕 جديدة، ابعتها</button>`
         : j.kind === 'assign' ? `${d.alt ? `<button class="btn a sm" data-acj="${j.id}" data-a="pick" data-d="${d.alt}">✅ ابعتها لـ ${esc(dn(d.alt))}</button>` : ''}${d.main ? `<button class="btn g sm" data-acj="${j.id}" data-a="pick" data-d="${d.main}">⏳ خليها لـ ${esc(dn(d.main))}</button>` : ''}<button class="btn g sm" data-acpick="${j.id}" data-b="${j.batch_id}">👨‍⚕️ دكتور تاني</button>`
         : j.kind === 'qreview' ? `<button class="btn a sm" data-acj="${j.id}" data-a="ok">✅ اعتمده</button><button class="btn g sm" data-acj="${j.id}" data-a="back">↩️ رجّعه للدكتور</button>`
         : j.kind === 'rev' ? `${d.doctor_id ? `<button class="btn a sm" data-acj="${j.id}" data-a="send">✅ ابعت المراجعة</button>` : ''}<button class="btn g sm" data-acj="${j.id}" data-a="skip">⏭ مش دلوقتي</button>`
@@ -1065,6 +1067,7 @@ V.auto = async () => {
     body = `<div id="acret">${empty('بيحمّل…')}</div>`;
   } else if (ACT === 'rules') {
     body = `<form class="panel" id="acrules"><h3>📝 قواعد مراجعة ملفات الأسئلة</h3><p class="mut">Claude بيراجع كل ملف أسئلة على القواعد دي. سطر لكل قاعدة.</p><textarea name="rules" rows="8">${esc(o.cfg.rules)}</textarea>
+      <h3 style="margin-top:14px">🧽 كلمات تتشال من الملفات</h3><p class="mut">أسماء الجامعات اللي عندك واختصاراتها والسعودية بتتشال تلقائي. ضيف هنا أي كلمة زيادة (سطر لكل كلمة)، زي اسم دكتور الجامعة أو كود المقرر.</p><textarea name="clean_terms" rows="4" dir="auto">${esc(o.cfg.clean_terms || '')}</textarea>
       <label class="row" style="gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="video_auto" ${o.cfg.video_auto ? 'checked' : ''} style="width:auto"> اعتماد الفيديو تلقائي في الدفعات الآلية <span class="mut">(من غير مراجعة بشرية للفيديو)</span></label>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><label>مراجعة دورية كل (يوم)<input name="rev_days" type="number" min="1" max="60" value="${o.cfg.rev_days}"></label><label>مراجعة قبل الامتحان بـ (يوم)<input name="rev_before" type="number" min="1" max="60" value="${o.cfg.rev_before}"></label><label>مادة واقفة بعد (يوم)<input name="gap_days" type="number" min="1" max="60" value="${o.cfg.gap_days}"></label></div>
       <button class="btn" style="margin-top:12px">حفظ</button></form>`;
@@ -1076,6 +1079,7 @@ V.auto = async () => {
   if ($('#acm')) $('#acm').onchange = e => { ACM = Number(e.target.value) || null; acServ(); };
   document.querySelectorAll('[data-acs]').forEach(b => (b.onclick = () => { ACS = b.dataset.acs; document.querySelectorAll('[data-acs]').forEach(x => x.classList.toggle('on', x === b)); acServ(); }));
   document.querySelectorAll('[data-acj]').forEach(b => (b.onclick = async () => { b.disabled = true; try { const r = await api('POST', '/api/ac/jobs/' + b.dataset.acj, { action: b.dataset.a, doctor_id: b.dataset.d ? Number(b.dataset.d) : undefined }); toast(r.msg || 'تم ✓'); V.auto(); } catch (e) { b.disabled = false; if (!e.undone) toast(e.message); } }));
+  document.querySelectorAll('[data-acup]').forEach(inp => (inp.onchange = async () => { const fd = new FormData(); fd.append('file', inp.files[0]); try { await api('POST', `/api/ac/jobs/${inp.dataset.acup}/file`, fd); toast('النسخة بتاعتك اتحفظت ✓ دوس «ابعتها» لما تبقى جاهز'); V.auto(); } catch (e) { toast(e.message); } }));
   document.querySelectorAll('[data-acpick]').forEach(b => (b.onclick = async () => {
     const j = o.pending.find(x => x.id === Number(b.dataset.acpick)), ds = await api('GET', `/api/ac/candidates?batch_id=${b.dataset.b}&subject_id=${(j.file && j.file.subject_id) || ''}`);
     modal('<b>اختار الدكتور</b>', ds.map(d => `<button class="card" data-pk="${d.id}" style="margin-bottom:6px"><b>${esc(d.name)}</b>${d.main ? ' ⭐' : ''} <span class="mut">· ${d.ok ? `متاح (${d.today}/${d.cap} النهارده · ${d.open} مفتوحة)` : `مش متاح: ${d.why}`}</span></button>`).join('') || empty('مفيش دكاترة'));
@@ -1088,7 +1092,7 @@ V.auto = async () => {
     $('#mapsv').onclick = async () => { const docs = [...document.querySelectorAll('[data-mi]')].map(x => Number(x.value)).filter(Boolean); await api('PUT', `/api/ac/batches/${ACB}/map`, { subject_id: sid, doctors: [...new Set(docs)] }); closeDlg && closeDlg(); toast('اتحفظ ✓'); V.auto(); }; };
   document.querySelectorAll('[data-acmap]').forEach(b => (b.onclick = () => mapEdit(Number(b.dataset.acmap))));
   if ($('#acnews')) $('#acnews').onchange = e => { if (e.target.value) mapEdit(Number(e.target.value)); };
-  if ($('#acrules')) $('#acrules').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target); await api('PUT', '/api/ac/config', { rules: f.get('rules'), video_auto: !!f.get('video_auto'), rev_days: Number(f.get('rev_days')), rev_before: Number(f.get('rev_before')), gap_days: Number(f.get('gap_days')) }); toast('اتحفظ ✓'); };
+  if ($('#acrules')) $('#acrules').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target); await api('PUT', '/api/ac/config', { clean_terms: f.get('clean_terms'), rules: f.get('rules'), video_auto: !!f.get('video_auto'), rev_days: Number(f.get('rev_days')), rev_before: Number(f.get('rev_before')), gap_days: Number(f.get('gap_days')) }); toast('اتحفظ ✓'); };
   if ($('#acsv')) acServ();
   if ($('#acret')) acRet();
 };
