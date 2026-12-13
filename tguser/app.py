@@ -17,6 +17,10 @@ os.makedirs(DATA, exist_ok=True)
 db = sqlite3.connect(os.path.join(DATA, "inbox.db"), check_same_thread=False)
 db.execute("CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY, acc TEXT, msg_id INTEGER, user_id INTEGER, username TEXT, phone TEXT, name TEXT, text TEXT, media TEXT, at INTEGER)")
 db.execute("DELETE FROM inbox WHERE user_id IN (777000, 42777)"); db.commit()
+try:  # v2.44 outgoing messages too (only for the Nerdio support account): to know when the staff answered from their phone
+    db.execute("ALTER TABLE inbox ADD COLUMN out INTEGER NOT NULL DEFAULT 0")
+except Exception:
+    pass
 db.commit()
 
 clients = {}   # acc -> TelegramClient
@@ -33,6 +37,8 @@ def bad(code, msg, status=400, **kw):
 
 def acc_of(x):
     a = str(x or "").strip()
+    if a == "nerdio":  # v2.44 Nerdio's own support account
+        return a
     if not a or not a.replace("a", "").isdigit():
         raise web.HTTPBadRequest(text="acc")
     return a
@@ -68,6 +74,23 @@ def attach(acc, c):
             db.execute("INSERT INTO inbox(acc,msg_id,user_id,username,phone,name,text,media,at) VALUES(?,?,?,?,?,?,?,?,?)",
                        (acc, ev.message.id, s.id, getattr(s, "username", None), getattr(s, "phone", None),
                         " ".join(x for x in [getattr(s, "first_name", None), getattr(s, "last_name", None)] if x), ev.raw_text or "", media, int(time.time() * 1000)))
+            db.commit()
+        except Exception:
+            traceback.print_exc()
+
+    if acc != "nerdio":
+        return
+
+    @c.on(events.NewMessage(outgoing=True))
+    async def _out(ev):  # v2.44 what the support staff wrote from the Nerdio account (phone / desktop)
+        try:
+            if not ev.is_private or (ev.chat_id or 0) in (777000, 42777):
+                return
+            me = await c.get_me()
+            if ev.chat_id == me.id:
+                return
+            db.execute("INSERT INTO inbox(acc,msg_id,user_id,username,phone,name,text,media,at,out) VALUES(?,?,?,?,?,?,?,?,?,1)",
+                       (acc, ev.message.id, ev.chat_id, None, None, None, ev.raw_text or "", type(ev.message.media).__name__ if ev.message.media else None, int(time.time() * 1000)))
             db.commit()
         except Exception:
             traceback.print_exc()
@@ -214,6 +237,40 @@ async def reply(req):  # answer someone who already wrote to us (by user id)
     return ok(msg_id=m.id)
 
 
+async def send_file(req):  # v2.44 a file to a person (by user id, @username or +phone)
+    b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
+    f = str(b.get("file") or "")
+    fp = os.path.realpath(os.path.join(FILES, f.lstrip("/")))
+    if not fp.startswith(os.path.realpath(FILES) + os.sep) or not os.path.exists(fp):
+        return bad("file", "file not found", 404)
+    to = b.get("user_id")
+    try:
+        u = int(to) if to else await resolve(c, b.get("to"), b.get("name"))
+    except (ValueError, errors.UsernameNotOccupiedError, errors.UsernameInvalidError):
+        u = None
+    if not u:
+        return bad("not_found", "no Telegram account for this username/phone", 404)
+    try:
+        m = await c.send_file(u, fp, caption=str(b.get("caption") or "")[:1000], supports_streaming=True)
+    except (errors.UserPrivacyRestrictedError, errors.UserIsBlockedError, errors.InputUserDeactivatedError) as e:
+        return bad("privacy", type(e).__name__, 403)
+    return ok(msg_id=m.id, user_id=getattr(u, "id", u))
+
+
+async def typing(req):  # v2.44 «typing…» for a few seconds before a reply (doesn't wait)
+    b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
+    uid = int(b.get("user_id")); secs = max(1, min(25, int(b.get("seconds") or 5)))
+
+    async def run():
+        try:
+            async with c.action(uid, "typing"):
+                await asyncio.sleep(secs)
+        except Exception:
+            pass
+    asyncio.create_task(run())
+    return ok()
+
+
 async def channel_create(req):
     b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
     r = await c(functions.channels.CreateChannelRequest(title=str(b.get("title") or "Module")[:120], about=str(b.get("about") or "")[:250], megagroup=False))
@@ -294,9 +351,9 @@ async def folder(req):
 
 async def inbox(req):
     acc = acc_of(req.query.get("acc")); after = int(req.query.get("after") or 0)
-    rows = db.execute("SELECT id,msg_id,user_id,username,phone,name,text,media,at FROM inbox WHERE acc=? AND id>? ORDER BY id LIMIT 200", (acc, after)).fetchall()
+    rows = db.execute("SELECT id,msg_id,user_id,username,phone,name,text,media,at,out FROM inbox WHERE acc=? AND id>? ORDER BY id LIMIT 200", (acc, after)).fetchall()
     db.execute("DELETE FROM inbox WHERE at<?", (int(time.time() * 1000) - 30 * 86400000,)); db.commit()
-    return ok(rows=[dict(zip(["id", "msg_id", "user_id", "username", "phone", "name", "text", "media", "at"], r)) for r in rows])
+    return ok(rows=[dict(zip(["id", "msg_id", "user_id", "username", "phone", "name", "text", "media", "at", "out"], r)) for r in rows])
 
 
 async def startup(app):
@@ -311,7 +368,8 @@ async def startup(app):
 app = web.Application(middlewares=[guard], client_max_size=4 * 1024 * 1024)
 app.add_routes([web.get("/healthz", healthz), web.get("/status", status), web.post("/login/start", login_start), web.post("/login/code", login_code),
                 web.post("/login/password", login_password), web.post("/logout", logout), web.post("/send", send), web.post("/reply", reply),
-                web.post("/channel/create", channel_create), web.post("/channel/post", channel_post), web.post("/folder", folder), web.get("/inbox", inbox), web.post("/stats", msg_stats)])
+                web.post("/channel/create", channel_create), web.post("/channel/post", channel_post), web.post("/folder", folder), web.get("/inbox", inbox), web.post("/stats", msg_stats),
+                web.post("/sendfile", send_file), web.post("/typing", typing)])
 app.on_startup.append(startup)
 
 if __name__ == "__main__":

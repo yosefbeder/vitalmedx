@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.44.0';
+const VERSION = '2.44.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1596,7 +1596,8 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
 require('./v240Routes')(route); // v2.40 guide instructions, model per university, costs
 require('./v240Ops')(route); // v2.40 Telegram account, outreach, CS bot, last-year modules
 require('./v242Routes')(route);
-require('./v243Routes')(route); require('./v244Routes')(route); // v2.44 students follow-up, calls, profit, watching, readiness, morning // v2.43 public channels // v2.42 compare by content, price reasons, one settings page, AI spending, server
+require('./v243Routes')(route); require('./v244Routes')(route); require('./ncareRoutes')(route); // v2.44.1 «دكاترة Nerdio» (owner only)
+// // v2.44 students follow-up, calls, profit, watching, readiness, morning // v2.43 public channels // v2.42 compare by content, price reasons, one settings page, AI spending, server
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;
   try {
@@ -1689,6 +1690,6 @@ if (require.main === module) {
     console.log(`VitalMedX on :${PORT}`);
     if (bot.enabled()) { bot.call('setMyCommands', { commands: BOT_COMMANDS }).catch(() => {}); if (!process.env.BOT_USERNAME) bot.call('getMe', {}).then(m => { if (m && m.username) process.env.BOT_USERNAME = m.username; }).catch(() => {}); }
   });
-  if (process.env.NO_JOBS !== '1') jobs.start();
+  if (process.env.NO_JOBS !== '1') { jobs.start(); require('./ncare').start(); }
 }
 module.exports = { server };
