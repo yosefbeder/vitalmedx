@@ -453,6 +453,7 @@ async function onCallback(q) {
   if (/^(rc|rx):/.test(q.data || '')) return onTransferCallback(q, from, chat);
   if (/^lvk?:/.test(q.data || '')) return onLeaveCallback(q, from, chat);
   if (q.data === 'noop') return ans(q);
+  if (/^pp:at:\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u || !['admin', 'supervisor'].includes(u.role)) return ans(q, 'مش مسموح'); const pp0 = one('SELECT batch_id FROM pub_posts WHERE id=?', Number(q.data.split(':')[2])); if (!pp0 || (u.role === 'supervisor' && !(L.batchIds(u) || []).includes(pp0.batch_id))) return ans(q, 'مش مسموح'); try { const r = require('./channels').schedule(u, Number(q.data.split(':')[2])); await ans(q, '⏰'); await module.exports.editKeyboard(q, []); return send(from, `⏰ هيتنشر ${r.label}`); } catch (e) { return ans(q, e.message); } }
   if (/^pp:(ok|no):\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u || !['admin', 'supervisor'].includes(u.role)) return ans(q, 'مش مسموح'); const [, a, id] = q.data.split(':'), PC = require('./pubchan'); PC.ensure();
     const p = one('SELECT * FROM pub_posts WHERE id=?', Number(id)); if (!p || (u.role === 'supervisor' && !(L.batchIds(u) || []).includes(p.batch_id))) return ans(q, 'مش مسموح');
     try { if (a === 'ok') await PC.publish(u, p.id); else PC.reject(u, p.id); await ans(q, a === 'ok' ? 'اتنشر ✓' : 'اترفض'); return module.exports.editKeyboard(q, []).then(() => send(from, a === 'ok' ? '✓ البوست اتنشر في القناة العامة' : '✓ البوست اترفض')); } catch (e) { return ans(q, e.message); } }
@@ -491,6 +492,10 @@ async function onCallback(q) {
       return send(chat, Number(n) === 1 ? `تمام، المحاضرة #${l.id} فيديو واحد.` : `تمام ✓ المحاضرة #${l.id} على ${n} أجزاء. ابعت كل جزء لما يخلص واختار المحاضرة، وهقولك فاضل كام.`); } catch (e) { return ans(q, e.message); } }
   if (/^pt:\d+:\d+:[1-5]$/.test(q.data || '')) { const u = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from); const [, pend, lid, n] = q.data.split(':'); if (!u) return ans(q);
     try { require('./lecx').setParts(u, Number(lid), Number(n)); } catch (e) { return ans(q, e.message); } q.data = `p:${pend}:${lid}`; return onCallback(q); }
+  if (/^oy:/.test(q.data || '')) return oldyCb(q, from, chat); // v2.43 last year's files in bulk
+  if (/^df:\d+:(now|today|tom|prob)$/.test(q.data || '')) { const u = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from); if (!u) return ans(q); const [, id, a] = q.data.split(':'); // v2.43 the doctor answers the follow-up
+    if (a === 'prob') { await ans(q); setFlow(from, 'dfp', 'text', { id: Number(id) }); return send(chat, `⚠️ اكتب المشكلة في المحاضرة #${id} في رسالة واحدة، وهتوصل للمشرف على طول:`); }
+    try { const r = await require('./docfollow').answer(u, Number(id), a); await ans(q, '✓'); await module.exports.editKeyboard(q, []); return send(chat, r.msg); } catch (e) { return ans(q, e.message); } }
   if (/^pu:\d+:[2-5]$/.test(q.data || '')) { const u = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from); const [, id, n] = q.data.split(':'), l = u && one('SELECT * FROM lectures WHERE id=? AND doctor_id=?', Number(id), u.id); if (!l) return ans(q, 'مش موجودة');
     if (!l.video_at || l.video_ok_at || l.parts > 1) return ans(q, 'مينفعش دلوقتي'); run('INSERT OR IGNORE INTO lecture_parts(lecture_id,n,file_id,uid,at) VALUES(?,1,?,?,?)', l.id, l.video_file, l.video_uid || null, l.video_at);
     run('UPDATE lectures SET parts=?, video_at=NULL, video_file=NULL, video_uid=NULL WHERE id=?', Number(n), l.id); audit(u.id, 'lecture_parts', { id: l.id, parts: Number(n), from_whole: true }); await ans(q, '✓'); await module.exports.editKeyboard(q, []);
@@ -530,6 +535,26 @@ async function onCallback(q) {
   if (p.kind === 'video' && !l.parts) await send(chat, 'لو الفيديو ده جزء من المحاضرة بس، دوس عدد الأجزاء والمحاضرة هتفضل مفتوحة لحد آخر جزء:', kb([[2, 3, 4, 5].map(n => ({ text: `جزء 1 من ${n}`, callback_data: `pu:${l.id}:${n}` }))])).catch(() => null);
 }
 const ans = (q, text) => call('answerCallbackQuery', { callback_query_id: q.id, ...(text ? { text } : {}) });
+async function dlFile(fileId) { const f = await call('getFile', { file_id: fileId }); if (!f || !f.file_path) return null; const fs = require('node:fs'), path = require('node:path');
+  if (path.isAbsolute(f.file_path) && fs.existsSync(f.file_path)) return fs.readFileSync(f.file_path);
+  for (let i = 0; i < 2; i++) { try { const r = await fetch(`${TG}/file/bot${curToken()}/${f.file_path}`, { signal: AbortSignal.timeout(300e3) }); if (r.ok) return Buffer.from(await r.arrayBuffer()); } catch { /* retry */ } } return null; }
+async function oldyCb(q, from, chat) {
+  const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u || !['admin', 'supervisor', 'coordinator'].includes(u.role)) return ans(q, 'مش مسموح');
+  const fl = one("SELECT * FROM bot_flows WHERE tg_id=? AND kind='oldy'", from), d = fl ? JSON.parse(fl.data || '{}') : null, [, k, v] = q.data.split(':'); await ans(q);
+  if (k === 'x') { endFlow(from); return send(chat, 'اتلغى ✓'); } if (!d) return send(chat, 'ابدأ من القايمة ← «🗃 ملفات السنة اللي فاتت».');
+  if (k === 'done') { if (!(d.files || []).length) return send(chat, 'لسه مفيش ملفات. حوّلهم هنا الأول.');
+    const ids = scopeIds(u), bs = all(`SELECT b.id, b.code, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.active=1 ${ids ? `AND b.id IN (${ids.join(',') || 0})` : ''} ORDER BY b.code`);
+    const rows = []; for (let i = 0; i < Math.min(bs.length, 40); i += 2) rows.push(bs.slice(i, i + 2).map(b => ({ text: `${b.code} · ${b.uni}`.slice(0, 40), callback_data: `oy:b:${b.id}` })));
+    return send(chat, `استلمت ${d.files.length} ملف ✓\nتبع أنهي دفعة؟`, kb(rows)); }
+  if (k === 'b') { const bid = Number(v), ids = scopeIds(u); if (ids && !ids.includes(bid)) return send(chat, 'الدفعة دي مش بتاعتك'); require('./modules').ensure();
+    const ms = all('SELECT id, name, code, status FROM modules WHERE batch_id=? ORDER BY term, ord', bid); if (!ms.length) return send(chat, 'الدفعة دي مفيهاش مديولات. ضيف المديول من الداشبورد الأول.');
+    setFlow(from, 'oldy', 'module', { ...d, bid }); return send(chat, 'تبع أنهي مديول؟', kb(ms.slice(0, 40).map(m => [{ text: `${m.name}${m.code ? ' · ' + m.code : ''}${m.status === 'done' ? ' (خلص)' : ''}`.slice(0, 60), callback_data: `oy:m:${m.id}` }]))); }
+  if (k === 'm') { const m = one('SELECT * FROM modules WHERE id=?', Number(v)); if (!m || m.batch_id !== d.bid) return send(chat, 'اختار المديول من القايمة'); endFlow(from);
+    await send(chat, `⏳ بضيف ${d.files.length} ملف لمديول «${m.name}»…`); const OY = require('./oldyear'), X = require('./docindex'); let added = 0, dup = 0, bad = 0, qs = 0;
+    for (const f of d.files) { try { const buf = await dlFile(f.file_id); if (!buf) { bad++; continue; } const r = await OY.addFile(u, m.id, { buf, name: f.name, mime: f.mime }); if (r && r.dup) dup++; else { added++; if (r && r.kind === 'questions') qs++; if (r && r.id) X.enqueue('o' + r.id, 5); } } catch (e) { console.error('oldy', e.message); bad++; } }
+    audit(u.id, 'oldyear_bulk', { module: m.id, added, dup, bad });
+    return send(chat, `✅ اتضاف ${added} ملف لمديول «${m.name}»${qs ? ` (منهم ${qs} ملف أسئلة)` : ''}${dup ? `\n♻️ ${dup} كانوا موجودين قبل كده` : ''}${bad ? `\n⚠️ ${bad} ملف معرفتش أنزّله، ابعتهم تاني` : ''}\nهيدخلوا المقارنة في الخلفية، وأي ملف جديد هيتقارن بيهم.`); }
+}
 const editMsg = (q, text, extra) => (q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).then(() => send(q.message.chat.id, text, extra || {})) : null);
 // ---- customer service: explicit choices ----
 const draftCount = d => (d.body || d.file_id ? 1 : 0) + JSON.parse(d.extra || '[]').length;
@@ -656,7 +681,7 @@ async function newThing(chat, user, tg) {
   endFlow(tg);
   const rows = [];
   if (['cs', 'admin'].includes(user.role)) rows.push([{ text: '❓ سؤال طالب / ⚠️ مشكلة', callback_data: 'mn:newq' }]);
-  if (['admin', 'coordinator', 'supervisor'].includes(user.role)) rows.push([{ text: '🎬 محاضرة جديدة', callback_data: 'mn:new' }]);
+  if (['admin', 'coordinator', 'supervisor'].includes(user.role)) rows.push([{ text: '🎬 محاضرة جديدة', callback_data: 'mn:new' }], [{ text: '🗃 ملفات السنة اللي فاتت', callback_data: 'mn:oldy' }]);
   if (user.role === 'doctor') rows.push([{ text: '🔁 مراجعة من عندي', callback_data: 'mn:rev' }]);
   rows.push([{ text: '💬 رسالة لحد', callback_data: 'mn:msg' }]);
   return send(chat, 'هتفتح إيه جديد؟', kb(rows));
@@ -988,7 +1013,7 @@ function menuRows0(u) {
   const b = (text, a) => ({ text, callback_data: `mn:${a}` });
   if (u.role === 'doctor') return [[b('📋 مهامي', 'tasks'), b('❓ أسئلتي', 'myq')], [b('💰 حسابي', 'money'), b('⭐ تقييمي', 'rate')], [b('🔁 ابعت مراجعة من عندي', 'rev')], [b('🗓️ إجازة / تقليل محاضرات', 'lv')], [b('💬 ابعت رسالة', 'msg')]];
   if (u.role === 'cs') return [[b('➕ سؤال جديد', 'newq'), b('📨 ردود مستنية تتبعت', 'dlv')], [b('❓ الأسئلة المفتوحة', 'tk'), b('👥 تسجيل اشتراكات', 'subs')], [b('💬 ابعت رسالة', 'msg')]];
-  const staff = [[b('➕ محاضرة جديدة', 'new'), b('⏰ المتأخر', 'late')], [b('✅ مستني اعتماد', 'appr'), b('⬆️ مستني رفع', 'upl')], [b('❓ الأسئلة والمشاكل', 'tk'), b('📅 امتحان', 'exam')]];
+  const staff = [[b('➕ محاضرة جديدة', 'new'), b('⏰ المتأخر', 'late')], [b('✅ مستني اعتماد', 'appr'), b('⬆️ مستني رفع', 'upl')], [b('❓ الأسئلة والمشاكل', 'tk'), b('📅 امتحان', 'exam')], [b('🗃 ملفات السنة اللي فاتت', 'oldy')]];
   if (u.role === 'coordinator') return [...staff, [b('📝 مهام اليوم', 'ck'), b('💬 ابعت رسالة', 'msg')]];
   if (u.role === 'supervisor') return [...staff, [b('📊 التقرير اليومي', 'rep'), b('💬 ابعت رسالة', 'msg')]];
   return [[b('📊 التقرير اليومي', 'rep'), b('⚖️ قرارات مستنية', 'pen')], [b('💰 ملخص الحسابات', 'fin'), b('💬 ابعت رسالة', 'msg')], ...staff, ...(u.owner_id ? [[b('🧭 تقرير المشرف العام', 'ovr')]] : []), ...(u.owner_id && !(D.academy(D.aid()) || {}).bot_token && shared().length > 1 ? [[b(`🏫 الأكاديمية: ${setting('brand')}`.slice(0, 40), 'acad')]] : [])];
@@ -1072,6 +1097,11 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
     const r = await require('./actions').sendChat(user, to, { body: text || m.caption || '', file: mc ? { file_id: mc[1], kind: mc[0] } : null });
     return send(chat, r.delivered ? `↗️ اتبعتت لـ ${to.name} ✓` : `↗️ اتسجلت لـ ${to.name}، بس هو مش رابط البوت (هيشوفها في اللوحة).`, endKb('⏹ إنهاء المحادثة'));
   }
+  if (fl.kind === 'oldy') { const doc = m.document ? { file_id: m.document.file_id, name: m.document.file_name || 'file', mime: m.document.mime_type || '' } : m.photo ? { file_id: m.photo[m.photo.length - 1].file_id, name: `photo-${m.message_id}.jpg`, mime: 'image/jpeg' } : null;
+    if (!doc) return send(chat, 'ابعت الملفات نفسها، ولما تخلص دوس «✅ خلصت».', kb([[{ text: '✅ خلصت', callback_data: 'oy:done' }], [{ text: '❌ إلغاء', callback_data: 'oy:x' }]]));
+    const cur = JSON.parse((one('SELECT data FROM bot_flows WHERE tg_id=?', String(tg)) || {}).data || '{"files":[]}'); cur.files = (cur.files || []).concat([doc]).slice(0, 500); setFlow(tg, 'oldy', 'collect', cur);
+    const n = cur.files.length; if (n === 1 || n % 5 === 0) return send(chat, `📥 استلمت ${n} ملف… كمّل، ولما تخلص دوس «✅ خلصت»`, kb([[{ text: `✅ خلصت (${n})`, callback_data: 'oy:done' }]])); return true; }
+  if (fl.kind === 'dfp' && text) { endFlow(tg); try { const r = await require('./docfollow').problem(user, d.id, text); return send(chat, r.msg); } catch (e) { return send(chat, '⚠️ ' + e.message); } }
   if (fl.kind === 'prq' && text) { const mm = /([\d.]+)\s*[-–—:،,]?\s*([\s\S]*)/.exec(text.replace(/[٠-٩]/g, c => '٠١٢٣٤٥٦٧٨٩'.indexOf(c))); if (!mm || !mm[2].trim()) return send(chat, 'اكتب السعر والسبب، مثلًا: 400 - المحاضرة قصيرة');
     endFlow(tg); try { await require('./lecx').requestPrice(user, d.id, Number(mm[1]), mm[2].trim()); return send(chat, '✓ طلبك وصل للمشرف، وهيوصلك الرد هنا.'); } catch (e) { return send(chat, '⚠️ ' + e.message); } }
   if (fl.kind === 'gfx' && text) { endFlow(tg); try { await require('./guide').reportFix(user, d.id, text.slice(0, 1500)); return send(chat, '✓ شكرًا، الغلطة وصلت للمشرف وهتتصلح قبل ما الملف يتنشر للطلبة.'); } catch (e) { return send(chat, '⚠️ ' + e.message); } }
@@ -1207,6 +1237,8 @@ async function menuAction(a, user, chat, tg) {
     case 'now': return send(chat, require('./digest').textFor(user) || '✨ مفيش حاجة مستنياك دلوقتي. كله تمام!');
     case 'ovr': if (!user.owner_id) return null; await send(chat, '🧭 بجهّز التقرير…'); return require('./overseer').deliverNow(await require('./overseer').report('now', { deliver: false }));
     case 'acad': return user.owner_id ? send(chat, 'تشتغل على أنهي أكاديمية في البوت؟', kb(shared().map(x => [{ text: `${x.id === D.aid() ? '✅ ' : ''}${x.name}`, callback_data: `acad:${x.id}` }]))) : null;
+    case 'oldy': if (!staff) return null; setFlow(tg, 'oldy', 'collect', { files: [] }); // v2.43 last year's files in bulk
+      return send(chat, '🗃 ملفات السنة اللي فاتت\nحوّل كل ملفات الشرح هنا مرة واحدة (PDF أو PowerPoint أو Word أو صور)، مهما كان عددهم.\nلما تخلص دوس «✅ خلصت»، وبعدها هتختار الدفعة والمديول.', kb([[{ text: '✅ خلصت', callback_data: 'oy:done' }], [{ text: '❌ إلغاء', callback_data: 'oy:x' }]]));
     case 'msg': return chatPicker(chat, user);
     case 'rev': return revStart(chat, user, tg, null);
     case 'tasks': { const ls = L.queueSort(all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL) AND (lec_file IS NOT NULL OR lec_path IS NOT NULL)', user.id)).slice(0, 10);

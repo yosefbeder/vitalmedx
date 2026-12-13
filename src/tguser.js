@@ -34,4 +34,6 @@ const folder = (title, ids, folderId) => call('POST', '/folder', { title, channe
 const inbox = after => call('GET', '/inbox?after=' + (Number(after) || 0)).then(j => j.rows || []);
 // a temp file the container can read
 function outFile(name) { const path = require('node:path'), fs = require('node:fs'), dir = path.join(D.DATA_DIR, 'tgu-out'); fs.mkdirSync(dir, { recursive: true }); return path.join(dir, `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${String(name || 'file').replace(/[^\w.\-]+/g, '_').slice(-60)}`); }
-module.exports = { call, status, ready, loginStart, loginCode, loginPassword, logout, send, reply, channelCreate, post, folder, inbox, outFile, acc, MSG };
+// v2.43 views / reactions / forwards / poll voters of channel posts + members
+async function stats(chat, ids) { return call('POST', '/stats', { acc: acc(), chat: String(chat), ids }); }
+module.exports = { stats, call, status, ready, loginStart, loginCode, loginPassword, logout, send, reply, channelCreate, post, folder, inbox, outFile, acc, MSG };

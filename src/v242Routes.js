@@ -25,7 +25,16 @@ const WS = [
   ['guide_review', 'review', 'مراجعة النسخة النضيفة قبل الدكتور', 'مين يشوف النسخة اللي هتروح للدكتور قبل ما تتبعت.', 'sel', 'supervisor', [['supervisor', 'المشرف'], ['follower', 'متابع الدفعة'], ['none', 'من غير مراجعة']], 'admin'],
   ['doctor_confirm', 'review', 'تأكيد الدكتور في أول الدورة', 'المتابع/المشرف يختار الدكتور بضغطة (المنصة بتقترح الأنسب).', 'bool', '1', null, 'admin'],
   // 🎬 الدكاترة
+  ['df_on', 'doctors', 'متابعة الدكاترة تلقائي', 'السيرفر يستعجل الدكتور في المحاضرات المتأخرة والمهمة، ويشوف رده، ويرجعله في الميعاد اللي وعد بيه، ويبلّغ المشرف لو مردش أو عنده مشكلة.', 'bool', '1', null, 'admin'],
+  ['df_every_h', 'doctors', 'المتابعة كل (ساعة)', 'أقل وقت بين رسالتين للدكتور على نفس المحاضرة.', 'num', '4', [1, 48], 'admin'],
+  ['df_per_day', 'doctors', 'أقصى عدد رسايل في اليوم للمحاضرة', '', 'num', '3', [1, 10], 'admin'],
+  ['df_escalate', 'doctors', 'يبلّغ المشرف بعد كام رسالة من غير رد', '', 'num', '2', [1, 10], 'admin'],
+  ['df_idle_h', 'doctors', 'محاضرة محدش بدأها بعد (ساعة)', 'لو الدكتور ماداسش «بدأت التحضير» بعد المدة دي، تبدأ المتابعة حتى لو لسه ماتأخرتش.', 'num', '12', [1, 120], 'admin'],
   ['quick_min', 'doctors', 'تنبيه التسليم السريع (دقيقة)', 'لو أول فيديو اتسلم في أقل من المدة دي من الإرسال، يجي تنبيه للمشرف والمتابع.', 'num', '60', [5, 1440], 'boss'],
+  // 📣 القنوات العامة
+  ['pub_v2', 'channels', 'مسؤول القنوات العامة الجديد', 'تقويم سعودي وإسلامي ومواعيد الامتحانات، محتوى متنوع، كروت باللوجو، وأرقام تفاعل كل بوست.', 'bool', '1', null, 'admin'],
+  ['pub_auto', 'channels', 'اقتراح يومي لكل قناة', 'كل يوم اقتراح لكل دفعة ليها قناة عامة، يروح للمشرف بالسبب وأفضل وقت.', 'bool', '1', null, 'admin'],
+  ['pub_plan_time', 'channels', 'ميعاد الاقتراح اليومي (بتوقيت السعودية)', '', 'time', '09:00', null, 'admin'],
   // ⏰ التنبيهات
   ['q_rem_minutes', 'alerts', 'تذكير أسئلة الطلبة كل (دقيقة)', 'تذكير الدكتور والمتابع والمشرف بالأسئلة المفتوحة.', 'num', '120', [15, 1440], 'admin'],
   ['q_rem_from', 'alerts', 'التذكير يبدأ الساعة', '', 'time', '09:00', null, 'admin'],
@@ -33,7 +42,7 @@ const WS = [
   ['pause_remind_hours', 'alerts', 'تذكير السؤال الموقوف بعد (ساعة)', '', 'num', '24', [1, 240], 'admin'],
   ['stuck_hours', 'alerts', 'ملف واقف في نفس المرحلة أكتر من (ساعة)', 'تنبيه للمسؤول عن المرحلة، وبعدها للمشرف.', 'num', '6', [1, 72], 'admin'],
 ];
-const SECTIONS = [['files', '📥 استلام الملفات'], ['cmp', '🔍 المقارنة'], ['review', '✅ المراجعة'], ['doctors', '🎬 الدكاترة'], ['alerts', '⏰ التنبيهات والتذكيرات'], ['auto', '🤖 الأوتوماتيك'], ['ai', '🧠 الذكاء الاصطناعي'], ['server', '🖥 السيرفر']];
+const SECTIONS = [['files', '📥 استلام الملفات'], ['cmp', '🔍 المقارنة'], ['review', '✅ المراجعة'], ['doctors', '🎬 الدكاترة'], ['channels', '📣 القنوات العامة'], ['alerts', '⏰ التنبيهات والتذكيرات'], ['auto', '🤖 الأوتوماتيك'], ['ai', '🧠 الذكاء الاصطناعي'], ['server', '🖥 السيرفر']];
 const canSee = (u, who) => who === 'boss' ? ['admin', 'supervisor'].includes(u.role) : who === 'owner' ? !!u.owner_id : u.role === 'admin';
 
 module.exports = function register(route) {
@@ -59,7 +68,7 @@ module.exports = function register(route) {
   route('GET', '/api/cmp/pdf/:ref', async ({ req, u, p, q, res }) => { staff(u); const ref = str(p.ref, 40); bidOk(u, refBatch(ref)); const fp = X.pdfOf(ref) || fail(404, 'الملف ده لسه متحولش');
     return require('./fileview').send(req, res, fp, 'application/pdf', `${ref}.pdf`, q.dl !== '1'); });
   route('GET', '/api/cmp/pages/:ref', async ({ u, p }) => { staff(u); const ref = str(p.ref, 40); bidOk(u, refBatch(ref)); const fp = X.pdfOf(ref) || fail(404, 'الملف ده لسه متحولش'); return wrap(async () => { const r = await require('./fileview').pages(fp); return { ...r, urls: r.key ? Array.from({ length: Math.min(r.pages, r.limit || 80) }, (_, i) => `/api/pages/${r.key}/${i + 1}`) : [] }; }); });
-  route('POST', '/api/cmp/decide/:id', async ({ u, p, body }) => { staff(u); const AC = require('./autocoord'); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); const a = { same: 'same', extract: 'extract', full: 'full' }[body.action] || fail(400, 'اختار');
+  route('POST', '/api/cmp/decide/:id', async ({ u, p, body }) => { staff(u); const AC = require('./autocoord'); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); const a = { same: 'same', extract: 'extract', full: 'full', nxcopy: 'nxcopy', moved: 'moved' }[body.action] || fail(400, 'اختار');
     return wrap(() => AC.decide(u, j, a)); });
   route('POST', '/api/cmp/reindex', async ({ u }) => { admin(u); X.ensure(); const n = X.seedAll(); run("UPDATE doc_index SET status='pending', tries=0 WHERE status='error'"); return { ok: true, queued: n }; });
 

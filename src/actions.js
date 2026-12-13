@@ -36,7 +36,8 @@ async function createLecture(u, body, files = {}) {
   const warn = L.availNote(av, doc.name);
   if (warn && !(body.force === true || body.force === '1' || body.force === 1)) { const e = new HttpError(409, warn + '. تبعت المحاضرة برضه؟'); e.warn = true; throw e; }
   const subj = int(body.subject_id) || null; if (subj && !one('SELECT 1 FROM subjects WHERE id=?', subj)) fail(400, 'المادة مش موجودة');
-  const noq = body.no_q === true || body.no_q === '1' || body.no_q === 'on' || require('./db').setting('q_required') !== '1', t0 = Date.now(), pr = Math.max(0, Math.min(3, int(body.priority) ?? 1));
+  // v2.43 a theory lecture always needs a questions file from the doctor, UNLESS its file came with the questions already under the slides (the automatic guide) or someone exempted it on purpose
+  const noq = body.no_q === true || body.no_q === '1' || body.no_q === 'on' || (type !== 'theory' && require('./db').setting('q_required') !== '1'), t0 = Date.now(), pr = Math.max(0, Math.min(3, int(body.priority) ?? 1));
   const r = run('INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,q_at,q_ok_at,priority,covers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
     bid, did, coord, type, kind, name, price, t0, noq ? 1 : 0, noq ? t0 : null, noq ? t0 : null, pr, covers.length ? JSON.stringify(covers) : null);
   const mid = int(body.module_id) || null;

@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.42.0';
+const VERSION = '2.43.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -364,6 +364,7 @@ route('GET', '/api/lectures/:id', async ({ u, p }) => {
   if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
   const d = sanitizeLecture(l, u); d.has_lec_file = !!(l.lec_file || l.lec_path); delete d.lec_path;
   if (u.role !== 'doctor') { try { const lf = one('SELECT id, leader_id, by_user, note, note_kind FROM lfiles WHERE lecture_id=? ORDER BY id LIMIT 1', l.id); if (lf) { const ld = lf.leader_id ? one('SELECT name FROM leaders WHERE id=?', lf.leader_id) : null, bu = lf.by_user ? one('SELECT name FROM users WHERE id=?', lf.by_user) : null; d.from_file = { id: lf.id, by: ld ? `الليدر ${ld.name}` : bu ? bu.name : null, note: lf.note_kind === 'sender' ? lf.note : null }; } } catch { /* no leaders yet */ } }
+  if (u.role !== 'doctor') { try { d.follow = require('./docfollow').view(l.id); } catch { /* */ } }
   { const LX = require('./lecx'); d.prep_label = LX.prepLabel(l); d.parts_done = LX.partsDone(l); d.base_price = LX.basePrice(l); d.price_reason = l.price_reason || null; if (u.role !== 'doctor') { d.price_reqs = LX.requests(l.id); d.parts_list = LX.parts(l.id).map(x => ({ n: x.n, at: x.at })); d.quick_alert = !!l.quick_alert; } delete d.video_uid; } if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
   return d;
 });
@@ -1583,7 +1584,8 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
 });
 require('./v240Routes')(route); // v2.40 guide instructions, model per university, costs
 require('./v240Ops')(route); // v2.40 Telegram account, outreach, CS bot, last-year modules
-require('./v242Routes')(route); // v2.42 compare by content, price reasons, one settings page, AI spending, server
+require('./v242Routes')(route);
+require('./v243Routes')(route); // v2.43 public channels // v2.42 compare by content, price reasons, one settings page, AI spending, server
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;
   try {

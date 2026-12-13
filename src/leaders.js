@@ -304,18 +304,41 @@ async function pickType(chat, d, t) {
   const next = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", d.chat || chat);
   // v2.42 every file gets its code right away; then «add a note» or «done»
   await say(chat, `وصلت ✅ «${f.title}» · ${subjLabel(f)} · ${TYPES[t]}\n🆔 كود الملف: ${f.id}${f.file_id || f.path ? '\n🔍 ببص لو اتشرحت قبل كده، وهقولك حالتها.' : ''}`, next ? {} : ik([[{ text: '📝 إضافة ملاحظة على المحاضرة', callback_data: `ld:nt:${f.id}` }], [{ text: '✅ خلصت', callback_data: 'ld:done' }]]));
-  const aid = D.aid(); setImmediate(() => D.withAcademy(aid, async () => { try { await notifyNew(f); } catch (e) { console.error('ld notify', e.message); } try { await senderStatus(chat, f.id); } catch (e) { console.error('ld status', e.message); } }));
+  const aid = D.aid(); setImmediate(() => D.withAcademy(aid, async () => { try { await notifyNew(f); } catch (e) { console.error('ld notify', e.message); } try { await senderStatus(chat, f.id); } catch (e) { console.error('ld status', e.message); } try { await manualAlert(f.id); } catch (e) { console.error('ld manual alert', e.message); } }));
   if (next) await prompt(chat, next);
 }
 // v2.42 to whoever sent the file: the same lecture is already here (≥ «same» %) → its code and where it is now (at the doctor / preparing / recording / explained / on Nerdio)
+// v2.43 the status of the lecture / file a new file matched («موجودة قبل كده»): explained, at the doctor (preparing / recording), still in the cycle, last year, on Nerdio
+function prevStatus(ref, extra = {}) {
+  const LX = require('./lecx'), day = t => new Date(t + 3 * 3600e3).toISOString().slice(0, 10);
+  const lec = id => { const l = one('SELECT * FROM lectures WHERE id=?', id); if (!l) return null; return { key: l.video_at ? 'done' : 'doctor', st: l.video_at ? `✅ اتشرحت واترفعت (${day(l.video_at)})` : `👨‍⚕️ عند الدكتور · ${LX.prepLabel(l)}`, code: `محاضرة #${l.id}`, title: l.name, lecture_id: l.id }; };
+  if (!ref) return extra.nerdio ? { key: 'nerdio', st: `🎬 موجودة على نيرديو${extra.module ? ' · ' + extra.module : ''}`, code: '', title: extra.title || '' } : null;
+  const k = ref[0], id = Number(ref.slice(1));
+  if (k === 'l') return lec(id);
+  if (k === 'f') { const f = one('SELECT * FROM lfiles WHERE id=?', id); if (!f) return null; const lid = f.lecture_id || f.dup_lecture; if (lid) { const x = lec(lid); if (x) return { ...x, code: `ملف ${f.id} · ${x.code}`, title: f.title || x.title }; }
+    if (f.dup_of && f.dup_of !== id) { const x = prevStatus('f' + f.dup_of); if (x) return { ...x, code: `ملف ${f.id}`, title: f.title }; }
+    const st = ['dup', 'reused'].includes(f.status) ? '♻️ اتقفلت إنها اتشرحت قبل كده' : f.status === 'closed' ? '🚫 اتقفلت' : '📥 وصلت قبل كده ولسه في الدورة (مراجعة / اختيار دكتور)';
+    return { key: 'cycle', st, code: `ملف ${f.id}`, title: f.title }; }
+  if (k === 'o') { let t = ''; try { const o = one('SELECT title FROM old_items WHERE id=?', id); t = o ? o.title : ''; } catch { /* */ } return { key: 'old', st: '🗃 اتشرحت السنة اللي فاتت', code: '', title: t }; }
+  return null;
+}
+// v2.43 the one who sent the file (a leader in the leaders bot, customer service / a follower in the team bot) is told what happened to it, once per status
+async function tellSender(fid, ps, why) {
+  try { const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f || !ps) return false;
+    const key = `sstat:${D.aid()}:${fid}:${ps.key}`; if (one('SELECT 1 FROM alert_log WHERE key=?', key)) return false; run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', key, Date.now());
+    const text = `${why || '♻️'} الملف ${fid} «${f.title}» ${ps.key === 'done' && why ? 'اتشرحت خلاص' : 'موجودة قبل كده'}${ps.title && ps.title !== f.title ? `\nزي «${ps.title}»` : ''}${ps.code ? ` · ${ps.code}` : ''}\nالحالة: ${ps.st}`;
+    if (f.chat) { await say(f.chat, text); return true; }
+    if (f.by_user) { const u = one('SELECT tg_id FROM users WHERE id=? AND tg_id IS NOT NULL', f.by_user); if (u) { await require('./bot').send(u.tg_id, text).catch(() => null); return true; } }
+  } catch (e) { console.error('tellSender', e.message); } return false; }
 async function senderStatus(chat, fid) {
   const X = require('./docindex'); if (setting('cmp_v2') === '0') return; const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f || (!f.file_id && !f.path)) return;
   const r = X.result('f' + fid) || await X.compare('f' + fid); if (!r || !r.ok) return;
   const T = r.th || X.th(), x = [...r.current, ...r.old].find(m => m.same_file || m.content >= T.same);
   const v = !x && (r.nerdio || []).find(m => m.content != null && m.content >= T.same);
   if (!x && !v) return;
-  let st = '';
-  if (x && x.lecture_id) { const l = one('SELECT * FROM lectures WHERE id=?', x.lecture_id); if (l) { const LX = require('./lecx'); st = l.video_at ? `✅ اتشرحت (${new Date(l.video_at + 3 * 3600e3).toISOString().slice(0, 10)})` : `👨‍⚕️ عند الدكتور · ${LX.prepLabel(l)}`; } }
+  const ps0 = x ? prevStatus(x.ref || (x.lecture_id ? 'l' + x.lecture_id : null)) : prevStatus(null, { nerdio: 1, module: v.module, title: v.title }); if (ps0) { try { run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', `sstat:${D.aid()}:${fid}:${ps0.key}`, Date.now()); } catch { /* */ } }
+  let st = ps0 ? ps0.st : '';
+  if (st) { /* from prevStatus */ } else if (x && x.lecture_id) { const l = one('SELECT * FROM lectures WHERE id=?', x.lecture_id); if (l) { const LX = require('./lecx'); st = l.video_at ? `✅ اتشرحت (${new Date(l.video_at + 3 * 3600e3).toISOString().slice(0, 10)})` : `👨‍⚕️ عند الدكتور · ${LX.prepLabel(l)}`; } }
   else if (x && x.kind === 'file') st = x.inflight ? '📥 وصلت قبل كده ولسه في الدورة' : '📂 وصلت قبل كده';
   else if (x && x.kind === 'old') st = '🗃 متشرحة السنة اللي فاتت';
   else if (v) st = `🎬 موجودة على نيرديو${v.module ? ' · ' + v.module : ''}`;
@@ -468,11 +491,25 @@ function similar(f, min = 0.3) {
     .map(x => ({ ...x, same_file: !!((f.sha1 || (f.link ? 'L:' + f.link : null)) && x.sha1 === (f.sha1 || (f.link ? 'L:' + f.link : null))), same_subject: !!(x.subject && subjLabel(f) && normText(x.subject) === normText(subjLabel(f))), same_type: x.type === f.type }))
     .map(x => ({ ...x, score: Math.min(1, x.same_file ? 1 : x.score + (x.same_subject ? 0.05 : 0)) })).sort((a, b) => b.score - a.score);
 }
+// v2.43 the earlier lecture / file this one equals (≥ the «same» %), with its status: shown on the card and to the follower before «اتبعتت للدكتور»
+function sameAs(fid) { try { const X = require('./docindex'), r = X.result('f' + fid); if (!r || !r.ok) return null; const T = r.th || X.th();
+  const x = [...(r.current || []), ...(r.old || [])].find(m => m.same_file || m.content >= T.same); if (x) { const ps = prevStatus(x.ref || (x.lecture_id ? 'l' + x.lecture_id : null)); return { ref: x.ref, title: x.title, content: x.same_file ? 100 : x.content, st: ps ? ps.st : '', code: ps ? ps.code : '', doctor: x.lecture_id ? (one('SELECT u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.id=?', x.lecture_id) || {}).name || null : null, old: x.section === 'old' }; }
+  const v = (r.nerdio || []).find(m => m.content != null && m.content >= T.same); return v ? { ref: null, title: v.title, content: v.content, st: `🎬 موجودة على نيرديو${v.module ? ' · ' + v.module : ''}`, code: '', nerdio: true } : null; } catch { return null; } }
+// v2.43 a batch without the automatic team: the follower + the supervisor are warned right away that the file is already here
+async function manualAlert(fid) {
+  const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f || !['new', 'sup'].includes(f.status)) return false; const b = one('SELECT auto, code FROM batches WHERE id=?', f.batch_id); if (!b || b.auto) return false;
+  const m = sameAs(fid); if (!m) return false; const key = `mcmp:${D.aid()}:${fid}`; if (one('SELECT 1 FROM alert_log WHERE key=?', key)) return false; run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', key, Date.now());
+  const AC = require('./autocoord'), to = [...AC.followers(f.batch_id), ...AC.deciders(f.batch_id)].filter((u, i, a) => u.tg_id && a.findIndex(y => String(y.tg_id) === String(u.tg_id)) === i);
+  const who = f.leader_id ? `الليدر ${(one('SELECT name FROM leaders WHERE id=?', f.leader_id) || {}).name || ''}` : f.by_user ? userName(f.by_user) : '';
+  const text = `⚠️ ماتبعتهاش للدكتور قبل ما تتأكد\nالملف ${f.id} «${f.title}» · دفعة ${b.code}${who ? ` · من ${who}` : ''}\nموجود قبل كده بنسبة ${m.content}%: «${m.title}»${m.code ? ` · ${m.code}` : ''}${m.doctor ? ` · د. ${m.doctor}` : ''}\nالحالة: ${m.st}`;
+  const rows = m.ref ? [[{ text: `🔁 هي نفسها${m.code ? ` (${m.code.replace(/^ملف \d+ · /, '')})` : ''}`, callback_data: `ldf:pd:${f.id}:${m.ref[0] === 'o' ? 'n' : m.ref}` }]] : [[{ text: '♻️ موجودة على نيرديو (ماتتشرحش)', callback_data: `ldf:r:${f.id}` }]];
+  const bot = require('./bot'); for (const u of to) await bot.send(u.tg_id, text, { reply_markup: { inline_keyboard: rows } }).catch(() => null);
+  return to.length > 0; }
 function row(f, c = cfg()) {
   const ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, b = batchOf(f.batch_id);
   return { id: f.id, batch_id: f.batch_id, batch: b.code, uni: b.uni, module_id: f.module_id, module: modName(f.module_id), title: f.title, subject: subjLabel(f), type: f.type, type_label: TYPES[f.type] || '', file_name: f.file_name, has_file: !!(f.path || f.file_id), link: f.link || null, size: f.size,
     leader: ld && ld.name, by_cs: f.by_user ? userName(f.by_user) : null, by_staff: f.by_user ? staffWho(f) : null, src: f.src || null, src_label: srcLabel(f), status: f.status, status_label: ST[f.status], received_at: f.received_at, sup_at: f.sup_at, doc_at: f.doc_at, done_at: f.done_at, closed_at: f.closed_at,
-    sup_by: userName(f.sup_by), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? true : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, ...lateOf(f, c) };
+    sup_by: userName(f.sup_by), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? true : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, same_as: ['new', 'sup', 'doctor'].includes(f.status) && !f.dup_of && !f.dup_lecture ? sameAs(f.id) : null, ...lateOf(f, c) };
 }
 function list(u, q = {}) {
   ensure(); const ids = L.batchIds(u), c = cfg(), w = [], a = [];
@@ -631,4 +668,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };

@@ -125,8 +125,8 @@ function enqueue(ref, prio = 0) { try { ensure(); const m = meta(ref); if (!m) r
 // every file the academy already has goes in the queue once (old ones slowly in the background)
 function seedAll() {
   ensure(); let n = 0;
-  try { for (const f of all("SELECT id FROM lfiles WHERE (file_id IS NOT NULL OR path IS NOT NULL) AND id NOT IN (SELECT lfile_id FROM doc_index WHERE lfile_id IS NOT NULL)")) { enqueue('f' + f.id); n++; } } catch { /* no lfiles */ }
-  for (const l of all("SELECT id FROM lectures WHERE (lec_file IS NOT NULL OR lec_path IS NOT NULL) AND ('l'||id) NOT IN (SELECT ref FROM doc_index)")) { enqueue('l' + l.id); n++; }
+  try { for (const f of all("SELECT id, received_at FROM lfiles WHERE (file_id IS NOT NULL OR path IS NOT NULL) AND id NOT IN (SELECT lfile_id FROM doc_index WHERE lfile_id IS NOT NULL)")) { enqueue('f' + f.id, (f.received_at || 0) > Date.now() - 3 * 864e5 ? 6 : 0); n++; } } catch { /* no lfiles */ }
+  for (const l of all("SELECT id, sent_at FROM lectures WHERE (lec_file IS NOT NULL OR lec_path IS NOT NULL) AND ('l'||id) NOT IN (SELECT ref FROM doc_index)")) { enqueue('l' + l.id, (l.sent_at || 0) > Date.now() - 3 * 864e5 ? 6 : 0); n++; }
   try { for (const o of all("SELECT id FROM old_items WHERE kind='lecture' AND path IS NOT NULL AND ('o'||id) NOT IN (SELECT ref FROM doc_index)")) { enqueue('o' + o.id); n++; } } catch { /* no old items */ }
   return n;
 }
@@ -157,7 +157,7 @@ async function indexOne(ref) {
 let lastSeed = 0;
 async function tick(budgetMs = 40e3) {
   ensure(); if (busy) return; if (Date.now() - lastSeed > 10 * 60e3) { lastSeed = Date.now(); seedAll(); cleanTemp(); }
-  busy = true; const t0 = Date.now();
+  busy = true; const t0 = Date.now(); try { await transcriptTick(4); } catch { /* */ } // v2.43 Nerdio transcripts keep coming even while files are being read
   try { while (Date.now() - t0 < budgetMs) { const r = one("SELECT ref FROM doc_index WHERE status='pending' AND tries<3 ORDER BY prio DESC, created_at LIMIT 1"); if (!r) { await transcriptTick(3); break; } await indexOne(r.ref); } } finally { busy = false; }
 }
 function queue() { ensure(); const nx = nxCount(); const c = s => (one('SELECT COUNT(*) n FROM doc_index WHERE status=?', s) || {}).n || 0; return { pending: c('pending'), done: c('done'), error: c('error'), nofile: c('nofile'), ocr_pages: (one('SELECT COUNT(*) n FROM doc_pages WHERE ocr=1') || {}).n || 0, nx_videos: nx.videos, nx_transcripts: nx.transcripts, busy }; }
@@ -188,11 +188,11 @@ function place(ref) {
   const mod = mid => { try { return mid ? one('SELECT id, name, share_link FROM modules WHERE id=?', mid) : null; } catch { return mid ? one('SELECT id, name FROM modules WHERE id=?', mid) : null; } };
   const subj = sid => sid ? (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name : null;
   if (ref[0] === 'l') { const l = one('SELECT l.*, u.name doctor FROM lectures l LEFT JOIN users u ON u.id=l.doctor_id WHERE l.id=?', id); if (!l) return null; const m = mod(l.module_id);
-    return { ref, kind: 'lecture', title: l.name, batch: b(l.batch_id), module: m && m.name, subject: subj(l.subject_id), doctor: l.doctor, doctor_id: l.doctor_id, at: l.sent_at, video: !!l.video_at, video_at: l.video_at, cancelled: l.status === 'cancelled', inflight: !l.video_at && l.status !== 'cancelled',
+    return { ref, kind: 'lecture', title: l.name, batch: b(l.batch_id), module_id: l.module_id || null, module: m && m.name, subject: subj(l.subject_id), doctor: l.doctor, doctor_id: l.doctor_id, at: l.sent_at, video: !!l.video_at, video_at: l.video_at, cancelled: l.status === 'cancelled', inflight: !l.video_at && l.status !== 'cancelled',
       lecture_id: l.id, link: PUB() ? `${PUB()}/#lec/${l.id}` : null, nerdio: m && m.share_link || null, parts: l.parts || null }; }
   if (ref[0] === 'f') { const f = one('SELECT * FROM lfiles WHERE id=?', id); if (!f) return null; if (f.lecture_id) { const p = place('l' + f.lecture_id); if (p) return { ...p, ref, file_id: f.id }; } const m = mod(f.module_id);
-    return { ref, kind: 'file', cancelled: ['cancel', 'dup', 'draft'].includes(f.status), title: f.title || f.file_name, batch: b(f.batch_id), module: m && m.name, subject: f.subject_name || subj(f.subject_id), at: f.received_at || f.arrived_at, status: f.status, inflight: ['new', 'sup', 'doctor', 'draft'].includes(f.status), file_id: f.id, nerdio: m && m.share_link || null }; }
-  if (ref[0] === 'o') { try { const o = one('SELECT o.*, m.name mname, m.batch_id FROM old_items o LEFT JOIN modules m ON m.id=o.module_id WHERE o.id=?', id); if (!o) return null; return { ref, kind: 'old', title: o.title, batch: b(o.batch_id), module: o.mname, at: o.created_at, old_id: o.id }; } catch { return null; } }
+    return { ref, kind: 'file', cancelled: ['cancel', 'dup', 'draft'].includes(f.status), title: f.title || f.file_name, batch: b(f.batch_id), module_id: f.module_id || null, module: m && m.name, subject: f.subject_name || subj(f.subject_id), at: f.received_at || f.arrived_at, status: f.status, inflight: ['new', 'sup', 'doctor', 'draft'].includes(f.status), file_id: f.id, nerdio: m && m.share_link || null }; }
+  if (ref[0] === 'o') { try { const o = one('SELECT o.*, m.name mname, m.batch_id FROM old_items o LEFT JOIN modules m ON m.id=o.module_id WHERE o.id=?', id); if (!o) return null; return { ref, kind: 'old', title: o.title, batch: b(o.batch_id), module_id: o.module_id || null, module: o.mname, at: o.created_at, old_id: o.id }; } catch { return null; } }
   return null;
 }
 // the main thing: compare one indexed file with everything else
@@ -201,7 +201,12 @@ async function compare(ref, opts = {}) {
   if (!me || me.status !== 'done') me = await indexNow(ref); if (!me || me.status !== 'done') return { ok: false, reason: me ? (me.err || me.status) : 'مش موجود', level: 'review', unread: true, current: [], old: [], nerdio: [] };
   // nothing passes uncompared: files of the same batch / module still in the queue are read first (a few, quickly)
   try { if (!opts.noCatchUp) { if (me.module_id) for (const o of all("SELECT id FROM old_items WHERE module_id=? AND kind='lecture' AND path IS NOT NULL", me.module_id)) enqueue('o' + o.id);
-    for (const p of all("SELECT ref FROM doc_index WHERE status='pending' AND tries<3 AND ref<>? AND (batch_id=? OR module_id=?) ORDER BY prio DESC, created_at DESC LIMIT 15", ref, me.batch_id || -1, me.module_id || -1)) { if (busy) break; busy = true; try { await indexOne(p.ref); } finally { busy = false; } } } } catch (e) { console.error('catch up', e.message); }
+    // v2.43 lectures / files of the same batch that never got into the queue (e.g. a lecture sent an hour ago) are added first, the newest first
+    if (me.batch_id) { const since = Date.now() - 45 * 864e5;
+      for (const l of all("SELECT id FROM lectures WHERE batch_id=? AND (lec_file IS NOT NULL OR lec_path IS NOT NULL) AND COALESCE(sent_at,0)>? AND ('l'||id) NOT IN (SELECT ref FROM doc_index)", me.batch_id, since)) enqueue('l' + l.id, 7);
+      try { for (const f of all("SELECT id FROM lfiles WHERE batch_id=? AND (file_id IS NOT NULL OR path IS NOT NULL) AND COALESCE(received_at,arrived_at,0)>? AND ('f'||id) NOT IN (SELECT ref FROM doc_index)", me.batch_id, since)) enqueue('f' + f.id, 7); } catch { /* */ } }
+    // and read now: it waits for the background (one file at a time) instead of skipping, so nothing of this batch is missed
+    for (const p of all("SELECT ref FROM doc_index WHERE status='pending' AND tries<3 AND ref<>? AND (batch_id=? OR module_id=?) ORDER BY prio DESC, created_at DESC LIMIT 25", ref, me.batch_id || -1, me.module_id || -1)) { for (let i = 0; i < 240 && busy; i++) await new Promise(r => setTimeout(r, 500)); if (busy) break; busy = true; try { await indexOne(p.ref); } finally { busy = false; } } } } catch (e) { console.error('catch up', e.message); }
   const T = th(), mine = pagesFor(ref), myVec = JSON.parse(me.vec || '{}'), LD = require('./leaders');
   // the same file's own chain is not «another file» (the lfile and the lecture made from it, parts of the same lecture)
   const own = new Set([ref]); const mm = meta(ref) || {};
@@ -224,19 +229,27 @@ async function compare(ref, opts = {}) {
     const learned = one('SELECT verdict FROM cmp_links WHERE (a=? AND b=?) OR (a=? AND b=?)', me.sha1 || ref, x.sha1 || x.ref, x.sha1 || x.ref, me.sha1 || ref);
     out.push({ ...pl, same_file: x.sha1 === me.sha1, content: pct, back, topic: Math.round(x.topic * 100), name: Math.round(x.name * 100), extra: pct >= T.extra && pct < 100 ? r.extra : [], map: r.map.slice(0, 300), section: x.kind === 'old' ? 'old' : 'current', scope: x.batch_id && me.batch_id && x.batch_id === me.batch_id ? 'same' : 'other', learned: learned ? learned.verdict : null });
   }
-  out.sort((a, b) => b.content - a.content || b.back - a.back || b.name - a.name);
+  const here = x => (x.section === 'current') + (x.scope === 'same') + (mm.module_id && x.module_id === mm.module_id ? 1 : 0); // equal content: this module / this batch / this year first
+  out.sort((a, b) => b.content - a.content || here(b) - here(a) || b.back - a.back || b.name - a.name);
   // 🎬 Nerdio: the videos — by the transcript of what the doctor SAID when Nerdio has it (the medical terms of the file found in the talk), else by name + date
   let nerdio = []; try { nerdio = await nerdioMatch(me, mine, opts); } catch (e) { console.error('nerdio match', e.message); }
   const best = out.find(x => x.learned !== 'different') || null, learnedSame = out.find(x => x.learned === 'same');
   const weakShare = me.pages ? me.weak / me.pages : 0, unread = !me.words || weakShare > 0.3; // pictures that couldn't be read (diagrams, bad scans) on many pages → a person looks
   let level = !best ? 'new' : best.content >= T.same || best.same_file ? 'same' : best.content >= T.review ? 'review' : 'new';
-  if (learnedSame && level !== 'same') level = learnedSame.content >= T.review ? 'same' : level; // the supervisor said before: these two are the same
+  // v2.43 ≥ «same» closes only when it's already IN THIS MODULE (this year, this batch); anywhere else (another batch / module / last year / an old Nerdio video) → not explained again, moved here by the supervisor
+  const inHere = x => x && x.section === 'current' && mm.module_id && x.module_id === mm.module_id && x.scope === 'same';
+  let where = null;
+  if (level === 'same' && !inHere(best)) { level = 'move'; where = { ref: best.ref, kind: best.kind }; }
+  if (learnedSame && !['same', 'move'].includes(level) && learnedSame.content >= T.review) { if (inHere(learnedSame)) level = 'same'; else { level = 'move'; where = { ref: learnedSame.ref, kind: learnedSame.kind }; } } // the supervisor said before: these two are the same
   if (level === 'new' && unread) level = 'review';
-  const nxTop = nerdio.find(v => v.content != null && v.content >= T.review); if (level === 'new' && nxTop) level = 'review'; // a Nerdio video talks about the same things: a person looks (never automatic from a transcript)
+  const nxTop = nerdio.find(v => v.content != null && v.content >= T.review); if (level === 'new' && nxTop) level = 'review';
+  // a Nerdio video of THIS module that says the same (≥ «same» by its transcript): already there → closed (shown again if it was hidden); in another module → moved
+  const nxSame = nerdio.find(v => v.content != null && v.content >= T.same);
+  if (nxSame && ['new', 'review', 'move'].includes(level)) { const here = mm.module_id && nxSame.module_id === mm.module_id; if (here) { level = 'same'; where = { nerdio: nxSame.content_id, hidden: nxSame.hidden }; } else if (level !== 'move') { level = 'move'; where = { nerdio: nxSame.content_id, module_id: nxSame.module_id }; } } // a Nerdio video talks about the same things: a person looks (never automatic from a transcript)
   // the subject picked vs what the content looks like
   let subjWarn = null; try { if (mm.subject_id) { const near = out.filter(x => x.content >= 50 || x.topic >= 55).slice(0, 5).map(x => x.subject).filter(Boolean); const want = (one('SELECT name FROM subjects WHERE id=?', mm.subject_id) || {}).name;
     if (near.length >= 2 && want && !near.some(s => s.toLowerCase() === want.toLowerCase())) { const top = near.sort((a, b) => near.filter(x => x === b).length - near.filter(x => x === a).length)[0]; subjWarn = { picked: want, looks: top, pct: Math.round((out.find(x => x.subject === top) || {}).topic || 0) }; } } } catch { /* */ }
-  const res = { ok: true, ref, title: me.title, pages: me.pages, weak: me.weak, ocr: me.ocr, unread, level, best: best ? { ref: best.ref, content: best.content, back: best.back, title: best.title } : null, nx_top: nxTop ? { title: nxTop.title, content: nxTop.content } : null, th: T,
+  const res = { ok: true, ref, title: me.title, pages: me.pages, weak: me.weak, ocr: me.ocr, unread, level, best: best ? { ref: best.ref, content: best.content, back: best.back, title: best.title } : null, where, nx_same: nxSame ? { title: nxSame.title, content: nxSame.content, content_id: nxSame.content_id, module: nxSame.module, module_id: nxSame.module_id, hidden: nxSame.hidden } : null, nx_top: nxTop ? { title: nxTop.title, content: nxTop.content } : null, th: T,
     current: out.filter(x => x.section === 'current').slice(0, 12), old: out.filter(x => x.section === 'old').slice(0, 8), nerdio, subjWarn, at: Date.now() };
   run('INSERT INTO cmp_results(ref,data,at) VALUES(?,?,?) ON CONFLICT(ref) DO UPDATE SET data=excluded.data, at=excluded.at', ref, JSON.stringify(res), Date.now());
   return res;
@@ -278,7 +291,7 @@ async function nerdioMatch(me, mine, opts = {}) {
   for (const v of ranked) {
     let content = null; if (T.length >= 8) { const w = await transcriptOf(v.content_id, named.has(v.content_id)); if (w) { const set = new Set(w.split(' ')); content = Math.round((T.filter(t => set.has(t)).length / T.length) * 100); } }
     if (content == null && !named.has(v.content_id)) continue;
-    out.push({ title: v.title, at: v.created ? Date.parse(v.created) : null, module: v.mname, link: v.share, name: Math.round(v.score * 100), content, by_name: content == null, scope: v.scope, content_id: v.content_id });
+    out.push({ title: v.title, at: v.created ? Date.parse(v.created) : null, module: v.mname, module_id: v.module_id, hidden: !!v.hidden, link: v.share, name: Math.round(v.score * 100), content, by_name: content == null, scope: v.scope, content_id: v.content_id });
   }
   return out.filter(v => v.name >= 50 || (v.content || 0) >= 60).sort((a, b) => (b.content || 0) - (a.content || 0) || b.name - a.name).slice(0, 8);
 }

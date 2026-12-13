@@ -235,6 +235,42 @@ async def channel_post(req):
     return ok(msg_id=m.id)
 
 
+async def msg_stats(req):
+    """v2.43 how a channel's posts did: views, forwards, reactions, poll voters (+ the channel's members). The account must be in the channel."""
+    b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
+    ch = str(b.get("chat") or "").strip()
+    try:
+        peer = await c.get_entity(int(ch) if ch.lstrip("-").isdigit() else ch)
+    except Exception as e:
+        return bad("chat", type(e).__name__, 404)
+    ids = [int(x) for x in (b.get("ids") or []) if str(x).isdigit()][:100]
+    members = None
+    try:
+        full = await c(functions.channels.GetFullChannelRequest(peer))
+        members = getattr(full.full_chat, "participants_count", None)
+    except Exception:
+        pass
+    out = []
+    if ids:
+        for m in await c.get_messages(peer, ids=ids):
+            if not m:
+                continue
+            reacts = 0
+            try:
+                for r in (m.reactions.results if m.reactions else []):
+                    reacts += r.count
+            except Exception:
+                pass
+            voters = None
+            try:
+                if m.media and getattr(m.media, "results", None):
+                    voters = m.media.results.total_voters
+            except Exception:
+                pass
+            out.append({"id": m.id, "views": m.views or 0, "forwards": m.forwards or 0, "reactions": reacts, "voters": voters})
+    return ok(members=members, posts=out)
+
+
 async def folder(req):
     b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
     peers = []
@@ -275,7 +311,7 @@ async def startup(app):
 app = web.Application(middlewares=[guard], client_max_size=4 * 1024 * 1024)
 app.add_routes([web.get("/healthz", healthz), web.get("/status", status), web.post("/login/start", login_start), web.post("/login/code", login_code),
                 web.post("/login/password", login_password), web.post("/logout", logout), web.post("/send", send), web.post("/reply", reply),
-                web.post("/channel/create", channel_create), web.post("/channel/post", channel_post), web.post("/folder", folder), web.get("/inbox", inbox)])
+                web.post("/channel/create", channel_create), web.post("/channel/post", channel_post), web.post("/folder", folder), web.get("/inbox", inbox), web.post("/stats", msg_stats)])
 app.on_startup.append(startup)
 
 if __name__ == "__main__":

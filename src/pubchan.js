@@ -41,6 +41,7 @@ async function notify(p) {
     { inline_keyboard: [[{ text: '✅ انشره زي ما هو', callback_data: `pp:ok:${p.id}` }], [{ text: '❌ ارفضه', callback_data: `pp:no:${p.id}` }]] });
 }
 async function publish(u, id) {
+  if (setting('pub_v2') !== '0') return require('./channels').publish(u, id); // v2.43 quizzes, scheduled posts, picture cards
   ensure(); const p = one('SELECT * FROM pub_posts WHERE id=?', id); if (!p) throw Object.assign(new Error('البوست مش موجود'), { status: 404 });
   if (p.status !== 'pending') throw Object.assign(new Error('البوست ده اتاخد فيه قرار قبل كده'), { status: 400 });
   const b = batch(p.batch_id); if (!b.pub_chan_id) throw Object.assign(new Error('اكتب رقم القناة العامة للدفعة الأول'), { status: 400 });
@@ -50,18 +51,19 @@ async function publish(u, id) {
   if (p.image_path && p.text.length > 1024) await bot().send(b.pub_chan_id, p.text.slice(1024));
   run("UPDATE pub_posts SET status='posted', decided_by=?, decided_at=?, posted_at=?, msg_id=? WHERE id=?", u.id, Date.now(), Date.now(), r.message_id || null, p.id); D.audit(u.id, 'pub_post', { post: p.id, batch: p.batch_id }); return { ok: true };
 }
-function reject(u, id, note) { ensure(); const p = one("SELECT * FROM pub_posts WHERE id=? AND status='pending'", id); if (!p) throw Object.assign(new Error('البوست مش مستني قرار'), { status: 400 }); run("UPDATE pub_posts SET status='rejected', decided_by=?, decided_at=?, note=? WHERE id=?", u.id, Date.now(), note || null, id); return { ok: true }; }
+function reject(u, id, note) { ensure(); const p = one("SELECT * FROM pub_posts WHERE id=? AND status IN ('pending','scheduled')", id); if (!p) throw Object.assign(new Error('البوست مش مستني قرار'), { status: 400 }); run("UPDATE pub_posts SET status='rejected', decided_by=?, decided_at=?, note=? WHERE id=?", u.id, Date.now(), note || null, id); return { ok: true }; }
 function edit(u, id, text, img) {
-  ensure(); const p = one("SELECT * FROM pub_posts WHERE id=? AND status='pending'", id); if (!p) throw Object.assign(new Error('البوست مش مستني قرار'), { status: 400 });
+  ensure(); const p = one("SELECT * FROM pub_posts WHERE id=? AND status IN ('pending','scheduled')", id); if (!p) throw Object.assign(new Error('البوست مش مستني قرار'), { status: 400 });
   let ip = p.image_path, im = p.image_mime;
   if (img === null) { ip = null; im = null; }
   else if (img) { if (!/^image\//.test(img.mime || '')) throw Object.assign(new Error('الصورة لازم JPG أو PNG'), { status: 400 }); const dir = path.join(D.DATA_DIR, 'posts'); fs.mkdirSync(dir, { recursive: true }); ip = path.join(dir, `a${D.aid()}-p${id}-${Date.now()}.${/png/.test(img.mime) ? 'png' : 'jpg'}`); fs.writeFileSync(ip, img.buf); im = img.mime; }
   run('UPDATE pub_posts SET text=?, image_path=?, image_mime=?, edited_by=? WHERE id=?', text != null ? String(text).trim().slice(0, 4000) || p.text : p.text, ip, im, u.id, id); return one('SELECT * FROM pub_posts WHERE id=?', id);
 }
 function create(u, bid, kind, text) { ensure(); const r = run('INSERT INTO pub_posts(batch_id,kind,text,by_ai,created_at,created_by) VALUES(?,?,?,0,?,?)', bid, KINDS[kind] ? kind : 'custom', String(text || '').trim().slice(0, 4000) || '—', Date.now(), u.id); return one('SELECT * FROM pub_posts WHERE id=?', Number(r.lastInsertRowid)); }
-const list = bids => { ensure(); return all(`SELECT p.*, b.code FROM pub_posts p JOIN batches b ON b.id=p.batch_id WHERE p.batch_id IN (${(bids.length ? bids : [0]).join(',')}) ORDER BY CASE p.status WHEN 'pending' THEN 0 ELSE 1 END, p.id DESC LIMIT 150`).map(p => ({ ...p, image: !!p.image_path, image_path: undefined })); };
+const list = bids => { ensure(); return all(`SELECT p.*, b.code FROM pub_posts p JOIN batches b ON b.id=p.batch_id WHERE p.batch_id IN (${(bids.length ? bids : [0]).join(',')}) ORDER BY CASE p.status WHEN 'pending' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END, p.id DESC LIMIT 150`).map(p => ({ ...p, image: !!p.image_path, image_path: undefined, orig_text: undefined, poll: p.poll ? JSON.parse(p.poll) : null })); };
 // daily: one religious/motivation post every morning, a subscription post on Sundays and Wednesdays, an exam post 3 days before exams
 async function tick() {
+  if (setting('pub_v2') !== '0') return require('./channels').tick(); // v2.43 calendar + exams + variety + numbers
   ensure(); if (!require('./claude').enabled() || setting('pub_auto') === '0') return; const hm = L.localHM(); if (hm < (setting('pub_time') || '09:30')) return;
   const day = L.dayStr(), wd = new Intl.DateTimeFormat('en-US', { timeZone: L.TZ, weekday: 'short' }).format(Date.now());
   for (const b of all("SELECT * FROM batches WHERE active=1 AND pub_chan_id IS NOT NULL AND pub_chan_id<>''")) {

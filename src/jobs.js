@@ -236,6 +236,7 @@ async function tickOne() {
     try { await require('./tgfolder').tick(); } catch (e) { console.error('tg folder', e); }
     try { await require('./csbot').tick(); } catch (e) { console.error('cs bot', e); }
     try { await require('./flowreport').tick(); } catch (e) { console.error('flow report', e); }
+    try { await require('./docfollow').tick(); } catch (e) { console.error('doc follow', e); }
     // v2.42 the file index (PDF + OCR) works in the background, one file at a time, never blocking the other jobs
     try { const X = require('./docindex'), aid = D.aid(); if (setting('cmp_v2') !== '0') setImmediate(() => D.withAcademy(aid, () => X.tick(25e3)).catch(e => console.error('doc index', e.message))); } catch (e) { console.error('doc index', e); }
     const hm = L.localHM(), today = L.dayStr();

@@ -77,6 +77,9 @@
 10. تبويب «📊 البوستات»: الأعلى والأقل تفاعلًا بالنسبة لحجم القناة، فلاتر، إعادة استخدام بصياغة جديدة.
 11. حد اختياري لتكلفة الصور.
 
+13. «🗃 ملفات السنة اللي فاتت» من بوت الفريق (للمشرف ومتابع الدفعة والأدمن): يدوس الزرار ← يحوّل كل الملفات مرة واحدة ← «✅ خلصت» ← يختار الدفعة (الكود بالسهم) ← يختار المديول ← تتضاف كلها لملفات السنة اللي فاتت للمديول ده، المكرر يتشال، ملفات الأسئلة تتعرف لوحدها، وتدخل المقارنة على طول، ويوصله ملخص (اتضاف كام · كام كان موجود).
+12. متابعة الدكاترة تلقائي: السيرفر يستعجل الدكتور في المحاضرات المتأخرة والمهمة (وقبل ما تتأخر لو مهمة)، بزراير رد (بسجّلها دلوقتي / هبعتها النهارده / بكرة / عندي مشكلة)، يتابع الوعد ويرجعله لو ماتبعتتش، ويصعّد للمشرف لو مردش أو عنده مشكلة. إعدادات: تشغيل، كل كام ساعة، أقصى عدد في اليوم، التصعيد بعد كام تذكير. المشرف يشوف المتابعة في صفحة المحاضرة.
+
 ## v2.44 — الطلبة وخدمة العملاء وموديلات Claude
 1. حملة مخصصة: مديولات/سنة/جامعة، فلاتر، عينة عشوائية لكل مديول، الفكرة بكلامك ← 3 صيغ.
 2. فيدباك: أسئلة، الردود تتحول للبوت، تقرير لكل مديول + Excel.
@@ -89,3 +92,14 @@
 9. رسالة الاسترجاع من غير اسم مديول.
 10. الأقساط والمتابعة وصفحة الطالب تحسب كورسات الأكاديمية بس.
 11. مفتاح ChatGPT ومفتاح Claude مع بعض، موديل لكل جامعة (Opus/Sonnet/Astra) بالتكلفة، احتياطي تلقائي لو الرصيد خلص، زرار «جرّب بموديل تاني».
+
+## ✅ v2.43 delivered (13/12)
+0. The 90% rule by place (same module → closed / hidden on Nerdio → shown again; elsewhere → «انقلها للمديول», copy on Nerdio).
+1. 📣 Public channels: daily suggestion per channel (Saudi + Islamic calendar, exam dates, module start/end), varied kinds (fact, quiz poll, meme card, tip, countdown, dua), cards with the logo, best time, publish now / at the best time / edit / ignore, engagement numbers, «📊 البوستات» (best/weak, reuse in another channel), weekly report.
+2. Automatic doctor follow-up (late / urgent / idle lectures, promises, escalation to the supervisor).
+3. 🗃 Last year's files in bulk from the team bot (forward all → ✅ خلصت → batch → module).
+4. «موجودة قبل كده»: the old one's status shown, the new file follows it, the sender is told (and again when it gets explained).
+5. Comparison: same-batch files/lectures are read before comparing (never skipped when the queue is busy); new items jump the backlog; Nerdio transcripts fetched alongside.
+6. Manual batches: red «موجودة قبل كده» on the file card + a warning to the follower/supervisor with «هي نفسها».
+7. Questions file: theory lectures need one unless their questions are under the slides (automatic guide) or exempted by hand; today's wrongly exempted lectures fixed once and the doctors asked.
+8. Duplicate page titles removed (settings, channels).

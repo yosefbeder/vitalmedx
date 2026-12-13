@@ -50,6 +50,8 @@ const parts = lid => all('SELECT n, file_id, uid, at FROM lecture_parts WHERE le
 const quickMin = () => { const v = Number(setting('quick_min')); return v >= 5 && v <= 1440 ? v : 60; };
 async function afterVideo(l, uid, at, part) {
   const alerts = [];
+  try { const LD = require('./leaders'); const fl = all("SELECT id FROM lfiles WHERE dup_lecture=? OR (dup_of IN (SELECT id FROM lfiles WHERE lecture_id=?))", l.id, l.id); const day = new Date((at || Date.now()) + 3 * 3600e3).toISOString().slice(0, 10);
+    for (const x of fl) await LD.tellSender(x.id, { key: 'done', st: `✅ اتشرحت واترفعت (${day})`, code: `محاضرة #${l.id}`, title: l.name }, '✅'); } catch (e) { console.error('dup follow', e.message); }
   if (uid) { const o = one('SELECT id, name FROM lectures WHERE video_uid=? AND id<>?', uid, l.id) || (() => { const p = one('SELECT lecture_id id FROM lecture_parts WHERE uid=? AND lecture_id<>?', uid, l.id); return p ? one('SELECT id, name FROM lectures WHERE id=?', p.id) : null; })();
     if (o) alerts.push(`🔁 نفس فيديو المحاضرة #${o.id} «${o.name}» بالظبط`); }
   // the first video of a lecture only (the next parts of the same file are expected to come quickly)

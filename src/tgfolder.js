@@ -35,7 +35,7 @@ function itemsOf(m) {
     if (hasFile) { let lab = '📘 دليل المحاضرة'; try { const g = l.guide_id ? require('./guide').get(l.guide_id) : null; if (g) lab = require('./guide').fileAr(g); } catch { /* */ } out.push({ kind: 'guide', ref: l.id, path: l.sum_path, caption: `${lab}: ${cleanT(l.name)}`, at: l.video_at || l.sent_at }); }
   }
   // lectures that are only on Nerdio (older ones, or uploaded there by hand): copied from Nerdio
-  try { for (const x of require('./oldyear').nerdioOnlyAll(m.id)) if (x.url) out.push({ kind: 'nx', ref: nxRef(x.content_id), url: x.url, video: x.kind === 'VIDEO', caption: `${x.kind === 'VIDEO' ? '🎬' : '📄'} ${x.title}${x.section ? `\n${x.section}` : ''}`, at: x.created ? Date.parse(x.created) : 0 }); } catch { /* not read yet */ }
+  try { for (const x of require('./oldyear').nerdioOnlyAll(m.id)) if (x.url && !x.hidden) out.push({ kind: 'nx', ref: nxRef(x.content_id), url: x.url, video: x.kind === 'VIDEO', caption: `${x.kind === 'VIDEO' ? '🎬' : '📄'} ${x.title}${x.section ? `\n${x.section}` : ''}`, at: x.created ? Date.parse(x.created) : 0 }); } catch { /* not read yet */ }
   return out;
 }
 // a stable number for a Nerdio content id (tg_posts.ref_id is a number)

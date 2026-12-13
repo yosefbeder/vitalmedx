@@ -29,6 +29,11 @@ function ensure() {
   for (const c of ['batch_id TEXT', 'phase TEXT', 'ctx TEXT', 'uni_id INTEGER', 'model_explain TEXT', 'cost_explain REAL', 'cost_q REAL', 'lib_hits INTEGER', 'text_slides INTEGER', 'mode TEXT', 'kind TEXT']) if (!cols('guides').includes(c.split(' ')[0])) db.exec('ALTER TABLE guides ADD COLUMN ' + c);
   if (!cols('lectures').includes('guide_id')) db.exec('ALTER TABLE lectures ADD COLUMN guide_id INTEGER');
   try { if (!cols('lfiles').includes('guide_id')) db.exec('ALTER TABLE lfiles ADD COLUMN guide_id INTEGER'); } catch { /* no lfiles yet */ }
+  // v2.43 one time: theory lectures sent since 13/12 that were exempted only by the old default (no guide, nobody exempted them by hand) need the questions file
+  if (!setting('v243_noq')) { try { const since = Date.parse('2026-12-13T00:00:00+03:00'), ls = db.prepare("SELECT id FROM lectures WHERE type='theory' AND no_q=1 AND guide_id IS NULL AND q_file IS NULL AND settlement_id IS NULL AND sent_at>=? AND id NOT IN (SELECT CAST(json_extract(detail,'$.id') AS INTEGER) FROM audit WHERE detail LIKE '%exempt_q%' AND json_extract(detail,'$.a')='exempt_q' AND at>=?)").all(since, since).map(x => x.id);
+      for (const id of ls) db.prepare('UPDATE lectures SET no_q=0, q_at=NULL, q_ok_at=NULL WHERE id=?').run(id);
+      db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('v243_noq',?)").run(JSON.stringify(ls)); if (ls.length) setImmediate(() => askQuestions(ls).catch(e => console.error('v243 ask q', e.message)));
+    } catch (e) { console.error('v243 noq', e.message); } }
   // v2.39 one time: doctors stop sending a questions file → open lectures don't wait for one any more
   if (!setting('v239_noq') && setting('q_required') !== '1') {
     try { db.exec('UPDATE lectures SET no_q=1 WHERE no_q=0 AND q_ok_at IS NULL AND uploaded_at IS NULL'); } catch (e) { console.error('v239 noq', e.message); }
@@ -374,6 +379,7 @@ function attach(gid, lid) {
   ensure(); const g = get(gid), l = one('SELECT * FROM lectures WHERE id=?', lid); if (!g || !l || g.status !== 'done') return null;
   run('UPDATE guides SET lecture_id=COALESCE(lecture_id,?) WHERE id=?', lid, gid);
   run('UPDATE lectures SET guide_id=?, ai_sum=?, sum_path=? WHERE id=?', gid, g.json, g.pub_path, lid);
+  try { if (!l.q_at || !l.q_file) run('UPDATE lectures SET no_q=1, q_at=COALESCE(q_at,sent_at), q_ok_at=COALESCE(q_ok_at,?) WHERE id=? AND settlement_id IS NULL', Date.now(), lid); } catch (e) { console.error('guide noq', e.message); } // v2.43 its questions are in the guide
   bankAdd(g, l); return g;
 }
 function bankAdd(g, l) {
@@ -424,4 +430,8 @@ function cleanup() { ensure(); let n = 0; for (const g of all("SELECT id, dir FR
 const isQ = g => !!g && g.kind === 'questions';
 const fileLabel = g => (isQ(g) ? 'Lecture + Questions' : 'Lecture Guide');
 const fileAr = g => (isQ(g) ? '📝 المحاضرة + الأسئلة' : '📘 دليل المحاضرة');
-module.exports = { isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };
+// v2.43 the doctor of each lecture is told the questions file is needed too
+async function askQuestions(ids) { const bot = require('./bot'), L = require('./logic');
+  for (const id of ids) { const l = one('SELECT l.*, u.tg_id FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.id=?', id); if (!l || !l.tg_id) continue;
+    await bot.send(l.tg_id, `📝 محاضرة #${l.id} «${l.name}»\nمحتاجين منك كمان ملف الأسئلة بتاعها مع الفيديو. ابعته هنا رد على رسالة المحاضرة.`).catch(() => null); } }
+module.exports = { askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };

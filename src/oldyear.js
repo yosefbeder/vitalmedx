@@ -20,6 +20,7 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS old_cmp(id INTEGER PRIMARY KEY, module_id INTEGER, ref TEXT NOT NULL UNIQUE, old_id INTEGER, verdict TEXT, score REAL, diff TEXT, at INTEGER);
     CREATE TABLE IF NOT EXISTS nx_contents(content_id TEXT PRIMARY KEY, module_id INTEGER NOT NULL, title TEXT, kind TEXT, section TEXT, url TEXT, created TEXT, seen_at INTEGER);
     CREATE INDEX IF NOT EXISTS nx_contents_m ON nx_contents(module_id);`);
+  for (const c of ['hidden INTEGER NOT NULL DEFAULT 0', 'section_id TEXT']) { try { D.cur().exec('ALTER TABLE nx_contents ADD COLUMN ' + c); } catch { /* there */ } }
 }
 const dir = () => { const d = path.join(D.DATA_DIR, 'oldyear'); fs.mkdirSync(d, { recursive: true }); return d; };
 const isQ = s => /(mcq|question|quiz|exam|past|collection|تجميع|اسئل|أسئل|امتحان|بنك)/i.test(String(s || ''));
@@ -121,8 +122,8 @@ async function syncNerdio() {
   ensure(); const NX = require('./nerdiomcp'); if (!NX.connected()) return 0; let n = 0;
   for (const m of all('SELECT * FROM modules WHERE nerdio_course_id IS NOT NULL AND COALESCE(nerdio_ok,1)=1')) {
     let c; try { c = await NX.course(m.nerdio_course_id); } catch { continue; } if (!c) continue;
-    for (const s of c.sections || []) for (const x of s.content || []) { if (x.isHidden) continue;
-      run('INSERT INTO nx_contents(content_id,module_id,title,kind,section,url,created,seen_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(content_id) DO UPDATE SET title=excluded.title, section=excluded.section, url=excluded.url, seen_at=excluded.seen_at', x.id, m.id, cleanT(x.title), x.type, s.parentSectionId ? NX.cleanName(s.title) : null, x.url || null, x.createdAt || null, Date.now()); n++; }
+    for (const s of c.sections || []) for (const x of s.content || []) { // v2.43 hidden ones too (marked): a lecture hidden in its own module is shown again instead of explained again
+      run('INSERT INTO nx_contents(content_id,module_id,title,kind,section,url,created,seen_at,hidden,section_id) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(content_id) DO UPDATE SET module_id=excluded.module_id, title=excluded.title, section=excluded.section, url=excluded.url, seen_at=excluded.seen_at, hidden=excluded.hidden, section_id=excluded.section_id', x.id, m.id, cleanT(x.title), x.type, s.parentSectionId ? NX.cleanName(s.title) : null, x.url || null, x.createdAt || null, Date.now(), x.isHidden ? 1 : 0, s.id || null); n++; }
     run('DELETE FROM nx_contents WHERE module_id=? AND seen_at<?', m.id, Date.now() - 3 * 86400e3);
   }
   return n;
@@ -132,10 +133,11 @@ function nerdioOnlyAll(mid) {
   ensure(); const LD = require('./leaders'), ls = all('SELECT name FROM lectures WHERE module_id=?', mid).map(l => l.name);
   return all("SELECT * FROM nx_contents WHERE module_id=? AND kind IN ('VIDEO','PDF')", mid).filter(x => !/lecture guide|دليل المحاضرة|question bank/i.test(x.title || '') && !ls.some(n => LD.similarity(n, x.title) >= 0.8));
 }
-function nerdioOnly(mid, q) { const LD = require('./leaders'), xs = nerdioOnlyAll(mid); return q ? LD.rank(q, xs, x => x.title, 0.35) : xs; }
+function nerdioOnly(mid, q) { const LD = require('./leaders'), xs = nerdioOnlyAll(mid).filter(x => !x.hidden); return q ? LD.rank(q, xs, x => x.title, 0.35) : xs; }
 // leaders.pool(): known everywhere a lecture's status is looked up
-function poolItems(bid) { try { ensure(); const out = []; for (const m of all('SELECT id FROM modules WHERE batch_id=?', bid)) for (const x of nerdioOnlyAll(m.id).filter(x => x.kind === 'VIDEO')) out.push({ key: 'n' + x.content_id, kind: 'nerdio', id: x.content_id, title: x.title, subject: x.section, type: 'theory', status: 'done', status_label: 'على نيرديو ✅', at: x.created ? Date.parse(x.created) : null, module_id: m.id }); return out; } catch { return []; } }
+function poolItems(bid) { try { ensure(); const out = []; for (const m of all('SELECT id FROM modules WHERE batch_id=?', bid)) for (const x of nerdioOnlyAll(m.id).filter(x => x.kind === 'VIDEO' && !x.hidden)) out.push({ key: 'n' + x.content_id, kind: 'nerdio', id: x.content_id, title: x.title, subject: x.section, type: 'theory', status: 'done', status_label: 'على نيرديو ✅', at: x.created ? Date.parse(x.created) : null, module_id: m.id }); return out; } catch { return []; } }
 let lastSync = 0;
 async function tick() { ensure(); bankReady(); if (Date.now() - lastSync > 6 * 3600e3) { lastSync = Date.now(); await syncNerdio().catch(e => console.error('nx contents', e.message)); } }
 function reportText() { try { ensure(); const ms = all('SELECT DISTINCT module_id FROM old_items'); if (!ms.length) return ''; return '[موديولات السنة اللي فاتت] ' + ms.map(x => { const r = report(x.module_id); return `${r.module.name}: نفس القديمة ${r.counts.same} · اتغيرت ${r.counts.changed} · جديدة ${r.counts.new} · أسئلة قديمة في البنك ${r.counts.banked}`; }).join(' | '); } catch { return ''; } }
-module.exports = { textOf, textSim, bufOfRef, ensure, addFile, pullNerdio, compareOne, compareModule, forFile, report, removeItem, modulesView, syncNerdio, nerdioOnly, nerdioOnlyAll, poolItems, tick, bankReady, reportText, textSim, diffLines };
+const nerdioVisible = mid => nerdioOnlyAll(mid).filter(x => !x.hidden);
+module.exports = { nerdioVisible, textOf, textSim, bufOfRef, ensure, addFile, pullNerdio, compareOne, compareModule, forFile, report, removeItem, modulesView, syncNerdio, nerdioOnly, nerdioOnlyAll, poolItems, tick, bankReady, reportText, textSim, diffLines };
