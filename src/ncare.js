@@ -249,13 +249,22 @@ async function pages(action, params, query, pick) {
 const listTeachers = () => pages('get:users', null, { role: 'TEACHER', limit: '100' }, b => ({ items: b.users || [], total: b.pagination && b.pagination.totalPages }));
 const listCourses = () => pages('get:courses/dashboard', null, { limit: '100' }, b => ({ items: b.courses || [], total: b.pagination && b.pagination.totalPages }));
 const listEnroll = id => pages('get:courses/[courseId]/enrollments', { courseId: id }, { limit: '100' }, b => ({ items: b.data || [], total: b.metadata && b.metadata.totalPages }));
+// Nerdio's finance page: the teachers' balance since their last settlement (paged with «teacherPage»)
+// + every settlement ever made (paged with «settlementPage»), so commission can be counted from the start
 async function listFinance() {
-  const seen = new Map(); for (let page = 1; page <= 50; page++) {
-    const b = await NX.read('get:finances', null, { page: String(page), teachersPage: String(page) }); const ts = (b && b.teachers) || [];
+  const seen = new Map(), setl = new Map();
+  for (let page = 1; page <= 50; page++) {
+    const b = await NX.read('get:finances', null, { teacherPage: String(page), settlementPage: String(page) });
+    const ts = (b && b.teachers) || [], ss = (b && b.settlements) || [];
     let fresh = 0; for (const f of ts) if (f.teacher && !seen.has(f.teacher.id)) { seen.set(f.teacher.id, f); fresh++; }
-    const tp = b && b.teachersPagination && b.teachersPagination.totalPages; if (!fresh || page >= (tp || 1)) break;
+    for (const x of ss) if (x.teacher && !x.reversedAt && !setl.has(x.id)) setl.set(x.id, x);
+    const tp = (b && b.teachersPagination && b.teachersPagination.totalPages) || 1, sp = (b && b.settlementsPagination && b.settlementsPagination.totalPages) || 1;
+    if (page >= Math.max(tp, sp) || (!fresh && !ss.length)) break;
   }
-  return seen;
+  const past = new Map(); // teacher → totals of all his settlements
+  for (const x of setl.values()) { const k = x.teacher.id, o = past.get(k) || { gross: 0, commission: 0, fees: 0, n: 0 };
+    o.gross += (x.automaticGrossAmountMinor || 0) + (x.manualGrossAmountMinor || 0); o.commission += (x.automaticCommissionAmountMinor || 0) + (x.manualCommissionAmountMinor || 0); o.fees += x.customFeeAmountMinor || 0; o.n++; past.set(k, o); }
+  return { cur: seen, past };
 }
 async function findUser(phone) {
   const t = tail9(phone); if (t.length < 9) return null;
@@ -266,26 +275,37 @@ let syncing = false;
 async function sync() {
   if (syncing) return { busy: true }; if (!NX.connected()) throw err('نيرديو مش مربوط'); syncing = true; const t0 = now();
   try {
-    const [teachers, courses, fin] = await Promise.all([listTeachers(), listCourses(), listFinance().catch(e => { console.error('ncare finance', e.message); return new Map(); })]);
+    const [teachers, courses, FIN] = await Promise.all([listTeachers(), listCourses(), listFinance().catch(e => { console.error('ncare finance', e.message); setS('sync_error', 'فلوس الدكاترة: ' + e.message); return { cur: new Map(), past: new Map() }; })]);
+    const fin = FIN.cur;
     const by = new Map(); for (const c of courses) { if (c.isDeleted) continue; if (!by.has(c.authorId)) by.set(c.authorId, []); by.get(c.authorId).push(c); }
     let n = 0;
     for (const t of teachers) {
       if (t.deletedAt || /^deleted-/.test(t.mobileNumber || '')) { run('UPDATE teachers SET deleted=1 WHERE id=?', t.id); continue; }
-      const list = []; let paid = 0, free = 0, low = 0;
+      const list = []; let paid = 0, free = 0, low = 0, lifeGross = 0, lifeCom = 0;
       for (const c of by.get(t.id) || []) {
-        const base = c.priceCent || 0, tiers = new Map(); let cp = 0, cf = 0, cr = 0, cl = 0;
+        const base = c.priceCent || 0, tiers = new Map(); let cp = 0, cf = 0, cl = 0, egp = 0, com = 0;
         if ((c._count && c._count.enrollments) > 0) {
-          for (const e of await listEnroll(c.id)) { if (e.isFree || !e.totalAmountCent) { cf++; continue; } cp++; cr += e.amountPaidCent || 0; tiers.set(e.totalAmountCent, (tiers.get(e.totalAmountCent) || 0) + 1); if (base && e.totalAmountCent < base) cl++; }
+          for (const e of await listEnroll(c.id)) {
+            // the money actually received for this student, from the start (every confirmed payment, in EGP as Nerdio records it) and your commission on it
+            for (const pm of e.payments || []) if (pm.status === 'CONFIRMED' && !pm.refundedPaymentId) { egp += pm.amountCent || 0; com += pm.commissionAmountCent || 0; }
+            if (e.isFree || !e.totalAmountCent) { cf++; continue; }
+            cp++; tiers.set(e.totalAmountCent, (tiers.get(e.totalAmountCent) || 0) + 1); if (base && e.totalAmountCent < base) cl++;
+          }
           await sleep(100);
         }
-        paid += cp; free += cf; low += cl;
-        list.push({ id: c.id, title: c.title, currency: c.currency || 'EGP', base: base / 100, paid: cp, free: cf, low: cl, revenue: cr / 100, tiers: [...tiers].sort((a, b) => b[0] - a[0]).map(([p, s]) => ({ price: p / 100, students: s })) });
+        paid += cp; free += cf; low += cl; lifeGross += egp; lifeCom += com;
+        list.push({ id: c.id, title: c.title, currency: c.currency || 'EGP', base: base / 100, paid: cp, free: cf, low: cl, revenue: egp / 100, commission: com / 100, tiers: [...tiers].sort((a, b) => b[0] - a[0]).map(([p, s]) => ({ price: p / 100, students: s })) });
       }
       const f = fin.get(t.id) || {}, prev = one('SELECT finance, owed_since FROM teachers WHERE id=?', t.id);
       const prevOwed = prev ? Math.max(0, -(J(prev.finance, {}).bal || 0)) : 0, owedNow = Math.max(0, -(f.currentBalanceAmountMinor || 0) / 100);
       if (prev && owedNow < prevOwed - 0.5) run('UPDATE payments SET counted=0 WHERE teacher_id=? AND counted=1', t.id); // a settlement happened on Nerdio
       const finance = { gross: ((f.automaticGrossAmountMinor || 0) + (f.manualGrossAmountMinor || 0)) / 100, manual: (f.manualGrossAmountMinor || 0) / 100, commission: ((f.automaticCommissionAmountMinor || 0) + (f.manualCommissionAmountMinor || 0)) / 100,
-        fees: (f.customFeeAmountMinor || 0) / 100, lines: (f.customFeeSummaries || []).map(x => ({ label: x.label, amount: x.amountMinor / 100 })), bal: (f.currentBalanceAmountMinor || 0) / 100, manual_count: f.totalConfirmedPaymentsCount || 0 };
+        fees: (f.customFeeAmountMinor || 0) / 100, lines: (f.customFeeSummaries || []).map(x => ({ label: x.label, amount: x.amountMinor / 100 })), bal: (f.currentBalanceAmountMinor || 0) / 100, manual_count: f.totalConfirmedPaymentsCount || 0,
+        // from the start: two independent counts of the same thing, so a mistake shows
+        life_gross: lifeGross / 100, life_commission: lifeCom / 100,
+        fin_gross: ((FIN.past.get(t.id) || {}).gross || 0) / 100 + ((f.automaticGrossAmountMinor || 0) + (f.manualGrossAmountMinor || 0)) / 100,
+        fin_commission: ((FIN.past.get(t.id) || {}).commission || 0) / 100 + ((f.automaticCommissionAmountMinor || 0) + (f.manualCommissionAmountMinor || 0)) / 100,
+        fin_fees: ((FIN.past.get(t.id) || {}).fees || 0) / 100 + (f.customFeeAmountMinor || 0) / 100, settlements: (FIN.past.get(t.id) || {}).n || 0 };
       const owedSince = owedNow > 0 ? (prev && prev.owed_since) || now() : null;
       run(`INSERT INTO teachers(id,name,phone,tg_username,commission,custom_fees,students_count,revenue_cent,cloud_usd,finance,courses,paid,free,low,created_at,deleted,synced_at,owed_since) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name, phone=excluded.phone, tg_username=excluded.tg_username, commission=excluded.commission, custom_fees=excluded.custom_fees, students_count=excluded.students_count,
@@ -314,12 +334,22 @@ function owedOf(t) {
   const f = J(t.finance, {}), nerdioOwed = Math.max(0, -(f.bal || 0)), p = one('SELECT COALESCE(SUM(amount),0) s FROM payments WHERE teacher_id=? AND counted=1', t.id).s;
   return Math.max(0, nerdioOwed - p);
 }
+// the extra fees a teacher pays (e.g. «سيرفر»، «Markting») are yours; bank taxes are not (they go to the bank)
+const TAX_RE = /ضري|ضرائب|tax|vat|بنك|bank/i;
+function feeShare(t) { const fs = J(t.custom_fees, []), all_ = fs.reduce((s, x) => s + (Number(x.percentage) || 0), 0), mine = fs.filter(x => !TAX_RE.test(x.name || '')).reduce((s, x) => s + (Number(x.percentage) || 0), 0); return all_ ? mine / all_ : 0; }
 function view(t) {
   const f = J(t.finance, {}), rate = num('usd_rate') || 50, cloud = Number(t.cloud_usd || 0) * rate, owed = owedOf(t);
+  // from the start: the money from the payments themselves; if Nerdio's settlements count more (older payments), take the bigger one
+  const lifeGross = Math.max(f.life_gross || 0, f.fin_gross || 0, (t.revenue_cent || 0) / 100), lifeCom = Math.max(f.life_commission || 0, f.fin_commission || 0);
+  const fees = (f.fin_fees || 0) * feeShare(t), net = lifeCom + fees - cloud;
+  const diff = (f.life_commission || 0) && (f.fin_commission || 0) ? Math.abs(f.life_commission - f.fin_commission) / Math.max(f.life_commission, f.fin_commission) : 0;
   return { id: t.id, name: t.name, phone: t.phone, tg_username: t.tg_username, tg_link: t.tg_username ? `https://t.me/${t.tg_username}` : t.phone ? `https://t.me/${String(t.phone).replace(/[^\d+]/g, '')}` : null,
     commission: t.commission, courses_count: J(t.courses, []).length, students: t.paid + t.free, paid: t.paid, free: t.free, low: t.low,
-    gross: f.gross || 0, my_commission: f.commission || 0, fee_lines: f.lines || [], cloud_cost: cloud, net: (f.commission || 0) - cloud, owed, owed_since: owed > 0 ? t.owed_since : null,
-    lifetime_revenue: (t.revenue_cent || 0) / 100, students_count: t.students_count, synced_at: t.synced_at, settle_asked_at: t.settle_asked_at };
+    // since the last settlement (Nerdio's finance page)
+    gross: f.gross || 0, my_commission: f.commission || 0, fee_lines: f.lines || [],
+    // from the start
+    life_gross: lifeGross, life_commission: lifeCom, life_fees: fees, cloud_cost: cloud, net, check_diff: Math.round(diff * 100), settlements: f.settlements || 0,
+    owed, owed_since: owed > 0 ? t.owed_since : null, students_count: t.students_count, synced_at: t.synced_at, settle_asked_at: t.settle_asked_at };
 }
 const teachers = () => all('SELECT * FROM teachers WHERE deleted=0 ORDER BY name').map(view);
 function teacher(id) {
@@ -333,7 +363,7 @@ function teacher(id) {
 }
 function summary() {
   const ts = teachers();
-  return { teachers: ts.length, paid: ts.reduce((a, x) => a + x.paid, 0), free: ts.reduce((a, x) => a + x.free, 0), net: ts.reduce((a, x) => a + x.net, 0), owed: ts.reduce((a, x) => a + x.owed, 0),
+  return { teachers: ts.length, paid: ts.reduce((a, x) => a + x.paid, 0), free: ts.reduce((a, x) => a + x.free, 0), gross: ts.reduce((a, x) => a + x.life_gross, 0), commission: ts.reduce((a, x) => a + x.life_commission + x.life_fees, 0), net: ts.reduce((a, x) => a + x.net, 0), owed: ts.reduce((a, x) => a + x.owed, 0),
     open: one("SELECT COUNT(*) n FROM tickets WHERE status='open'").n, leads: one("SELECT COUNT(*) n FROM contacts WHERE kind='lead' AND COALESCE(lead_stage,'')<>'done'").n,
     requests: one("SELECT COUNT(*) n FROM requests WHERE status IN ('pending','to_staff')").n };
 }
