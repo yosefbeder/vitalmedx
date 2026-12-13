@@ -13,28 +13,25 @@ module.exports = function register(route) {
 
   route('GET', '/api/ncare/teachers', async ({ u }) => { own(u); return NC.teachers(); });
   route('GET', '/api/ncare/teachers/:id', async ({ u, p }) => { own(u); return wrap(() => NC.teacher(p.id)); });
-  route('POST', '/api/ncare/teachers/:id/payments', async ({ u, p, body }) => { own(u); return wrap(() => NC.addPayment(p.id, body)); });
-  route('DELETE', '/api/ncare/payments/:id', async ({ u, p }) => { own(u); NC.delPayment(Number(p.id)); return { ok: true }; });
-  route('POST', '/api/ncare/teachers/:id/settle', async ({ u, p }) => { own(u); return wrap(() => NC.settle(p.id)); });
-  route('POST', '/api/ncare/teachers/:id/ask-feedback', async ({ u, p }) => { own(u); return wrap(() => NC.askOne(p.id)); });
-
+  route('POST', '/api/ncare/teachers/:id/commission', async ({ u, p, body }) => { own(u); return wrap(() => NC.setCommission(p.id, body.rate)); });
+  route('POST', '/api/ncare/teachers/:id/close-account', async ({ u, p, body, files }) => { own(u); return wrap(() => NC.closeAccount(p.id, { amount: body.amount, waive: body.waive === '1' || body.waive === true, file: files.receipt })); });
+  route('POST', '/api/ncare/teachers/:id/exclude', async ({ u, p }) => { own(u); return wrap(() => NC.setExcluded(p.id, true)); });
+  route('POST', '/api/ncare/teachers/:id/include', async ({ u, p }) => { own(u); return wrap(() => NC.setExcluded(p.id, false)); });
+  route('GET', '/api/ncare/excluded', async ({ u }) => { own(u); return NC.excludedList(); });
   route('GET', '/api/ncare/suspended', async ({ u }) => { own(u); return NC.suspendedList(); });
   route('POST', '/api/ncare/teachers/:id/suspend', async ({ u, p }) => { own(u); return wrap(() => NC.suspend(p.id, u.name)); });
   route('POST', '/api/ncare/teachers/:id/restore', async ({ u, p }) => { own(u); return wrap(() => NC.restore(p.id)); });
+
   route('GET', '/api/ncare/leads', async ({ u }) => { own(u); return NC.leads(); });
-  route('POST', '/api/ncare/leads/:id/steps', async ({ u, p }) => { own(u); return wrap(() => NC.sendSteps(Number(p.id))); });
-  route('POST', '/api/ncare/leads/:id/remind', async ({ u, p }) => { own(u); return wrap(() => NC.leadReminder(Number(p.id))); });
-  route('POST', '/api/ncare/contacts/:id/kind', async ({ u, p, body }) => { own(u); return wrap(() => NC.setKind(Number(p.id), body.kind)); });
-
-  route('GET', '/api/ncare/tickets', async ({ u, q }) => { own(u); return NC.tickets(q.status); });
-  route('GET', '/api/ncare/tickets/:id/msgs', async ({ u, p }) => { own(u); return NC.ticketMsgs(Number(p.id)); });
-  route('POST', '/api/ncare/tickets/:id/close', async ({ u, p }) => { own(u); return wrap(() => NC.closeTicket(Number(p.id))); });
-
+  route('POST', '/api/ncare/leads', async ({ u, body }) => { own(u); return wrap(() => { const p = String(body.phone || '').trim(); if (!body.name || !p) NC._fail('اكتب الاسم والرقم'); return NC.addLead(String(body.name).trim(), p, u.name); }); });
+  route('DELETE', '/api/ncare/leads/:id', async ({ u, p }) => { own(u); return NC.delLead(Number(p.id)); });
+  route('GET', '/api/ncare/waiting', async ({ u }) => { own(u); return NC.waiting(); });
+  route('POST', '/api/ncare/waiting/:id/done', async ({ u, p }) => { own(u); return NC.doneWaiting(Number(p.id)); });
   route('GET', '/api/ncare/requests', async ({ u }) => { own(u); return NC.requests(); });
-  route('POST', '/api/ncare/requests/:id', async ({ u, p, body }) => { own(u); return wrap(async () => { await NC.decideRequest(Number(p.id), !!body.ok, 'الإدارة'); return { ok: true }; }); });
 
   route('GET', '/api/ncare/feedback', async ({ u }) => { own(u); return NC.feedbackList(); });
-  route('POST', '/api/ncare/campaigns', async ({ u, body }) => { own(u); return wrap(() => NC.campaign({ text: body.text, to_students: !!body.to_students, to_teachers: !!body.to_teachers, with_store: body.with_store !== false })); });
+  route('GET', '/api/ncare/campaigns/preview', async ({ u }) => { own(u); return NC.campaignPreview(); });
+  route('POST', '/api/ncare/campaigns', async ({ u, body }) => { own(u); return wrap(() => NC.campaign({ text: body.text, to_students: !!body.to_students, to_telegram: !!body.to_telegram, with_store: body.with_store !== false })); });
 
   route('GET', '/api/ncare/reports', async ({ u }) => { own(u); return NC.reports(); });
   route('POST', '/api/ncare/reports/build', async ({ u, body }) => { own(u); const m = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : NC.prevMonth(require('./logic').dayStr().slice(0, 7)); return NC.buildMonth(m); });
@@ -43,10 +40,6 @@ module.exports = function register(route) {
   route('GET', '/api/ncare/sent-log', async ({ u }) => { own(u); return NC.sentLog(); });
   route('GET', '/api/ncare/settings', async ({ u }) => { own(u); return NC.settingsGet(); });
   route('PUT', '/api/ncare/settings', async ({ u, body }) => { own(u); return NC.settingsSet(body); }, { noAudit: true });
-  route('POST', '/api/ncare/video', async ({ u, files }) => { own(u); return wrap(() => NC.saveVideo(files.video || files.file)); });
-  route('GET', '/api/ncare/replies', async ({ u }) => { own(u); return NC.replies(); });
-  route('POST', '/api/ncare/replies', async ({ u, body }) => { own(u); return wrap(() => NC.saveReply(body)); });
-  route('DELETE', '/api/ncare/replies/:id', async ({ u, p }) => { own(u); NC.delReply(Number(p.id)); return { ok: true }; });
 
   // Nerdio (admin) link: OAuth like the academy link, kept once for the platform
   route('POST', '/api/ncare/oauth/start', async ({ u, req }) => { own(u); return wrap(async () => ({ url: await NC.NX.start(base(req)) })); });

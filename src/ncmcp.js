@@ -108,6 +108,7 @@ async function tool(name, args) {
 }
 const read = (action, parameters, query) => tool('read_dashboard', { action, ...(parameters ? { parameters } : {}), ...(query ? { query } : {}) });
 const change = (action, parameters, body) => tool('change_dashboard', { action, ...(parameters ? { parameters } : {}), ...(body ? { body } : {}) });
+const changeForm = (action, form, parameters) => tool('change_dashboard', { action, form, ...(parameters ? { parameters } : {}) });
 async function identity() { const r = await tool('dashboard_identity', {}); const u = (r && r.user) || r || {}; return { name: u.fullName || u.name || null, role: u.role || null }; }
 
-module.exports = { token, expired, pget, pset, mcpUrl, connected, start, finish, disconnect, account, identity, read, change };
+module.exports = { token, expired, pget, pset, mcpUrl, connected, start, finish, disconnect, account, identity, read, change, changeForm };

@@ -252,7 +252,7 @@ async function boot() {
   const lecH = /^#lec\/(\d+)/.exec(location.hash); if (lecH && ME.role !== 'bankonly') setTimeout(() => openLecture(Number(lecH[1])), 400); // v2.42 a lecture link from the bot
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.44.3</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.44.4</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const st = /^#student\/([\w-]+)/.exec(location.hash); if (st) return openStudent(st[1]); const lh = /^#lec\/(\d+)/.exec(location.hash); if (lh) return openLecture(Number(lh[1])); const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -2536,179 +2536,191 @@ V.exams = async () => {
   document.querySelectorAll('[data-exn]').forEach(b => (b.onclick = () => { const n = prompt('إيه الناقص؟') || ''; go(b.dataset.exn, 'reject', n); }));
 };
 
-/* ================= v2.43.1 «دكاترة Nerdio» (owner only) ================= */
-const NCS = { tab: 'doctors', q: '', f: 'all', tf: 'open', ff: 'all' };
-const NC_TABS = [['doctors', '🩺 الدكاترة'], ['leads', '🆕 الجداد'], ['tickets', '🛟 المشاكل'], ['requests', '📱 طلبات الأجهزة'], ['feedback', '⭐ الفيدباك'], ['report', '📈 التقرير الشهري'], ['messages', '✉️ الرسايل'], ['settings', '⚙️ الربط والإعدادات']];
+/* ================= «دكاترة Nerdio» (owner only) — v2.44.4 ================= */
+const NCS = { tab: 'doctors', q: '', f: 'all', ff: 'all' };
+const NC_TABS = [['doctors', '🩺 الدكاترة'], ['waiting', '⏰ مستنيين رد'], ['leads', '🆕 الجداد'], ['feedback', '⭐ الفيدباك'], ['report', '📈 التقرير الشهري'], ['log', '📱 ريست وباسورد'], ['settings', '⚙️ الربط والإعدادات']];
 const ncAgo = t => t ? dur(Date.now() - t) : '—';
+const ncDate = s => { if (!s) return '—'; const d = new Date(typeof s === 'number' ? s : Date.parse(s)); return isNaN(d) ? '—' : d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' }); };
 const ncNet = n => n < 0 ? `<b class="red">خسارة ${money(-n)}</b>` : `<b>${money(n)}</b>`;
 const ncStars = n => `<span style="color:#e0a100;letter-spacing:1px">${'★'.repeat(n || 0)}${'☆'.repeat(5 - (n || 0))}</span>`;
+const ncRate = d => d.rate != null ? `${money(d.rate)}٪${d.rate_set ? '' : ' <span class="mut">(الافتراضي)</span>'}` : '<span class="mut">—</span>';
+const ncBal = d => d.owed > 0 ? `<span class="red">عليه ليك ${money(d.owed)} ج</span>` : d.due > 0 ? `<span>ليه عندك ${money(d.due)} ج</span>` : '<span class="mut">مقفول ✓</span>';
+// every action keeps you where you are: same tab, same filter, same place on the page
+async function ncSoft() { const y = window.scrollY; await V.ncare(); window.scrollTo(0, y); }
 V.ncare = async () => {
   const [s, st] = await Promise.all([api('GET', '/api/ncare/summary'), api('GET', '/api/ncare/status')]);
-  if (!st.nerdio.connected && NCS.tab !== 'settings' && NCS.tab !== 'messages') NCS.tab = 'settings';
-  const badge = { tickets: s.open, leads: s.leads, requests: s.requests };
-  $('#main').innerHTML = `<div class="row sp"><h2>🧑‍⚕️ دكاترة Nerdio</h2><div class="row" style="gap:6px"><span class="mut">${st.sync_error ? `<b class="red">⚠️ ${esc(st.sync_error)}</b>` : st.last_sync ? `آخر تحديث للأرقام من ${ncAgo(st.last_sync)}` : 'الأرقام لسه متحدثتش'}</span><button class="btn g sm" id="ncsync">🔄 حدّث الأرقام</button></div></div>
-  <div class="kpis">${kpi(s.teachers, 'دكتور')}${kpi(money(s.paid), 'طالب دافع')}${kpi(money(s.free), 'طالب مجاني')}${kpi(money(s.gross) + ' ج', 'دخل الدكاترة كله')}${kpi(money(s.net) + ' ج', 'صافي ربحك منهم كله', s.net < 0)}${kpi(money(s.owed) + ' ج', 'كاش متأخر على الدكاترة', s.owed > 0)}${kpi(s.open, 'مشاكل مفتوحة', s.open > 0)}</div>
-  ${st.live ? '' : `<div class="panel" style="border:2px solid #f0b429;margin:10px 0"><b>🧪 وضع التجربة شغال</b><div class="mut">مفيش أي رسالة بتطلع لحد غير ${st.test_phones && st.test_phones.length ? 'أرقام التجربة: ' + esc(st.test_phones.join('، ')) : 'أرقام التجربة (لسه محطتش أرقام)'}. لما تتطمن شغّله للكل من «الربط والإعدادات».</div></div>`}
+  if (!st.nerdio.connected && !['settings', 'waiting', 'leads', 'log'].includes(NCS.tab)) NCS.tab = 'settings';
+  const badge = { waiting: s.waiting, leads: s.leads };
+  $('#main').innerHTML = `<div class="row sp"><h2>🧑‍⚕️ دكاترة Nerdio</h2><div class="row" style="gap:6px"><span class="mut">${st.nerdio.expired ? '<b class="red">⚠️ الدخول على نيرديو انتهى: «الربط والإعدادات» ← «فصل» ← «ربط نيرديو»</b>' : st.sync_error ? `<b class="red">⚠️ ${esc(st.sync_error)}</b>` : st.last_sync ? `آخر تحديث للأرقام من ${ncAgo(st.last_sync)}` : 'الأرقام لسه متحدثتش'}</span><button class="btn g sm" id="ncsync">🔄 حدّث الأرقام</button></div></div>
+  <div class="kpis">${kpi(s.teachers, 'دكتور')}${kpi(money(s.paid), 'طالب دافع')}${kpi(money(s.free), 'طالب مجاني')}${kpi(money(s.gross) + ' ج', 'دخل الدكاترة كله')}${kpi((s.net < 0 ? '-' : '') + money(Math.abs(s.net)) + ' ج', 'صافي ربحك منهم كله', s.net < 0)}${kpi(money(s.owed) + ' ج', 'ليك عند الدكاترة (كاش)', s.owed > 0)}${kpi(money(s.due) + ' ج', 'عليك للدكاترة (أونلاين)')}${kpi(s.waiting, 'مستنيين رد', s.waiting > 0)}</div>
   <div class="tabs" style="flex-wrap:wrap">${NC_TABS.map(([k, l]) => `<button data-nct="${k}" class="${NCS.tab === k ? 'on' : ''}">${l}${badge[k] ? ` <b class="p bad">${badge[k]}</b>` : ''}</button>`).join('')}</div><div id="ncb" style="margin-top:12px"></div>`;
-  $('#ncsync').onclick = async () => { await api('POST', '/api/ncare/sync'); toast('بيتحدث دلوقتي، استنى دقيقتين وافتح الصفحة تاني'); };
+  $('#ncsync').onclick = async () => { await api('POST', '/api/ncare/sync'); toast('بيتحدث دلوقتي، الأرقام هتتغير لوحدها خلال كام دقيقة'); };
   document.querySelectorAll('[data-nct]').forEach(b => (b.onclick = () => { NCS.tab = b.dataset.nct; V.ncare(); }));
   await NCV[NCS.tab](st);
 };
 const NCV = {};
+const NC_F = [['all', 'الكل'], ['owe', 'عليه ليك'], ['due', 'ليه عندك'], ['free', 'عنده مجاني'], ['pend', 'لسه مدفعوش'], ['low', 'أسعار أقل'], ['none', 'من غير كورسات'], ['susp', '⛔ موقوفين'], ['excl', '🚫 متشالين من الحسبة']];
+const ncFilters = () => `<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">${NC_F.map(([k, l]) => `<button class="btn ${NCS.f === k ? '' : 'g'} sm" data-ncf="${k}">${l}</button>`).join('')}</div>`;
+const ncBindFilters = () => document.querySelectorAll('[data-ncf]').forEach(b => (b.onclick = () => { NCS.f = b.dataset.ncf; NCV.doctors(); }));
 NCV.doctors = async () => {
-  const L0 = await api('GET', '/api/ncare/teachers'), F = [['all', 'الكل'], ['owe', 'عليه فلوس'], ['low', 'أسعار أقل'], ['free', 'عنده مجاني'], ['pend', 'لسه مدفعوش'], ['none', 'من غير كورسات'], ['susp', '⛔ موقوفين']];
-  if (NCS.f === 'susp') return ncSuspended(F);
-  const draw = () => { const q = NCS.q.trim(), L = L0.filter(d => (!q || d.name.includes(q)) && (NCS.f === 'all' || (NCS.f === 'owe' && d.owed > 0) || (NCS.f === 'low' && d.low > 0) || (NCS.f === 'free' && d.free > 0) || (NCS.f === 'pend' && d.pending > 0) || (NCS.f === 'none' && !d.courses_count)))
-      .sort((a, b) => NCS.f === 'free' ? b.free - a.free : NCS.f === 'pend' ? b.pending - a.pending : NCS.f === 'owe' ? b.owed - a.owed : NCS.f === 'low' ? b.low - a.low : b.net - a.net);
-    $('#ncl').innerHTML = L.length ? `<table class="stack"><thead><tr><th>الدكتور</th><th class="n">كورسات</th><th class="n">طلاب</th><th class="n">دافع</th><th class="n">مجاني</th><th class="n">دخله كله</th><th class="n">صافي ربحك</th><th class="n">عليه</th></tr></thead><tbody>${L.map(d => `<tr data-ncd="${esc(d.id)}" style="cursor:pointer"><td><b>${esc(d.name)}</b>${d.low ? `<div class="mut red">${d.low} طالب بأقل من السعر الأساسي</div>` : ''}${d.pending ? `<div class="mut">${d.pending} لسه مدفعوش</div>` : ''}</td><td class="n ${d.courses_count ? '' : 'red'}">${d.courses_count}</td><td class="n">${d.students}</td><td class="n">${d.paid}</td><td class="n ${d.students && d.free / d.students >= .3 ? 'red' : ''}">${d.free}${d.free && d.students ? `<div class="mut">${Math.round(d.free / d.students * 100)}٪</div>` : ''}</td><td class="n">${money(d.life_gross)}</td><td class="n">${ncNet(d.net)}</td><td class="n ${d.owed > 0 ? 'red' : 'mut'}">${d.owed > 0 ? money(d.owed) : '—'}</td></tr>`).join('')}</tbody></table>` : empty('مفيش دكاترة. لو لسه رابط نيرديو، دوس «حدّث الأرقام» واستنى شوية.');
+  if (NCS.f === 'susp' || NCS.f === 'excl') return ncAside();
+  const L0 = await api('GET', '/api/ncare/teachers');
+  const draw = () => { const q = NCS.q.trim(), L = L0.filter(d => (!q || d.name.toLowerCase().includes(q.toLowerCase())) && (NCS.f === 'all' || (NCS.f === 'owe' && d.owed > 0) || (NCS.f === 'due' && d.due > 0) || (NCS.f === 'low' && d.low > 0) || (NCS.f === 'free' && d.free > 0) || (NCS.f === 'pend' && d.pending > 0) || (NCS.f === 'none' && !d.courses_count)))
+      .sort((a, b) => NCS.f === 'free' ? b.free - a.free : NCS.f === 'pend' ? b.pending - a.pending : NCS.f === 'owe' ? b.owed - a.owed : NCS.f === 'due' ? b.due - a.due : NCS.f === 'low' ? b.low - a.low : a.rank - b.rank);
+    $('#ncl').innerHTML = L.length ? `<table class="stack"><thead><tr><th class="n">#</th><th>الدكتور</th><th class="n">نسبتك</th><th class="n">كورسات</th><th class="n">دافع</th><th class="n">مجاني</th><th class="n">دخله كله</th><th class="n">صافي ربحك</th><th class="n">الحساب</th></tr></thead><tbody>${L.map(d => `<tr data-ncd="${esc(d.id)}" class="click" style="cursor:pointer"><td class="n mut">${d.rank}</td><td><b>${esc(d.name)}</b>${d.low ? `<div class="mut red">${d.low} طالب بأقل من السعر الأساسي</div>` : ''}${d.pending ? `<div class="mut">${d.pending} لسه مدفعوش</div>` : ''}</td><td class="n">${ncRate(d)}</td><td class="n ${d.courses_count ? '' : 'red'}">${d.courses_count}</td><td class="n">${d.paid}</td><td class="n ${d.students && d.free / d.students >= .3 ? 'red' : ''}">${d.free}${d.free && d.students ? ` <span class="mut">(${Math.round(d.free / d.students * 100)}٪)</span>` : ''}</td><td class="n">${money(d.life_gross)}</td><td class="n">${ncNet(d.net)}</td><td class="n">${ncBal(d)}</td></tr>`).join('')}</tbody></table>` : empty(L0.length ? 'مفيش دكاترة بالفلتر ده' : 'مفيش دكاترة. لو لسه رابط نيرديو، دوس «حدّث الأرقام» واستنى شوية.');
     document.querySelectorAll('[data-ncd]').forEach(r => (r.onclick = () => ncDoctor(r.dataset.ncd))); };
-  $('#ncb').innerHTML = `<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px"><input id="ncq" placeholder="دوّر باسم الدكتور" value="${esc(NCS.q)}" style="max-width:260px">${F.map(([k, l]) => `<button class="btn ${NCS.f === k ? '' : 'g'} sm" data-ncf="${k}">${l}</button>`).join('')}</div><section class="panel" id="ncl"></section>`;
+  $('#ncb').innerHTML = `<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px"><input id="ncq" placeholder="دوّر باسم الدكتور" value="${esc(NCS.q)}" style="max-width:260px"></div>${ncFilters()}<p class="mut" style="margin:0 0 6px">مترتبين من اللي بيكسّبك أكتر للأقل. دوس على أي دكتور عشان تفتح ملفه.</p><section class="panel" id="ncl" style="padding:6px 10px"></section>`;
   $('#ncq').oninput = e => { NCS.q = e.target.value; draw(); };
-  document.querySelectorAll('[data-ncf]').forEach(b => (b.onclick = () => { NCS.f = b.dataset.ncf; NCV.doctors(); }));
-  draw();
+  ncBindFilters(); draw();
 };
-async function ncDoctor(id) {
-  const d = await api('GET', '/api/ncare/teachers/' + encodeURIComponent(id));
-  modal(`<b>${esc(d.name)}</b> <span class="mut" dir="ltr">${esc(d.phone || '')}</span>`, `
-  ${d.tg_link ? `<a class="btn a" href="${esc(d.tg_link)}" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex">💬 كلّمه على تليجرام</a>` : ''}
-  <div class="kpis" style="margin-top:10px">${kpi(d.courses_count, 'كورس')}${kpi(d.students, 'إجمالي الطلاب')}${kpi(d.paid, 'طالب دافع')}${kpi(d.free, 'طالب مجاني', d.students && d.free / d.students >= .3)}${d.pending ? kpi(d.pending, 'لسه مدفعوش') : ''}${kpi(money(d.life_gross) + ' ج', 'دخله كله')}${kpi((d.net < 0 ? '-' : '') + money(Math.abs(d.net)) + ' ج', d.net < 0 ? 'خسارة' : 'صافي ربحك منه كله', d.net < 0)}</div>
-  <section class="panel"><h3>حسابه</h3><table><tbody><tr><td colspan="2" class="mut"><b>من آخر تقفيل حساب</b></td></tr>
-   <tr><td>إيراده</td><td class="n">${money(d.gross)} ج</td></tr><tr><td>عمولتك (${d.commission}٪)</td><td class="n">${money(d.my_commission)} ج</td></tr>
-   ${d.fee_lines.map(x => `<tr><td class="mut">${esc(x.label)}</td><td class="n mut">${money(x.amount)} ج</td></tr>`).join('')}
-   <tr><td colspan="2" class="mut" style="padding-top:12px"><b>من أول ما اشترك</b></td></tr>
-   <tr><td>كل الفلوس اللي دخلت كورساته</td><td class="n">${money(d.life_gross)} ج</td></tr><tr><td>عمولتك عليها (${d.commission}٪ دلوقتي)</td><td class="n">${money(d.life_commission)} ج</td></tr>
+async function ncAside() {
+  const susp = NCS.f === 'susp', L = await api('GET', susp ? '/api/ncare/suspended' : '/api/ncare/excluded');
+  $('#ncb').innerHTML = `${ncFilters()}<p class="note">${susp ? 'الدكاترة اللي وقفت حسابهم كمعلمين على نيرديو. «رجّعه» بيرجّعه معلم تاني.' : 'الدكاترة دول مش داخلين في أي رقم من أرقام الصفحة. «رجّعه للحسبة» بيرجّعه.'}</p>
+  ${L.length ? L.map(d => `<div class="card" style="margin-bottom:8px"><div class="row sp"><b>${esc(d.name)}</b><span class="mut">${susp ? 'اتوقف من ' + ncAgo(d.suspended_at) + (d.suspended_by ? ' · ' + esc(d.suspended_by) : '') : 'اتشال من ' + ncAgo(d.excluded_at)}</span></div><div class="mut">${d.courses_count} كورس · ${d.students} طالب · دخله كله ${money(d.life_gross)} ج</div><button class="btn a sm" data-ncback="${esc(d.id)}" style="margin-top:6px">${susp ? '↩️ رجّعه معلم' : '↩️ رجّعه للحسبة'}</button></div>`).join('') : empty(susp ? 'مفيش دكاترة موقوفين' : 'مفيش دكاترة متشالين')}`;
+  ncBindFilters();
+  document.querySelectorAll('[data-ncback]').forEach(b => (b.onclick = async () => { if (susp && !confirm('ترجّعه معلم تاني على نيرديو؟')) return; b.disabled = true; await api('POST', `/api/ncare/teachers/${encodeURIComponent(b.dataset.ncback)}/${susp ? 'restore' : 'include'}`); toast(susp ? 'رجع معلم ✓' : 'رجع للحسبة ✓'); b.closest('.card').remove(); ncSoftHeader(); }));
+}
+// the numbers at the top only, without touching the list you're looking at
+async function ncSoftHeader() { try { const s = await api('GET', '/api/ncare/summary'), k = document.querySelector('#main .kpis'); if (!k) return; k.outerHTML = `<div class="kpis">${kpi(s.teachers, 'دكتور')}${kpi(money(s.paid), 'طالب دافع')}${kpi(money(s.free), 'طالب مجاني')}${kpi(money(s.gross) + ' ج', 'دخل الدكاترة كله')}${kpi((s.net < 0 ? '-' : '') + money(Math.abs(s.net)) + ' ج', 'صافي ربحك منهم كله', s.net < 0)}${kpi(money(s.owed) + ' ج', 'ليك عند الدكاترة (كاش)', s.owed > 0)}${kpi(money(s.due) + ' ج', 'عليك للدكاترة (أونلاين)')}${kpi(s.waiting, 'مستنيين رد', s.waiting > 0)}</div>`; } catch { /* */ } }
+async function ncDoctor(id, keep) {
+  const box = document.querySelector('#dlgc .db'), y = keep && box ? box.scrollTop : 0;
+  const d = await api('GET', '/api/ncare/teachers/' + encodeURIComponent(id)), DIR = { TEACHER_TO_PLATFORM: 'الدكتور دفعلك', PLATFORM_TO_TEACHER: 'إنت حوّلتله' };
+  modal(`<b>${esc(d.name)}</b>${d.rank ? ` <span class="mut">#${d.rank} من ${d.of} في الربح</span>` : ''}`, `
+  <section class="panel"><h3>بياناته</h3><table><tbody>
+   <tr><td>الموبايل</td><td class="n" dir="ltr">${esc(d.phone || '—')}</td></tr>
+   <tr><td>تليجرام</td><td class="n">${d.tg_username ? `<a href="https://t.me/${esc(d.tg_username)}" target="_blank" rel="noopener" dir="ltr">@${esc(d.tg_username)}</a>` : '<span class="mut">مش متربط</span>'}</td></tr>
+   <tr><td>سجّل على Nerdio</td><td class="n">${ncDate(d.joined)}${d.joined ? ` <span class="mut">(من ${ncAgo(Date.parse(d.joined))})</span>` : ''}</td></tr>
+   <tr><td>أول كورس</td><td class="n">${ncDate(d.first_course_at)}</td></tr>
+   <tr><td>آخر طالب دفع</td><td class="n">${d.last_paid_at ? `${ncDate(d.last_paid_at)} <span class="mut">(من ${ncAgo(Date.parse(d.last_paid_at))})</span>` : '<span class="mut">لسه مفيش</span>'}</td></tr>
+   <tr><td>نسبتك منه</td><td class="n"><span id="ncrv">${ncRate(d)}</span> <button class="btn g sm" id="ncre">✏️ عدّل</button></td></tr>
+  </tbody></table>
+   <form id="ncrf" hidden style="margin-top:6px"><div class="row" style="gap:6px;align-items:flex-end"><label style="flex:1">النسبة الجديدة ٪<input name="rate" type="number" step="0.5" min="0" max="100" value="${d.rate != null ? d.rate : ''}" required></label><button class="btn a sm">احفظ على نيرديو</button></div><p class="mut">بتتغير على نيرديو نفسها، وبتسري على الدفعات الجاية بس (اللي فاتت بتفضل بنسبتها).</p></form>
+   ${d.tg_link ? `<a class="btn a sm" href="${esc(d.tg_link)}" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;margin-top:8px">💬 كلّمه على تليجرام</a>` : ''}</section>
+  <div class="kpis">${kpi(d.courses_count, 'كورس')}${kpi(d.students, 'إجمالي الطلاب')}${kpi(d.paid, 'طالب دافع')}${kpi(d.free, 'طالب مجاني', d.students && d.free / d.students >= .3)}${d.pending ? kpi(d.pending, 'لسه مدفعوش') : ''}${kpi(money(d.life_gross) + ' ج', 'دخله كله')}${kpi((d.net < 0 ? '-' : '') + money(Math.abs(d.net)) + ' ج', d.net < 0 ? 'خسارة' : 'صافي ربحك منه كله', d.net < 0)}</div>
+  <section class="panel"><h3>فلوسه من أول ما اشترك</h3><table><tbody>
+   <tr><td>كل الفلوس اللي دخلت كورساته</td><td class="n">${money(d.life_gross)} ج</td></tr>
+   <tr><td>عمولتك عليها</td><td class="n">${money(d.life_commission)} ج</td></tr>
    ${d.life_fees ? `<tr><td>رسوم إضافية ليك (من غير ضرايب البنك)</td><td class="n">${money(d.life_fees)} ج</td></tr>` : ''}
-   <tr><td>تكلفته عليك (تخزين وسيرفر)</td><td class="n">${money(d.cloud_cost)} ج</td></tr><tr><td><b>${d.net < 0 ? 'خسارة' : 'صافي ربحك'}</b></td><td class="n">${ncNet(d.net)} ج</td></tr>
-   <tr><td>رصيده</td><td class="n ${d.owed > 0 ? 'red' : ''}">${d.owed > 0 ? `عليه ${money(d.owed)} ج${d.owed_since ? ` · من ${ncAgo(d.owed_since)}` : ''}` : 'مفيش عليه حاجة'}</td></tr>
-</tbody></table>
-   <div class="row" style="gap:6px;margin-top:8px">${d.owed > 0 ? '<button class="btn a sm" id="ncset">اطلب من الدكتور تقفيل الحساب</button>' : ''}<button class="btn g sm" id="ncpay">سجّل إنه دفع</button>${d.settle_asked_at ? `<span class="mut">آخر طلب تقفيل من ${ncAgo(d.settle_asked_at)}</span>` : ''}</div>
-   <form id="ncpf" hidden style="margin-top:8px"><div class="two"><label>المبلغ<input name="amount" type="number" value="${d.owed > 0 ? Math.round(d.owed) : ''}" required></label><label>التاريخ<input type="date" name="paid_on" value="${new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10)}" required></label></div><div class="two"><label>طريقة الدفع<input name="method" placeholder="تحويل بنكي، فودافون كاش…"></label><label>ملاحظة<input name="note"></label></div><button class="btn a sm">احفظ</button><p class="mut">ينفع تسجل دفعات قديمة بتاريخها. الدفعة بتتخصم من رصيده لحد ما التسوية تتعمل على نيرديو نفسه.</p></form>
-   <h3 style="margin-top:10px">الدفعات اللي دفعها</h3>${d.payments.length ? `<table><tbody>${d.payments.map(p => `<tr><td>${money(p.amount)} ج</td><td>${esc(p.paid_on)}</td><td class="mut">${esc(p.method || '—')}${p.note ? ' · ' + esc(p.note) : ''}${p.counted ? '' : ' · اتسوّت على نيرديو'}</td><td class="n"><button class="btn g sm" data-ncpd="${p.id}">امسح</button></td></tr>`).join('')}</tbody></table>` : '<p class="mut">مفيش دفعات متسجلة</p>'}
-   <p class="mut">آخر تحديث من نيرديو من ${ncAgo(d.synced_at)}${d.settlements ? ` · ${d.settlements} تقفيل حساب قبل كده` : ''}${d.check_diff > 2 ? ` · <b class="red">العمولة من الدفعات مختلفة ${d.check_diff}٪ عن حسابات نيرديو، اتحسب الرقم الأكبر</b>` : ''}</p></section>
+   <tr><td>تكلفته عليك (تخزين وسيرفر)</td><td class="n">- ${money(d.cloud_cost)} ج</td></tr>
+   <tr><td><b>${d.net < 0 ? 'خسارة' : 'صافي ربحك'}</b></td><td class="n">${ncNet(d.net)} ج</td></tr></tbody></table>
+   ${d.check_diff > 2 ? `<p class="mut red">العمولة من الدفعات مختلفة ${d.check_diff}٪ عن حسابات نيرديو، واتحسب الرقم الأكبر.</p>` : ''}</section>
+  <section class="panel"><h3>حسابه دلوقتي على نيرديو</h3>
+   <p style="font-size:1.1em">${d.owed > 0 ? `<b class="red">عليه ليك ${money(d.owed)} ج</b> <span class="mut">(عمولة الاشتراكات الكاش${d.owed_since ? ` · من ${ncAgo(d.owed_since)}` : ''})</span>` : d.due > 0 ? `<b>ليه عندك ${money(d.due)} ج</b> <span class="mut">(فلوس اتدفعت أونلاين ولسه متحوّلتلوش)</span>` : '<b class="ok">الحساب مقفول ✓ مفيش حاجة عليه ولا ليه</b>'}</p>
+   ${d.owed > 0 || d.due > 0 ? `<button class="btn a sm" id="ncca">🧾 قفّل حسابه على نيرديو</button>
+   <form id="nccf" hidden style="margin-top:8px"><p class="mut">${d.owed > 0 ? 'لما الدكتور يحوّلك العمولة' : 'لما تحوّل للدكتور فلوسه'}: اكتب المبلغ اللي اتحوّل وارفع صورة الإيصال. التقفيل بيتسجل على نيرديو نفسها زي صفحة الماليات هناك.</p>
+    <div class="two"><label>المبلغ اللي اتحوّل (ج)<input name="amount" type="number" step="0.01" min="0.01" value="${Math.round((d.owed || d.due) * 100) / 100}" required></label><label>صورة الإيصال<input name="receipt" type="file" accept="image/*" required></label></div>
+    <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="waive" value="1">لو المبلغ أقل من الرصيد: سامح في الباقي (الحساب يتقفل على صفر)</label>
+    <button class="btn a sm">تأكيد التقفيل</button></form>` : ''}
+   <h4 style="margin-top:12px">التقفيلات اللي فاتت</h4>${d.setl.length ? `<table><tbody>${d.setl.map(x => `<tr><td>${ncDate(x.at)}</td><td>${esc(DIR[x.dir] || 'تقفيل')}</td><td class="n"><b>${money(x.amount)} ج</b>${x.waived ? `<div class="mut">اتسامح في ${money(x.waived)} ج</div>` : ''}</td><td class="mut">${esc(x.by || '')}</td></tr>`).join('')}</tbody></table>` : '<p class="mut">مفيش تقفيلات قبل كده</p>'}
+   <p class="mut">آخر تحديث من نيرديو من ${ncAgo(d.synced_at)}</p></section>
   <section class="panel"><h3>الكورسات والأسعار</h3>${d.courses.length ? d.courses.map(c => `<div class="card" style="margin-bottom:6px"><div class="row sp"><b>${esc(c.title)}</b><span class="mut">السعر الأساسي ${money(c.base)} ${esc(c.currency)}</span></div><table><tbody>${c.tiers.map(t => `<tr${t.price < c.base ? ' class="red"' : ''}><td>${t.students} طالب</td><td class="n">بـ ${money(t.price)}${t.price < c.base ? ' · أقل من الأساسي' : ''}</td></tr>`).join('')}<tr><td>${c.free} طالب</td><td class="n ${c.free > c.paid ? 'red' : ''}">مجاني</td></tr>${c.pending ? `<tr><td>${c.pending} طالب</td><td class="n mut">اتسجلوا بسعر ولسه مدفعوش</td></tr>` : ''}</tbody></table><div class="row sp"><span>دخل الكورس كله: <b>${money(c.revenue)} ج</b></span><span class="mut">عمولتك: ${money(c.commission || 0)} ج</span></div></div>`).join('') + (d.low ? `<p class="red">⚠️ ${d.low} طالب مشتركين بأقل من السعر الأساسي</p>` : '') : '<p class="red">مفيش ولا كورس على الحساب لحد دلوقتي</p>'}</section>
-  <section class="panel"><h3>الفيدباك</h3>${d.feedback.length ? d.feedback.map(x => `<div style="margin-bottom:6px">${ncStars(x.rating)} ${esc(x.text || '')}<div class="mut">${x.who === 'teacher' ? 'منه' : 'من طالب عنده: ' + esc(x.cname || x.tg_name || '')} · من ${ncAgo(x.at)}</div></div>`).join('') : '<p class="mut">لسه مفيش</p>'}<button class="btn g sm" id="ncask">اطلب رأيه</button></section>
-  <section class="panel"><h3>⛔ إيقاف حسابه</h3><p class="mut">نوعه على نيرديو هيتغير من معلم لطالب، ويوصله على تليجرام إن حسابه اتعلق بقرار من الإدارة. تقدر ترجّعه بعدين من «⛔ موقوفين».</p><button class="btn g sm" id="ncsus" style="color:var(--btx)">إيقاف الحساب</button></section>
-  <section class="panel"><h3>مشاكله ومشاكل طلابه</h3>${d.tickets.length ? d.tickets.map(t => `<div style="margin-bottom:6px">${esc(t.first_text || '')}<div class="mut">${t.status === 'open' ? 'مفتوحة' : 'اتحلت'}${t.rating ? ' · ' + ncStars(t.rating) : ''} · ${t.kind === 'teacher' ? 'منه' : 'من ' + esc(t.cname || t.tg_name || 'طالب')} · من ${ncAgo(t.opened_at)}</div></div>`).join('') : '<p class="mut">مفيش</p>'}
-   ${d.requests.length ? `<h3>طلبات تغيير الأجهزة لطلابه</h3>${d.requests.map(r => `<div class="mut">${esc(r.student_name || '')} · ${esc({ done: 'اتعمل', rejected: 'اترفض', pending: 'مستني رده', to_staff: 'عند خدمة العملاء' }[r.status] || r.status)} · من ${ncAgo(r.created_at)}</div>`).join('')}` : ''}</section>`);
-  const re = () => ncDoctor(id);
-  if ($('#ncset')) $('#ncset').onclick = async () => { await api('POST', `/api/ncare/teachers/${encodeURIComponent(id)}/settle`); toast('رسالة تقفيل الحساب هتتبعتله على تليجرام'); re(); };
-  $('#ncpay').onclick = () => { $('#ncpf').hidden = !$('#ncpf').hidden; };
-  $('#ncpf').onsubmit = async e => { e.preventDefault(); await api('POST', `/api/ncare/teachers/${encodeURIComponent(id)}/payments`, Object.fromEntries(new FormData(e.target))); toast('الدفعة اتسجلت'); re(); };
-  document.querySelectorAll('[data-ncpd]').forEach(b => (b.onclick = async () => { await api('DELETE', '/api/ncare/payments/' + b.dataset.ncpd); re(); }));
-  $('#ncsus').onclick = async () => { if (!confirm(`متأكد إنك عايز توقف حساب ${d.name} كمعلم؟`)) return; await api('POST', `/api/ncare/teachers/${encodeURIComponent(id)}/suspend`); dlg.close(); toast('الحساب اتوقف ورسالة التعليق هتتبعتله'); V.ncare(); };
-  $('#ncask').onclick = async () => { await api('POST', `/api/ncare/teachers/${encodeURIComponent(id)}/ask-feedback`); toast('طلب رأيه هيتبعتله على تليجرام'); };
+  <section class="panel"><h3>الفيدباك</h3>${d.feedback.length ? d.feedback.map(x => `<div style="margin-bottom:6px">${ncStars(x.rating)} ${esc(x.text || '')}<div class="mut">${x.who === 'teacher' ? 'منه' : 'من طالب عنده: ' + esc(x.cname || x.tg_name || '')} · من ${ncAgo(x.at)}</div></div>`).join('') : '<p class="mut">لسه مفيش</p>'}</section>
+  <section class="panel"><h3>إجراءات</h3><div class="row" style="gap:6px;flex-wrap:wrap">${d.excluded ? '<button class="btn g sm" id="ncin">↩️ رجّعه للحسبة</button>' : '<button class="btn g sm" id="ncex">🚫 شيله من الحسبة</button>'}${d.suspended_at ? '' : '<button class="btn g sm" id="ncsus" style="color:var(--btx)">⛔ إيقاف حسابه كمعلم</button>'}</div>
+   <p class="mut">«شيله من الحسبة»: بيختفي من الأرقام والقايمة بس، ومفيش حاجة بتتغير على نيرديو. «إيقاف حسابه»: نوعه على نيرديو بيتغير لطالب ويوصله إن حسابه اتعلق.</p></section>`);
+  if (keep) { const b2 = document.querySelector('#dlgc .db'); if (b2) b2.scrollTop = y; }
+  const T = encodeURIComponent(id);
+  $('#ncre').onclick = () => { $('#ncrf').hidden = !$('#ncrf').hidden; };
+  $('#ncrf').onsubmit = async e => { e.preventDefault(); const btn = e.target.querySelector('button'); btn.disabled = true; try { await api('POST', `/api/ncare/teachers/${T}/commission`, { rate: new FormData(e.target).get('rate') }); toast('النسبة اتغيرت على نيرديو ✓'); await ncDoctor(id, true); ncSoftList(); } finally { btn.disabled = false; } };
+  if ($('#ncca')) $('#ncca').onclick = () => { $('#nccf').hidden = !$('#nccf').hidden; };
+  if ($('#nccf')) $('#nccf').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target), file = f.get('receipt');
+    if (!file || !file.size) return toast('ارفع صورة الإيصال');
+    const img = await ncShrink(file); if (img.size > 2.8e6) return toast('الصورة كبيرة، جرّب صورة أصغر');
+    if (!confirm(`هيتسجل تقفيل ${money(f.get('amount'))} ج لـ ${d.name} على نيرديو. متأكد؟`)) return;
+    const fd = new FormData(); fd.append('amount', f.get('amount')); fd.append('waive', f.get('waive') ? '1' : '0'); fd.append('receipt', img, img.name || 'receipt.jpg');
+    const btn = e.target.querySelector('button'); btn.disabled = true; btn.textContent = 'بيتسجل على نيرديو…';
+    try { await api('POST', `/api/ncare/teachers/${T}/close-account`, fd); toast('الحساب اتقفل على نيرديو ✓'); await ncDoctor(id, true); ncSoftList(); } catch (er) { btn.disabled = false; btn.textContent = 'تأكيد التقفيل'; throw er; } };
+  if ($('#ncex')) $('#ncex').onclick = async () => { if (!confirm(`تشيل ${d.name} من الحسبة؟ هيختفي من الأرقام والقايمة، وتقدر ترجّعه من «🚫 متشالين من الحسبة».`)) return; await api('POST', `/api/ncare/teachers/${T}/exclude`); dlg.close(); toast('اتشال من الحسبة ✓'); ncSoftList(); };
+  if ($('#ncin')) $('#ncin').onclick = async () => { await api('POST', `/api/ncare/teachers/${T}/include`); toast('رجع للحسبة ✓'); await ncDoctor(id, true); ncSoftList(); };
+  if ($('#ncsus')) $('#ncsus').onclick = async () => { if (!confirm(`متأكد إنك عايز توقف حساب ${d.name} كمعلم؟ نوعه على نيرديو هيتغير لطالب ويوصله إن حسابه اتعلق.`)) return; await api('POST', `/api/ncare/teachers/${T}/suspend`); dlg.close(); toast('الحساب اتوقف ✓'); ncSoftList(); };
 }
-async function ncSuspended(F) {
-  const L = await api('GET', '/api/ncare/suspended');
-  $('#ncb').innerHTML = `<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">${F.map(([k, l]) => `<button class="btn ${NCS.f === k ? '' : 'g'} sm" data-ncf="${k}">${l}</button>`).join('')}</div>
-  ${L.length ? L.map(d => `<div class="card" style="margin-bottom:8px"><div class="row sp"><b>${esc(d.name)}</b><span class="mut">اتوقف من ${ncAgo(d.suspended_at)}${d.suspended_by ? ' · ' + esc(d.suspended_by) : ''}</span></div><div class="mut">${d.courses_count} كورس · ${d.students} طالب · دخله كله ${money(d.life_gross)} ج</div><button class="btn a sm" data-ncres="${esc(d.id)}" style="margin-top:6px">↩️ رجّعه معلم</button></div>`).join('') : empty('مفيش دكاترة موقوفين')}`;
-  document.querySelectorAll('[data-ncf]').forEach(b => (b.onclick = () => { NCS.f = b.dataset.ncf; NCV.doctors(); }));
-  document.querySelectorAll('[data-ncres]').forEach(b => (b.onclick = async () => { if (!confirm('ترجّعه معلم تاني؟')) return; await api('POST', `/api/ncare/teachers/${encodeURIComponent(b.dataset.ncres)}/restore`); toast('رجع معلم ورسالة إعادة التفعيل هتتبعتله'); NCV.doctors(); }));
+// after an action: the list and the numbers update where you are (same tab, filter, search and scroll)
+async function ncSoftList() { if (view !== 'ncare' || NCS.tab !== 'doctors') return ncSoftHeader(); const y = window.scrollY; await NCV.doctors(); await ncSoftHeader(); window.scrollTo(0, y); }
+// photos from the phone camera are big: make them a normal JPEG before sending
+async function ncShrink(file) {
+  if (!/^image\//.test(file.type) || file.size < 1.2e6) return file;
+  try { const bmp = await createImageBitmap(file), s = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const b = await new Promise(r => c.toBlob(r, 'image/jpeg', .82)); return b ? new File([b], 'receipt.jpg', { type: 'image/jpeg' }) : file; } catch { return file; }
 }
-const NC_STEPS = [['talking', 'بيتكلم معانا'], ['steps_sent', 'اتبعتله الخطوات'], ['account', 'فتح حساب'], ['first_course', 'رفع أول كورس'], ['first_paid', 'أول طالب دفع']];
+const NC_KIND = { student: 'طالب', teacher: 'دكتور', lead: 'دكتور جديد', unknown: 'مش معروف' };
+NCV.waiting = async () => {
+  const W = await api('GET', '/api/ncare/waiting');
+  $('#ncb').innerHTML = `<p class="note">الرسايل اللي جت على حساب Nerdio ومحدش رد عليها لسه. أول ما حد من خدمة العملاء يرد من حساب Nerdio بتختفي لوحدها، ولو عدّى عليها ساعة بيوصل تنبيه لخدمة العملاء على البوت. السيستم مش بيرد على حد.</p>
+  ${W.length ? W.map(w => `<div class="card" style="margin-bottom:8px"><div class="row sp"><b>${esc(w.who)}</b><span class="${Date.now() - w.since > 36e5 ? 'red' : 'mut'}">من ${ncAgo(w.since)}</span></div><div style="white-space:pre-line;margin:4px 0">«${esc(w.last)}»</div><div class="row" style="gap:6px">${w.tg_username ? `<a class="btn g sm" href="https://t.me/${esc(w.tg_username)}" target="_blank" rel="noopener" style="text-decoration:none">💬 افتح الشات</a>` : ''}<button class="btn g sm" data-ncwd="${w.id}">✓ اترد عليه</button></div></div>`).join('') : empty('مفيش رسايل مستنية رد ✓')}`;
+  document.querySelectorAll('[data-ncwd]').forEach(b => (b.onclick = async () => { await api('POST', `/api/ncare/waiting/${b.dataset.ncwd}/done`); b.closest('.card').remove(); ncSoftHeader(); }));
+};
+const NC_STEPS = [['talking', 'اتسجل عندنا'], ['account', 'فتح حساب'], ['first_course', 'رفع أول كورس'], ['first_paid', 'أول طالب دفع']];
 NCV.leads = async () => {
   const L = await api('GET', '/api/ncare/leads');
-  $('#ncb').innerHTML = L.length ? L.map(l => { const i = l.lead_stage === 'done' ? 5 : NC_STEPS.findIndex(s => s[0] === l.lead_stage);
-    return `<div class="card" style="margin-bottom:8px"><div class="row sp"><b>${esc(l.name || l.tg_name || 'من غير اسم')}</b><span class="mut">${l.lead_stage === 'done' ? 'بقى دكتور ✓' : 'من ' + ncAgo(l.stage_at || l.created_at)}</span></div>
-    <div class="row" style="gap:4px;flex-wrap:wrap;margin:6px 0">${NC_STEPS.map((s, k) => pill((k < i ? '✓ ' : '') + s[1], k < i ? 'ok' : k === i ? 'warn' : 'pd')).join('')}</div>${l.phone ? `<span class="mut" dir="ltr">${esc(l.phone)}</span>` : ''}
-    ${l.lead_stage === 'done' ? '' : `<div class="row" style="gap:6px;margin-top:6px">${l.tg_username ? `<a class="btn g sm" href="https://t.me/${esc(l.tg_username)}" target="_blank" rel="noopener" style="text-decoration:none">💬 كلّمه</a>` : ''}${l.lead_stage === 'talking' ? `<button class="btn a sm" data-ncst="${l.id}">📨 ابعت خطوات التسجيل</button>` : `<button class="btn g sm" data-ncst="${l.id}">ابعت الخطوات تاني</button><button class="btn g sm" data-ncrm="${l.id}">ابعت تذكير</button>`}</div>`}</div>`; }).join('') : empty('لسه مفيش دكاترة جداد. أي حد يكلم حساب Nerdio ويختار «دكتور وعايز أسجل» هيظهر هنا.');
-  document.querySelectorAll('[data-ncst]').forEach(b => (b.onclick = async () => { await api('POST', `/api/ncare/leads/${b.dataset.ncst}/steps`); toast('خطوات التسجيل هتتبعت'); NCV.leads(); }));
-  document.querySelectorAll('[data-ncrm]').forEach(b => (b.onclick = async () => { await api('POST', `/api/ncare/leads/${b.dataset.ncrm}/remind`); toast('التذكير هيتبعت'); }));
+  $('#ncb').innerHTML = `<section class="panel"><h3>سجّل دكتور جديد</h3><p class="mut">خدمة العملاء بتسجلهم من البوت («🆕 دكتور جديد»)، وتقدر تسجل من هنا كمان. النظام بيتابعه لوحده: فتح حساب ← رفع كورس ← أول طالب دفع.</p><form id="ncld" class="row" style="gap:6px;align-items:flex-end;flex-wrap:wrap"><label style="flex:1;min-width:140px">الاسم<input name="name" required></label><label style="flex:1;min-width:140px">الموبايل<input name="phone" dir="ltr" required placeholder="01…"></label><button class="btn a sm">سجّل</button></form></section>
+  ${L.length ? L.map(l => { const i = l.lead_stage === 'done' ? 4 : Math.max(0, NC_STEPS.findIndex(s => s[0] === (l.lead_stage === 'steps_sent' ? 'talking' : l.lead_stage)));
+    return `<div class="card" style="margin-bottom:8px"><div class="row sp"><b>${esc(l.name || l.tg_name || 'من غير اسم')}</b><span class="mut">${l.lead_stage === 'done' ? 'بقى دكتور عنده طلاب ✓' : 'من ' + ncAgo(l.stage_at || l.created_at)}${l.added_by ? ' · سجّله ' + esc(l.added_by) : ''}</span></div>
+    <div class="row" style="gap:4px;flex-wrap:wrap;margin:6px 0">${NC_STEPS.map((s, k) => pill((k <= i ? '✓ ' : '') + s[1], k <= i ? 'ok' : k === i + 1 ? 'warn' : 'pd')).join('')}</div>
+    <div class="row sp">${l.phone ? `<a href="https://t.me/${esc(String(l.phone).replace(/[^\d+]/g, ''))}" target="_blank" rel="noopener" dir="ltr">${esc(l.phone)}</a>` : '<span></span>'}<button class="btn g sm" data-ncldx="${l.id}">امسح</button></div></div>`; }).join('') : empty('لسه مفيش دكاترة جداد.')}`;
+  $('#ncld').onsubmit = async e => { e.preventDefault(); const r = await api('POST', '/api/ncare/leads', Object.fromEntries(new FormData(e.target))); toast(String(r.msg || 'اتسجل').replace(/<[^>]+>/g, '').split('\n')[0]); NCV.leads(); ncSoftHeader(); };
+  document.querySelectorAll('[data-ncldx]').forEach(b => (b.onclick = async () => { if (!confirm('تمسحه من الجداد؟')) return; await api('DELETE', '/api/ncare/leads/' + b.dataset.ncldx); b.closest('.card').remove(); ncSoftHeader(); }));
 };
-const NC_KIND = { student: 'طالب', teacher: 'دكتور', lead: 'دكتور جديد', unknown: 'مش معروف' };
-NCV.tickets = async () => {
-  const T = await api('GET', '/api/ncare/tickets?status=' + NCS.tf);
-  $('#ncb').innerHTML = `<div class="tabs"><button data-nctf="open" class="${NCS.tf === 'open' ? 'on' : ''}">المفتوحة</button><button data-nctf="closed" class="${NCS.tf === 'closed' ? 'on' : ''}">اتحلت</button></div>
-  <p class="note">الرد بيكون من حساب تليجرام Nerdio عادي، والسيستم مش بيرد على حاجة غير الترحيب. لما المشكلة تخلص دوس «اتحلت» وصاحبها هيوصله طلب تقييم.</p>
-  ${T.length ? T.map(t => `<div class="card" style="margin-bottom:8px"><div class="row sp"><b>#${t.id} ${esc(String(t.first_text || '').slice(0, 140))}</b>${t.handoff && t.status === 'open' ? pill('محتاجة حد من الفريق', 'warn') : ''}</div>
-   <div class="mut">${pill(NC_KIND[t.kind] || '', 'pd')} ${esc(t.cname || t.tg_name || '')}${t.teacher_names.length ? ' · طالب عند ' + esc(t.teacher_names.join('، ')) : ''} · من ${ncAgo(t.opened_at)}${t.first_reply_at ? ` · اترد عليها بعد ${dur(t.first_reply_at - t.opened_at)}` : ' · <b class="red">لسه محدش رد</b>'}</div>
-   ${t.status === 'closed' ? `<div class="mut">${t.rating ? 'تقييم الحل: ' + ncStars(t.rating) + (t.rating_note ? ' «' + esc(t.rating_note) + '»' : '') : 'مستني تقييمه'}</div>` : `<div class="row" style="gap:6px;margin-top:6px">${t.tg_username ? `<a class="btn g sm" href="https://t.me/${esc(t.tg_username)}" target="_blank" rel="noopener" style="text-decoration:none">💬 رد على تليجرام</a>` : ''}<button class="btn g sm" data-ncm="${t.id}">المحادثة</button><button class="btn a sm" data-ncc="${t.id}">✅ اتحلت</button>${t.kind === 'lead' || t.kind === 'unknown' ? `<button class="btn g sm" data-ncst="${t.cid}">📨 خطوات التسجيل</button>` : ''}</div>`}</div>`).join('') : empty('مفيش')}`;
-  document.querySelectorAll('[data-nctf]').forEach(b => (b.onclick = () => { NCS.tf = b.dataset.nctf; NCV.tickets(); }));
-  document.querySelectorAll('[data-ncc]').forEach(b => (b.onclick = async () => { await api('POST', `/api/ncare/tickets/${b.dataset.ncc}/close`); toast('اتقفلت وطلب التقييم هيتبعت'); V.ncare(); }));
-  document.querySelectorAll('[data-ncst]').forEach(b => (b.onclick = async () => { await api('POST', `/api/ncare/leads/${b.dataset.ncst}/steps`); toast('خطوات التسجيل هتتبعت'); }));
-  document.querySelectorAll('[data-ncm]').forEach(b => (b.onclick = async () => { const M = await api('GET', `/api/ncare/tickets/${b.dataset.ncm}/msgs`), W = { in: 'هو', auto: 'رسالة تلقائية', ai: 'مساعد خدمة العملاء', staff: 'خدمة العملاء' };
-    modal(`<b>محادثة #${b.dataset.ncm}</b>`, M.map(m => `<div class="card" style="margin-bottom:6px;${m.dir === 'in' ? '' : 'background:var(--th)'}"><div class="mut">${W[m.dir] || m.dir} · ${fmt(m.at)}</div><div style="white-space:pre-line">${esc(m.text || '')}</div></div>`).join('') || empty('مفيش رسايل')); }));
-};
-NCV.requests = async () => {
-  const R = await api('GET', '/api/ncare/requests'), S = { done: ['اتعمل', 'ok'], rejected: ['اترفض', 'bad'], pending: ['مستني الدكتور', 'warn'], to_staff: ['مستني قرارك', 'bad'] };
-  $('#ncb').innerHTML = `<p class="note">ريست الجهاز: الأرقام السعودية تلقائي، والمصري بموافقة الدكتور على تليجرام. اللي بيغير جهازه كتير أو رقم تليجرام بتاعه مش هو رقم الحساب، بيروح للدكتور أو لخدمة العملاء.</p>
-  ${R.length ? `<table class="stack"><thead><tr><th>الطالب</th><th>النوع</th><th>الدكتور</th><th class="n">مرات آخر فترة</th><th>الحالة</th><th></th></tr></thead><tbody>${R.map(r => `<tr><td><b>${esc(r.student_name || '')}</b>${r.course ? `<div class="mut">${esc(r.course)}</div>` : ''}</td><td>${r.kind === 'device' ? '📱 جهاز' : '🔐 باسورد'}</td><td>${esc(r.tname || '—')}</td><td class="n">${r.resets ?? '—'}</td><td>${pill((S[r.status] || [r.status])[0], (S[r.status] || [0, 'pd'])[1])}<div class="mut">${esc(r.note && !/^\d{4}-/.test(r.note) ? r.note : '')} · من ${ncAgo(r.created_at)}</div></td><td class="n">${['pending', 'to_staff'].includes(r.status) ? `<button class="btn a sm" data-ncr="${r.id}" data-ok="1">✅ اعمل ريست</button> <button class="btn g sm" data-ncr="${r.id}" data-ok="0">❌ ارفض</button>` : ''}</td></tr>`).join('')}</tbody></table>` : empty('مفيش طلبات')}`;
-  document.querySelectorAll('[data-ncr]').forEach(b => (b.onclick = async () => { await api('POST', '/api/ncare/requests/' + b.dataset.ncr, { ok: b.dataset.ok === '1' }); toast('تمام'); NCV.requests(); }));
+NCV.log = async () => {
+  const R = await api('GET', '/api/ncare/requests');
+  $('#ncb').innerHTML = `<p class="note">كل ريست جهاز أو باسورد جديد خدمة العملاء عملوه من البوت. البوت بيقولهم قبل الريست لو الطالب بيغيّر جهازه كتير.</p>
+  ${R.length ? `<table class="stack"><thead><tr><th>الطالب</th><th>إيه اللي اتعمل</th><th class="n">غيّر جهازه آخر فترة</th><th>مين عمله</th><th>إمتى</th></tr></thead><tbody>${R.map(r => `<tr><td><b>${esc(r.student_name || '')}</b></td><td>${r.kind === 'device' ? '📱 ريست جهاز' : '🔐 باسورد جديد'}</td><td class="n ${r.resets >= 2 ? 'red' : ''}">${r.kind === 'device' ? r.resets ?? '—' : ''}</td><td>${esc(r.note || '')}</td><td>${fmt(r.decided_at)}</td></tr>`).join('')}</tbody></table>` : empty('لسه مفيش')}`;
 };
 NCV.feedback = async () => {
-  const [F, S] = await Promise.all([api('GET', '/api/ncare/feedback'), api('GET', '/api/ncare/settings')]), all_ = F.feedback, rt = F.ratings;
+  const [F, S, P] = await Promise.all([api('GET', '/api/ncare/feedback'), api('GET', '/api/ncare/settings'), api('GET', '/api/ncare/campaigns/preview')]), all_ = F.feedback;
   const av = a => a.length ? (a.reduce((s, x) => s + (x.rating || 0), 0) / a.length).toFixed(1) + ' / 5' : '—';
-  $('#ncb').innerHTML = `<section class="panel"><h3>ابعت طلب فيدباك دلوقتي</h3><form id="ncfb"><textarea name="text" rows="3" placeholder="سيبها فاضية وهيتختار صيغة من الصيغ الجاهزة"></textarea>
-   <div class="row" style="gap:12px;flex-wrap:wrap"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="to_students" checked>كل الطلاب (إعلان جوه التطبيق)</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="to_teachers" checked>كل المعلمين (تليجرام)</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="with_store" checked>واطلب تقييم على المتجر</label></div><button class="btn a">ابعت</button></form>
-   <p class="mut">وكمان بيتبعت لوحده كل شهر يوم ${esc(S.fb_day)} بصيغة مختلفة كل مرة (تتغير من «الربط والإعدادات»). المعلمين بيتبعتلهم واحد ورا التاني بفواصل علشان الحساب يفضل في أمان.</p>
-   ${F.campaigns.length ? `<div class="mut">آخر إرسال: ${F.campaigns.slice(0, 3).map(c => `${fmt(c.sent_at)}${c.auto ? ' (تلقائي)' : ''} · وصل ${c.sent_count}${c.errors ? ` · فشل ${c.errors}` : ''}`).join(' | ')}</div>` : ''}</section>
-  <div class="kpis">${kpi(av(all_), 'رأيهم في Nerdio')}${kpi(all_.length, 'رأي')}${kpi(av(rt), 'تقييم حل المشاكل')}${kpi(rt.length, 'تقييم')}</div>
-  <div class="row" style="gap:6px;margin-bottom:8px">${[['all', 'الكل'], ['teacher', 'دكاترة'], ['student', 'طلاب'], ['ratings', 'تقييم حل المشاكل'], ['low', 'ضعيف']].map(([k, l]) => `<button class="btn ${NCS.ff === k ? '' : 'g'} sm" data-ncff="${k}">${l}</button>`).join('')}</div><div id="ncfl"></div>`;
-  const items = NCS.ff === 'ratings' ? rt.map(x => ({ r: x.rating, t: x.rating_note, w: `${x.cname || x.tg_name || ''} · على: ${String(x.first_text || '').slice(0, 60)}`, at: x.at }))
-    : all_.filter(x => NCS.ff === 'all' || (NCS.ff === 'low' ? x.rating <= 3 : x.who === NCS.ff)).map(x => ({ r: x.rating, t: x.text, w: `${x.who === 'teacher' ? 'دكتور' : 'طالب'}: ${x.cname || x.tg_name || ''}${x.who === 'student' && x.tname ? ` (عند ${x.tname})` : ''}`, at: x.at }));
-  $('#ncfl').innerHTML = items.length ? items.map(x => `<div class="card" style="margin-bottom:6px">${ncStars(x.r)} ${x.t ? `<b>«${esc(x.t)}»</b>` : ''}<div class="mut">${esc(x.w)} · من ${ncAgo(x.at)}</div></div>`).join('') : empty('لسه مفيش');
+  $('#ncb').innerHTML = `<section class="panel"><h3>ابعت طلب فيدباك</h3><p class="mut">ده الشيء الوحيد اللي السيستم بيبعته، ومبيتبعتش غير لما تدوس «ابعت». الردود بتتسجل هنا لوحدها من غير ما حد يرد عليهم.</p>
+   <form id="ncfb"><textarea name="text" rows="3" placeholder="سيبها فاضية وهيتختار صيغة من الصيغ الجاهزة اللي تحت"></textarea>
+   <div style="display:grid;gap:4px;margin:6px 0"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="to_telegram" checked>كل اللي كلّمونا على تليجرام (${P.people} شخص)</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="to_students" checked>إعلان جوه التطبيق لطلاب كل الكورسات (${P.courses} كورس)</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="with_store" checked>ومعاه لينكات تقييم التطبيق على المتاجر</label></div>
+   <button class="btn a">ابعت</button></form>
+   <p class="mut">رسايل تليجرام بتتبعت واحدة كل نص دقيقة تقريباً علشان الحساب يفضل في أمان${P.people ? `، يعني حوالي ${P.minutes >= 60 ? Math.round(P.minutes / 6) / 10 + ' ساعة' : P.minutes + ' دقيقة'}` : ''}.</p>
+   ${F.campaigns.length ? `<div class="mut">آخر إرسال: ${F.campaigns.slice(0, 3).map(c => `${fmt(c.sent_at)} · وصل ${c.sent_count}${c.errors ? ` · فشل ${c.errors}` : ''}`).join(' | ')}</div>` : ''}</section>
+  <div class="kpis">${kpi(av(all_), 'رأيهم في Nerdio')}${kpi(all_.length, 'رأي')}${kpi(av(all_.filter(x => x.who === 'teacher')), 'رأي الدكاترة')}${kpi(av(all_.filter(x => x.who !== 'teacher')), 'رأي الطلاب')}</div>
+  <div class="row" style="gap:6px;margin-bottom:8px">${[['all', 'الكل'], ['teacher', 'دكاترة'], ['student', 'طلاب'], ['low', 'ضعيف']].map(([k, l]) => `<button class="btn ${NCS.ff === k ? '' : 'g'} sm" data-ncff="${k}">${l}</button>`).join('')}</div><div id="ncfl"></div>
+  <section class="panel"><h3>صيغ رسالة الفيدباك</h3><p class="mut">كذا صيغة، وتفصل بينهم بسطر فيه <b>---</b>. بيتختار صيغة مختلفة كل مرة.</p><textarea data-k="msg_feedback" rows="7">${esc(S.msg_feedback)}</textarea><h4>سطر تقييم المتجر</h4><textarea data-k="msg_store_line" rows="4">${esc(S.msg_store_line)}</textarea>
+   <label>App Store<input data-k="store_appstore" dir="ltr" value="${esc(S.store_appstore)}"></label><label>Google Play<input data-k="store_googleplay" dir="ltr" value="${esc(S.store_googleplay)}"></label><label>Huawei AppGallery<input data-k="store_appgallery" dir="ltr" value="${esc(S.store_appgallery)}"></label><button class="btn a sm" data-ncsv>احفظ</button></section>`;
+  const items = all_.filter(x => NCS.ff === 'all' || (NCS.ff === 'low' ? x.rating <= 3 : NCS.ff === 'teacher' ? x.who === 'teacher' : x.who !== 'teacher'));
+  $('#ncfl').innerHTML = items.length ? items.map(x => `<div class="card" style="margin-bottom:6px">${ncStars(x.rating)} ${x.text ? `<b>«${esc(x.text)}»</b>` : ''}<div class="mut">${x.who === 'teacher' ? 'دكتور' : 'طالب'}: ${esc(x.cname || x.tg_name || '')}${x.who !== 'teacher' && x.tname ? ` (عند ${esc(x.tname)})` : ''} · من ${ncAgo(x.at)}</div></div>`).join('') : empty('لسه مفيش');
+  ncSaveBoxes();
   document.querySelectorAll('[data-ncff]').forEach(b => (b.onclick = () => { NCS.ff = b.dataset.ncff; NCV.feedback(); }));
-  $('#ncfb').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target); if (!f.get('to_students') && !f.get('to_teachers')) return toast('اختار الطلاب أو المعلمين'); const r = await api('POST', '/api/ncare/campaigns', { text: f.get('text'), to_students: !!f.get('to_students'), to_teachers: !!f.get('to_teachers'), with_store: !!f.get('with_store') }); toast(`بدأ الإرسال${r.teachers ? ` · ${r.teachers} معلم` : ''}`); NCV.feedback(); };
+  $('#ncfb').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target), tg = !!f.get('to_telegram'), stu = !!f.get('to_students');
+    if (!tg && !stu) return toast('اختار تليجرام أو الطلاب جوه التطبيق');
+    if (!confirm(`هيتبعت طلب الفيدباك${tg ? ` لـ ${P.people} شخص على تليجرام` : ''}${tg && stu ? ' و' : ''}${stu ? `كإعلان في ${P.courses} كورس` : ''}. متأكد؟`)) return;
+    const r = await api('POST', '/api/ncare/campaigns', { text: f.get('text'), to_telegram: tg, to_students: stu, with_store: !!f.get('with_store') }); toast(`بدأ الإرسال${r.people ? ` · ${r.people} على تليجرام` : ''}${r.courses ? ` · ${r.courses} كورس` : ''}`); NCV.feedback(); };
 };
 NCV.report = async () => {
   const R = await api('GET', '/api/ncare/reports');
-  $('#ncb').innerHTML = `<div class="row sp"><p class="note" style="margin:0">التقرير بيتعمل لوحده أول كل شهر ويوصلك على تليجرام (ببلاش). التحليل والاقتراحات بالذكاء الاصطناعي بس لما تدوس الزرار.</p><button class="btn g sm" id="ncrb">اعمل تقرير الشهر اللي فات دلوقتي</button></div>
+  $('#ncb').innerHTML = `<div class="row sp"><p class="note" style="margin:0">التقرير بيتعمل لوحده أول كل شهر ويوصلك على بوت فيتال (ببلاش). التحليل والاقتراحات بالذكاء الاصطناعي بس لما تدوس الزرار.</p><button class="btn g sm" id="ncrb">اعمل تقرير الشهر اللي فات دلوقتي</button></div>
   ${R.length ? R.map(r => { const d = r.data || {}; return `<section class="panel"><div class="row sp"><h3>📈 ${esc(r.month)}</h3><button class="btn a sm" data-nca="${esc(r.month)}">🤖 حلّلي الشهر</button></div>
    ${d.baseline ? `<p>إيراد الدكاترة: <b>${money(d.revenue)} ج</b></p>` : '<p class="mut">ده أول تقرير، فمقارنة الإيراد هتبدأ من الشهر الجاي.</p>'}
-   <div class="kpis">${kpi(money(d.paid), 'طالب دافع')}${kpi(money(d.free), 'مجاني')}${kpi(d.low, 'بأقل من السعر')}${kpi(money(d.owed) + ' ج', 'كاش متأخر', d.owed > 0)}${kpi(d.new_leads, 'دكاترة جداد كلمونا')}${kpi(d.converted, 'وصلوا لأول طالب دافع')}${kpi(d.tickets, 'مشكلة')}${kpi(d.avg_reply_min != null ? d.avg_reply_min + ' د' : '—', 'متوسط الرد')}${kpi(d.rating ? d.rating + '/5' : '—', 'تقييم الحل')}${kpi(d.feedback_avg ? d.feedback_avg + '/5' : '—', 'رأيهم في Nerdio')}</div>
+   <div class="kpis">${kpi(money(d.paid), 'طالب دافع')}${kpi(money(d.free), 'مجاني')}${kpi(d.low, 'بأقل من السعر')}${kpi(money(d.owed) + ' ج', 'كاش متأخر', d.owed > 0)}${kpi(d.new_leads, 'دكاترة جداد')}${kpi(d.converted, 'وصلوا لأول طالب دافع')}${kpi(d.feedback_avg ? d.feedback_avg + '/5' : '—', 'رأيهم في Nerdio')}</div>
    ${(d.top || []).length ? `<div class="grid2"><div><b>🟢 الأحسن</b>${d.top.map(x => `<div>${esc(x.name)} <span class="mut">${money(x.revenue)} ج</span></div>`).join('')}</div><div><b>🔴 الأضعف</b>${(d.bottom || []).map(x => `<div>${esc(x.name)} <span class="mut">${money(x.revenue)} ج</span></div>`).join('')}</div></div>` : ''}
    ${r.ai ? `<div class="card" style="margin-top:10px;white-space:pre-line;line-height:1.8">${esc(r.ai)}</div>` : ''}</section>`; }).join('') : empty('لسه مفيش تقارير. أول تقرير هيتعمل أول الشهر، أو دوس الزرار فوق.')}`;
   $('#ncrb').onclick = async () => { await api('POST', '/api/ncare/reports/build', {}); NCV.report(); };
   document.querySelectorAll('[data-nca]').forEach(b => (b.onclick = async () => { b.disabled = true; b.textContent = 'بيحلل… (دقيقة)'; try { await api('POST', `/api/ncare/reports/${b.dataset.nca}/analyze`); } finally { NCV.report(); } }));
 };
-const NC_MSGS = [['msg_menu', 'الترحيب لحد مش معروف', 'مع أول رسالة في أي مشكلة جديدة'], ['msg_ask_phone', 'طلب الرقم (لو اختار ١ أو ٢)', 'بيتطلب مرة واحدة بس'], ['msg_known_greeting', 'ترحيب حد معروف', 'مرة واحدة في اليوم بالكتير. {الاسم} بيتكتب لوحده (الدكتور: دكتور علي)'], ['msg_phone_not_found', 'لو الرقم مش على Nerdio', ''], ['msg_lead_greeting', 'لو اختار ٣ (دكتور عايز يسجل)', 'خدمة العملاء بتكمل معاه، والخطوات بتتبعت بس بالزرار'],
-  ['msg_steps', 'رسالة خطوات التسجيل', 'بتتبعت بعد الفيديو. {لينك الداشبورد} {لينك البوت} {لينك القناة}'], ['msg_steps_ask_phone', 'سطر طلب الرقم بعد الخطوات', ''], ['msg_lead_reminder', 'تذكير الدكتور الجديد', ''], ['msg_rating', 'طلب تقييم حل المشكلة', 'بيتبعت بس لما خدمة العملاء تدوس «اتحلت»'], ['msg_rating_thanks', 'الشكر بعد التقييم أو الرأي', ''],
-  ['msg_settle', 'طلب تقفيل الحساب', '{الاسم} و {المبلغ}'], ['msg_feedback', 'رسالة الفيدباك الشهرية', 'صيغة مختلفة كل شهر'], ['msg_store_line', 'سطر تقييم المتجر', '{appstore} {googleplay} {appgallery}'], ['msg_dev_done', 'ريست الجهاز اتعمل', ''], ['msg_dev_no', 'ريست الجهاز اترفض', ''], ['msg_pw_done', 'الباسورد الجديد', '{الباسورد}'], ['msg_doctor_approve', 'سؤال الدكتور عن تغيير الجهاز', '{الطالب} {الكورس} {آخر مرة}'], ['msg_suspend', 'رسالة إيقاف حساب الدكتور', ''], ['msg_restore', 'رسالة رجوع الدكتور', '']];
-NCV.messages = async () => {
-  const [S, RR] = await Promise.all([api('GET', '/api/ncare/settings'), api('GET', '/api/ncare/replies')]);
-  $('#ncb').innerHTML = `<p class="note">كل رسالة تقدر تكتبلها كذا صيغة، وتفصل بينهم بسطر فيه <b>---</b>. النظام بيختار صيغة مختلفة كل مرة علشان الرسايل متبانش متكررة.</p>
-  <section class="panel"><h3>🎬 فيديو ولينكات خطوات التسجيل</h3><p class="mut">${S.steps_video_name ? 'الفيديو الحالي: ' + esc(S.steps_video_name) : 'لسه مفيش فيديو'} (لحد 50 ميجا)</p><div class="row" style="gap:6px"><input type="file" id="ncv" accept="video/*"><button class="btn g sm" id="ncvu">ارفع الفيديو</button></div>
-   <div class="two"><label>لينك الداشبورد<input data-k="link_dashboard" dir="ltr" value="${esc(S.link_dashboard)}"></label><label>لينك بوت تليجرام<input data-k="link_bot" dir="ltr" value="${esc(S.link_bot)}"></label></div><label>لينك قناة الجديد<input data-k="link_channel" dir="ltr" value="${esc(S.link_channel)}"></label><button class="btn a sm" data-ncsv>احفظ</button></section>
-  <section class="panel"><h3>⭐ لينكات التطبيق على المتاجر</h3><label>App Store<input data-k="store_appstore" dir="ltr" value="${esc(S.store_appstore)}"></label><label>Google Play<input data-k="store_googleplay" dir="ltr" value="${esc(S.store_googleplay)}"></label><label>Huawei AppGallery<input data-k="store_appgallery" dir="ltr" value="${esc(S.store_appgallery)}"></label><button class="btn a sm" data-ncsv>احفظ</button></section>
-  ${NC_MSGS.map(([k, t, h]) => `<section class="panel"><h3>${t}</h3>${h ? `<p class="mut">${esc(h)}</p>` : ''}<textarea data-k="${k}" rows="${k === 'kb' ? 8 : 5}">${esc(S[k])}</textarea><button class="btn a sm" data-ncsv>احفظ</button></section>`).join('')}
-  <section class="panel"><h3>📋 ردود جاهزة لخدمة العملاء</h3><p class="mut">بتظهر في بوت خدمة العملاء تحت زرار «📋 رد جاهز»</p>${RR.map(r => `<div class="card" style="margin-bottom:6px"><div class="row sp"><b>${esc(r.title)}</b><button class="btn g sm" data-ncrd="${r.id}">امسح</button></div><div>${esc(r.text)}</div></div>`).join('')}
-   <label>عنوان الرد<input id="ncrt" placeholder="زي: نسيت الباسورد"></label><label>نص الرد<textarea id="ncrx" rows="3"></textarea></label><button class="btn g sm" id="ncra">+ ضيف رد جاهز</button></section>`;
-  ncSaveBoxes();
-  $('#ncvu').onclick = async () => { const f = $('#ncv').files[0]; if (!f) return toast('اختار الفيديو الأول'); if (f.size > 49e6) return toast('الفيديو أكبر من 50 ميجا'); const fd = new FormData(); fd.append('video', f); toast('بيترفع…'); await api('POST', '/api/ncare/video', fd); toast('الفيديو اترفع'); NCV.messages(); };
-  $('#ncra').onclick = async () => { await api('POST', '/api/ncare/replies', { title: $('#ncrt').value, text: $('#ncrx').value }); toast('اتضاف'); NCV.messages(); };
-  document.querySelectorAll('[data-ncrd]').forEach(b => (b.onclick = async () => { await api('DELETE', '/api/ncare/replies/' + b.dataset.ncrd); NCV.messages(); }));
-};
-function ncSaveBoxes() { document.querySelectorAll('[data-ncsv]').forEach(b => (b.onclick = async () => { const box = b.closest('section'), body = {}; box.querySelectorAll('[data-k]').forEach(i => (body[i.dataset.k] = i.type === 'checkbox' ? (i.checked ? '1' : '0') : i.value)); await api('PUT', '/api/ncare/settings', body); toast('اتحفظ'); })); }
+function ncSaveBoxes() { document.querySelectorAll('[data-ncsv]').forEach(b => (b.onclick = async () => { const box = b.closest('section'), body = {}; box.querySelectorAll('[data-k]').forEach(i => (body[i.dataset.k] = i.type === 'checkbox' ? (i.checked ? '1' : '0') : i.value)); await api('PUT', '/api/ncare/settings', body); toast('اتحفظ ✓'); })); }
 NCV.settings = async st => {
   const S = await api('GET', '/api/ncare/settings'), t = st.telegram || {};
   $('#ncb').innerHTML = `
-  <section class="panel"><h3>١. نيرديو (حساب الأدمن)</h3><p class="mut">ده غير ربط نيرديو بتاع كل أكاديمية: هنا بتسجل دخول بحساب <b>أدمن المنصة</b> علشان يشوف كل الدكاترة والكورسات والفلوس.</p>
+  <section class="panel"><h3>١. نيرديو (حساب الأدمن)</h3><p class="mut">بتسجل دخول بحساب <b>أدمن المنصة</b> علشان يشوف كل الدكاترة والكورسات والفلوس، ويقدر يغيّر النسبة ويقفّل الحسابات ويعمل ريست وباسورد.</p>
    ${st.nerdio.connected && st.nerdio.expired ? '<p class="red">⚠️ الدخول على نيرديو انتهى. دوس «فصل» وبعدين «ربط نيرديو» تاني وسجّل بحساب الأدمن.</p>' : ''}
    ${st.nerdio.connected ? `<p class="ok">متربط ✅ ${st.nerdio.account ? esc(`${st.nerdio.account.name || ''} (${st.nerdio.account.role || ''})`) : ''}</p>${st.nerdio.account && st.nerdio.account.role && st.nerdio.account.role !== 'ADMIN' ? '<p class="red">⚠️ الحساب ده مش أدمن، فمش هيشوف كل الدكاترة. افصله واربط بحساب الأدمن.</p>' : ''}<button class="btn g sm" id="ncoff">فصل</button>`
      : `<label>لينك الـ MCP بتاع نيرديو<input id="ncmu" dir="ltr" value="${esc(st.nerdio.mcp_url || '')}"></label><button class="btn a" id="ncon">🔗 ربط نيرديو</button><p class="mut">هيفتحلك صفحة نيرديو، سجّل فيها بحساب الأدمن.</p>`}</section>
-  <section class="panel"><h3>٢. حساب تليجرام Nerdio (اللي خدمة العملاء بترد منه)</h3>
+  <section class="panel"><h3>٢. حساب تليجرام Nerdio</h3><p class="mut">السيستم بيقرا الرسايل بس علشان يعرف مين مستني رد، ومش بيرد على حد. الحاجة الوحيدة اللي بيبعتها منه هي الفيدباك لما تدوس «ابعت»، ورسالة الإيقاف لما توقف دكتور.</p>
    ${t.authorized ? `<p class="ok">متصل ✅ ${esc(t.me && (t.me.username ? '@' + t.me.username : t.me.name) || '')}</p><button class="btn g sm" id="nctgo">فصل الحساب</button>`
      : !t.up ? `<p class="red">${esc(t.error || 'خدمة حساب تليجرام مش شغالة على السيرفر')}</p>`
      : t.waiting ? `<label>اكتب الكود اللي وصل على تليجرام Nerdio<input id="nctc" dir="ltr" inputmode="numeric"></label><button class="btn a sm" id="nctcb">تأكيد</button><label style="margin-top:8px">ولو طلب باسورد التحقق بخطوتين<input id="nctp" type="password"></label><button class="btn g sm" id="nctpb">تأكيد الباسورد</button>`
      : `<label>رقم حساب Nerdio على تليجرام<input id="ncph" dir="ltr" placeholder="+2010…"></label><button class="btn a sm" id="nctl">ابعت الكود</button>`}</section>
-  <section class="panel"><h3>٣. بوت خدمة العملاء</h3><p class="mut">اعمل بوت جديد من @BotFather وحط التوكن هنا. البوت ده بيوصله كل مشكلة جديدة بأزرار «اتحلت» و«رد جاهز» و«خطوات التسجيل».</p>
+  <section class="panel"><h3>٣. بوت خدمة العملاء</h3><p class="mut">أداة لخدمة العملاء: «📱 ريست جهاز»، «🔐 باسورد جديد» (البوت يديهولهم يبعتوه)، «🔎 بيانات طالب»، «🆕 دكتور جديد» (الاسم والرقم). وبيوصلهم عليه تنبيه بالرسايل اللي عدّى عليها ساعة من غير رد.</p>
    <label>توكن البوت ${st.bot_set ? '<span class="ok">(متسجل)</span>' : ''}<input data-k="bot_token" dir="ltr" placeholder="${st.bot_set ? 'سيبه فاضي لو مش هتغيره' : '123456:AA…'}"></label><button class="btn a sm" data-ncsv>احفظ</button>
-   ${st.staff_link ? `<p style="margin-top:8px"><b>من حساب تليجرام Nerdio</b> افتح اللينك ده ودوس Start:</p><a class="btn g sm" href="${esc(st.staff_link)}" target="_blank" rel="noopener" style="text-decoration:none">ربط حساب Nerdio بالبوت @${esc(st.bot || '')}</a> <span class="mut">${st.staff_count ? 'متربط ✓' : ''}</span>` : ''}
-   <p class="mut">تنبيهاتك إنت (رسايل متأخرة، دكاترة جداد، تقييمات ضعيفة، التقرير الشهري) بتوصلك على بوت فيتال العادي.</p></section>
-  <section class="panel"><h3>٤. وضع التجربة والتشغيل</h3>
-   <p class="mut">السيستم بيرحّب بس (والجديد يختار هو مين ويبعت رقمه)، وبعدها بيسكت وخدمة العملاء هي اللي تكمل. ريست الجهاز والباسورد بيوصلوا لخدمة العملاء في البوت بزرار، ومفيش رسالة جماعية بتطلع غير لما تدوس إنت.</p>
-   <p>${S.live === '1' ? '<b class="ok">✅ شغال للكل</b>' : '<b>🧪 وضع التجربة:</b> بيرد بس على أرقام التجربة، وأي حد تاني رسايله بتتسجل بس ومحدش بيوصله حاجة.'}</p>
-   <label>أرقام التجربة (رقم أو يوزر تليجرام، افصل بينهم بفاصلة)<input data-k="test_phones" dir="ltr" value="${esc(S.test_phones || '')}" placeholder="+2010…, @username"></label><button class="btn a sm" data-ncsv>احفظ</button>
-   <div class="row" style="gap:6px;margin-top:8px">${S.live === '1' ? '<button class="btn g sm" id="nclive0">🧪 رجّعه لوضع التجربة</button>' : '<button class="btn a sm" id="nclive1">🚀 شغّله للكل</button>'}<button class="btn g sm" id="nclog">📜 كل الرسايل اللي طلعت من السيستم</button></div></section>
-  <section class="panel"><h3>٥. المواعيد والحدود</h3>
-   <div class="two"><label>نبهني لو رسالة عدى عليها كام دقيقة من غير رد<input type="number" data-k="late_minutes" value="${esc(S.late_minutes)}"></label><label>نبهني لو دكتور جديد واقف في خطوة كام يوم<input type="number" data-k="lead_stuck_days" value="${esc(S.lead_stuck_days)}"></label></div>
-   <h4>طلب تقفيل الحساب</h4><div class="two"><label>يتطلب لما المبلغ يعدّي (جنيه)<input type="number" data-k="settle_amount" value="${esc(S.settle_amount)}"></label><label>أو لما يعدّي على أقدم مبلغ (يوم)<input type="number" data-k="settle_days" value="${esc(S.settle_days)}"></label></div>
-   <label>الطريقة<select data-k="settle_mode">${opts([['notify', 'يقولي بس وأنا أطلب بنفسي'], ['off', 'مقفول']], S.settle_mode)}</select></label>
-   <h4>ريست الجهاز</h4><div class="two"><label>عدد المرات اللي بعدها ينبّه خدمة العملاء إنه بيغيّر كتير<input type="number" data-k="dev_limit" value="${esc(S.dev_limit)}"></label><label>خلال كام يوم<input type="number" data-k="dev_days" value="${esc(S.dev_days)}"></label></div>
-   <label>لو الدكتور مردش على طلب الجهاز خلال (ساعة) يروح لخدمة العملاء<input type="number" data-k="approve_hours" value="${esc(S.approve_hours)}"></label>
-   <h4>الفيدباك والتقرير</h4><div class="two"><label>يوم إرسال الفيدباك كل شهر<input type="number" data-k="fb_day" value="${esc(S.fb_day)}"></label><label>يوم التقرير الشهري<input type="number" data-k="report_day" value="${esc(S.report_day)}"></label></div>
-   <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-k="fb_on" ${S.fb_on === '1' ? 'checked' : ''}>فكّرني بالفيدباك كل شهر (مش بيتبعت غير لما أدوس)</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-k="fb_store" ${S.fb_store === '1' ? 'checked' : ''}>ومعاه تقييم المتجر</label>
-   <label>سعر الدولار (لحساب تكلفة التخزين)<input type="number" data-k="usd_rate" value="${esc(S.usd_rate)}"></label><button class="btn a sm" data-ncsv>احفظ</button></section>`;
+   ${st.staff_link ? `<p style="margin-top:8px">أي حساب من خدمة العملاء يفتح اللينك ده ويدوس Start عشان يتربط:</p><a class="btn g sm" href="${esc(st.staff_link)}" target="_blank" rel="noopener" style="text-decoration:none">ربط حساب بالبوت @${esc(st.bot || '')}</a> <span class="mut">${st.staff_count ? `متربط ${st.staff_count} ✓` : ''}</span>` : ''}</section>
+  <section class="panel"><h3>٤. التنبيهات</h3>
+   <div class="two"><label>نبّه خدمة العملاء لو رسالة عدّى عليها (دقيقة) من غير رد<input type="number" data-k="late_minutes" value="${esc(S.late_minutes)}"></label><label>نبّهني لو دكتور جديد واقف في خطوة كام يوم<input type="number" data-k="lead_stuck_days" value="${esc(S.lead_stuck_days)}"></label></div>
+   <div class="two"><label>الطالب «بيغيّر جهازه كتير» لو غيّره (مرات)<input type="number" data-k="dev_limit" value="${esc(S.dev_limit)}"></label><label>خلال كام يوم<input type="number" data-k="dev_days" value="${esc(S.dev_days)}"></label></div>
+   <div class="two"><label>فكّرني بالفيدباك كل شهر يوم<input type="number" data-k="fb_day" value="${esc(S.fb_day)}"></label><label>يوم التقرير الشهري<input type="number" data-k="report_day" value="${esc(S.report_day)}"></label></div>
+   <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-k="fb_on" ${S.fb_on === '1' ? 'checked' : ''}>فكّرني بالفيدباك كل شهر (مش بيتبعت غير لما أدوس)</label>
+   <label>سعر الدولار (لحساب تكلفة التخزين)<input type="number" data-k="usd_rate" value="${esc(S.usd_rate)}"></label><button class="btn a sm" data-ncsv>احفظ</button></section>
+  <section class="panel"><h3>٥. رسايل إيقاف الدكتور</h3><label>رسالة الإيقاف<textarea data-k="msg_suspend" rows="3">${esc(S.msg_suspend)}</textarea></label><label>رسالة الرجوع<textarea data-k="msg_restore" rows="2">${esc(S.msg_restore)}</textarea></label><button class="btn a sm" data-ncsv>احفظ</button>
+   <div style="margin-top:8px"><button class="btn g sm" id="nclog">📜 كل الرسايل اللي طلعت من السيستم</button></div></section>`;
   ncSaveBoxes();
   const go = () => V.ncare();
   if ($('#ncon')) $('#ncon').onclick = async () => { const u = $('#ncmu').value.trim(); if (u) await api('PUT', '/api/ncare/mcp-url', { url: u }); const r = await api('POST', '/api/ncare/oauth/start'); location.href = r.url; };
@@ -2716,11 +2728,9 @@ NCV.settings = async st => {
   if ($('#nctl')) $('#nctl').onclick = async () => { await api('POST', '/api/ncare/tg/login', { phone: $('#ncph').value.trim() }); toast('الكود اتبعت على تليجرام Nerdio'); go(); };
   if ($('#nctcb')) $('#nctcb').onclick = async () => { const r = await api('POST', '/api/ncare/tg/code', { code: $('#nctc').value.trim() }); toast(r.need === 'password' ? 'اكتب باسورد التحقق بخطوتين' : 'اتصل ✅'); if (r.need !== 'password') go(); };
   if ($('#nctpb')) $('#nctpb').onclick = async () => { await api('POST', '/api/ncare/tg/password', { password: $('#nctp').value }); toast('اتصل ✅'); go(); };
-  if ($('#nclive1')) $('#nclive1').onclick = async () => { if (!confirm('متأكد؟ من اللحظة دي السيستم هيرحّب بكل اللي يكلّم حساب Nerdio.')) return; await api('PUT', '/api/ncare/settings', { live: '1' }); toast('اتشغل للكل'); go(); };
-  if ($('#nclive0')) $('#nclive0').onclick = async () => { await api('PUT', '/api/ncare/settings', { live: '0' }); toast('رجع لوضع التجربة'); go(); };
-  $('#nclog').onclick = async () => { const L = await api('GET', '/api/ncare/sent-log'), ST = { sent: '✅ اتبعتت', blocked: '🧪 اتمنعت (وضع التجربة)', failed: '❌ موصلتش' };
-    modal('كل الرسايل اللي طلعت من السيستم', `${L.length ? `<table><tbody>${L.map(x => `<tr><td><b>${esc(x.to_name || '')}</b><div class="mut">${ncAgo(x.at)} · ${ST[x.status] || esc(x.status)}</div></td><td style="white-space:pre-wrap">${esc(String(x.text || '').slice(0, 300))}</td></tr>`).join('')}</tbody></table>` : empty('لسه مفيش رسايل')}`); };
   if ($('#nctgo')) $('#nctgo').onclick = async () => { if (!confirm('تفصل حساب تليجرام Nerdio من النظام؟')) return; await api('POST', '/api/ncare/tg/logout'); go(); };
+  $('#nclog').onclick = async () => { const L = await api('GET', '/api/ncare/sent-log'), ST = { sent: '✅ اتبعتت', blocked: '🧪 اتمنعت', failed: '❌ موصلتش' };
+    modal('كل الرسايل اللي طلعت من السيستم', L.length ? `<table><tbody>${L.map(x => `<tr><td><b>${esc(x.to_name || '')}</b><div class="mut">${ncAgo(x.at)} · ${ST[x.status] || esc(x.status)}</div></td><td style="white-space:pre-wrap">${esc(String(x.text || '').slice(0, 300))}</td></tr>`).join('')}</tbody></table>` : empty('لسه مفيش رسايل')); };
 };
 
 boot();
