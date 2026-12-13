@@ -18,6 +18,9 @@ module.exports = function register(route) {
   route('POST', '/api/ncare/teachers/:id/settle', async ({ u, p }) => { own(u); return wrap(() => NC.settle(p.id)); });
   route('POST', '/api/ncare/teachers/:id/ask-feedback', async ({ u, p }) => { own(u); return wrap(() => NC.askOne(p.id)); });
 
+  route('GET', '/api/ncare/suspended', async ({ u }) => { own(u); return NC.suspendedList(); });
+  route('POST', '/api/ncare/teachers/:id/suspend', async ({ u, p }) => { own(u); return wrap(() => NC.suspend(p.id, u.name)); });
+  route('POST', '/api/ncare/teachers/:id/restore', async ({ u, p }) => { own(u); return wrap(() => NC.restore(p.id)); });
   route('GET', '/api/ncare/leads', async ({ u }) => { own(u); return NC.leads(); });
   route('POST', '/api/ncare/leads/:id/steps', async ({ u, p }) => { own(u); return wrap(() => NC.sendSteps(Number(p.id))); });
   route('POST', '/api/ncare/leads/:id/remind', async ({ u, p }) => { own(u); return wrap(() => NC.leadReminder(Number(p.id))); });
@@ -37,6 +40,7 @@ module.exports = function register(route) {
   route('POST', '/api/ncare/reports/build', async ({ u, body }) => { own(u); const m = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : NC.prevMonth(require('./logic').dayStr().slice(0, 7)); return NC.buildMonth(m); });
   route('POST', '/api/ncare/reports/:m/analyze', async ({ u, p }) => { own(u); return wrap(() => NC.analyze(p.m)); });
 
+  route('GET', '/api/ncare/sent-log', async ({ u }) => { own(u); return NC.sentLog(); });
   route('GET', '/api/ncare/settings', async ({ u }) => { own(u); return NC.settingsGet(); });
   route('PUT', '/api/ncare/settings', async ({ u, body }) => { own(u); return NC.settingsSet(body); }, { noAudit: true });
   route('POST', '/api/ncare/video', async ({ u, files }) => { own(u); return wrap(() => NC.saveVideo(files.video || files.file)); });

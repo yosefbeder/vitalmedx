@@ -53,16 +53,28 @@ async function tokenReq(o, params) {
 async function finish(code, state) {
   const o = pget('nc_oauth'); if (!o || !o.pending || o.pending.state !== state || Date.now() - o.pending.at > 15 * 60e3) throw err('رابط الدخول انتهى، دوس «ربط نيرديو» تاني');
   await tokenReq(o, { grant_type: 'authorization_code', code, redirect_uri: o.redirect_uri, code_verifier: o.pending.verifier });
-  sess = null; const me = await identity().catch(() => null); pset('nc_account', me); return me;
+  sess = null; pset('nc_expired', null); const me = await identity().catch(() => null); pset('nc_account', me); return me;
 }
+// one refresh at a time: Nerdio gives a new refresh token each time and refuses the old one (invalid_grant),
+// so several calls refreshing together used to break the link
+let refreshing = null;
 async function token(force) {
   const o = pget('nc_oauth'); if (!o || !o.access_token) throw err('نيرديو مش مربوط. اربطه من إعدادات «دكاترة Nerdio»');
   if (!force && o.expires_at > Date.now()) return o.access_token;
-  if (!o.refresh_token) throw err('الدخول على نيرديو انتهى. اربطه تاني', 401);
-  return (await tokenReq(o, { grant_type: 'refresh_token', refresh_token: o.refresh_token })).access_token;
+  if (!refreshing) {
+    const used = o.access_token;
+    refreshing = (async () => {
+      const cur = pget('nc_oauth') || o; if (cur.access_token !== used && cur.expires_at > Date.now()) return cur; // someone else already refreshed
+      if (!cur.refresh_token) throw err('الدخول على نيرديو انتهى. من «الربط والإعدادات» دوس «فصل» وبعدين «ربط نيرديو» تاني', 401);
+      try { return await tokenReq(cur, { grant_type: 'refresh_token', refresh_token: cur.refresh_token }); }
+      catch (e) { if (/invalid_grant/.test(e.message)) { pset('nc_expired', Date.now()); throw err('الدخول على نيرديو انتهى. من «الربط والإعدادات» دوس «فصل» وبعدين «ربط نيرديو» تاني', 401); } throw e; }
+    })().finally(() => { refreshing = null; });
+  }
+  return (await refreshing).access_token;
 }
 function disconnect() { pset('nc_oauth', null); pset('nc_account', null); sess = null; }
 const account = () => pget('nc_account');
+const expired = () => !!pget('nc_expired');
 
 let sess = null, rid = 0;
 async function post(body, sid, tok) {
@@ -98,4 +110,4 @@ const read = (action, parameters, query) => tool('read_dashboard', { action, ...
 const change = (action, parameters, body) => tool('change_dashboard', { action, ...(parameters ? { parameters } : {}), ...(body ? { body } : {}) });
 async function identity() { const r = await tool('dashboard_identity', {}); const u = (r && r.user) || r || {}; return { name: u.fullName || u.name || null, role: u.role || null }; }
 
-module.exports = { pget, pset, mcpUrl, connected, start, finish, disconnect, account, identity, read, change };
+module.exports = { token, expired, pget, pset, mcpUrl, connected, start, finish, disconnect, account, identity, read, change };

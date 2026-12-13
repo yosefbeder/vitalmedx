@@ -38,12 +38,19 @@ CREATE TABLE IF NOT EXISTS snapshots(month TEXT NOT NULL, teacher_id TEXT NOT NU
 CREATE TABLE IF NOT EXISTS monthly(month TEXT PRIMARY KEY, data TEXT, ai TEXT, at INTEGER);
 `);
 const nz = a => a.map(x => (x === undefined ? null : typeof x === 'boolean' ? (x ? 1 : 0) : x));
+db.exec('CREATE TABLE IF NOT EXISTS sent_log(id INTEGER PRIMARY KEY, at INTEGER, to_name TEXT, to_ref TEXT, text TEXT, status TEXT, dir TEXT)');
+try { db.exec('ALTER TABLE contacts ADD COLUMN greeted_at INTEGER'); } catch { /* there */ }
+for (const [c, d] of [['own', 'INTEGER DEFAULT 0'], ['pending', 'INTEGER DEFAULT 0'], ['suspended_at', 'INTEGER'], ['suspended_by', 'TEXT']]) { try { db.exec(`ALTER TABLE teachers ADD COLUMN ${c} ${d}`); } catch { /* there */ } }
 const one = (s, ...a) => db.prepare(s).get(...nz(a)), all = (s, ...a) => db.prepare(s).all(...nz(a)), run = (s, ...a) => db.prepare(s).run(...nz(a));
 const err = (m, status = 400) => Object.assign(new Error(m), { status });
 const now = () => Date.now();
 const L = () => require('./logic');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const J = (s, d) => { try { return s == null ? d : JSON.parse(s); } catch { return d; } };
+// our own academies on Nerdio (MEDX ACADEMY, A+ Academy, Medly Academy): their students are served as usual,
+// but they are never counted with the teachers (lists, totals, reports, settle requests, teachers' feedback)
+const OWN_IDS = new Set(['5de609b5-7299-43a9-b7c8-68b3b73fd2d5', '558462b6-76cb-492d-b2e8-5b2586979a6c', '1f961a53-3548-4dac-8f4c-5630ec1c2556']);
+const isOwn = t => OWN_IDS.has(t.id) || /^(medx academy|a\+ academy|medly academy)$/i.test(String(t.fullName || t.name || '').trim());
 const money = n => Math.round(Number(n) || 0).toLocaleString('en-US');
 
 /* ---------------- settings (several wordings per message, split by a line of ---) ---------------- */
@@ -66,6 +73,8 @@ const DEF = {
   msg_dev_no: 'للأسف طلب تغيير الجهاز مقبلش. ممكن تتواصل مع الدكتور بتاعك بخصوصه 🙏',
   msg_pw_done: 'تمام ✅ الباسورد الجديد: {الباسورد}\nادخل بيه وغيّره من الإعدادات لو حبيت.',
   msg_doctor_approve: 'أهلاً يا دكتور 👋\nالطالب {الطالب}{الكورس} عايز يغير الجهاز اللي بيتفرج منه.\n{آخر مرة}\nاكتب ١ للموافقة أو ٢ للرفض.',
+  msg_suspend: 'أهلاً يا دكتور 👋\nتم تعليق حسابك كمعلم على Nerdio بقرار من الإدارة.\nلمزيد من المعلومات تواصل مع الدعم.',
+  msg_restore: 'أهلاً يا دكتور 👋\nتم إعادة تفعيل حسابك كمعلم على Nerdio ✅',
   msg_handoff: 'ثواني هحوّلك لزميلي يكمل معاك 🙏\n---\nلحظة واحدة، هخلّي حد من الفريق يرد عليك حالاً.',
   kb: 'Nerdio منصة كورسات أونلاين للدكاترة والمعلمين (موقع وتطبيقات آيفون وأندرويد وهواوي وماك وويندوز).\n- الطالب بيتفرج من جهاز واحد بس، ولو غيّر الموبايل محتاج ريست للجهاز.\n- العمولة على الطلاب الدافعين بس، والمجاني ملوش عمولة.\n- التحميل: https://nerdio.app/download',
   link_dashboard: '', link_bot: '', link_channel: '',
@@ -74,10 +83,10 @@ const DEF = {
   store_appgallery: 'https://appgallery.huawei.com/app/C118858649',
   steps_video: '', steps_video_name: '',
   late_minutes: '30', lead_stuck_days: '3', usd_rate: '50', rating_hours: '48', feedback_days: '7',
-  settle_mode: 'send', settle_amount: '3000', settle_days: '30',
+  settle_mode: 'notify', settle_amount: '3000', settle_days: '30',
   fb_day: '10', fb_on: '1', fb_store: '1', report_day: '1',
   dev_limit: '2', dev_days: '30', approve_hours: '24',
-  ai_on: '1',
+  ai_on: '0', live: '0', test_phones: '',
   bot_token: '', bot_username: '', bot_code: '', staff_chats: '[]', bot_offset: '0', inbox_after: '0',
 };
 const SECRET = ['bot_token'];
@@ -111,11 +120,13 @@ const tail9 = p => String(p || '').replace(/\D/g, '').slice(-9);
 const samePhone = (a, b) => !!a && !!b && tail9(a).length === 9 && tail9(a) === tail9(b);
 function parseRating(text) {
   const t = toEn(text).trim(); const m = t.match(/^(?:⭐\s*)?([1-5])(?:\s*\/\s*(?:5|10))?(?![\d])/);
+  if (!m && t.length <= 80 && /قي?ّ?م|تقييم|نجم|نجوم|اديت|إديت|ادتكم|اديتكم|درج|من\s*5|\/\s*5/.test(t)) { const m2 = t.match(/(?<!\d)([1-5])(?!\d)/); if (m2) return { rating: +m2[1], note: t.length > 25 ? t : '' }; } // «قيمت 5»، «اديتكم 5 نجوم»
   if (!m) { const st = (t.match(/⭐|★/g) || []).length; return st >= 1 && st <= 5 && t.replace(/⭐|★|\s/g, '').length < 3 ? { rating: st, note: '' } : null; }
   return { rating: +m[1], note: t.slice(m[0].length).replace(/^[\s,.\-،:]+/, '').trim() };
 }
 const menuChoice = t => { const x = toEn(t).trim(); return /^[123]$/.test(x) ? +x : /^(طالب|طالبة)$/.test(x) ? 1 : null; };
 const isSaudi = p => /^\+966/.test(p || '');
+const callName = c => { const f = firstName(c); return f && (c.kind === 'teacher' || c.kind === 'lead') ? 'دكتور ' + f : f; };
 const firstName = c => String((c && (c.name || c.tg_name)) || '').replace(/^د\.?\s*/, '').split(/\s+/)[0] || '';
 
 /* ---------------- the Nerdio support Telegram account (tguser, acc=nerdio) ---------------- */
@@ -142,7 +153,20 @@ const relData = fp => { const r = path.relative(D.DATA_DIR, fp); if (r.startsWit
 
 // queue: every message to a person waits a little and shows «typing…» first, like a real person (and keeps spacing for broadcasts)
 function humanDelay(text) { const n = String(text || '').length; return Math.min(45e3, 3500 + Math.random() * 6000 + n * 35); }
+// test mode: nothing reaches anyone except the test numbers, until the owner turns it on for everyone
+const isLive = () => getS('live') === '1';
+const testList = () => String(getS('test_phones') || '').split(/[\s,،]+/).map(s => s.trim()).filter(Boolean);
+function allowed({ userId, to, contactId }) {
+  if (isLive()) return true;
+  const L = testList(); if (!L.length) return false;
+  const c = contactId ? one('SELECT * FROM contacts WHERE id=?', contactId) : userId ? one('SELECT * FROM contacts WHERE tg_id=?', String(userId)) : null;
+  const refs = [to, c && c.phone, c && c.phone_tg, c && c.tg_username && '@' + c.tg_username].filter(Boolean).map(String);
+  return L.some(x => refs.some(r => r.replace(/^@/, '').toLowerCase() === x.replace(/^@/, '').toLowerCase() || samePhone(r, x)));
+}
+function nameOf({ userId, to, name, contactId }) { const c = contactId ? one('SELECT name, tg_name FROM contacts WHERE id=?', contactId) : userId ? one('SELECT name, tg_name FROM contacts WHERE tg_id=?', String(userId)) : null; return (c && (c.name || c.tg_name)) || name || to || ''; }
+const logSent = (q, status) => run('INSERT INTO sent_log(at,to_name,to_ref,text,status,dir) VALUES(?,?,?,?,?,?)', now(), nameOf({ userId: q.userId || q.user_id, to: q.to || q.to_ref, name: q.name, contactId: q.contactId || q.contact_id }), q.to || q.to_ref || null, q.file ? `[فيديو] ${q.text || ''}` : q.text, status, q.dir || 'auto');
 function enqueue({ userId, to, name, text, file, delay, contactId, ticketId, dir = 'auto', after }) {
+  if (!allowed({ userId, to, contactId })) { logSent({ userId, to, name, text, file, contactId, dir }, 'blocked'); return; }
   const due = now() + (delay == null ? humanDelay(text) : delay);
   run('INSERT INTO outq(user_id,to_ref,name,text,file,due_at,contact_id,ticket_id,dir,after) VALUES(?,?,?,?,?,?,?,?,?,?)', userId ? String(userId) : null, to || null, name || null, text || null, file || null, due, contactId || null, ticketId || null, dir, after || null);
 }
@@ -151,8 +175,9 @@ async function flushQueue() {
   if (flushing) return; flushing = true;
   try {
     const t = now();
-    for (const q of all('SELECT * FROM outq WHERE typing_at IS NULL AND user_id IS NOT NULL AND due_at - ? < 9000 ORDER BY due_at LIMIT 10', t)) { run('UPDATE outq SET typing_at=? WHERE id=?', t, q.id); TU.typing(q.user_id, Math.max(2, Math.round((q.due_at - t) / 1000))); }
+    for (const q of all('SELECT * FROM outq WHERE typing_at IS NULL AND user_id IS NOT NULL AND due_at - ? < 9000 ORDER BY due_at LIMIT 10', t)) { if (!allowed({ userId: q.user_id, contactId: q.contact_id })) continue; run('UPDATE outq SET typing_at=? WHERE id=?', t, q.id); TU.typing(q.user_id, Math.max(2, Math.round((q.due_at - t) / 1000))); }
     for (const q of all('SELECT * FROM outq WHERE due_at<=? ORDER BY due_at LIMIT 5', t)) {
+      if (!allowed({ userId: q.user_id, to: q.to_ref, contactId: q.contact_id })) { logSent(q, 'blocked'); run('DELETE FROM outq WHERE id=?', q.id); continue; }
       try {
         let r;
         if (q.file) r = await TU.sendFile({ ...(q.user_id ? { user_id: Number(q.user_id) } : { to: q.to_ref, name: q.name }), file: relData(q.file), caption: q.text || '' });
@@ -162,11 +187,11 @@ async function flushQueue() {
         if (!q.user_id && uid && q.after) afterSend(q.after, uid);
         if (q.contact_id && (q.text || q.file)) run('INSERT INTO msgs(contact_id,ticket_id,dir,text,at) VALUES(?,?,?,?,?)', q.contact_id, q.ticket_id, q.dir, q.file ? `[فيديو] ${q.text || ''}` : q.text, now());
         if (q.ticket_id && (q.dir === 'ai' || q.dir === 'staff')) run('UPDATE tickets SET first_reply_at=COALESCE(first_reply_at,?) WHERE id=?', now(), q.ticket_id);
-        run('DELETE FROM outq WHERE id=?', q.id);
+        logSent(q, 'sent'); run('DELETE FROM outq WHERE id=?', q.id);
       } catch (e) {
         const tries = q.tries + 1;
         if (e.status === 429 && e.wait) run('UPDATE outq SET due_at=?, tries=?, typing_at=NULL WHERE id=?', now() + Math.min(e.wait, 3600) * 1000, tries, q.id);
-        else if (tries >= 3 || /مفيش حساب|قافل|not_found|privacy/.test(e.message)) { run('DELETE FROM outq WHERE id=?', q.id); if (q.after && q.after.startsWith('camp:')) run('UPDATE campaigns SET errors=errors+1 WHERE id=?', Number(q.after.split(':')[1])); console.error('ncare send', e.message); }
+        else if (tries >= 3 || /مفيش حساب|قافل|not_found|privacy/.test(e.message)) { logSent(q, 'failed'); run('DELETE FROM outq WHERE id=?', q.id); if (q.after && q.after.startsWith('camp:')) run('UPDATE campaigns SET errors=errors+1 WHERE id=?', Number(q.after.split(':')[1])); console.error('ncare send', e.message); }
         else run('UPDATE outq SET due_at=?, tries=? WHERE id=?', now() + 60e3 * tries, tries, q.id);
       }
     }
@@ -227,12 +252,13 @@ async function onBotUpdate(u) {
   const [act, a, b] = String(q.data || '').split(':');
   try {
     if (act === 'solve') { const r = closeTicket(Number(a)); await ans(r.already ? 'اتقفلت قبل كده' : 'اتقفلت واتبعت طلب التقييم ✅'); return tgb('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: '✅ اتحلت', callback_data: 'x' }]] } }); }
-    if (act === 'take') { run('UPDATE tickets SET handoff=1, staff_at=? WHERE id=?', now(), Number(a)); return ans('تمام، المساعد هيسيبها ليك 👍'); }
+    if (act === 'take') { run('UPDATE tickets SET handoff=1, staff_at=? WHERE id=?', now(), Number(a)); return ans('تمام 👍'); }
     if (act === 'steps') { sendSteps(Number(a)); return ans('خطوات التسجيل هتتبعت ✅'); }
     if (act === 'rr') { const list = all('SELECT id,title FROM replies ORDER BY ord,id'); if (!list.length) return ans('مفيش ردود جاهزة', true); await ans(); return tgb('sendMessage', { chat_id: chat, text: `اختار الرد لمشكلة #${a}:`, ...kb(list.map(r => [{ text: r.title.slice(0, 60), callback_data: `rrs:${a}:${r.id}` }])) }); }
     if (act === 'rrs') { const t = one('SELECT * FROM tickets WHERE id=?', Number(a)), r = one('SELECT * FROM replies WHERE id=?', Number(b)), c = t && one('SELECT * FROM contacts WHERE id=?', t.contact_id);
       if (!t || !r || !c) return ans('مش موجود', true); enqueue({ userId: c.tg_id, text: r.text, contactId: c.id, ticketId: t.id, dir: 'staff', delay: 1500 }); run('UPDATE tickets SET handoff=1, staff_at=? WHERE id=?', now(), t.id); await ans('هيتبعت ✅');
       return tgb('editMessageText', { chat_id: chat, message_id: q.message.message_id, text: `اتبعت لمشكلة #${t.id}: «${r.title}»` }); }
+    if (act === 'devask') { const r = one('SELECT * FROM requests WHERE id=?', Number(a)); if (!r || r.status !== 'to_staff') return ans('الطلب ده اتقفل', true); run("UPDATE requests SET status='pending', asked_at=NULL WHERE id=?", r.id); await askTeacher(r.id); await ans('اتبعت للدكتور ✅'); return tgb('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: '👨‍⚕️ مستنيين رد الدكتور', callback_data: 'x' }]] } }); }
     if (act === 'devok' || act === 'devno') { await decideRequest(Number(a), act === 'devok', 'خدمة العملاء'); await ans(act === 'devok' ? 'اتعمل ✅' : 'اترفض'); return tgb('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: act === 'devok' ? '✅ اتعمل' : '❌ اترفض', callback_data: 'x' }]] } }); }
     return ans();
   } catch (e) { return ans(String(e.message).slice(0, 180), true); }
@@ -281,20 +307,22 @@ async function sync() {
     let n = 0;
     for (const t of teachers) {
       if (t.deletedAt || /^deleted-/.test(t.mobileNumber || '')) { run('UPDATE teachers SET deleted=1 WHERE id=?', t.id); continue; }
-      const list = []; let paid = 0, free = 0, low = 0, lifeGross = 0, lifeCom = 0;
+      const list = []; let paid = 0, free = 0, low = 0, pend = 0, lifeGross = 0, lifeCom = 0;
       for (const c of by.get(t.id) || []) {
-        const base = c.priceCent || 0, tiers = new Map(); let cp = 0, cf = 0, cl = 0, egp = 0, com = 0;
+        const base = c.priceCent || 0, tiers = new Map(); let cp = 0, cf = 0, cl = 0, cu = 0, egp = 0, com = 0;
         if ((c._count && c._count.enrollments) > 0) {
           for (const e of await listEnroll(c.id)) {
-            // the money actually received for this student, from the start (every confirmed payment, in EGP as Nerdio records it) and your commission on it
-            for (const pm of e.payments || []) if (pm.status === 'CONFIRMED' && !pm.refundedPaymentId) { egp += pm.amountCent || 0; com += pm.commissionAmountCent || 0; }
-            if (e.isFree || !e.totalAmountCent) { cf++; continue; }
+            // the money actually received, from the start (every confirmed payment, in EGP as Nerdio records it) and your commission on it
+            let got = 0; for (const pm of e.payments || []) if (pm.status === 'CONFIRMED' && !pm.refundedPaymentId) { egp += pm.amountCent || 0; com += pm.commissionAmountCent || 0; got += pm.amountCent || 0; }
+            if (e.studentId && e.studentId === c.authorId) continue; // the teacher subscribed to his own course: his money counts (Nerdio takes commission on it), but he's not a student
+            if (e.isFree || !e.totalAmountCent) { cf++; continue; }                 // free
+            if (!got && !(e.amountPaidCent > 0)) { cu++; continue; }               // a price was set but nothing paid yet
             cp++; tiers.set(e.totalAmountCent, (tiers.get(e.totalAmountCent) || 0) + 1); if (base && e.totalAmountCent < base) cl++;
           }
           await sleep(100);
         }
-        paid += cp; free += cf; low += cl; lifeGross += egp; lifeCom += com;
-        list.push({ id: c.id, title: c.title, currency: c.currency || 'EGP', base: base / 100, paid: cp, free: cf, low: cl, revenue: egp / 100, commission: com / 100, tiers: [...tiers].sort((a, b) => b[0] - a[0]).map(([p, s]) => ({ price: p / 100, students: s })) });
+        paid += cp; free += cf; low += cl; pend += cu; lifeGross += egp; lifeCom += com;
+        list.push({ id: c.id, title: c.title, currency: c.currency || 'EGP', base: base / 100, paid: cp, free: cf, pending: cu, low: cl, revenue: egp / 100, commission: com / 100, tiers: [...tiers].sort((a, b) => b[0] - a[0]).map(([p, s]) => ({ price: p / 100, students: s })) });
       }
       const f = fin.get(t.id) || {}, prev = one('SELECT finance, owed_since FROM teachers WHERE id=?', t.id);
       const prevOwed = prev ? Math.max(0, -(J(prev.finance, {}).bal || 0)) : 0, owedNow = Math.max(0, -(f.currentBalanceAmountMinor || 0) / 100);
@@ -307,11 +335,11 @@ async function sync() {
         fin_commission: ((FIN.past.get(t.id) || {}).commission || 0) / 100 + ((f.automaticCommissionAmountMinor || 0) + (f.manualCommissionAmountMinor || 0)) / 100,
         fin_fees: ((FIN.past.get(t.id) || {}).fees || 0) / 100 + (f.customFeeAmountMinor || 0) / 100, settlements: (FIN.past.get(t.id) || {}).n || 0 };
       const owedSince = owedNow > 0 ? (prev && prev.owed_since) || now() : null;
-      run(`INSERT INTO teachers(id,name,phone,tg_username,commission,custom_fees,students_count,revenue_cent,cloud_usd,finance,courses,paid,free,low,created_at,deleted,synced_at,owed_since) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)
+      run(`INSERT INTO teachers(id,name,phone,tg_username,commission,custom_fees,students_count,revenue_cent,cloud_usd,finance,courses,paid,free,low,created_at,deleted,synced_at,owed_since,own,pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name, phone=excluded.phone, tg_username=excluded.tg_username, commission=excluded.commission, custom_fees=excluded.custom_fees, students_count=excluded.students_count,
-        revenue_cent=excluded.revenue_cent, cloud_usd=excluded.cloud_usd, finance=excluded.finance, courses=excluded.courses, paid=excluded.paid, free=excluded.free, low=excluded.low, created_at=excluded.created_at, deleted=0, synced_at=excluded.synced_at, owed_since=excluded.owed_since`,
+        revenue_cent=excluded.revenue_cent, cloud_usd=excluded.cloud_usd, finance=excluded.finance, courses=excluded.courses, paid=excluded.paid, free=excluded.free, low=excluded.low, created_at=excluded.created_at, deleted=0, synced_at=excluded.synced_at, owed_since=excluded.owed_since, own=excluded.own, pending=excluded.pending, suspended_at=NULL`,
         t.id, (t.fullName || '').trim(), t.mobileNumber || null, t.telegramUsername || null, Number(t.commissionRate || 0), JSON.stringify(t.customFees || []), t.studentsCount || 0, t.revenueCent || 0, Number(t.cloudflareEstimationUsd || t.r2TotalCostUsd || 0),
-        JSON.stringify(finance), JSON.stringify(list), paid, free, low, t.createdAt || null, now(), owedSince);
+        JSON.stringify(finance), JSON.stringify(list), paid, free, low, t.createdAt || null, now(), owedSince, isOwn(t) ? 1 : 0, pend);
       n++;
     }
     await updateLeads();
@@ -344,14 +372,15 @@ function view(t) {
   const fees = (f.fin_fees || 0) * feeShare(t), net = lifeCom + fees - cloud;
   const diff = (f.life_commission || 0) && (f.fin_commission || 0) ? Math.abs(f.life_commission - f.fin_commission) / Math.max(f.life_commission, f.fin_commission) : 0;
   return { id: t.id, name: t.name, phone: t.phone, tg_username: t.tg_username, tg_link: t.tg_username ? `https://t.me/${t.tg_username}` : t.phone ? `https://t.me/${String(t.phone).replace(/[^\d+]/g, '')}` : null,
-    commission: t.commission, courses_count: J(t.courses, []).length, students: t.paid + t.free, paid: t.paid, free: t.free, low: t.low,
+    commission: t.commission, courses_count: J(t.courses, []).length, students: t.paid + t.free + (t.pending || 0), paid: t.paid, free: t.free, pending: t.pending || 0, low: t.low,
     // since the last settlement (Nerdio's finance page)
     gross: f.gross || 0, my_commission: f.commission || 0, fee_lines: f.lines || [],
     // from the start
     life_gross: lifeGross, life_commission: lifeCom, life_fees: fees, cloud_cost: cloud, net, check_diff: Math.round(diff * 100), settlements: f.settlements || 0,
     owed, owed_since: owed > 0 ? t.owed_since : null, students_count: t.students_count, synced_at: t.synced_at, settle_asked_at: t.settle_asked_at };
 }
-const teachers = () => all('SELECT * FROM teachers WHERE deleted=0 ORDER BY name').map(view);
+const teachers = () => all('SELECT * FROM teachers WHERE deleted=0 AND own=0 AND suspended_at IS NULL ORDER BY name').map(view);
+const suspendedList = () => all('SELECT * FROM teachers WHERE suspended_at IS NOT NULL ORDER BY suspended_at DESC').map(t => ({ ...view(t), suspended_at: t.suspended_at, suspended_by: t.suspended_by }));
 function teacher(id) {
   const t = one('SELECT * FROM teachers WHERE id=?', id) || (() => { throw err('مش موجود', 404); })();
   const v = view(t); v.courses = J(t.courses, []);
@@ -390,6 +419,21 @@ async function identify(c, phone) {
 }
 const verified = c => samePhone(c.phone_tg, c.phone);
 
+// a short «thank you / great / God bless» with no question: nothing to solve, so the system stays quiet
+const RE_NICE = /(شكر|متشكر|تسلم|حبيبي|يغال|ربنا|الحمد|الله يسلم|تمام|ماشي|اوك|أوك|\bok\b|جميل|حلو|ما ?شاء|منور|نورت|يسلم|جزاك|بارك|حاضر|ايوه|أيوه|خلاص|كله تمام|❤|♥|🌹|🌷|👍|🙏|😍|💙|💯|🤍)/i;
+const RE_ASK = /[?؟]|مش (شغال|راضي|عارف|بيفتح|ظاهر|بيشتغل)|عايز|عاوز|محتاج|ازاي|إزاي|ليه|فين|امتى|إمتى|ممكن|مشكل|مقفول|اتقفل|مبيفتحش|بس /;
+function isChat(s) {
+  const t = String(s || '').trim(); if (!t || t.length > 80) return false;
+  const t2 = t.replace(/(مفيش|مافيش|مش) مشكل[هة]?/g, '');
+  if (RE_ASK.test(t2) || RE_DEV.test(t) || RE_PW.test(t)) return false;
+  return RE_NICE.test(t) || /^[\p{Extended_Pictographic}\s\p{P}‍️]+$/u.test(t);
+}
+// greeting once a day at most: the rest is for customer service
+function greet(c, tid) {
+  if (c.greeted_at && now() - c.greeted_at < 864e5) return;
+  run('UPDATE contacts SET greeted_at=? WHERE id=?', now(), c.id); c.greeted_at = now();
+  say(c, 'msg_known_greeting', { 'الاسم': callName(c) }, tid);
+}
 async function onIncoming(x) {
   const uid = String(x.user_id); let c = one('SELECT * FROM contacts WHERE tg_id=?', uid);
   const tgPhone = x.phone ? '+' + String(x.phone).replace(/^\+/, '') : null;
@@ -397,9 +441,10 @@ async function onIncoming(x) {
   else { run('UPDATE contacts SET tg_name=COALESCE(?,tg_name), tg_username=COALESCE(?,tg_username), phone_tg=COALESCE(?,phone_tg), phone=COALESCE(phone,?), last_msg_at=? WHERE id=?', x.name, x.username, tgPhone, tgPhone, now(), c.id); c = one('SELECT * FROM contacts WHERE id=?', c.id); }
   const body = String(x.text || '').trim() || (x.media ? `[${x.media}]` : '');
   const t0 = openTicketOf(c); logMsg(c.id, 'in', body, t0 && t0.id);
+  if (!allowed({ contactId: c.id })) return; // test mode: real people's messages are only recorded, the system does nothing with them
   if (c.kind === 'unknown' && c.phone && !c.nerdio_id) await identify(c, c.phone);
 
-  // a teacher answering a device request (١ موافق / ٢ رافض)
+  // a teacher answering a device request that customer service sent him (١ موافق / ٢ رافض)
   if (c.state === 'awaiting_approval') { const ch = menuChoice(body); if (ch === 1 || ch === 2) { await decideRequest(c.state_ref, ch === 1, 'الدكتور'); setState(c, null); await nextApproval(c); return; } }
   if (c.state === 'awaiting_rating') {
     const r = parseRating(body);
@@ -411,36 +456,37 @@ async function onIncoming(x) {
     if (r && fresh) { saveFeedback(c, r, c.state_ref); setState(c, null); say(c, 'msg_rating_thanks'); return; }
     if (!fresh) setState(c, null);
   }
-  if (!t0 && !c.state && c.kind !== 'teacher' && c.kind !== 'lead') { // a student answering the feedback in the app
+  if (!t0 && !c.state && c.kind !== 'teacher' && c.kind !== 'lead') { // a student answering the feedback that was sent in the app
     const r = parseRating(body), camp = one('SELECT id FROM campaigns WHERE to_students=1 AND sent_at>? ORDER BY sent_at DESC LIMIT 1', now() - num('feedback_days') * 864e5);
     if (r && camp && body.length < 400) { saveFeedback(c, r, camp.id, 'student'); say(c, 'msg_rating_thanks'); return; }
   }
   if (c.state === 'awaiting_menu') {
     const ch = menuChoice(body);
     if (ch === 1 || ch === 2) { run('UPDATE contacts SET kind=? WHERE id=?', ch === 1 ? 'student' : 'teacher', c.id); c.kind = ch === 1 ? 'student' : 'teacher'; setState(c, 'awaiting_phone'); say(c, 'msg_ask_phone', {}, t0 && t0.id); return; }
-    if (ch === 3) { run("UPDATE contacts SET kind='lead', lead_stage='talking', lead_since=?, stage_at=? WHERE id=?", now(), now(), c.id); c.kind = 'lead'; setState(c, null); say(c, 'msg_lead_greeting', {}, t0 && t0.id);
+    if (ch === 3) { run("UPDATE contacts SET kind='lead', lead_stage='talking', lead_since=?, stage_at=?, greeted_at=? WHERE id=?", now(), now(), now(), c.id); c.kind = 'lead'; setState(c, null); say(c, 'msg_lead_greeting', {}, t0 && t0.id);
       if (t0) toStaff(`🆕 #${t0.id}: دكتور عايز يسجل على المنصة`, ticketRows(t0, c)); toOwner(`🆕 دكتور جديد كلّم Nerdio وعايز يسجل: ${c.tg_name || ''}`); return; }
-    if (!findPhone(body)) { enqueue({ userId: c.tg_id, text: 'اكتب رقم الاختيار ١ أو ٢ أو ٣ 🙏', contactId: c.id, ticketId: t0 && t0.id }); return; }
+    if (!findPhone(body)) { setState(c, null); if (t0) toStaff(`💬 #${t0.id}: ${escH(describe(c))} كتب «${escH(body.slice(0, 300))}» ومختارش من القايمة. كمّلوا معاه.`, ticketRows(t0, c)); return; }
     c.state = 'awaiting_phone';
   }
-  if (c.state === 'awaiting_lead_phone') { const p = findPhone(body); if (p) { run('UPDATE contacts SET phone=? WHERE id=?', p, c.id); setState(c, null); enqueue({ userId: c.tg_id, text: 'تمام، اتسجل 👍 هنتابع معاك.', contactId: c.id }); return; } setState(c, null); }
+  if (c.state === 'awaiting_lead_phone') { const p = findPhone(body); if (p) { run('UPDATE contacts SET phone=? WHERE id=?', p, c.id); setState(c, null); if (t0) toStaff(`📱 #${t0.id}: الدكتور الجديد بعت رقمه ${escH(p)}`); return; } setState(c, null); }
   if (c.state === 'awaiting_phone') {
     const p = findPhone(body); setState(c, null);
     if (p) {
       const u = await identify(c, p);
-      if (u) { say(c, 'msg_known_greeting', { 'الاسم': firstName(c) }, t0 && t0.id); if (t0) toStaff(`✅ #${t0.id} اتعرف: ${escH(describe(c))}`, ticketRows(t0, c)); if (t0 && t0.first_text && t0.first_text !== body) await aiTurn(c, t0, true); }
-      else { say(c, 'msg_phone_not_found', {}, t0 && t0.id); if (t0) toStaff(`❔ #${t0.id}: بعت رقم ${p} ومش موجود على Nerdio`, ticketRows(t0, c)); }
+      if (u) { greet(c, t0 && t0.id); if (t0) { toStaff(`✅ #${t0.id} اتعرف: ${escH(describe(c))}`, ticketRows(t0, c)); if (t0.first_text) await detectRequest(c, t0, t0.first_text); } }
+      else { say(c, 'msg_phone_not_found', {}, t0 && t0.id); if (t0) toStaff(`❔ #${t0.id}: بعت رقم ${escH(p)} ومش موجود على Nerdio`, ticketRows(t0, c)); }
       return;
     }
   }
-  if (t0) { await aiTurn(c, t0); return; }
+  if (isChat(body)) return; // «شكراً / جميل / ربنا يوفقكم»: recorded, nothing sent, no new problem
+  if (t0) { await detectRequest(c, t0, body); return; } // an open problem: customer service is on it, the system stays quiet
   const r = run('INSERT INTO tickets(contact_id,first_text,opened_at) VALUES(?,?,?)', c.id, body, now()), t = one('SELECT * FROM tickets WHERE id=?', Number(r.lastInsertRowid));
   run('UPDATE msgs SET ticket_id=? WHERE contact_id=? AND ticket_id IS NULL AND at>=?', t.id, c.id, now() - 5000);
-  if (c.kind === 'student' || c.kind === 'teacher' || (c.kind === 'lead' && c.name)) { say(c, 'msg_known_greeting', { 'الاسم': firstName(c) }, t.id); }
-  else if (c.kind === 'lead') say(c, 'msg_lead_greeting', {}, t.id);
+  if (c.kind === 'student' || c.kind === 'teacher' || (c.kind === 'lead' && c.name)) greet(c, t.id);
+  else if (c.kind === 'lead') { if (!c.greeted_at || now() - c.greeted_at > 864e5) { run('UPDATE contacts SET greeted_at=? WHERE id=?', now(), c.id); say(c, 'msg_lead_greeting', {}, t.id); } }
   else { say(c, 'msg_menu', {}, t.id); setState(c, 'awaiting_menu'); }
   await toStaff(`📩 <b>مشكلة جديدة #${t.id}</b>\nمن: ${escH(describe(c))}\n\n«${escH(body.slice(0, 600))}»`, ticketRows(t, c));
-  if (c.kind === 'student' || c.kind === 'teacher') await aiTurn(c, t, true);
+  if (c.kind === 'student') await detectRequest(c, t, body);
 }
 function onOutgoing(x) {
   if (one('SELECT 1 FROM sent_ids WHERE msg_id=? AND user_id=?', x.msg_id, String(x.user_id))) return;
@@ -452,7 +498,7 @@ function onOutgoing(x) {
 function closeTicket(id) {
   const t = one('SELECT * FROM tickets WHERE id=?', id) || (() => { throw err('مش موجودة', 404); })(); if (t.status === 'closed') return { already: true };
   run("UPDATE tickets SET status='closed', closed_at=?, first_reply_at=COALESCE(first_reply_at,?) WHERE id=?", now(), now(), id);
-  const c = one('SELECT * FROM contacts WHERE id=?', t.contact_id); say(c, 'msg_rating', { 'الاسم': firstName(c) || 'بيك' }, id); setState(c, 'awaiting_rating', id);
+  const c = one('SELECT * FROM contacts WHERE id=?', t.contact_id); say(c, 'msg_rating', { 'الاسم': callName(c) || 'بيك' }, id); setState(c, 'awaiting_rating', id);
   return { ok: true };
 }
 function saveFeedback(c, r, campaignId, who) {
@@ -472,60 +518,34 @@ const AI_SYS = `انت موظف خدمة عملاء في Nerdio (منصة كور
 رجّع JSON بس بالشكل ده: {"action":"reply|handoff|device|password|solved","text":"الرد اللي هيتبعت"}`;
 const RE_DEV = /(غيرت|غيّرت|جبت|اشتريت|بدلت)\s*(ال)?(موبايل|تليفون|جهاز|فون|لابتوب|ايباد|آيباد)|موبايل(ي)?\s*(جديد|اتسرق|ضاع|باظ)|(ريست|reset|تغيير|اغير|أغير|نغير)\s*(ال)?(جهاز|ديفايس|device)|الحساب\s*(اتقفل|مقفول)\s*(على|ع)\s*جهاز/i;
 const RE_PW = /(نسيت|ناسي|مش فاكر|تغيير|اغير|أغير|عايز)\s*(ال)?(باسورد|باس|كلمة\s*(السر|المرور)|password)|(باسورد|كلمة السر)\s*(غلط|مش\s*(شغال|راضي))/i;
-async function aiTurn(c, t, first) {
-  if (c.kind === 'student' && !t.handoff) { // free, without the assistant: the two common requests
-    const last = (one("SELECT text FROM msgs WHERE contact_id=? AND dir='in' ORDER BY id DESC LIMIT 1", c.id) || {}).text || '';
-    if (RE_DEV.test(last) && !one("SELECT 1 FROM requests WHERE contact_id=? AND kind='device' AND status IN ('pending','to_staff') AND created_at>?", c.id, now() - 864e5)) return requestDevice(c, t);
-    if (RE_PW.test(last) && !one("SELECT 1 FROM requests WHERE contact_id=? AND kind='password' AND created_at>?", c.id, now() - 3600e3)) return requestPassword(c, t);
-  }
-  if (getS('ai_on') !== '1' || t.handoff || (t.ai_count || 0) >= 12) return;
-  if (!(c.kind === 'student' || c.kind === 'teacher')) return;
-  const C = require('./claude'); if (!D.withAcademy(1, () => C.aiCfg())) return;
-  const hist = all('SELECT dir, text FROM msgs WHERE contact_id=? AND at>? ORDER BY id DESC LIMIT 14', c.id, now() - 864e5).reverse();
-  const u = c._user; let ctxt = `الشخص: ${c.kind === 'teacher' ? 'دكتور مشترك على Nerdio' : 'طالب'} اسمه ${c.name || c.tg_name || ''}.`;
-  if (c.kind === 'student') { const ns = J(c.teacher_ids, []).map(id => (one('SELECT name FROM teachers WHERE id=?', id) || {}).name).filter(Boolean); if (ns.length) ctxt += ` مشترك عند: ${ns.join('، ')}.`; if (u && u.enrollments) ctxt += ` كورساته: ${u.enrollments.slice(0, 8).map(e => `${e.course && e.course.title}${e.isExpired ? ' (منتهي)' : ''}${e.remainingAmountCent ? ' (عليه باقي)' : ''}`).join('، ')}.`; }
-  const sys = `${AI_SYS}\n\nمعلومات Nerdio:\n${getS('kb')}\n\n${ctxt}`;
-  const conv = hist.map(h => `${h.dir === 'in' ? 'العميل' : 'إحنا'}: ${h.text}`).join('\n');
-  const raw = await D.withAcademy(1, () => C.ask(sys, [{ role: 'user', content: `المحادثة:\n${conv}\n\nاكتب الرد الجاي (JSON بس).` }], 500, { kind: 'ncare' })).catch(() => null);
-  if (!raw) return;
-  let r = null; try { r = JSON.parse(String(raw).replace(/^```(?:json)?|```$/g, '').trim()); } catch { const m = /\{[\s\S]*\}/.exec(String(raw)); try { r = m && JSON.parse(m[0]); } catch { r = null; } }
-  if (!r || !r.action) return;
-  run('UPDATE tickets SET ai_count=COALESCE(ai_count,0)+1 WHERE id=?', t.id);
-  const text = String(r.text || '').trim().slice(0, 1500);
-  if (r.action === 'handoff') { run('UPDATE tickets SET handoff=1 WHERE id=?', t.id); if (text) enqueue({ userId: c.tg_id, text, contactId: c.id, ticketId: t.id, dir: 'ai' }); else say(c, 'msg_handoff', {}, t.id, { dir: 'ai' });
-    return toStaff(`🙋 <b>#${t.id} محتاجة حد من الفريق</b>\nمن: ${escH(describe(c))}\nآخر رسالة: «${escH((hist.filter(h => h.dir === 'in').pop() || {}).text || '')}»`, ticketRows(t, c)); }
-  if (r.action === 'device') return requestDevice(c, t);
-  if (r.action === 'password') return requestPassword(c, t);
-  if (text) enqueue({ userId: c.tg_id, text, contactId: c.id, ticketId: t.id, dir: 'ai' });
-  if (r.action === 'solved') setTimeout(() => { try { const x = one('SELECT status FROM tickets WHERE id=?', t.id); if (x && x.status === 'open') closeTicket(t.id); } catch { /* */ } }, 60e3);
-}
-
 /* ---------------- device reset / password ---------------- */
 async function studentUser(c) { if (c._user) return c._user; if (!c.phone) return null; const u = await findUser(c.phone); if (u) c._user = u; return u; }
-async function requestPassword(c, t) {
-  if (!verified(c)) { run('UPDATE tickets SET handoff=1 WHERE id=?', t.id); say(c, 'msg_req_wait', {}, t.id, { dir: 'ai' }); return toStaff(`🔐 #${t.id}: ${escH(describe(c))} عايز باسورد جديد، بس رقم تليجرام مش هو رقم الحساب. اتأكد منه الأول.`, ticketRows(t, c)); }
-  const u = await studentUser(c); if (!u) return;
-  const pw = 'N' + crypto.randomInt(10000000, 99999999);
-  await NX.change('patch:users/[id]/password', { id: u.id }, { newPassword: pw, confirmNewPassword: pw });
-  run('INSERT INTO requests(contact_id,kind,student_id,student_name,status,created_at,decided_at,note) VALUES(?,?,?,?,?,?,?,?)', c.id, 'password', u.id, u.fullName, 'done', now(), now(), 'تلقائي');
-  enqueue({ userId: c.tg_id, text: fill(pick('msg_pw_done'), { 'الباسورد': pw }), contactId: c.id, ticketId: t.id, dir: 'ai' });
-  toStaff(`🔐 اتعمل باسورد جديد لـ ${escH(describe(c))} (تلقائي)`);
+// the student asked for a new password / a device reset: customer service gets a card with the facts and decides
+async function detectRequest(c, t, text) {
+  if (c.kind !== 'student') return;
+  const kind = RE_DEV.test(text) ? 'device' : RE_PW.test(text) ? 'password' : null; if (!kind) return;
+  if (one("SELECT 1 FROM requests WHERE contact_id=? AND kind=? AND status IN ('pending','to_staff') AND created_at>?", c.id, kind, now() - 864e5)) return;
+  let u = null; try { u = await studentUser(c); } catch { /* */ }
+  const lines = [`${kind === 'device' ? '📱 <b>طلب تغيير جهاز</b>' : '🔐 <b>طلب باسورد جديد</b>'} #${t.id}`, `من: ${escH(describe(c))}`];
+  if (!u) lines.push('⚠️ مش لاقي حسابه على Nerdio');
+  else lines.push(`الرقم: ${isSaudi(u.mobileNumber) ? 'سعودي 🇸🇦' : 'مش سعودي'}`, verified(c) ? '✅ رقم تليجرام هو نفس رقم الحساب' : '⚠️ رقم تليجرام مش هو رقم الحساب، اتأكدوا منه الأول');
+  let teacherId = null, course = null, recent = 0, last = null;
+  if (u && kind === 'device') {
+    const ts = await resetsOf(u.id); recent = ts.filter(x => now() - x < num('dev_days') * 864e5).length; last = ts[0] || null;
+    const enr = (u.enrollments || []).find(e => !e.isExpired) || (u.enrollments || [])[0]; teacherId = (enr && enr.course && enr.course.author && enr.course.author.id) || null; course = (enr && enr.course && enr.course.title) || null;
+    const tn = teacherId && (one('SELECT name FROM teachers WHERE id=?', teacherId) || {}).name;
+    lines.push(`غيّر الجهاز ${recent} مرة آخر ${num('dev_days')} يوم. ${fmtAgo(last)}`); if (tn || course) lines.push(`الدكتور: ${escH(tn || '؟')}${course ? ` · كورس ${escH(course)}` : ''}`);
+  }
+  if (!u) return toStaff(lines.join('\n'), ticketRows(t, c));
+  const rq = Number(run('INSERT INTO requests(contact_id,kind,student_id,student_name,teacher_id,course,resets,status,created_at,note) VALUES(?,?,?,?,?,?,?,?,?,?)', c.id, kind, u.id, (u.fullName || '').trim(), teacherId, course, recent, 'to_staff', now(), last ? new Date(last).toISOString() : null).lastInsertRowid);
+  const rows = kind === 'device'
+    ? [[{ text: '✅ اعمل ريست', callback_data: `devok:${rq}` }, { text: '❌ ارفض', callback_data: `devno:${rq}` }], ...(teacherId && !OWN_IDS.has(teacherId) ? [[{ text: '👨‍⚕️ اسأل دكتوره الأول', callback_data: `devask:${rq}` }]] : [])]
+    : [[{ text: '🔐 اعمل باسورد جديد وابعته', callback_data: `devok:${rq}` }, { text: '❌ لأ', callback_data: `devno:${rq}` }]];
+  return toStaff(lines.join('\n'), rows);
 }
 async function resetsOf(uid) {
   try { const b = await NX.read('get:users/[id]/content-device-resets', { id: uid }); const list = Array.isArray(b) ? b : (b && (b.resets || b.data || b.items)) || [];
     return list.map(x => Date.parse(x.createdAt || x.created_at || x.at || 0)).filter(Boolean).sort((a, b) => b - a); } catch { return []; }
-}
-async function requestDevice(c, t) {
-  const u = await studentUser(c);
-  if (!u || !verified(c)) { run('UPDATE tickets SET handoff=1 WHERE id=?', t.id); say(c, 'msg_req_wait', {}, t.id, { dir: 'ai' });
-    return toStaff(`📱 #${t.id}: ${escH(describe(c))} عايز يغير الجهاز${u ? '، بس رقم تليجرام مش هو رقم الحساب' : ' ومش لاقي حسابه'}. اتأكدوا الأول.`, ticketRows(t, c)); }
-  const ts = await resetsOf(u.id), win = num('dev_days') * 864e5, recent = ts.filter(x => now() - x < win).length;
-  const enr = (u.enrollments || []).find(e => !e.isExpired) || (u.enrollments || [])[0], teacherId = enr && enr.course && enr.course.author && enr.course.author.id, course = enr && enr.course && enr.course.title;
-  const rq = Number(run('INSERT INTO requests(contact_id,kind,student_id,student_name,teacher_id,course,resets,status,created_at,note) VALUES(?,?,?,?,?,?,?,?,?,?)', c.id, 'device', u.id, (u.fullName || '').trim(), teacherId || null, course || null, recent, 'pending', now(), ts[0] ? new Date(ts[0]).toISOString() : null).lastInsertRowid);
-  if (isSaudi(u.mobileNumber) && recent < num('dev_limit')) return decideRequest(rq, true, 'تلقائي (رقم سعودي)');
-  say(c, 'msg_req_wait', {}, t.id, { dir: 'ai' });
-  if (!teacherId) { run("UPDATE requests SET status='to_staff' WHERE id=?", rq); return toStaff(`📱 طلب ريست جهاز من ${escH(describe(c))} ومش عارف الدكتور بتاعه.`, [[{ text: '✅ اعمل ريست', callback_data: `devok:${rq}` }, { text: '❌ ارفض', callback_data: `devno:${rq}` }]]); }
-  await askTeacher(rq);
 }
 const fmtAgo = t => { if (!t) return 'أول مرة يطلب تغيير الجهاز.'; const d = Math.floor((now() - t) / 864e5); return `آخر مرة غيّره كانت ${d < 1 ? 'النهارده' : `من ${d} يوم`}.`; };
 async function askTeacher(rq) {
@@ -543,8 +563,16 @@ async function nextApproval(tc) { const r = one("SELECT r.id FROM requests r WHE
 async function decideRequest(rq, ok, by) {
   const r = one('SELECT * FROM requests WHERE id=?', rq); if (!r || !['pending', 'to_staff'].includes(r.status)) return;
   const c = one('SELECT * FROM contacts WHERE id=?', r.contact_id), t = c && openTicketOf(c);
-  if (ok) { await NX.change('delete:users/[id]/content-device', { id: r.student_id }, { reason: `دعم Nerdio (${by})` }); run("UPDATE requests SET status='done', decided_at=?, note=? WHERE id=?", now(), by, rq); if (c) say(c, 'msg_dev_done', {}, t && t.id, { dir: 'ai' }); }
-  else { run("UPDATE requests SET status='rejected', decided_at=?, note=? WHERE id=?", now(), by, rq); if (c) say(c, 'msg_dev_no', {}, t && t.id, { dir: 'ai' }); }
+  if (r.kind === 'password') {
+    if (!ok) { run("UPDATE requests SET status='rejected', decided_at=?, note=? WHERE id=?", now(), by, rq); return toStaff(`🔐 طلب باسورد ${escH(r.student_name || '')}: اترفض (${escH(by)})`); }
+    const pw = 'N' + crypto.randomInt(10000000, 99999999);
+    await NX.change('patch:users/[id]/password', { id: r.student_id }, { newPassword: pw, confirmNewPassword: pw });
+    run("UPDATE requests SET status='done', decided_at=?, note=? WHERE id=?", now(), by, rq);
+    if (c) enqueue({ userId: c.tg_id, text: fill(pick('msg_pw_done'), { 'الباسورد': pw }), contactId: c.id, ticketId: t && t.id, dir: 'staff', delay: 1500 });
+    return toStaff(`🔐 اتعمل باسورد جديد لـ ${escH(r.student_name || '')} واتبعتله (${escH(by)})`);
+  }
+  if (ok) { await NX.change('delete:users/[id]/content-device', { id: r.student_id }, { reason: `دعم Nerdio (${by})` }); run("UPDATE requests SET status='done', decided_at=?, note=? WHERE id=?", now(), by, rq); if (c) say(c, 'msg_dev_done', {}, t && t.id, { dir: 'staff', delay: 1500 }); }
+  else { run("UPDATE requests SET status='rejected', decided_at=?, note=? WHERE id=?", now(), by, rq); if (c) say(c, 'msg_dev_no', {}, t && t.id, { dir: 'staff', delay: 1500 }); }
   toStaff(`📱 طلب تغيير جهاز ${escH(r.student_name || '')}: ${ok ? 'اتعمل ✅' : 'اترفض ❌'} (${escH(by)})`);
 }
 
@@ -575,6 +603,22 @@ function settle(id, auto) {
   if (auto) toOwner(`💰 اتبعت طلب تقفيل حساب لـ ${t.name}: ${money(owed)} جنيه`);
   return { ok: true };
 }
+// stop a teacher: his role on Nerdio goes from teacher to student, he gets a message, and he waits in «موقوفين» (can be brought back)
+async function suspend(id, by) {
+  const t = one('SELECT * FROM teachers WHERE id=?', id) || (() => { throw err('مش موجود', 404); })();
+  if (t.own) throw err('دي أكاديمية من أكاديمياتنا، مينفعش توقفها من هنا');
+  await NX.change('patch:users/[id]/role', { id }, { role: 'STUDENT' });
+  run('UPDATE teachers SET suspended_at=?, suspended_by=? WHERE id=?', now(), by || null, id);
+  try { toTeacher(t, getS('msg_suspend')); } catch (e) { console.error('ncare suspend msg', e.message); }
+  return { ok: true };
+}
+async function restore(id) {
+  const t = one('SELECT * FROM teachers WHERE id=?', id) || (() => { throw err('مش موجود', 404); })();
+  await NX.change('patch:users/[id]/role', { id }, { role: 'TEACHER' });
+  run('UPDATE teachers SET suspended_at=NULL, suspended_by=NULL WHERE id=?', id);
+  try { toTeacher(t, getS('msg_restore')); } catch (e) { console.error('ncare restore msg', e.message); }
+  return { ok: true };
+}
 function addPayment(id, b) {
   const amount = Number(toEn(b.amount)); if (!(amount > 0)) throw err('اكتب المبلغ'); if (!b.paid_on) throw err('اكتب التاريخ');
   run('INSERT INTO payments(teacher_id,amount,paid_on,method,note,created_at) VALUES(?,?,?,?,?,?)', id, amount, String(b.paid_on).slice(0, 10), b.method || null, b.note || null, now()); return { ok: true };
@@ -588,10 +632,11 @@ async function campaign({ text, to_students, to_teachers, with_store, auto }) {
   const msg = (text && String(text).trim()) || pick('msg_feedback'), full = msg + (with_store ? '\n\n' + storeLine() : '');
   const id = Number(run('INSERT INTO campaigns(text,to_students,to_teachers,with_store,auto,sent_at) VALUES(?,?,?,?,?,?)', msg, to_students ? 1 : 0, to_teachers ? 1 : 0, with_store ? 1 : 0, auto ? 1 : 0, now()).lastInsertRowid);
   let n = 0;
-  if (to_teachers) { let delay = 5000; for (const t of all('SELECT * FROM teachers WHERE deleted=0')) { try { const c = toTeacher(t, full, { delay }); if (c) setState(c, 'awaiting_feedback', id); n++; } catch { run('UPDATE campaigns SET errors=errors+1 WHERE id=?', id); } delay += 20e3 + Math.random() * 20e3; } }
-  if (to_students) {
+  if (to_teachers) { let delay = 5000; for (const t of all('SELECT * FROM teachers WHERE deleted=0 AND own=0 AND suspended_at IS NULL')) { try { const c = toTeacher(t, full, { delay }); if (c) setState(c, 'awaiting_feedback', id); n++; } catch { run('UPDATE campaigns SET errors=errors+1 WHERE id=?', id); } delay += 20e3 + Math.random() * 20e3; } }
+  if (to_students && !isLive()) run('UPDATE campaigns SET errors=errors WHERE id=?', id);
+  if (to_students && isLive()) {
     const st = await TU.status(), me = st.me && st.me.username, line = me ? `\n\nابعتلنا تقييمك من ١ لـ ٥ هنا: https://t.me/${me}` : '';
-    (async () => { for (const t of all('SELECT courses FROM teachers WHERE deleted=0')) for (const co of J(t.courses, [])) { if (!(co.paid + co.free)) continue;
+    (async () => { for (const t of all('SELECT courses FROM teachers WHERE deleted=0 AND own=0 AND suspended_at IS NULL')) for (const co of J(t.courses, [])) { if (!(co.paid + co.free)) continue;
       try { await NX.change('post:courses/[courseId]/announcements', { courseId: co.id }, { title: 'رأيك يهمنا ⭐', content: full + line, body: full + line, message: full + line }); run('UPDATE campaigns SET sent_count=sent_count+1 WHERE id=?', id); } catch (e) { run('UPDATE campaigns SET errors=errors+1 WHERE id=?', id); console.error('ncare announce', e.message); }
       await sleep(500); } })().catch(e => console.error('ncare students', e));
   }
@@ -609,7 +654,7 @@ const prevMonth = m => { const [y, mo] = m.split('-').map(Number); const d = new
 function monthData(m) {
   const start = Date.parse(m + '-01T00:00:00Z') - 2 * 3600e3, nm = (() => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 7); })(), end = Date.parse(nm + '-01T00:00:00Z') - 2 * 3600e3;
   const a = new Map(all('SELECT * FROM snapshots WHERE month=?', m).map(x => [x.teacher_id, x])), b = new Map(all('SELECT * FROM snapshots WHERE month=?', nm).map(x => [x.teacher_id, x]));
-  const ts = all('SELECT * FROM teachers WHERE deleted=0'), rows = ts.map(t => { const s = a.get(t.id), e = b.get(t.id) || { revenue_cent: t.revenue_cent, students: t.students_count, paid: t.paid, free: t.free };
+  const ts = all('SELECT * FROM teachers WHERE deleted=0 AND own=0 AND suspended_at IS NULL'), rows = ts.map(t => { const s = a.get(t.id), e = b.get(t.id) || { revenue_cent: t.revenue_cent, students: t.students_count, paid: t.paid, free: t.free };
     return { name: t.name, revenue: s ? (e.revenue_cent - s.revenue_cent) / 100 : null, new_students: s ? e.students - s.students : null, paid: e.paid, free: e.free, low: t.low, owed: owedOf(t) }; });
   const known = rows.filter(r => r.revenue != null), sorted = [...known].sort((x, y) => y.revenue - x.revenue);
   const tk = all('SELECT * FROM tickets WHERE opened_at>=? AND opened_at<?', start, end), rep = tk.filter(x => x.first_reply_at), rat = tk.filter(x => x.rating);
@@ -678,16 +723,15 @@ async function slowTick() {
     run('UPDATE contacts SET lead_alerted_at=? WHERE id=?', now(), c.id); await toOwner(`🧭 دكتور جديد واقف: ${c.name || c.tg_name || ''}\n${LBL[c.lead_stage]} من أكتر من ${days} أيام. تقدر تبعتله تذكير من «دكاترة Nerdio» ← الجداد.`);
   }
   // settle requests
-  if (NX.connected() && getS('settle_mode') !== 'off') for (const t of all('SELECT * FROM teachers WHERE deleted=0 AND owed_since IS NOT NULL')) {
+  if (NX.connected() && getS('settle_mode') !== 'off') for (const t of all('SELECT * FROM teachers WHERE deleted=0 AND own=0 AND suspended_at IS NULL AND owed_since IS NOT NULL')) {
     const owed = owedOf(t); if (owed <= 0) continue; if (t.settle_asked_at && now() - t.settle_asked_at < 7 * 864e5) continue;
     const due = owed >= num('settle_amount') || now() - t.owed_since > num('settle_days') * 864e5; if (!due) continue;
-    if (getS('settle_mode') === 'send') { try { settle(t.id, true); } catch (e) { console.error('ncare settle', e.message); } }
-    else { run('UPDATE teachers SET settle_asked_at=? WHERE id=?', now(), t.id); await toOwner(`💰 ${t.name} عليه ${money(owed)} جنيه. تقدر تطلب تقفيل الحساب من ملفه في «دكاترة Nerdio».`); }
+    run('UPDATE teachers SET settle_asked_at=? WHERE id=?', now(), t.id); await toOwner(`💰 ${t.name} عليه ${money(owed)} جنيه. لو عايز تطلب منه تقفيل الحساب: «دكاترة Nerdio» ← ملفه ← «اطلب من الدكتور تقفيل الحساب».`);
   }
   const day = L().dayStr(), hm = L().localHM(), m = day.slice(0, 7);
   // monthly feedback (a different wording every month)
   if (getS('fb_on') === '1' && Number(day.slice(8)) >= num('fb_day') && hm >= '12:00' && getS('fb_month') !== m && NX.connected()) {
-    setS('fb_month', m); try { await campaign({ to_students: true, to_teachers: true, with_store: getS('fb_store') === '1', auto: true }); } catch (e) { console.error('ncare monthly feedback', e.message); }
+    setS('fb_month', m); await toOwner('📣 ميعاد فيدباك الشهر جه. مفيش حاجة هتتبعت غير لما تدوس إنت: «دكاترة Nerdio» ← الفيدباك ← «ابعت».');
   }
   // monthly report (free numbers) for last month
   if (Number(day.slice(8)) >= num('report_day') && hm >= '10:00' && getS('report_month') !== m) {
@@ -699,6 +743,7 @@ async function slowTick() {
 let started = false;
 function start() {
   if (started) return; started = true;
+  if (getS('v2443') !== '1') { run('DELETE FROM outq'); if (getS('settle_mode') === 'send') setS('settle_mode', 'notify'); setS('live', '0'); setS('ai_on', '0'); setS('v2443', '1'); } // the update starts in test mode, with nothing left waiting to go out
   setInterval(() => { readInbox().catch(() => {}); flushQueue().catch(() => {}); }, 4000);
   setInterval(() => { pollBot().catch(() => {}); }, 2000);
   setInterval(() => { slowTick().catch(e => console.error('ncare tick', e)); }, 60e3);
@@ -706,6 +751,7 @@ function start() {
 
 /* ---------------- settings for the page ---------------- */
 function settingsGet() { const o = {}; for (const k of Object.keys(DEF)) if (!SECRET.includes(k) && !['bot_offset', 'inbox_after', 'staff_chats', 'bot_code'].includes(k)) o[k] = getS(k); o.bot_token_set = !!getS('bot_token'); return o; }
+const sentLog = () => all('SELECT * FROM sent_log ORDER BY id DESC LIMIT 300');
 function settingsSet(b) {
   for (const [k, v] of Object.entries(b || {})) { if (!(k in DEF) || ['bot_offset', 'inbox_after', 'staff_chats', 'bot_code', 'steps_video', 'steps_video_name', 'bot_username'].includes(k)) continue; if (k === 'bot_token' && !v) continue; setS(k, typeof v === 'string' ? v.trim() : v); }
   if (b && b.bot_token) { setS('bot_offset', 0); tgb('deleteWebhook', {}).then(() => tgb('getMe')).then(m => m && setS('bot_username', m.username)); }
@@ -718,8 +764,8 @@ function saveVideo(file) {
 async function status() {
   let code = getS('bot_code'); if (!code) { code = crypto.randomBytes(6).toString('hex'); setS('bot_code', code); }
   const u = getS('bot_username');
-  return { nerdio: { connected: NX.connected(), account: NX.account(), mcp_url: NX.mcpUrl() }, telegram: await TU.status(), bot: u || null, bot_set: !!getS('bot_token'), staff_link: u ? `https://t.me/${u}?start=staff_${code}` : null,
-    staff_count: staffChats().length, last_sync: Number(getS('last_sync')) || null, sync_error: getS('sync_error') || null, ai: (() => { try { return !!D.withAcademy(1, () => require('./claude').aiCfg()); } catch { return false; } })() };
+  return { nerdio: { connected: NX.connected(), expired: NX.expired(), account: NX.account(), mcp_url: NX.mcpUrl() }, telegram: await TU.status(), bot: u || null, bot_set: !!getS('bot_token'), staff_link: u ? `https://t.me/${u}?start=staff_${code}` : null,
+    staff_count: staffChats().length, last_sync: Number(getS('last_sync')) || null, sync_error: getS('sync_error') || null, live: isLive(), test_phones: testList(), ai: (() => { try { return !!D.withAcademy(1, () => require('./claude').aiCfg()); } catch { return false; } })() };
 }
 const tickets = st => all(`SELECT t.*, c.name cname, c.tg_name, c.tg_username, c.kind, c.teacher_ids, c.id cid FROM tickets t JOIN contacts c ON c.id=t.contact_id WHERE t.status=? ORDER BY ${st === 'open' ? 't.opened_at' : 't.closed_at DESC'} LIMIT 200`, st === 'closed' ? 'closed' : 'open')
   .map(x => ({ ...x, teacher_names: J(x.teacher_ids, []).map(id => (one('SELECT name FROM teachers WHERE id=?', id) || {}).name).filter(Boolean) }));
@@ -727,7 +773,7 @@ const ticketMsgs = id => all('SELECT dir, text, at FROM msgs WHERE ticket_id=? O
 const requests = () => all("SELECT r.*, t.name tname FROM requests r LEFT JOIN teachers t ON t.id=r.teacher_id ORDER BY (r.status IN ('pending','to_staff')) DESC, r.id DESC LIMIT 200");
 function setKind(id, kind) { if (!['student', 'teacher', 'lead', 'unknown'].includes(kind)) throw err('نوع غلط'); run("UPDATE contacts SET kind=?, lead_stage=CASE WHEN ?='lead' THEN COALESCE(lead_stage,'talking') ELSE lead_stage END, lead_since=CASE WHEN ?='lead' THEN COALESCE(lead_since,?) ELSE lead_since END WHERE id=?", kind, kind, kind, now(), id); return { ok: true }; }
 
-module.exports = { start, sync, status, summary, teachers, teacher, addPayment, delPayment: id => run('DELETE FROM payments WHERE id=?', id), settle, askOne, leads, sendSteps, leadReminder, setKind,
+module.exports = { suspend, restore, suspendedList, start, sync, status, summary, teachers, teacher, addPayment, delPayment: id => run('DELETE FROM payments WHERE id=?', id), settle, askOne, leads, sendSteps, leadReminder, setKind,
   tickets, ticketMsgs, closeTicket, feedbackList, campaign, requests, decideRequest, reports, buildMonth, analyze, prevMonth, settingsGet, settingsSet, saveVideo,
   replies: () => all('SELECT * FROM replies ORDER BY ord,id'), saveReply: b => { if (!b.title || !b.text) throw err('اكتب العنوان والرد'); if (b.id) run('UPDATE replies SET title=?, text=? WHERE id=?', b.title, b.text, b.id); else run('INSERT INTO replies(title,text) VALUES(?,?)', b.title, b.text); return { ok: true }; },
-  delReply: id => run('DELETE FROM replies WHERE id=?', id), TU, NX, _run: { readInbox, flushQueue, slowTick, db }, _t: { normPhone, findPhone, parseRating, menuChoice, pick, variants, samePhone } };
+  sentLog, isLive, delReply: id => run('DELETE FROM replies WHERE id=?', id), TU, NX, _run: { readInbox, flushQueue, slowTick, db }, _t: { isChat, normPhone, findPhone, parseRating, menuChoice, pick, variants, samePhone } };
