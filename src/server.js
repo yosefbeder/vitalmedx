@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.43.0';
+const VERSION = '2.44.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -87,7 +87,7 @@ async function loginFailed(email) {
   }
 }
 const LOCK_MSG = 'الحساب ده اتقفل بعد 5 محاولات غلط. اضغط «نسيت كلمة السر» وهيوصلك كود على تليجرام تغيّر بيه كلمة السر ويتفتح الحساب. لو حسابك مش مربوط بالبوت كلّم الأدمن.';
-route('POST', '/api/login', async ({ body, res }) => {
+route('POST', '/api/login', async ({ req, body, res }) => {
   const em = str(body.email) || '';
   if (lockRow(em)?.locked) fail(423, LOCK_MSG);
   const f = findLogin(em), bad = async () => { await loginFailed(em); const r = lockRow(em); if (r?.locked) fail(423, LOCK_MSG); fail(401, `الإيميل أو كلمة المرور غلط${r && r.n >= LOCK_N - 2 ? ` · فاضل ${LOCK_N - r.n} ${LOCK_N - r.n === 1 ? 'محاولة' : 'محاولات'} وبعدها الحساب هيتقفل` : ''}`); };
@@ -102,9 +102,20 @@ route('POST', '/api/login', async ({ body, res }) => {
   if (!accs.length) await bad();
   clearFails(em);
   const list = accs.map(x => `a${x.aid}u${x.uid}`).join('-');
-  if (accs.length === 1) { asLogin(accs[0], u => audit(u.id, 'login')); res.setHeader('Set-Cookie', [A.makeCookie(list), A.clearImp(), A.signedCookie('accts', list, 'accts:', 30 * 86400)]); return { ok: true }; }
+  if (accs.length === 1) {
+    // v2.44 admins / supervisors confirm with a code on Telegram (once per browser for 30 days)
+    const tok = await require('./v244').tfaStart(accs[0].aid, accs[0].uid, list, tfaTrusted(req)).catch(() => null);
+    if (tok) return { code: true, token: tok, to: 'تليجرام' };
+    asLogin(accs[0], u => audit(u.id, 'login')); res.setHeader('Set-Cookie', [A.makeCookie(list), A.clearImp(), A.signedCookie('accts', list, 'accts:', 30 * 86400)]); return { ok: true }; }
   res.setHeader('Set-Cookie', [A.signedCookie('accts', list, 'accts:', 30 * 86400), A.clearImp()]);
   return { choose: accountsOf(list) };
+}, { public: true, noAudit: true });
+// v2.44 the browsers that already confirmed a code
+const tfaTrusted = req => { try { return A.readRaw(req, 'tfa', 'tfa:'); } catch { return null; } };
+route('POST', '/api/login/code', async ({ req, body, res }) => {
+  let p; try { p = require('./v244').tfaCheck(body.token, body.code); } catch (e) { fail(e.status || 400, e.message); } const list = p.list, f = { aid: p.aid, uid: p.uid };
+  asLogin(f, u => audit(u.id, 'login', { tfa: true })); const prev = tfaTrusted(req), keep = [...new Set([...(prev ? String(prev).split('_') : []), `${p.aid}u${p.uid}`])].slice(-6).join('_'); // «_»: a signed cookie value can't hold dots
+  res.setHeader('Set-Cookie', [A.makeCookie(list), A.clearImp(), A.signedCookie('accts', list, 'accts:', 30 * 86400), A.signedCookie('tfa', keep, 'tfa:', 30 * 86400)]); return { ok: true };
 }, { public: true, noAudit: true });
 const accountsOf = list => String(list || '').split('-').map(x => /^a(\d+)u(\d+)$/.exec(x)).filter(Boolean).map(m => { const a = D.academy(Number(m[1])); if (!a || !a.active) return null;
   return D.withAcademy(a.id, () => { const u = one('SELECT id, name, role FROM users WHERE id=? AND active=1', Number(m[2])); return u ? { aid: a.id, academy: setting('brand') || a.name, theme: setting('theme') || 'navy', role: u.role } : null; }); }).filter(Boolean);
@@ -1585,7 +1596,7 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
 require('./v240Routes')(route); // v2.40 guide instructions, model per university, costs
 require('./v240Ops')(route); // v2.40 Telegram account, outreach, CS bot, last-year modules
 require('./v242Routes')(route);
-require('./v243Routes')(route); // v2.43 public channels // v2.42 compare by content, price reasons, one settings page, AI spending, server
+require('./v243Routes')(route); require('./v244Routes')(route); // v2.44 students follow-up, calls, profit, watching, readiness, morning // v2.43 public channels // v2.42 compare by content, price reasons, one settings page, AI spending, server
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;
   try {

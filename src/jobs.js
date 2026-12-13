@@ -157,11 +157,14 @@ async function offsite(file, coreFile) {
   if (!to.length) { status.err = 'مفيش مالك رابط البوت'; run("INSERT INTO settings(key,value) VALUES('offsite_backup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(status)); return status; }
   const parts = [[file, `backup-${D.aid() === 1 ? '' : `a${D.aid()}-`}${day}.db.gz`, `💾 نسخة احتياطية ${brand} ${day}\nلو احتجت ترجعها: فك الضغط وحط الملف مكان قاعدة البيانات.`]];
   if (coreFile) parts.push([coreFile, `backup-core-${day}.db.gz`, `💾 الحسابات الأساسية للمنصة ${day}`]);
-  for (const [f, name, cap] of parts) {
-    const gz = zlib.gzipSync(fs.readFileSync(f), { level: 9 }); status.size += gz.length;
+  const pass = setting('backup_pass'); status.enc = !!pass; // v2.44 encrypted with the owner's backup password (AES-256-GCM)
+  const enc = b => { const c = require('node:crypto'), salt = c.randomBytes(16), iv = c.randomBytes(12), k = c.scryptSync(pass, salt, 32), ci = c.createCipheriv('aes-256-gcm', k, iv), ct = Buffer.concat([ci.update(b), ci.final()]); return Buffer.concat([Buffer.from('VMX1'), salt, iv, ci.getAuthTag(), ct]); };
+  for (const [f, name0, cap0] of parts) {
+    const name = pass ? name0 + '.enc' : name0, cap = pass ? cap0.split('\n')[0] + '\n🔐 متشفرة بباسورد النسخ الاحتياطي. لفكها: node scripts/decrypt-backup.js الملف' : cap0;
+    const gz0 = zlib.gzipSync(fs.readFileSync(f), { level: 9 }), gz = pass ? enc(gz0) : gz0; status.size += gz.length;
     for (const chat of to) {
       if (gz.length > LIMIT) { await bot.send(chat, `⚠️ النسخة الاحتياطية ${name} حجمها ${(gz.length / 1048576).toFixed(0)} ميجا، أكبر من حد تليجرام (50). محفوظة على السيرفر بس.`); continue; }
-      if (await bot.sendFile('sendDocument', 'document', chat, gz, name, cap, 'application/gzip')) status.ok++;
+      if (await bot.sendFile('sendDocument', 'document', chat, gz, name, cap, pass ? 'application/octet-stream' : 'application/gzip')) status.ok++;
     }
   }
   run("INSERT INTO settings(key,value) VALUES('offsite_backup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(status));
@@ -237,6 +240,7 @@ async function tickOne() {
     try { await require('./csbot').tick(); } catch (e) { console.error('cs bot', e); }
     try { await require('./flowreport').tick(); } catch (e) { console.error('flow report', e); }
     try { await require('./docfollow').tick(); } catch (e) { console.error('doc follow', e); }
+    try { await require('./v244').tick(); } catch (e) { console.error('v244', e); } // morning message, video watching
     // v2.42 the file index (PDF + OCR) works in the background, one file at a time, never blocking the other jobs
     try { const X = require('./docindex'), aid = D.aid(); if (setting('cmp_v2') !== '0') setImmediate(() => D.withAcademy(aid, () => X.tick(25e3)).catch(e => console.error('doc index', e.message))); } catch (e) { console.error('doc index', e); }
     const hm = L.localHM(), today = L.dayStr();

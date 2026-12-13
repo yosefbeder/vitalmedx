@@ -166,7 +166,8 @@ async function cmpStep(f, opts = {}) {
   let r; try { r = await X.compare('f' + f.id); } catch (e) { console.error('compare', e.message); r = { ok: false, level: 'review', unread: true, reason: e.message, current: [], old: [], nerdio: [] }; }
   if (!r.ok) { run('UPDATE lfiles SET cmp_level=? WHERE id=?', 'unread', f.id); return onFile(f, { ...opts, cmpSkip: true }); } // a link / a format that can't be read at all: the old way (name + what the batch has)
   run('UPDATE lfiles SET cmp_level=? WHERE id=?', r.level, f.id);
-  const lv = levels().compare, best = r.ok && r.best ? [...r.current, ...r.old].find(x => x.ref === r.best.ref) : null;
+  const lv = levels().compare; let best = r.ok && r.best ? [...r.current, ...r.old].find(x => x.ref === r.best.ref) : null;
+  { const sm = require('./leaders').sameMatches(r); if (sm.length && (!best || sm[0].m.ref !== best.ref) && (best ? (best.same_file || best.content >= (r.th || {}).same) : true)) best = sm[0].m; } // v2.44 the explained one, not the same-named one
   if (r.level === 'new' && !r.subjWarn && lv !== 'manual') return onFile(f, { ...opts, cmpDone: true, old: true }); // «يدوي»: every file waits for a person, even a new one
   if (r.level === 'new' && r.subjWarn && lv === 'auto') { await tell(f.batch_id, `⚠️ «${title}» · دفعة ${b.code}: اخترت مادة «${r.subjWarn.picked}» بس المحتوى شبه «${r.subjWarn.looks}». كمّلت عادي، صحّح المادة لو غلط.`); return onFile(f, { ...opts, cmpDone: true, old: true }); }
   if (r.level === 'same' && lv === 'auto' && !best && r.where && r.where.nerdio) { // v2.43 the same lecture is on Nerdio in THIS module: closed; hidden there → shown again
@@ -561,7 +562,7 @@ async function summarize(lid, opts = {}) {
   if (!buf) buf = l.lec_path && fs.existsSync(l.lec_path) ? fs.readFileSync(l.lec_path) : null; if (!buf && l.lec_file) buf = await download(l.lec_file);
   if (!buf) throw Object.assign(new Error('مفيش ملف للمحاضرة أقدر أقراه (PDF أو PowerPoint أو Word)'), { status: 400 });
   const chips = [l.module_name && require('./clean').cleanTitle(l.module_name), (one('SELECT name FROM subjects WHERE id=?', l.subject_id) || {}).name, l.type === 'practical' ? 'Practical' : l.type === 'revision' ? 'Revision' : null].filter(Boolean);
-  const g = await G.build({ buf, name, mime, title: require('./clean').cleanTitle(l.name), chips, lecture_id: l.id, batch_id: l.batch_id, bigOk: opts.bigOk !== false, batch: !!opts.batch });
+  const g = await G.build({ buf, name, mime, title: require('./clean').cleanTitle(l.name), chips, lecture_id: l.id, batch_id: l.batch_id, bigOk: opts.bigOk !== false, batch: !!opts.batch, model: opts.model || null });
   if (g.batch) return { id: l.id, name: l.name, batch: true, guide_id: g.id };
   if (g.big) throw Object.assign(new Error(`الملف كبير (${g.estimate.slides} سلايد ≈ ${g.estimate.usd}$). وافق عليه من «دليل المحاضرة»`), { status: 409, big: g.estimate });
   G.attach(g.id, l.id);

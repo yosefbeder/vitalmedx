@@ -30,7 +30,7 @@ function ensure() {
 }
 const cfg = () => ({ daily: Number(setting('out_daily') || 40), from: setting('out_from') || '10:00', to: setting('out_to') || '21:00', gap: [Number(setting('out_gap_min') || 60), Number(setting('out_gap_max') || 180)], offer: setting('out_offer') || '', on: setting('out_on') !== '0', wb_days: Math.max(14, Number(setting('out_wb_days') || 14)), od_days: Number(setting('out_od_days') || 3), noreply_days: Number(setting('out_noreply_days') || 3) });
 const mask = p => (p ? '…' + String(p).slice(-3) : null);
-const first = n => String(n || '').trim().split(/\s+/)[0] || '';
+const first = n => { const g = require('./v244').goodName(n); return g === 'دكتور' ? '' : g; }; // v2.44 a real first name, else «دكتور»
 const money = (c, cur) => (c ? `${Math.round(c / 100)} ${cur === 'SAR' ? 'ريال' : cur === 'EGP' ? 'جنيه' : cur || ''}`.trim() : '');
 
 /* ---------------- who: students from Nerdio ---------------- */
@@ -38,19 +38,22 @@ async function students() { // every student of this academy's Nerdio account, w
   const NX = require('./nerdiomcp'); if (!NX.connected()) throw err('نيرديو مش مربوط للأكاديمية دي');
   const out = []; for (let page = 1; page <= 60; page++) {
     const b = await NX.read('get:users', null, { page: String(page), limit: '100', role: 'student' }); const us = (b && b.users) || [];
+    const au = require('./v244').authorOf(us.concat(out.length ? [] : us)); // v2.44 only this academy's own courses count
     for (const u of us) { if (u.deletedAt) continue;
-      out.push(studentOf(u)); }
+      out.push(studentOf(u, au)); }
     const pg = b && b.pagination; if (!pg || page >= pg.totalPages || !us.length) break;
   }
   return out;
 }
 // one Nerdio user → what we need about his money (also used by the CS staff bot)
 const dueOf = i => Date.parse(i.dueDate || i.dueAt || i.date || '') || null;
-function studentOf(u) {
+function studentOf(u, author) {
+  if (author) u = { ...u, enrollments: (u.enrollments || []).filter(e => !e.course || !e.course.author || !e.course.author.id || e.course.author.id === author) }; // v2.44 another author's course never counts
   const enr = (u.enrollments || []).map(e => ({ id: e.id, course: e.courseId, title: (e.course || {}).title || '', paid: e.amountPaidCent || 0, total: e.totalAmountCent || 0, free: !!e.isFree || !!e.forgivenAt, remaining: e.remainingAmountCent || 0, expired: !!e.isExpired,
     overdue: (e.installments || []).some(i => i && i.status === 'OVERDUE'), since: Math.min(...(e.installments || []).filter(i => i && i.status === 'OVERDUE').map(dueOf).filter(Boolean), Infinity) }));
   const since = Math.min(...enr.map(e => e.since), Infinity);
-  return { id: u.id, name: u.fullName || '', username: u.telegramUsername || null, phone: u.mobileNumber || null, overdue: u.overdueInstallmentsCount || 0, debt: (u.financialSummary || {}).debtCent || 0, currency: (u.financialSummary || {}).currency || null,
+  const own = author && (u.enrollments || []).length !== undefined, debtOwn = enr.reduce((a, e) => a + (e.free ? 0 : e.remaining || 0), 0);
+  return { id: u.id, name: u.fullName || '', username: u.telegramUsername || null, phone: u.mobileNumber || null, overdue: own ? enr.filter(e => e.overdue).length : u.overdueInstallmentsCount || 0, debt: own ? debtOwn : (u.financialSummary || {}).debtCent || 0, currency: (u.financialSummary || {}).currency || (enr[0] && (u.enrollments[0] || {}).currency) || null,
     allowed: u.installmentsAllowed !== false, since: Number.isFinite(since) ? since : null, paid: enr.reduce((a, e) => a + (e.paid || 0), 0), enr };
 }
 // the module running now and every module before it, per batch (only modules linked to a Nerdio course)
@@ -72,7 +75,11 @@ async function audience(kind, f = {}) {
       const pm = [...p.prevs].reverse().find(m => s.enr.some(e => e.course === m.nerdio_course_id && !e.free && e.paid > 0)); if (!pm) continue;
       out.push({ ...s, info: { prev: require('./clean').cleanTitle(pm.name), cur: require('./clean').cleanTitle(p.cur.name), batch: p.batch } }); }
     return out; }
-  if (kind === 'custom') return st.filter(s => (!f.courses || s.enr.some(e => f.courses.includes(e.course))) && (!f.not_courses || !s.enr.some(e => f.not_courses.includes(e.course))) && (f.pay !== 'debt' || s.debt > 0) && (f.pay !== 'overdue' || s.overdue > 0) && (f.pay !== 'paid' || s.debt === 0)).map(s => ({ ...s, info: {} }));
+  if (kind === 'custom' || kind === 'feedback') { let xs = st.filter(s => (!f.courses || s.enr.some(e => f.courses.includes(e.course))) && (!f.not_courses || !s.enr.some(e => f.not_courses.includes(e.course))) && (f.pay !== 'debt' || s.debt > 0) && (f.pay !== 'overdue' || s.overdue > 0) && (f.pay !== 'paid' || s.debt === 0));
+    // v2.44 a random sample of N students per module (feedback from a few, not everyone)
+    const N = Math.max(0, Math.min(500, Number(f.sample) || 0)); if (N && f.courses && f.courses.length) { const r = rng(String(f.seed || Date.now())), pickN = (a, n) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b.slice(0, n); }, seen = new Set(), out = [];
+      for (const c of f.courses) for (const s of pickN(xs.filter(s => s.enr.some(e => e.course === c) && !seen.has(s.id)), N)) { seen.add(s.id); out.push(s); } xs = out; }
+    return xs.map(s => ({ ...s, info: {} })); };
   throw err('نوع الرسايل غلط');
 }
 
@@ -83,7 +90,7 @@ function rng(seed) { let h = 2166136261; for (const c of String(seed)) h = Math.
 const HI = ['السلام عليكم يا {n}', 'السلام عليكم ورحمة الله يا {n}', 'أهلًا بحضرتك يا {n}', 'مساء الخير يا {n}', 'صباح الخير يا {n}', 'تحية طيبة يا {n}', 'أهلًا وسهلًا يا {n}، نتمنى تكون بخير', 'السلام عليكم، نتمنى تكون بخير يا {n}'];
 const BODY = {
   overdue: ['معاك فريق {a}. نحب نفكّر حضرتك إن فيه قسط متأخر على اشتراكك{x}.', 'من فريق {a}: نود تذكير حضرتك بقسط فات موعد سداده{x}.', 'فريق {a} بيبلغ حضرتك إن فيه قسط مستحق ومتأخر{x}.', 'نحب نذكّر حضرتك من فريق {a} بالقسط المتأخر على اشتراكك{x}.', 'معاك فريق {a}، وده تذكير بقسط عدّى موعده{x}.'],
-  winback: ['معاك فريق {a}. حضرتك كنت معانا في {p}، ولاحظنا إنك لسه ما اشتركتش في {c}.', 'من فريق {a}: كان يسعدنا وجود حضرتك معانا في {p}، ونحب نطمّن هل فيه سبب منعك من الاشتراك في {c}؟', 'فريق {a} بيتواصل مع حضرتك لأنك كنت من طلبتنا في {p} ولسه ما انضميتش لـ {c}.', 'معاك فريق {a}. لاحظنا إن حضرتك ما كملتش معانا في {c} بعد {p}.'],
+  winback: ['معاك فريق {a}. حضرتك كنت معانا في المديولات اللي فاتت، ولاحظنا إنك لسه ما اشتركتش في المديول الحالي.', 'من فريق {a}: كان يسعدنا وجود حضرتك معانا قبل كده، ونحب نطمّن هل فيه سبب منعك من الاشتراك في المديول الجديد؟', 'فريق {a} بيتواصل مع حضرتك لأنك كنت من طلبتنا، ولسه ما انضميتش للمديول الحالي.', 'معاك فريق {a}. لاحظنا إن حضرتك ما كملتش معانا في المديول الحالي.'], // v2.44 no module names
 };
 const ASK = {
   overdue: ['لو حضرتك سددته بالفعل يا ريت تبلغنا هنا علشان نراجعه.', 'لو فيه أي استفسار بخصوص الدفع إحنا موجودين للرد على حضرتك.', 'لو تم السداد برجاء تجاهل الرسالة، ولو محتاج مساعدة إحنا في الخدمة.', 'يا ريت تتواصل معانا هنا لو محتاج أي مساعدة في السداد.'],
@@ -92,7 +99,7 @@ const ASK = {
 const BYE = ['', 'شكرًا لحضرتك.', 'مع خالص التحية.', 'في انتظار رد حضرتك.', 'بالتوفيق دائمًا.', 'تحياتنا.'];
 function compose(kind, m, camp, r, last) {
   const a = setting('file_brand') || setting('brand') || '', n = first(m.name) || 'دكتور', inf = J(m.info);
-  if (kind === 'custom') { const t = String(camp.message || '').replace(/\{name\}|\{n\}/g, n); return t; }
+  if (kind === 'custom' || kind === 'feedback') { const t = String(camp.message || '').replace(/\{name\}|\{n\}/g, n); return t; }
   for (let i = 0; i < 6; i++) {
     const x = inf.amount ? ` (${inf.amount})` : '';
     const parts = [pick(HI, r).replace('{n}', n), pick(BODY[kind], r).replace('{a}', a || 'الأكاديمية').replace('{x}', x).replace('{p}', inf.prev || 'الموديول اللي فات').replace('{c}', inf.cur || 'الموديول الحالي'), pick(ASK[kind], r)];
@@ -105,7 +112,7 @@ function compose(kind, m, camp, r, last) {
 }
 
 /* ---------------- campaigns ---------------- */
-const KIND_L = { overdue: 'الأقساط المتأخرة', winback: 'ما جددوش في الموديول الحالي', custom: 'رسالة مخصوصة' };
+const KIND_L = { overdue: 'الأقساط المتأخرة', winback: 'ما جددوش في الموديول الحالي', custom: 'رسالة مخصوصة', feedback: 'رأي الطلبة (فيدباك)' };
 // v2.41 how long before the same student can get the same kind again: «didn't renew» at least 2 weeks (settable, never less)
 const gapDays = kind => kind === 'winback' ? Math.max(14, Number(setting('out_wb_days') || 14)) : kind === 'overdue' ? Math.max(1, Number(setting('out_od_days') || 3)) : 1;
 const recent = kind => new Set(all("SELECT student FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE c.kind=? AND (m.sent_at>? OR (m.status='queued' AND c.status IN ('running','paused')))", kind, Date.now() - gapDays(kind) * 86400e3).map(x => x.student));
@@ -117,10 +124,10 @@ async function preview(kind, f = {}) {
     sample: fresh.slice(0, 3).map(s => compose(kind, { name: s.name, info: JSON.stringify(s.info) }, { message: f.message, offer: cfg().offer }, r)), names: fresh.slice(0, 30).map(s => s.name) };
 }
 async function create(u, kind, f = {}) {
-  ensure(); if (kind === 'custom' && !String(f.message || '').trim()) throw err('اكتب الرسالة');
+  ensure(); if ((kind === 'custom' || kind === 'feedback') && !String(f.message || '').trim()) throw err('اكتب الرسالة');
   if (!await TU.ready()) throw err('حساب تليجرام الأكاديمية مش متسجل دخول. ادخل عليه من الإعدادات الأول');
   const aud = await audience(kind, f), dup = recent(kind);
-  const T = Date.now(), id = Number(run('INSERT INTO out_camps(kind,title,message,offer,filter,status,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)', kind, f.title || KIND_L[kind], kind === 'custom' ? String(f.message).slice(0, 3000) : null, kind === 'winback' ? (f.offer ?? cfg().offer) || null : null, JSON.stringify(f), 'running', u ? u.id : null, T).lastInsertRowid);
+  const T = Date.now(), id = Number(run('INSERT INTO out_camps(kind,title,message,offer,filter,status,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)', kind, f.title || KIND_L[kind], kind === 'custom' || kind === 'feedback' ? String(f.message).slice(0, 3000) : null, kind === 'winback' ? (f.offer ?? cfg().offer) || null : null, JSON.stringify(f), 'running', u ? u.id : null, T).lastInsertRowid);
   let n = 0, nc = 0; for (const s of aud) { if (dup.has(s.id)) continue; const reach = s.username || s.phone; if (!reach) nc++;
     run('INSERT INTO out_msgs(camp_id,student,name,username,phone,info,status) VALUES(?,?,?,?,?,?,?)', id, s.id, s.name, s.username, s.phone, JSON.stringify(s.info || {}), reach ? 'queued' : 'no_tg'); n++; }
   D.audit && u && D.audit(u.id, 'outreach_create', { id, kind, n });
@@ -172,10 +179,12 @@ async function readInbox() {
     n++;
     const om = one("SELECT m.*, c.kind FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE m.tg_user=? ORDER BY m.sent_at DESC LIMIT 1", x.user_id);
     const text = String(x.text || '').trim(); let kind = 'other', auto = null;
-    if (om && text) for (const [k, re, ans] of KINDS) if (re.test(text) && !(om.kind === 'winback' && k !== 'thanks')) { kind = k; auto = ans[Math.floor(Math.random() * ans.length)]; break; }
+    if (om && text && om.kind !== 'feedback') for (const [k, re, ans] of KINDS) if (re.test(text) && !(om.kind === 'winback' && k !== 'thanks')) { kind = k; auto = ans[Math.floor(Math.random() * ans.length)]; break; }
+    if (om && om.kind === 'feedback' && text) { kind = 'feedback'; auto = ['شكرًا لحضرتك، رأيك وصلنا وهيفرق معانا.', 'شكرًا جدًا على وقتك ورأيك.', 'وصلنا رد حضرتك، شكرًا لمساعدتنا نتحسن.'][Math.floor(Math.random() * 3)]; } // v2.44 feedback
     if (om && om.kind === 'winback') { const w = WHY.find(([, re]) => re.test(text)); kind = w ? 'why_' + w[0] : 'why'; auto = auto || ['شكرًا لحضرتك على التوضيح، رأيك هيوصل للإدارة.', 'شكرًا لحضرتك، ردك يهمنا جدًا.', 'شكرًا لحضرتك، هناخد الملاحظة دي في الاعتبار.'][Math.floor(Math.random() * 3)]; }
     const id = Number(run('INSERT INTO tg_inbox(src_id,tg_user,username,name,text,at,msg_id,out_id,kind,auto,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)', x.id, x.user_id ?? null, x.username ?? null, x.name ?? null, text || (x.media ? `[${x.media}]` : ''), x.at ?? Date.now(), x.msg_id ?? null, om ? om.id : null, kind, auto, auto && kind !== 'paid' && !kind.startsWith('why') ? 'auto' : 'new').lastInsertRowid);
     if (om) run('UPDATE out_msgs SET reply=?, reply_at=?, reply_kind=?, handoff=? WHERE id=?', text.slice(0, 1000), x.at, kind, kind === 'other' || kind === 'paid' ? 1 : 0, om.id);
+    if (kind === 'paid' && setting('paid_check') !== '0') { const aid = D.aid(); setImmediate(() => D.withAcademy(aid, () => require('./v244').paidCheck(id, om)).catch(e => console.error('paid check', e.message))); continue; } // v2.44 checked on Nerdio
     if (auto) { await new Promise(r => setTimeout(r, 4000 + Math.random() * 8000)); await TU.reply(x.user_id, auto).catch(() => null); }
     // v2.41 no team-bot notices: customer service reviews these messages in the dashboard («رسايل الطلبة» ← «رسايل حساب التليجرام»)
   }

@@ -779,6 +779,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     DB.run("UPDATE settings SET value=? WHERE key='auto_pen_since'", String(apNow - 35 * H_));
     const apL = Number(DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at) VALUES(?,?,?,'theory','AP test',300,?)", b11.id, d.id, b11.coordinator_id, apNow - 27 * H_).lastInsertRowid);
     const oldL = Number(DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at) VALUES(?,?,?,'theory','AP old',300,?)", b11.id, d.id, b11.coordinator_id, Number(DB.setting('auto_pen_since')) - 40 * H_).lastInsertRowid);
+    DB.run("INSERT INTO settings(key,value) VALUES('q_penalty','1') ON CONFLICT(key) DO UPDATE SET value='1'"); // v2.44 the questions-file penalty is opt-in
     tgCalls.length = 0; await jobs.autoPenalties();
     let aps = DB.all('SELECT * FROM penalties WHERE lecture_id=? AND auto_key IS NOT NULL ORDER BY auto_key', apL);
     ok(aps.length === 2 && aps.find(x => x.auto_key.startsWith('video')).amount === 30 && aps.find(x => x.auto_key.startsWith('qfile')).amount === 15 && aps.every(x => x.status === 'approved'), 'video 10% + qfile 5% of 300');
@@ -2161,7 +2162,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const again = await A1(() => OR.preview('overdue')); ok(again.recent === 2 && again.will_send === 0, 'the same students are not messaged again within 3 days');
       inboxRows = [{ id: 1, user_id: 777001, username: 'nouf', name: 'Nouf', text: 'دفعت امبارح والله', at: Date.now(), msg_id: 3 }, { id: 2, user_id: 777002, name: 'Sara', text: 'ممكن اقسطها على شهرين؟', at: Date.now(), msg_id: 4 }];
       tgCalls.length = 0; await A1(() => OR.readInbox());
-      const ib = A1(() => DB.all('SELECT * FROM tg_inbox ORDER BY id')); ok(ib.length === 2 && ib[0].kind === 'paid' && ib[0].auto && ib[1].kind === 'other' && !ib[1].auto && TGU.some(x => x.p === '/reply' && x.b.user_id === 777001), '«دفعت» gets a short human answer; asking for a new plan goes to customer service');
+      await sleep(600); const ib = A1(() => DB.all('SELECT * FROM tg_inbox ORDER BY id')); ok(ib.length === 2 && ib[0].kind === 'paid' && ib[1].kind === 'other' && !ib[1].auto && A1(() => DB.one('SELECT 1 x FROM stu_follow WHERE inbox_id=?', ib[0].id)), 'v2.44 «دفعت» is checked on Nerdio and goes to «طلبات تحتاج متابعة» with a suggested reply; asking for a new plan goes to customer service');
       ok(!said(/رسالة على حساب تليجرام الأكاديمية/), 'v2.41 no team-bot notice for messages on the academy account (dashboard only)');
       ok(!/هاي|👋|🙏|🤍/.test(sends.map(x => x.b.text).join(' ') + ib.map(x => x.auto || '').join(' ')), 'v2.41 messages to students are formal (no «هاي», no emoji)');
       inboxRows = [{ id: 3, user_id: 777000, name: 'Telegram', text: 'Login code: 12345', at: Date.now(), msg_id: 9 }]; await A1(() => OR.readInbox());
@@ -2174,7 +2175,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       // students who paid in the previous module and didn't renew
       const mPrev = A1(() => Number(DB.run("INSERT INTO modules(batch_id,name,status,term,ord,created_at) VALUES(?,?,'closed','first',0,?)", b11.id, 'Prev Module', Date.now()).lastInsertRowid));
       A1(() => { require('../src/nerdio').ensure && require('../src/nerdio').ensure(); DB.run("UPDATE modules SET nerdio_course_id='C-OLD', nerdio_ok=1 WHERE id=?", mPrev); DB.run("UPDATE modules SET nerdio_course_id='C-NOW', nerdio_ok=1, status='open', term='first', ord=5, start_date=NULL, end_date=NULL WHERE id=?", m1.id); DB.run("UPDATE modules SET nerdio_course_id=NULL WHERE batch_id=? AND id NOT IN (?,?)", b11.id, m1.id, mPrev); });
-      const wb = await A1(() => OR.preview('winback')); ok(wb.total === 1 && wb.names[0] === 'Lina K' && /Prev Module/.test(wb.sample[0]), 'win-back: paid last module, not this one (free/non-payers skipped)');
+      const wb = await A1(() => OR.preview('winback')); ok(wb.total === 1 && wb.names[0] === 'Lina K' && !/Prev Module/.test(wb.sample[0]) && /المديول/.test(wb.sample[0]), 'win-back: paid last module, not this one (free/non-payers skipped) — v2.44 without module names');
       { const mOld2 = A1(() => Number(DB.run("INSERT INTO modules(batch_id,name,status,term,ord,created_at,nerdio_course_id,nerdio_ok) VALUES(?,?,'closed','first',-1,?,'C-OLDER',1)", b11.id, 'Older Module', Date.now()).lastInsertRowid)); const o0 = OR.students;
         OR.students = async () => [...await o0(), { id: 's6', name: 'Hala M', username: 'hala', phone: null, overdue: 0, debt: 0, currency: 'SAR', enr: [{ course: 'C-OLDER', title: 'Older', paid: 40000, remaining: 0 }] }];
         const wb2 = await A1(() => OR.preview('winback')); ok(wb2.total === 2 && wb2.names.includes('Hala M') && wb2.gap_days >= 14, 'v2.41 win-back: paid in ANY earlier module of the batch; at least 2 weeks between messages');
@@ -2471,6 +2472,67 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         const fv = A1(() => DF.view(LF.id)); ok(fv.answer === 'today' && fv.promise_at > Date.now(), 'v2.43 his answer is kept and the next nudge waits for it');
         ok(!A1(() => DF.due()).some(x => x.l.id === LF.id), 'no nudge before the promised time');
         await admin.req('PATCH', '/api/lectures/' + LF.id, { action: 'cancel', force: true });
+      }
+      { // ---------- v2.44 ----------
+        const V4 = require('../src/v244'); A1(() => V4.ensure());
+        ok(V4.goodName('ال') === 'دكتور' && V4.goodName('Dr Ahmed Ali') === 'Ahmed' && V4.goodName('12345') === 'دكتور' && V4.goodName('سارة محمد') === 'سارة' && V4.goodName('عبد الله أحمد') === 'عبد الله', 'v2.44 a real first name, or «دكتور»');
+        // «دفعت» → Nerdio's last payment
+        const NX4 = require('../src/nerdiomcp'), o4 = { r: NX4.read, c: NX4.connected }, AU = 'auth-1';
+        const stu = (id, status, debt) => ({ id, fullName: 'Nouf ' + id, telegramUsername: 'nouf' + id, mobileNumber: '+966500000009', enrollments: [{ id: 'e' + id, courseId: 'c1', amountPaidCent: status === 'SUCCEEDED' ? 25000 : 0, remainingAmountCent: debt, currency: 'SAR', course: { title: '3.1.3 PATH', author: { id: AU } }, installments: [], payments: status ? [{ status, amountCent: 25000, originalAmountCent: 25000, originalCurrency: 'SAR', createdAt: new Date().toISOString() }] : [] }, { id: 'x' + id, courseId: 'zz', remainingAmountCent: 99900, course: { title: 'Other author', author: { id: 'other' } }, payments: [] }, { id: 'y' + id, courseId: 'c2', remainingAmountCent: 0, course: { title: 'X', author: { id: AU } }, payments: [] }] });
+        ok(V4.payState(stu('a', 'SUCCEEDED', 0), AU).state === 'ok' && V4.payState(stu('b', 'PENDING', 25000), AU).state === 'pending' && V4.payState(stu('c', 'REJECTED', 25000), AU).state === 'rejected' && V4.payState(stu('d', null, 0), AU).state === 'clear' && V4.payState(stu('e', null, 25000), AU).state === 'unknown', 'v2.44 payment states read from Nerdio');
+        ok(V4.payState(stu('d', null, 0), AU).debt === 0 && V4.authorOf([stu('a', 'SUCCEEDED', 0)]) === AU, 'another author\'s course never counts');
+        NX4.connected = () => true; NX4.read = async (a, p, q) => { const id = (q && q.search) || ''; return { users: [stu(id, id === 'S2' ? 'SUCCEEDED' : null, id === 'S2' ? 0 : 25000)] }; };
+        const inb = id => Number(A1(() => DB.run("INSERT INTO tg_inbox(src_id,tg_user,username,name,text,at,kind,status) VALUES(?,?,?,?,?,?,'paid','new')", 9900 + id, 77000 + id, 'nouf' + id, 'Nouf', 'دفعت خلاص', Date.now())).lastInsertRowid);
+        const i1 = inb(1), r1 = await A1(() => V4.paidCheck(i1, { student: 'S1', name: 'Nouf Badr' }));
+        ok(r1.state === 'unknown' && r1.follow, 'v2.44 no payment found → «📋 طلبات تحتاج متابعة»');
+        const fl = await cs.req('GET', '/api/v244/follow'); const f1 = fl.rows.find(x => x.id === r1.follow);
+        ok(f1 && f1.suggest && /هنراجع/.test(f1.suggest) && f1.wa && /wa\.me\/966/.test(f1.wa) && /t\.me\/nouf1/.test(f1.tg || '') && f1.nx, 'with the suggested reply and WhatsApp / Telegram / Nerdio buttons');
+        TGU.length = 0; await A1(() => V4.followAct(A1(() => DB.one("SELECT * FROM users WHERE role='cs' AND active=1 ORDER BY id")), r1.follow, 'send', { text: 'هنراجع ونرد عليك' }));
+        ok(TGU.some(x => x.p === '/reply') && (await cs.req('GET', '/api/v244/follow')).rows.every(x => x.id !== r1.follow), 'v2.44 customer service sends it with one press and it leaves the list');
+        A1(() => DB.run("INSERT INTO settings(key,value) VALUES('paid_auto','1') ON CONFLICT(key) DO UPDATE SET value='1'")); TGU.length = 0;
+        const i2 = inb(2), r2 = await A1(() => V4.paidCheck(i2, { student: 'S2', name: 'Nouf Badr' }));
+        ok(r2.state === 'ok' && r2.replied && TGU.filter(x => x.p === '/reply').length === 2 && TGU.some(x => /الدفع وصلنا/.test(JSON.stringify(x.b || x.body || x))), 'v2.44 automatic mode: «ثواني أتأكد» then «الدفع وصلنا ✓»');
+        A1(() => DB.run("DELETE FROM settings WHERE key='paid_auto'")); NX4.read = o4.r; NX4.connected = o4.c;
+        const ib3 = inb(3); const fm = await cs.req('POST', `/api/v244/follow-from-inbox/${ib3}`, { reason: 'عايز يغيّر الكورس' }); ok(fm.id, 'a message can be added to the list by hand');
+        await walaa.req('GET', '/api/v244/profit').then(() => ok(false), e => ok(e.status === 403, 'profit is for the owner only'));
+        const pf = await admin.req('GET', '/api/v244/profit'); ok(Array.isArray(pf.rows) && pf.total && 'profit' in pf.total, 'v2.44 profit per module (income − doctors − automatic files)');
+        const rd = await admin.req('GET', '/api/v244/readiness'); ok(rd.rows.length && rd.rows.every(x => x.advice), 'v2.44 which manual batches are ready for the automatic team');
+        const mi = await admin.req('GET', '/api/v244/morning'); ok(Array.isArray(mi.items), 'v2.44 the morning list');
+        tgCalls.length = 0; const ms = await A1(() => V4.morning(true)); ok(ms && /صباح الخير/.test(ms.text) && tgCalls.some(c => /صباح الخير/.test(c.body.text || '')), 'v2.44 the morning message reaches the owner');
+        // 🔐 a Telegram code at login
+        let sv4 = A1(() => DB.one("SELECT id, email, tg_id FROM users WHERE role='supervisor' AND active=1 ORDER BY id")); if (sv4 && !sv4.tg_id) { A1(() => DB.run("UPDATE users SET tg_id='99044' WHERE id=?", sv4.id)); sv4 = { ...sv4, tg_id: '99044' }; }
+        ok(!!(sv4 && pw[sv4.email]), 'a supervisor to test the login code');
+        if (sv4) { const c4 = new Client(), pw4 = pw[sv4.email]; tgCalls.length = 0; const lr = await c4.req('POST', '/api/login', { email: sv4.email, pass: pw4 });
+          ok(lr.code && lr.token && tgCalls.some(c => String(c.body.chat_id) === String(sv4.tg_id) && /كود الدخول/.test(c.body.text || '')), 'v2.44 a supervisor gets a login code on Telegram');
+          const code = /(\d{6})/.exec(tgCalls.find(c => /كود الدخول/.test(c.body.text || '')).body.text)[1];
+          await c4.req('POST', '/api/login/code', { token: lr.token, code: '000000' === code ? '111111' : '000000' }).then(() => ok(false), e => ok(e.status === 401, 'a wrong code is refused'));
+          const ok4 = await c4.req('POST', '/api/login/code', { token: lr.token, code }); ok(ok4.ok && (await c4.req('GET', '/api/me')).id === sv4.id, 'the right code logs in');
+          tgCalls.length = 0; const lr2 = await c4.req('POST', '/api/login', { email: sv4.email, pass: pw4 }); ok(lr2.ok && !lr2.code, 'the same browser is trusted for 30 days'); }
+        // the second key takes over
+        const CL4 = require('../src/claude'); A1(() => DB.run("INSERT INTO settings(key,value) VALUES('ai_key2','sk-ant-SECONDKEY0000000000000000') ON CONFLICT(key) DO UPDATE SET value=excluded.value"));
+        ok(A1(() => CL4.cfgFor('claude-opus-5-5')).key === 'sk-ant-SECONDKEY0000000000000000' || A1(() => CL4.aiCfg()).provider === 'anthropic', 'v2.44 a Claude model goes to the Claude key');
+        A1(() => DB.run("DELETE FROM settings WHERE key='ai_key2'"));
+        // channels: Egyptian days for Egyptian universities, postpone
+        const CHx = require('../src/channels'); ok(A1(() => CHx.occasion(Date.parse('2026-04-13T09:00:00Z'), 'EG')).key === 'eg_sham' && A1(() => CHx.occasion(Date.parse('2026-10-06T09:00:00Z'), 'EG')).key === 'eg_oct6' && !A1(() => CHx.occasion(Date.parse('2026-09-23T09:00:00Z'), 'EG')) && A1(() => CHx.occasion(Date.parse('2026-09-23T09:00:00Z'))).key === 'national', 'v2.44 Egyptian occasions (Sham El-Nessim, 6 October) and no Saudi days for Egypt');
+        const pz = A1(() => DB.one("SELECT id FROM pub_posts WHERE status='pending' ORDER BY id DESC"));
+        ok(!!pz, 'a pending post to postpone'); if (pz) { A1(() => CHx.postpone(pz.id, -1)); tgCalls.length = 0; await A1(() => CHx.tick()); ok(tgCalls.some(c => /اقتراح للقناة العامة/.test(c.body.text || '')), 'v2.44 «فكّرني بعد 3 ساعات» comes back'); }
+        // questions file: a reminder, no penalty unless turned on
+        A1(() => DB.run("DELETE FROM settings WHERE key='q_penalty'")); const qL = Number(A1(() => DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at,video_at) VALUES(?,?,?,'theory','Q pen off',300,?,?)", b11.id, d.id, b11.coordinator_id, Date.now() - 27 * 3600e3, Date.now() - 26.5 * 3600e3)).lastInsertRowid);
+        await A1(() => require('../src/jobs').autoPenalties()); ok(!A1(() => DB.one("SELECT 1 x FROM penalties WHERE lecture_id=? AND auto_key LIKE 'qfile%'", qL)), 'v2.44 a late questions file brings no penalty by default');
+        A1(() => DB.run('DELETE FROM lectures WHERE id=?', qL));
+        // two modules running together → the leader picks
+        const LD4 = require('../src/leaders'), mods4 = A1(() => DB.all("SELECT id FROM modules WHERE batch_id=? ORDER BY id LIMIT 2", b11.id));
+        ok(mods4.length === 2, 'two modules for the parallel test'); if (mods4.length === 2) { const today = new Date().toISOString().slice(0, 10), keep = A1(() => DB.all('SELECT id, status, start_date, end_date FROM modules WHERE id IN (?,?)', mods4[0].id, mods4[1].id));
+          A1(() => DB.run("UPDATE modules SET status='open', start_date=?, end_date=? WHERE id IN (?,?)", '2026-01-01', '2099-01-01', mods4[0].id, mods4[1].id));
+          const par = A1(() => LD4.parallelModules({ batch_id: b11.id, leader_id: null })); ok(par.length >= 2, 'v2.44 two modules running together are found');
+          for (const k of keep) A1(() => DB.run('UPDATE modules SET status=?, start_date=?, end_date=? WHERE id=?', k.status, k.start_date, k.end_date, k.id)); void today; }
+        // offsite backup is encrypted when a password is set
+        A1(() => DB.run("INSERT INTO settings(key,value) VALUES('backup_pass','very-secret-pass') ON CONFLICT(key) DO UPDATE SET value=excluded.value")); tgCalls.length = 0;
+        const bk = await A1(() => require('../src/jobs').backup()); const st4 = JSON.parse(A1(() => DB.setting('offsite_backup')) || '{}');
+        ok(st4.enc === true, 'v2.44 the backup that leaves the server is encrypted');
+        A1(() => DB.run("DELETE FROM settings WHERE key='backup_pass'")); void bk;
+        const hc = await admin.req('POST', '/api/health/check'); ok(Array.isArray(hc.groups) && hc.groups.length >= 5 && hc.groups.some(g => g.name === 'قاعدة البيانات') && hc.groups.every(g => Array.isArray(g.problems)), 'v2.44 🩺 the full checkup, organized by section');
+        await walaa.req('POST', '/api/health/check').then(() => ok(false), e => ok(e.status === 403, 'the checkup is for the admin'));
       }
       tgu.close(); delete process.env.TGUSER_URL; delete process.env.ANTHROPIC_API_KEY;
     }

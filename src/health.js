@@ -52,15 +52,65 @@ async function check({ fix = true } = {}) {
   await safe('المساحة', async () => { const fs = require('node:fs'); if (!fs.statfsSync) return; const s = fs.statfsSync(D.DATA_DIR), used = 1 - s.bavail / s.blocks;
     if (fix) { const n = require('./guide').cleanup(); if (n) fixed.push(`🧹 اتمسح صور سلايدات ${n} دليل قديم (الملفات نفسها فاضلة)`); }
     if (used > 0.85) problems.push(`💾 مساحة السيرفر ${Math.round(used * 100)}% مليانة`); else ok.push(`المساحة ${Math.round(used * 100)}%`); });
+  // v2.44 the full checkup: every part of the platform, organized by section
+  await full(T, fix, safe, ok, problems, fixed);
   // 7. errors of the last day
   const errs = summary(T - 24 * H, T); if (errs.length) problems.push(...errs.map(x => '🐞 ' + x));
-  const res = { at: T, fixed, problems, ok }; run("INSERT INTO settings(key,value) VALUES('health_last',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(res));
+  const res = { at: T, fixed, problems, ok, groups: group({ fixed, problems, ok }) }; run("INSERT INTO settings(key,value) VALUES('health_last',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(res));
   if (fixed.length) log('check', `اتصلّح لوحده: ${fixed.length}`);
   return res;
 }
+// v2.44 more checks: the bots, Nerdio, the comparison, files and jobs that stopped, doctors, backups, channels, modules, prices, students, logins, the database
+async function full(T, fix, safe, ok, problems, fixed) {
+  const n = (sql, ...a) => { try { return (one(sql, ...a) || {}).n || 0; } catch { return 0; } };
+  const tgOk = async token => { if (!token) return null; try { const r = await fetch(`${process.env.TG_API || 'https://api.telegram.org'}/bot${token}/getMe`, { signal: AbortSignal.timeout(15e3) }); const j = await r.json(); return !!j.ok; } catch { return false; } };
+  await safe('البوتات', async () => {
+    let team = null; try { team = require('./bot').tokenFor ? require('./bot').tokenFor(D.aid()) : null; } catch { /* */ } const a = await tgOk(team); if (a === false) problems.push('🤖 [البوتات] بوت الفريق مش بيرد على تليجرام'); else if (a) ok.push('[البوتات] بوت الفريق شغال');
+    try { const lb = require('./leaders').botOf(D.aid()).token; const b = await tgOk(lb); if (b === false) problems.push('🤖 [البوتات] بوت الليدرز مش بيرد'); else if (b) ok.push('[البوتات] بوت الليدرز شغال'); } catch { /* */ }
+    try { const cb = require('./csbot').botOf ? require('./csbot').botOf(D.aid()).token : null; const c = await tgOk(cb); if (c === false) problems.push('🤖 [البوتات] بوت خدمة العملاء مش بيرد'); else if (c) ok.push('[البوتات] بوت خدمة العملاء شغال'); } catch { /* */ }
+    try { const TU = require('./tguser'); const st = await TU.status(); if (st && st.up && !st.authorized) problems.push('✈️ [البوتات] حساب تليجرام الأكاديمية مش متسجل دخول (رسايل الطلبة والقنوات واقفة)'); else if (st && st.up) ok.push('[البوتات] حساب تليجرام الأكاديمية شغال'); } catch { /* */ } });
+  await safe('نيرديو', async () => { const NX = require('./nerdiomcp'); if (!NX.connected()) return problems.push('🟣 [نيرديو] مش مربوط (الرفع والطلبة والأقساط واقفين)');
+    const r = await NX.read('get:users', null, { limit: '1', role: 'student' }).catch(e => ({ err: e.message })); if (!r || r.err) problems.push(`🟣 [نيرديو] مربوط بس مش بيرد${r && r.err ? ': ' + String(r.err).slice(0, 80) : ''} — اربطه تاني من الإعدادات`); else ok.push('[نيرديو] مربوط وبيرد');
+    const nl = n("SELECT COUNT(*) n FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 AND m.status='open' AND m.nerdio_course_id IS NULL"); if (nl) problems.push(`🔗 [نيرديو] ${nl} مديول مفتوح مش مربوط بكورس على نيرديو (مش هيترفعله حاجة)`); });
+  await safe('المقارنة', async () => { const X = require('./docindex'); X.ensure(); const q = X.queue();
+    const bad = n("SELECT COUNT(*) n FROM doc_index WHERE status='pending' AND tries>=3"); if (bad) { if (fix) run("UPDATE doc_index SET tries=0 WHERE status='pending' AND tries>=3 AND created_at<?", T - 24 * H); problems.push(`🔍 [المقارنة] ${bad} ملف مقدرش يتقري 3 مرات${fix ? ' (هيتجرب تاني بكرة)' : ''}`); }
+    if (q && q.pending > 300) problems.push(`🔍 [المقارنة] الطابور كبير: ${q.pending} ملف مستني يتقري`); else ok.push(`[المقارنة] الطابور ${q ? q.pending : 0} ملف`);
+    const vids = n("SELECT COUNT(*) n FROM nx_contents WHERE kind='VIDEO'"), tr = n("SELECT COUNT(*) n FROM nx_transcripts WHERE words<>''"); if (vids) ok.push(`[المقارنة] تفريغ نيرديو ${tr} من ${vids} فيديو`);
+    const pend = n("SELECT COUNT(*) n FROM ac_jobs WHERE status='pending' AND kind='cmp' AND created_at<?", T - 24 * H); if (pend) problems.push(`🔍 [المقارنة] ${pend} ملف مستني قرار المشرف من أكتر من يوم`); });
+  await safe('الملفات', async () => {
+    const st = n("SELECT COUNT(*) n FROM lfiles WHERE status IN ('new','sup') AND COALESCE(received_at,arrived_at,0)<?", T - 12 * H); if (st) problems.push(`📥 [الملفات] ${st} ملف من الليدرز واقف أكتر من 12 ساعة من غير ما يتبعت للدكتور`); else ok.push('[الملفات] مفيش ملفات واقفة');
+    const dr = n("SELECT COUNT(*) n FROM lfiles WHERE status='draft' AND COALESCE(arrived_at,0)<?", T - 24 * H); if (dr) { if (fix) run("UPDATE lfiles SET status='cancel', closed_at=? WHERE status='draft' AND COALESCE(arrived_at,0)<?", T, T - 3 * 24 * H); problems.push(`📝 [الملفات] ${dr} ملف الليدر ما كمّلش بياناته${fix ? ' (اللي أقدم من 3 أيام اتقفل)' : ''}`); }
+    const jb = n("SELECT COUNT(*) n FROM ac_jobs WHERE status='pending' AND created_at<?", T - 24 * H); if (jb) problems.push(`⏸ [الملفات] ${jb} خطوة في فريق المتابعة مستنية قرار من أكتر من يوم`); });
+  await safe('الدكاترة', async () => {
+    const late = n('SELECT COUNT(*) n FROM lectures WHERE video_at IS NULL AND excused=0 AND deferred=0 AND sent_at<?', T - 48 * H); if (late) problems.push(`🎬 [الدكاترة] ${late} محاضرة عند الدكاترة أكتر من يومين ولسه ما اتسلمتش`); else ok.push('[الدكاترة] مفيش محاضرات متأخرة يومين');
+    const np = all("SELECT u.name FROM users u JOIN doctors d ON d.user_id=u.id WHERE u.role='doctor' AND u.active=1 AND COALESCE(d.price_theory,0)=0"); if (np.length) problems.push(`💰 [الدكاترة] ${np.length} دكتور مالوش سعر نظري (${np.slice(0, 4).map(x => x.name).join('، ')})`);
+    const pr = n("SELECT COUNT(*) n FROM price_req WHERE status='pending' AND at<?", T - 24 * H); if (pr) problems.push(`💰 [الدكاترة] ${pr} طلب تعديل سعر مستني من أكتر من يوم`);
+    const esc = n("SELECT COUNT(DISTINCT lecture_id) n FROM doc_follow_log WHERE kind='escalate' AND at>?", T - 24 * H); if (esc) problems.push(`📣 [الدكاترة] ${esc} محاضرة اتصعّدت للمشرف النهارده (الدكتور مردش أو عنده مشكلة)`);
+    const nolink = n("SELECT COUNT(*) n FROM users WHERE role='doctor' AND active=1 AND tg_id IS NULL"); if (nolink) problems.push(`🔗 [الدكاترة] ${nolink} دكتور مش رابط تليجرام (مش هتوصله المحاضرات)`); });
+  await safe('النسخ الاحتياطية', async () => { const fs = require('node:fs'), path = require('node:path');
+    const bs = fs.readdirSync(D.DATA_DIR).filter(f => /^backup-.*\.db$/.test(f)).map(f => fs.statSync(path.join(D.DATA_DIR, f)).mtimeMs).sort((a, b) => b - a);
+    if (!bs.length || T - bs[0] > 30 * H) problems.push('🛟 [النسخ الاحتياطية] آخر نسخة على السيرفر أقدم من يوم'); else ok.push('[النسخ الاحتياطية] نسخة النهارده موجودة');
+    let o = null; try { o = JSON.parse(setting('offsite_backup') || 'null'); } catch { /* */ } if (!o || !o.ok || T - o.at > 30 * H) problems.push('📤 [النسخ الاحتياطية] النسخة اللي برّه السيرفر (على تليجرام) ماوصلتش آخر يوم'); else if (!o.enc) problems.push('🔐 [النسخ الاحتياطية] النسخة اللي برّه السيرفر مش متشفرة — حط باسورد من «⚙️ إعدادات الشغل» ← السيرفر'); else ok.push('[النسخ الاحتياطية] النسخة اللي برّه السيرفر وصلت متشفرة'); });
+  await safe('القنوات والمديولات', async () => { const t = new Date(T + 3 * H).toISOString().slice(0, 10);
+    const nc = n('SELECT COUNT(*) n FROM batches WHERE active=1 AND (pub_chan_id IS NULL OR pub_chan_id=\'\')'); if (nc) problems.push(`📣 [القنوات] ${nc} دفعة مالهاش قناة عامة مربوطة (الاقتراحات مش هتتنشر)`);
+    const ne = n("SELECT COUNT(*) n FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 AND m.status='open' AND m.start_date<=? AND NOT EXISTS (SELECT 1 FROM module_exams e WHERE e.module_id=m.id)", t); if (ne) problems.push(`📅 [المديولات] ${ne} مديول شغال مالوش ميعاد امتحان`);
+    const ov = n("SELECT COUNT(*) n FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 AND m.status='open' AND m.end_date IS NOT NULL AND m.end_date<?", t); if (ov) problems.push(`📅 [المديولات] ${ov} مديول تاريخه خلص ولسه مفتوح (اقفله أو مدّ تاريخه)`);
+    if (!nc && !ne && !ov) ok.push('[القنوات والمديولات] كله مظبوط'); });
+  await safe('الطلبة', async () => { const of = n("SELECT COUNT(*) n FROM stu_follow WHERE status='open' AND at<?", T - 48 * H); if (of) problems.push(`📋 [الطلبة] ${of} طالب في «طلبات تحتاج متابعة» من أكتر من يومين`);
+    const ib = n("SELECT COUNT(*) n FROM tg_inbox WHERE status='new' AND at<?", T - 24 * H); if (ib) problems.push(`📥 [الطلبة] ${ib} رسالة طالب مستنية رد من أكتر من يوم`); if (!of && !ib) ok.push('[الطلبة] مفيش طلبة مستنيين'); });
+  await safe('الأمان', async () => { const nt = all("SELECT name FROM users WHERE role IN ('admin','supervisor') AND active=1 AND tg_id IS NULL AND owner_id IS NULL"); if (nt.length && setting('tfa_on') !== '0') problems.push(`🔐 [الأمان] ${nt.length} أدمن/مشرف مش رابط تليجرام، فمش هيوصله كود الدخول (${nt.slice(0, 3).map(x => x.name).join('، ')})`); else ok.push('[الأمان] كل الأدمن والمشرفين بيوصلهم كود الدخول');
+    if (!process.env.PUBLIC_URL) problems.push('🌐 [الأمان] PUBLIC_URL مش متحط على السيرفر (الأزرار اللي بتفتح الداشبورد من تليجرام مش هتشتغل)');
+    if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET === 'dev-secret-change-me') problems.push('🔑 [الأمان] SESSION_SECRET على السيرفر هو الافتراضي — لازم يتغير'); });
+  await safe('قاعدة البيانات', async () => { const r = one('PRAGMA quick_check'); const v = r ? Object.values(r)[0] : 'ok'; if (v !== 'ok') problems.push(`🗄 [قاعدة البيانات] فيها مشكلة: ${v}`); else ok.push('[قاعدة البيانات] سليمة'); });
+}
+// the results grouped by «[section]» for a tidy report
+function group(r) { const g = new Map(), sec = x => { const m = /\[([^\]]+)\]/.exec(x); return m ? m[1] : 'عام'; };
+  for (const [k, xs] of Object.entries(r)) for (const x of xs) { const s0 = sec(x); if (!g.has(s0)) g.set(s0, { name: s0, ok: [], problems: [], fixed: [] }); g.get(s0)[k].push(String(x).replace(/\s*\[[^\]]+\]\s*/, ' ').trim()); }
+  return [...g.values()].sort((a, b) => b.problems.length - a.problems.length); }
 const last = () => { try { return JSON.parse(setting('health_last') || 'null'); } catch { return null; } };
 const text = r => { let ac = ''; try { ac = (D.academy(D.aid()) || {}).name || ''; } catch { /* */ }
-  return `🩺 فحص النظام · ${ac}\n${r.fixed.length ? `\n✅ اتصلّح لوحده (${r.fixed.length}):\n${r.fixed.map(x => '• ' + x).join('\n')}\n` : ''}${r.problems.length ? `\n⚠️ محتاج منك (${r.problems.length}):\n${r.problems.map(x => '• ' + x).join('\n')}` : '\nكله تمام ✓'}`.slice(0, 3900); };
+  const gs = r.groups || group(r), bad = gs.filter(g => g.problems.length || g.fixed.length), good = gs.filter(g => !g.problems.length && !g.fixed.length).map(g => g.name); // v2.44 organized by section
+  return `🩺 فحص المنصة · ${ac}\n${bad.length ? bad.map(g => `\n▪️ ${g.name}\n${[...g.fixed.map(x => '✅ ' + x), ...g.problems.map(x => '⚠️ ' + x.replace(/^\S+\s/, ''))].join('\n')}`).join('\n') : '\n✅ كله سليم'}${good.length ? `\n\n✔️ سليم: ${good.join(' · ')}` : ''}`; };
 async function tick() {
   const hm = L.localHM(), at = setting('health_time') || '09:00', today = L.dayStr(); if (hm < at || setting('health_day') === today) return;
   run("INSERT INTO settings(key,value) VALUES('health_day',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", today);

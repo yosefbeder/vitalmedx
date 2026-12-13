@@ -103,3 +103,20 @@
 6. Manual batches: red «موجودة قبل كده» on the file card + a warning to the follower/supervisor with «هي نفسها».
 7. Questions file: theory lectures need one unless their questions are under the slides (automatic guide) or exempted by hand; today's wrongly exempted lectures fixed once and the doctors asked.
 8. Duplicate page titles removed (settings, channels).
+
+## ✅ v2.44 delivered (13/12)
+1. «دفعت» checked on Nerdio (last payment: arrived / under review / rejected / nothing) → reply (automatic, or suggested in «📋 طلبات تحتاج متابعة» — default) ; only the academy's own author courses count everywhere.
+2. «📋 طلبات تحتاج متابعة» (Nerdio / WhatsApp / Telegram buttons, send the suggested reply, done, Excel, add from the inbox) and «📞 محتاجين مكالمة» (WhatsApp first, Excel).
+3. Campaigns: «💬 رأي الطلبة» kind, pick modules, random sample per module, «✍️ اكتبها 3 صيغ», replies report + Excel; a right first name or «دكتور»; win-back without module names.
+4. CS bot «📚 حالة محاضرة» accepts the file itself (compared by content).
+5. Two AI keys (ChatGPT + Claude): a model per university from either, automatic fallback with a notice, «🔁 جرّب بموديل تاني» on a file (owner).
+6. «📈 الأرباح والمتابعة»: profit per module, how much of each video students finish (Nerdio progress, nightly), manual batches ready for automatic, the morning message.
+7. 📲 Morning message to the owner with only what waits for him (buttons).
+8. 🔐 Telegram code at login for admins / supervisors (trusted browser 30 days; never locks out if the bot is down).
+9. 🛟 Off-server backup encrypted with the owner's password (+ scripts/decrypt-backup.js), its status in the server panel; scripts/update.sh (backup + remember + pull + build + check) and scripts/rollback.sh (sudo = the server password; --data to bring the data back too).
+10. Questions file late = reminder; a penalty only if «عقوبة تأخير ملف الأسئلة» is on. Revisions stay without a questions file.
+11. Public channels: Egyptian occasions for Egyptian universities (Sham El-Nessim, 6 October, Sinai, Coptic Christmas; no Saudi days for them), «⏳ فكّرني بعد 3 ساعات».
+12. Leaders bot: two modules running together → the leader picks the module.
+13. Compare: among several equal files the EXPLAINED one wins; every equal file shown with its status and «هي نفس دي»; all lectures of the same module read before comparing.
+14. Drs: the 5 doctors' prices set (Ahmedsalem 500/300, Ahmed roushdy 650/650, يوسف عمرو / د حسام / د خلود 500).
+Waiting: «السمر كورس» (what is meant), Nerdio signed download URL.

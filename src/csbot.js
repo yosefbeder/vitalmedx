@@ -107,6 +107,7 @@ async function onUpdate(aid, upd) {
     if (text === M.fixed) return fixedMenu(chat);
     const body = text || m.caption || '';
     if (step === 'phone' && text) return phoneIn(chat, u, text);
+    if (step === 'lec' && (m.document || m.photo)) return lectureByFile(chat, u, d, m); // v2.44 the file itself
     if (step === 'lec' && text) return lectureAnswer(chat, u, d, text);
     if (step === 'q' && body) return questionSave(chat, u, d, body);
     if (step === 'link' && text) return linkAnswer(chat, u, text);
@@ -162,6 +163,20 @@ async function pickModule(chat, u, kind, bid) {
   setStep(chat, 'pick', { for: kind, batch_id: bid });
   if (!ms.length) { setStep(chat, kind, { for: kind, batch_id: bid }); return say(chat, kind === 'q' ? 'اكتب سؤال الطالب:' : 'اكتب اسم المحاضرة:'); }
   return say(chat, 'أنهي مديول؟', ik([...ms.map(m => [{ text: require('./clean').cleanTitle(m.name).slice(0, 40) + (m.status === 'open' ? '' : ' (خلص)'), callback_data: `cs:m:${m.id}` }]), [{ text: 'مش عارف / كل الدفعة', callback_data: 'cs:m:0' }]]));
+}
+// v2.44 «حالة محاضرة» by the file the student sent: compared by content, the status of the one it matches
+async function lectureByFile(chat, u, d, m) {
+  setStep(chat, null); const doc = m.document ? { id: m.document.file_id, name: m.document.file_name || 'file.pdf', mime: m.document.mime_type || '' } : { id: m.photo[m.photo.length - 1].file_id, name: 'photo.jpg', mime: 'image/jpeg' };
+  await say(chat, '🔎 ثواني بدوّر على الملف ده…');
+  let buf = null; try { const f = await tg('getFile', { file_id: doc.id }); const tok = botOf(D.aid()).token || ''; if (f && f.file_path) { const fs = require('node:fs'); if (require('node:path').isAbsolute(f.file_path) && fs.existsSync(f.file_path)) buf = fs.readFileSync(f.file_path); else { const r = await fetch(`${TGAPI()}/file/bot${tok}/${f.file_path}`, { signal: AbortSignal.timeout(120e3) }); if (r.ok) buf = Buffer.from(await r.arrayBuffer()); } } } catch (e) { console.error('cs file', e.message); }
+  if (!buf) return say(chat, 'مقدرتش أنزّل الملف. اكتب اسم المحاضرة بدل الملف.', menu());
+  let r = null; try { r = await require('./docindex').checkUpload({ buf, name: doc.name, mime: doc.mime }, { batch_id: d.batch_id, title: doc.name }); } catch (e) { console.error('cs compare', e.message); }
+  if (!r || !r.ok) return say(chat, 'الملف ده ماتقراش كويس. اكتب اسم المحاضرة بدل الملف.', menu());
+  const T = r.th || require('./docindex').th(), x = [...(r.current || []), ...(r.old || [])].find(y => y.same_file || y.content >= T.review), v = !x && (r.nerdio || []).find(y => y.content != null && y.content >= T.review);
+  if (!x && !v) return say(chat, `📚 الملف ده مش شبه أي محاضرة عندنا في الدفعة دي، يعني لسه ما وصلتناش.`, menu());
+  const LD = require('./leaders'), ps = x ? LD.prevStatus(x.ref || (x.lecture_id ? 'l' + x.lecture_id : null)) : null;
+  const st = ps ? ({ done: 'اتشرحت ونزلت ✅', doctor: 'عند الدكتور، بتتشرح ⏳', cycle: 'وصلتنا وبتتجهز ⏳', old: 'اتشرحت السنة اللي فاتت ✅ (موجودة على المنصة)', nerdio: 'على نيرديو ✅', moved: 'اتشرحت قبل كده ✅' })[ps.key] || ps.st : 'على نيرديو ✅';
+  return say(chat, `📚 «${x ? x.title : v.title}» (تطابق ${x ? (x.same_file ? 100 : x.content) : v.content}%)\nالحالة: ${st}`, menu());
 }
 async function lectureAnswer(chat, u, d, text) {
   setStep(chat, null); const LD = require('./leaders');

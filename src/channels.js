@@ -20,7 +20,7 @@ let ready = 0;
 function ensure() {
   if (ready === D.aid()) return; ready = D.aid(); require('./pubchan').ensure();
   const cols = all("SELECT name FROM pragma_table_info('pub_posts')").map(r => r.name);
-  for (const c of ['reason TEXT', 'best_at INTEGER', 'scheduled_at INTEGER', 'poll TEXT', 'orig_text TEXT', 'views INTEGER', 'reactions INTEGER', 'forwards INTEGER', 'voters INTEGER', 'members INTEGER', 'stats_at INTEGER', 'score REAL', 'from_post INTEGER', 'hour INTEGER', 'plan_day TEXT'])
+  for (const c of ['reason TEXT', 'best_at INTEGER', 'scheduled_at INTEGER', 'poll TEXT', 'orig_text TEXT', 'views INTEGER', 'reactions INTEGER', 'forwards INTEGER', 'voters INTEGER', 'members INTEGER', 'stats_at INTEGER', 'score REAL', 'from_post INTEGER', 'hour INTEGER', 'plan_day TEXT', 'remind_at INTEGER'])
     if (!cols.includes(c.split(' ')[0])) D.cur().exec('ALTER TABLE pub_posts ADD COLUMN ' + c);
   D.cur().exec('CREATE TABLE IF NOT EXISTS pub_members(batch_id INTEGER NOT NULL, day TEXT NOT NULL, n INTEGER, PRIMARY KEY(batch_id, day))');
 }
@@ -32,10 +32,23 @@ const ksaDay = T => new Intl.DateTimeFormat('en-CA', { timeZone: KSA }).format(T
 const ksaHM = T => { const p = ksaParts(T, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); return `${p.hour}:${p.minute}`; };
 function hijri(T) { try { const p = Object.fromEntries(new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { timeZone: KSA, day: 'numeric', month: 'numeric', year: 'numeric' }).formatToParts(T).map(x => [x.type, x.value])); return { d: Number(p.day), m: Number(p.month), y: parseInt(p.year, 10) }; } catch { return { d: 0, m: 0, y: 0 }; } }
 // what today is (the strongest occasion wins)
-function occasion(T = Date.now()) {
+// v2.44 Egyptian occasions for Egyptian universities (Orthodox Easter by the Julian computus → Sham El-Nessim on the Monday after)
+function orthodoxEaster(y) { const a = y % 4, b = y % 7, c = y % 19, d = (19 * c + 15) % 30, e = (2 * a + 4 * b - d + 34) % 7, mo = Math.floor((d + e + 114) / 31), da = ((d + e + 114) % 31) + 1; const g = new Date(Date.UTC(y, mo - 1, da)); g.setUTCDate(g.getUTCDate() + 13); return g; }
+const EG_RE = /(مصر|القاهرة|عين شمس|المنصورة|الإسكندرية|الاسكندرية|طنطا|أسيوط|اسيوط|الزقازيق|بنها|المنيا|سوهاج|قنا|أسوان|اسوان|الأزهر|الازهر|المنوفية|كفر الشيخ|بني سويف|الفيوم|دمياط|بورسعيد|السويس|الإسماعيلية|الاسماعيلية|cairo|egypt|alexandria|mansoura|tanta|assiut|zagazig|ain shams|azhar)/i;
+function countryOf(bid) { try { const u = one('SELECT u.* FROM batches b JOIN universities u ON u.id=b.university_id WHERE b.id=?', bid); if (!u) return 'SA'; if (u.country) return u.country; return EG_RE.test(u.name || '') ? 'EG' : 'SA'; } catch { return 'SA'; } }
+function egOccasion(T) { const day = ksaDay(T), md = day.slice(5), y = Number(day.slice(0, 4)), sh = orthodoxEaster(y); sh.setUTCDate(sh.getUTCDate() + 1);
+  if (md === '01-07') return { key: 'eg_christmas', name: 'عيد الميلاد المجيد', greeting: true };
+  if (day === sh.toISOString().slice(0, 10)) return { key: 'eg_sham', name: 'شم النسيم', greeting: true };
+  if (md === '04-25') return { key: 'eg_sinai', name: 'عيد تحرير سيناء', greeting: true };
+  if (md === '10-06') return { key: 'eg_oct6', name: 'ذكرى نصر أكتوبر', greeting: true };
+  return null; }
+function occasion(T = Date.now(), country = 'SA') {
   const md = ksaDay(T).slice(5), h = hijri(T), wd = ksaParts(T, { weekday: 'short' }).weekday;
+  if (country === 'EG') { const e = egOccasion(T); if (e) return e; }
+  if (country === 'EG' && (md === '02-22' || md === '09-23')) { /* Saudi days are not for Egyptian students */ } else {
   if (md === '02-22') return { key: 'founding', name: 'يوم التأسيس السعودي', greeting: true };
   if (md === '09-23') return { key: 'national', name: 'اليوم الوطني السعودي', greeting: true };
+  }
   if (h.m === 10 && h.d <= 3) return { key: 'fitr', name: 'عيد الفطر', greeting: true };
   if (h.m === 12 && h.d === 9) return { key: 'arafah', name: 'يوم عرفة', greeting: true, dua: true };
   if (h.m === 12 && h.d >= 10 && h.d <= 13) return { key: 'adha', name: 'عيد الأضحى', greeting: true };
@@ -66,7 +79,7 @@ function learned(bid) { // average score per kind and per Riyadh hour (posts wit
   return { kind, bestHour: hours.length && rows.length >= 6 ? Number(hours[0][0]) : null, n: rows.length };
 }
 function plan(bid, T = Date.now()) {
-  const oc = occasion(T), ph = phase(bid, T), wd = ksaParts(T, { weekday: 'short' }).weekday, lr = learned(bid);
+  const oc = occasion(T, countryOf(bid)), ph = phase(bid, T), wd = ksaParts(T, { weekday: 'short' }).weekday, lr = learned(bid);
   const last = all("SELECT kind, image_path FROM pub_posts WHERE batch_id=? AND status IN ('posted','pending','scheduled') ORDER BY id DESC LIMIT 3", bid);
   let cands, reason;
   if (oc && oc.greeting) { cands = { greeting: 1 }; reason = `النهارده ${oc.name}: تهنئة بس، من غير بيع`; }
@@ -162,7 +175,7 @@ async function suggest(bid, opts = {}) {
 async function notify(p) {
   const b = one('SELECT * FROM batches WHERE id=?', p.batch_id), AC = require('./autocoord'), poll = p.poll ? JSON.parse(p.poll) : null;
   const body = `📣 اقتراح للقناة العامة · دفعة ${b.code} · ${KINDS2[p.kind] || p.kind}\n\n${p.text}${poll ? `\n\n❓ ${poll.q}\n${poll.options.map((o, i) => `${i === poll.correct ? '✅' : '▫️'} ${o}`).join('\n')}` : ''}\n\n💡 السبب: ${p.reason || '—'}\n🕒 أفضل وقت: ${p.best_at ? fmtKsa(p.best_at) : '—'}`;
-  const kb = { inline_keyboard: [[{ text: '✅ انشر دلوقتي', callback_data: `pp:ok:${p.id}` }, { text: '⏰ في الوقت المقترح', callback_data: `pp:at:${p.id}` }], [{ text: '✏️ عدّل من الداشبورد', url: (process.env.PUBLIC_URL || 'https://example.com').replace(/\/$/, '') + '/#channels' }], [{ text: '✖️ تجاهل', callback_data: `pp:no:${p.id}` }]] };
+  const kb = { inline_keyboard: [[{ text: '✅ انشر دلوقتي', callback_data: `pp:ok:${p.id}` }, { text: '⏰ في الوقت المقترح', callback_data: `pp:at:${p.id}` }], [{ text: '✏️ عدّل من الداشبورد', url: (process.env.PUBLIC_URL || 'https://example.com').replace(/\/$/, '') + '/#channels' }], [{ text: '⏳ فكّرني بعد 3 ساعات', callback_data: `pp:pz:${p.id}` }, { text: '✖️ تجاهل', callback_data: `pp:no:${p.id}` }]] };
   for (const u of AC._deciders(b.id)) { if (p.image_path && fs.existsSync(p.image_path)) await bot().sendFile('sendPhoto', 'photo', u.tg_id, fs.readFileSync(p.image_path), 'post.png', '🖼 صورة البوست المقترح', 'image/png').catch(() => null); await bot().send(u.tg_id, body.slice(0, 3900), { reply_markup: kb }).catch(() => null); }
 }
 // publish (now or at its time): text, picture, or a quiz poll
@@ -213,6 +226,7 @@ let lastStats = 0;
 async function tick() {
   ensure(); if (!on()) return;
   for (const p of all("SELECT id FROM pub_posts WHERE status='scheduled' AND scheduled_at<=?", Date.now())) { try { await publish(null, p.id); } catch (e) { console.error('pub scheduled', e.message); run("UPDATE pub_posts SET status='pending', note=? WHERE id=?", String(e.message).slice(0, 200), p.id); } }
+  for (const p of all("SELECT * FROM pub_posts WHERE status='pending' AND remind_at IS NOT NULL AND remind_at<=?", Date.now())) { run('UPDATE pub_posts SET remind_at=NULL WHERE id=?', p.id); await notify(p).catch(() => null); } // v2.44 «فكّرني بعد 3 ساعات»
   if (Date.now() - lastStats > 3600e3) { lastStats = Date.now(); statsTick().catch(e => console.error('pub stats', e.message)); }
   const CL = require('./claude'); if (!CL.enabled() || setting('pub_auto') === '0') return;
   if (ksaHM(Date.now()) < (setting('pub_plan_time') || '09:00')) return; const day = ksaDay(Date.now());
@@ -226,4 +240,5 @@ async function tick() {
     const allB = all("SELECT id FROM batches WHERE active=1 AND pub_chan_id IS NOT NULL AND pub_chan_id<>''").map(x => x.id), t = weeklyText(allB); if (t) await bot().sendAdmin(t).catch(() => null);
     for (const s of all("SELECT DISTINCT supervisor_id id FROM batches WHERE active=1 AND supervisor_id IS NOT NULL")) { const mine = all("SELECT id FROM batches WHERE supervisor_id=? AND active=1 AND pub_chan_id IS NOT NULL AND pub_chan_id<>''", s.id).map(x => x.id), u = one('SELECT tg_id FROM users WHERE id=? AND active=1', s.id), t2 = mine.length && weeklyText(mine); if (u && u.tg_id && t2) await bot().send(u.tg_id, t2).catch(() => null); } }
 }
-module.exports = { KINDS2, ensure, occasion, phase, plan, suggest, publish, schedule, statsTick, ranking, reuse, weeklyText, tick, cardHtml, shot, hijri, ksaDay };
+function postpone(id, h = 3) { ensure(); run("UPDATE pub_posts SET remind_at=? WHERE id=? AND status='pending'", Date.now() + h * 3600e3, id); }
+module.exports = { postpone, countryOf, egOccasion, orthodoxEaster, KINDS2, ensure, occasion, phase, plan, suggest, publish, schedule, statsTick, ranking, reuse, weeklyText, tick, cardHtml, shot, hijri, ksaDay };

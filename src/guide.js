@@ -266,7 +266,8 @@ async function build(opts) {
   }
   const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,kind,created_at,updated_at) VALUES(?,?,?,?,'working',?,?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || '', kind, T, T).lastInsertRowid);
   const dir = path.join(dataDir(), `a${D.aid()}-g${id}`); fs.mkdirSync(dir, { recursive: true }); run('UPDATE guides SET dir=? WHERE id=?', dir, id);
-  const meter = { ref: opts.title || '' }, mq = { ref: opts.title || '' }, uni = opts.uni_id || uniOfBatch(opts.batch_id), em = modelFor(uni), main = (CL.aiCfg() || {}).model, stats = { lib: 0, text: 0 };
+  const meter = { ref: opts.title || '' }, mq = { ref: opts.title || '' }, uni = opts.uni_id || uniOfBatch(opts.batch_id), em = (opts.model && String(opts.model).slice(0, 60)) || modelFor(uni), // v2.44 «جرّب بموديل تاني»
+    main = (CL.aiCfg() || {}).model, stats = { lib: 0, text: 0 };
   run('UPDATE guides SET uni_id=?, model_explain=? WHERE id=?', uni || null, em || main || null, id);
   try {
     const sl = await slidesOf(buf, opts.name, opts.mime, dir); run('UPDATE guides SET slides=? WHERE id=?', sl.pages.length, id);

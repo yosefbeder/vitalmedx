@@ -31,6 +31,16 @@ const WS = [
   ['df_escalate', 'doctors', 'يبلّغ المشرف بعد كام رسالة من غير رد', '', 'num', '2', [1, 10], 'admin'],
   ['df_idle_h', 'doctors', 'محاضرة محدش بدأها بعد (ساعة)', 'لو الدكتور ماداسش «بدأت التحضير» بعد المدة دي، تبدأ المتابعة حتى لو لسه ماتأخرتش.', 'num', '12', [1, 120], 'admin'],
   ['quick_min', 'doctors', 'تنبيه التسليم السريع (دقيقة)', 'لو أول فيديو اتسلم في أقل من المدة دي من الإرسال، يجي تنبيه للمشرف والمتابع.', 'num', '60', [5, 1440], 'boss'],
+  // v2.44 students, safety, the owner's morning
+  ['paid_check', 'files', '«دفعت» يتشيك على نيرديو', 'لما طالب يرد «دفعت» على رسالة، المنصة تبص على آخر دفع ليه في نيرديو (وصل / بيتراجع / اترفض) قبل أي رد.', 'bool', '1', null, 'admin'],
+  ['paid_auto', 'files', 'رد «دفعت» يتبعت لوحده', 'مقفول = الرد المقترح يروح «📋 طلبات تحتاج متابعة» وخدمة العملاء تبعته بضغطة (الأحسن أول أسبوع). مفتوح = البوت يرد لوحده لو الدفع وصل.', 'bool', '0', null, 'admin'],
+  ['q_penalty', 'doctors', 'عقوبة تأخير ملف الأسئلة', 'مقفول = تأخير ملف الأسئلة تذكير وتنبيه بس. مفتوح = بيتحسب في العقوبات الأوتوماتيك زي الفيديو.', 'bool', '0', null, 'admin'],
+  ['tfa_on', 'server', 'كود تليجرام عند دخول الأدمن والمشرفين', 'أول مرة من أي جهاز: كود 6 أرقام يوصل على بوت الفريق (يفضل الجهاز معروف 30 يوم). لو البوت واقف الدخول بيكمل عادي.', 'bool', '1', null, 'owner'],
+  ['tfa_owner', 'server', 'الكود لحساب المالك كمان', '', 'bool', '0', null, 'owner'],
+  ['backup_pass', 'server', 'باسورد تشفير النسخة الاحتياطية اللي بتوصلك', 'النسخة اليومية اللي بتوصلك على تليجرام تتشفر بالباسورد ده. احفظه في مكان أمين: من غيره النسخة ماتتفكش. (اكتب - علشان تشيله)', 'secret', '', null, 'owner'],
+  ['morning_on', 'alerts', 'رسالة الصبح للمالك', 'كل يوم الصبح: الحاجات اللي مستنياك بس (أسعار، ملفات واقفة، دكاترة اتصعّدوا، طلبة محتاجين متابعة، بوستات…) بأزرار.', 'bool', '1', null, 'owner'],
+  ['morning_time', 'alerts', 'ميعاد رسالة الصبح', '', 'time', '09:00', null, 'owner'],
+  ['sar_egp', 'server', 'سعر الريال بالجنيه (لحساب الأرباح)', '', 'num', '13.2', [1, 100], 'owner'],
   // 📣 القنوات العامة
   ['pub_v2', 'channels', 'مسؤول القنوات العامة الجديد', 'تقويم سعودي وإسلامي ومواعيد الامتحانات، محتوى متنوع، كروت باللوجو، وأرقام تفاعل كل بوست.', 'bool', '1', null, 'admin'],
   ['pub_auto', 'channels', 'اقتراح يومي لكل قناة', 'كل يوم اقتراح لكل دفعة ليها قناة عامة، يروح للمشرف بالسبب وأفضل وقت.', 'bool', '1', null, 'admin'],
@@ -83,7 +93,7 @@ module.exports = function register(route) {
 
   /* ---------- «إعدادات الشغل»: one page ---------- */
   route('GET', '/api/work-hub', async ({ u }) => { staff(u); const AC = require('./autocoord');
-    const items = WS.filter(w => canSee(u, w[7])).map(([key, sec, label, help, type, def, opts]) => ({ key, sec, label, help, type, def, opts, value: setting(key) ?? def }));
+    const items = WS.filter(w => canSee(u, w[7])).map(([key, sec, label, help, type, def, opts]) => ({ key, sec, label, help, type, def, opts, value: type === 'secret' ? (setting(key) ? '••••••••' : '') : setting(key) ?? def }));
     const out = { sections: SECTIONS, items, can_edit: u.role === 'admin', levels: AC.levels(), level_def: AC.LEVEL_DEF };
     if (['admin', 'supervisor'].includes(u.role)) { X.ensure(); out.accuracy = X.accuracy(30); out.queue = X.queue(); try { const FR = require('./flowreport'); out.flow = { today: FR.text(Date.now(), L.batchIds(u)), week: FR.sources(Date.now() - 7 * 864e5, Date.now() + 1, L.batchIds(u)) }; } catch { /* */ } }
     if (u.owner_id) { const CL = require('./claude'); out.ai = { config: CL.getConfig(), spend: CL.spendDaily(30) }; }
@@ -95,6 +105,7 @@ module.exports = function register(route) {
       else if (type === 'num') { v = Number(v); if (!Number.isFinite(v) || (opts && (v < opts[0] || v > opts[1]))) fail(400, `قيمة «${key}» لازم بين ${opts[0]} و ${opts[1]}`); v = String(v); }
       else if (type === 'sel') { if (!opts.some(o => o[0] === v)) fail(400, 'اختيار غلط'); }
       else if (type === 'time') { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v))) fail(400, 'الوقت غلط'); }
+      else if (type === 'secret') { v = String(v || '').trim(); if (!v) continue; if (v === '-') { D.run('DELETE FROM settings WHERE key=?', key); changed.push(key); continue; } if (v.length < 8) fail(400, 'الباسورد لازم 8 حروف أو أكتر'); }
       setS(key, v); changed.push(key); }
     if (body.levels) { const lv = {}; for (const k in AC.LEVEL_DEF) if (['manual', 'suggest', 'auto'].includes(body.levels[k])) lv[k] = body.levels[k]; setS('step_levels', JSON.stringify(lv));
       // the levels drive the settings that already exist (one switch, no two places for the same thing)
@@ -115,5 +126,5 @@ module.exports = function register(route) {
     const backups = fs.readdirSync(D.DATA_DIR).filter(f => /^backup-.*\.db$/.test(f)).map(f => ({ f, at: fs.statSync(path.join(D.DATA_DIR, f)).mtimeMs })).sort((a, b) => b.at - a.at);
     const mem = { total: os.totalmem(), free: os.freemem(), used: os.totalmem() - os.freemem(), pct: Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100), app: process.memoryUsage().rss };
     const warn = []; if (disk && disk.pct >= 85) warn.push(`المساحة قربت تخلص (${disk.pct}%)`); if (mem.pct >= 92) warn.push(`الذاكرة مليانة (${mem.pct}%)`);
-    return { disk, data: dataSize, mem, load: os.loadavg().map(x => Math.round(x * 100) / 100), cpus: os.cpus().length, uptime: Math.round(process.uptime()), queue: X.queue(), backup: backups[0] ? { at: backups[0].at, count: backups.length } : null, warn }; });
+    return { disk, data: dataSize, mem, load: os.loadavg().map(x => Math.round(x * 100) / 100), cpus: os.cpus().length, uptime: Math.round(process.uptime()), queue: X.queue(), backup: backups[0] ? { at: backups[0].at, count: backups.length } : null, offsite: (() => { try { return JSON.parse(setting('offsite_backup') || 'null'); } catch { return null; } })(), warn }; });
 };

@@ -17,7 +17,7 @@ D.core.exec('CREATE TABLE IF NOT EXISTS ld_bots(aid INTEGER PRIMARY KEY, token T
 const ensured = new Set();
 function ensure() {
   const aid = D.aid(); if (ensured.has(aid)) return; ensured.add(aid);
-  for (const c of ['alert_esc INTEGER', 'link TEXT', 'src TEXT', 'src_leader INTEGER', 'prio INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} }
+  for (const c of ['alert_esc INTEGER', 'link TEXT', 'src TEXT', 'src_leader INTEGER', 'prio INTEGER', 'mod_pick INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} }
   for (const c of ['by_user INTEGER', 'batch_id INTEGER']) { try { D.cur().exec('ALTER TABLE leader_msgs ADD COLUMN ' + c); } catch {} }
   D.cur().exec(`CREATE TABLE IF NOT EXISTS leaders(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, name TEXT NOT NULL, phone TEXT, module_id INTEGER, code TEXT UNIQUE, tg_id TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER, created_by INTEGER, linked_at INTEGER, last_at INTEGER);
     CREATE TABLE IF NOT EXISTS lfiles(id INTEGER PRIMARY KEY, batch_id INTEGER, module_id INTEGER, leader_id INTEGER, by_user INTEGER, title TEXT, norm TEXT, subject_id INTEGER, subject_name TEXT, type TEXT,
@@ -91,6 +91,11 @@ function staffBatches(sf) { const ids = L.batchIds(sf); return all('SELECT b.id,
 function srcLabel(f) { if (!f.by_user) return null; if (f.src === 'student') return 'طالب'; if (f.src === 'leader') { const l = f.src_leader && one('SELECT name FROM leaders WHERE id=?', f.src_leader); return l ? `الليدر ${l.name}` : 'ليدر (مش محدد)'; } return null; }
 function staffWho(f) { const u = f.by_user ? one('SELECT name, role FROM users WHERE id=?', f.by_user) : null; if (!u) return '🎧 خدمة العملاء'; const sl = srcLabel(f); return `${u.role === 'cs' ? '🎧 ' : ''}${STAFF_ROLES[u.role] || ''} (${u.name})${sl ? ` · جاية من ${sl}` : ''}`; }
 // the module a leader is sending for: his own, else the batch's open module running today
+// v2.44 two (or more) modules running together now: the sender picks, the bot never guesses one of them
+function parallelModules(d) {
+  try { require('./modules').ensure(); const t = L.dayStr();
+    if (d.leader_id) { const ld = one('SELECT module_id FROM leaders WHERE id=?', d.leader_id); if (ld && ld.module_id) { const m = one('SELECT * FROM modules WHERE id=?', ld.module_id); if (m && m.status === 'open' && (!m.end_date || m.end_date >= t)) return []; } }
+    return all("SELECT id, name, code FROM modules WHERE batch_id=? AND status='open' AND start_date IS NOT NULL AND start_date<=? AND (end_date IS NULL OR end_date>=?) ORDER BY term, ord, id", d.batch_id, t, t); } catch { return []; } }
 function curModule(ld) {
   try { require('./modules').ensure(); const t = L.dayStr();
     if (ld.module_id) { const m = one('SELECT * FROM modules WHERE id=?', ld.module_id); if (m && m.status === 'open' && (!m.end_date || m.end_date >= t)) return m.id; } // a manual pick lasts while that module runs
@@ -198,6 +203,7 @@ async function onUpdate(aid, u) {
     if (d && text && st.step === 'newsubj' && d.step === 'subject') return addSubject(chat, ld, d, text);
     if (d && text) {
       if (d.step === 'title') { run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
+      if (d.step === 'subject' && !d.mod_pick && parallelModules(d).length >= 2) return prompt(chat, d); // pick the module first
       if (d.step === 'subject') { // typed subject: match it against the academy's list
         const hits = rank(text, subjectsAll(), s => s.name, 0.3).slice(0, 5); const exact = hits.find(h => normText(h.name) === normText(text));
         if (exact) return pickSubject(chat, d, exact.id);
@@ -264,6 +270,7 @@ async function onStaff(chat, sf, m, text) {
     if (st.step === 'newsubj' && d.step === 'subject') return addSubject(chat, actor, d, text);
     if (d.step === 'batch' || d.step === 'src') return prompt(chat, d);
     if (d.step === 'title') { run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
+    if (d.step === 'subject' && !d.mod_pick && parallelModules(d).length >= 2) return prompt(chat, d);
     if (d.step === 'subject') { const hits = rank(text, subjectsAll(), s_ => s_.name, 0.3).slice(0, 5); const exact = hits.find(h => normText(h.name) === normText(text)); if (exact) return pickSubject(chat, d, exact.id);
       setState(chat, 'idle', { raw: text.slice(0, 80) }); return say(chat, hits.length ? 'تقصد أنهي مادة؟' : 'مش لاقي المادة دي في القايمة.', ik([...hits.map(h => [{ text: h.name, callback_data: `ld:s:${h.id}` }]), [{ text: `➕ ضيف «${text.slice(0, 30)}» مادة جديدة`, callback_data: 'ld:sa' }]])); }
     if (d.step === 'type') { const t = /عملي|prac/i.test(text) ? 'practical' : /مراجع|rev/i.test(text) ? 'revision' : /نظري|theo/i.test(text) ? 'theory' : null; if (t) return pickType(chat, d, t); return prompt(chat, d); }
@@ -277,6 +284,7 @@ async function prompt(chat, d) {
   if (d.step === 'src') return say(chat, `«${d.title || d.file_name}» · دفعة ${batchOf(d.batch_id).code}
 الملف ده جالك من مين؟`, ik([[{ text: '👨‍🎓 من طالب', callback_data: 'ld:o:st' }, { text: '🧑‍💼 من ليدر', callback_data: 'ld:o:ld' }]]));
   if (d.step === 'title') return d.link ? say(chat, `🔗 وصل اللينك.\nاكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle):`) : say(chat, `📄 «${d.file_name}»\nاكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle):`, ik([[{ text: '📎 استخدم اسم الملف', callback_data: `ld:t:${d.id}` }]]));
+  if (d.step === 'subject' && !d.mod_pick) { const par = parallelModules(d); if (par.length >= 2) return say(chat, `«${d.title || d.file_name}»\nفيه ${par.length} مديولات شغالين مع بعض دلوقتي. المحاضرة دي تبع أنهي مديول؟`, ik(par.slice(0, 10).map(m => [{ text: `${m.name}${m.code ? ' · ' + m.code : ''}`.slice(0, 60), callback_data: `ld:md:${m.id}` }]))); }
   if (d.step === 'subject') { let ms_ = []; try { if (d.module_id) ms_ = require('./modules').modSubjects(d.module_id); } catch {} let ss = [...ms_, ...batchSubjects(d.batch_id).filter(x => !ms_.some(y => y.id === x.id))].slice(0, Math.max(8, ms_.length)); if (ss.length < 2) { const all_ = subjectsAll(); ss = [...ss, ...all_.filter(x => !ss.some(y => y.id === x.id))].slice(0, all_.length <= 12 ? 12 : 8); } const rows = []; for (let i = 0; i < ss.length; i += 2) rows.push(ss.slice(i, i + 2).map(s => ({ text: s.name.slice(0, 30), callback_data: `ld:s:${s.id}` })));
     rows.push([{ text: '🔎 مادة تانية (اكتب اسمها)', callback_data: 'ld:so' }], [{ text: '➕ ضيف مادة جديدة مش موجودة', callback_data: 'ld:sn' }], [{ text: '❔ مش عارف المادة (كمّل من غيرها)', callback_data: 'ld:sx' }]); return say(chat, `📚 «${d.title}» تبع أنهي مادة؟${ss.length ? '' : '\nاكتب اسم المادة:'}`, ik(rows)); }
   if (d.step === 'type') return say(chat, `«${d.title}» · ${subjLabel(d)}\nنوعها إيه؟`, ik([[{ text: '📘 نظري', callback_data: 'ld:y:theory' }, { text: '🔬 عملي', callback_data: 'ld:y:practical' }, { text: '🔁 مراجعة', callback_data: 'ld:y:revision' }], [{ text: '📚 تجميعات (أسئلة سنين فاتت)', callback_data: 'ld:y:collection' }]]));
@@ -384,6 +392,7 @@ async function onCb(q) {
     if (v === 'lx') { run("UPDATE lfiles SET src='leader', src_leader=NULL, step=? WHERE id=?", nx, d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
     if (/^l\d+$/.test(v)) { const l = one('SELECT id FROM leaders WHERE id=? AND batch_id=?', Number(v.slice(1)), d.batch_id); if (!l) return prompt(chat, d); run("UPDATE lfiles SET src='leader', src_leader=?, step=? WHERE id=?", l.id, nx, d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); } }
   if (k === 't' && d.step === 'title') { run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", String(d.file_name || 'file').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
+  if (k === 'md' && d.step === 'subject') { const par = parallelModules(d), mid = Number(v); if (!par.some(m => m.id === mid)) return prompt(chat, d); run('UPDATE lfiles SET module_id=?, mod_pick=1 WHERE id=?', mid, d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
   if (k === 's' && d.step === 'subject') return pickSubject(chat, d, Number(v));
   if (k === 'sx' && d.step === 'subject') return pickSubject(chat, d, null, null); // v2.41 no subject: the supervisor/follower picks the doctor
   if (k === 'so' && d.step === 'subject') return say(chat, 'اكتب اسم المادة:');
@@ -494,12 +503,19 @@ function similar(f, min = 0.3) {
     .map(x => ({ ...x, score: Math.min(1, x.same_file ? 1 : x.score + (x.same_subject ? 0.05 : 0)) })).sort((a, b) => b.score - a.score);
 }
 // v2.43 the earlier lecture / file this one equals (≥ the «same» %), with its status: shown on the card and to the follower before «اتبعتت للدكتور»
+// v2.44 several lectures/files equal to the new one: the one already EXPLAINED wins (explained > on Nerdio > last year > at the doctor > still in the cycle), never just the same name
+const RANK = { done: 5, nerdio: 4, old: 3, doctor: 2, moved: 2, cycle: 1 };
+function sameMatches(r, minPct) { if (!r || !r.ok) return []; const X = require('./docindex'), T = r.th || X.th(), lim = minPct ?? T.same;
+  return [...(r.current || []), ...(r.old || [])].filter(m => m.same_file || m.content >= lim).map(m => { const ps = prevStatus(m.ref || (m.lecture_id ? 'l' + m.lecture_id : null)); return { m, ps, rank: ps ? RANK[ps.key] || 0 : 0 }; })
+    .sort((a, b) => b.rank - a.rank || (b.m.same_file ? 100 : b.m.content) - (a.m.same_file ? 100 : a.m.content)); }
 function sameAs(fid) { try { const X = require('./docindex'), r = X.result('f' + fid); if (!r || !r.ok) return null; const T = r.th || X.th();
   const placeOf = x => { try { const lid = x.lecture_id || (x.ref && x.ref[0] === 'l' ? Number(x.ref.slice(1)) : null), fid = x.ref && x.ref[0] === 'f' ? Number(x.ref.slice(1)) : null;
     const src = lid ? one('SELECT batch_id, module_id FROM lectures WHERE id=?', lid) : fid ? one('SELECT batch_id, module_id FROM lfiles WHERE id=?', fid) : null; if (x.section === 'old') return { text: `🗃 السنة اللي فاتت${x.module ? ' · مديول ' + x.module : ''}`, link: null };
     if (!src) return null; const b = one('SELECT code FROM batches WHERE id=?', src.batch_id), md = src.module_id ? modName(src.module_id) : null;
     return { text: `📍 دفعة ${b ? b.code : '?'}${md ? ` · مديول ${md}` : ''}${lid ? ` · محاضرة #${lid}` : fid ? ` · ملف ${fid}` : ''}`, link: lid ? `#lec/${lid}` : null }; } catch { return null; } };
-  const x = [...(r.current || []), ...(r.old || [])].find(m => m.same_file || m.content >= T.same); if (x) { const ps = prevStatus(x.ref || (x.lecture_id ? 'l' + x.lecture_id : null)), pl = placeOf(x); return { place: pl ? pl.text : '', link: pl ? pl.link : null, ref: x.ref, title: x.title, content: x.same_file ? 100 : x.content, st: ps ? ps.st : '', code: ps ? ps.code : '', doctor: x.lecture_id ? (one('SELECT u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.id=?', x.lecture_id) || {}).name || null : null, old: x.section === 'old' }; }
+  const sm = sameMatches(r), x = sm.length ? sm[0].m : null;
+  const others = sm.slice(1, 5).map(o => { const pl2 = placeOf(o.m); return { ref: o.m.ref, title: o.m.title, content: o.m.same_file ? 100 : o.m.content, st: o.ps ? o.ps.st : '', code: o.ps ? o.ps.code : '', place: pl2 ? pl2.text : '', link: pl2 ? pl2.link : null }; });
+  if (x) { const ps = sm[0].ps, pl = placeOf(x); return { others, place: pl ? pl.text : '', link: pl ? pl.link : null, ref: x.ref, title: x.title, content: x.same_file ? 100 : x.content, st: ps ? ps.st : '', code: ps ? ps.code : '', doctor: x.lecture_id ? (one('SELECT u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.id=?', x.lecture_id) || {}).name || null : null, old: x.section === 'old' }; }
   const v = (r.nerdio || []).find(m => m.content != null && m.content >= T.same); return v ? { ref: null, title: v.title, content: v.content, st: `🎬 موجودة على نيرديو${v.module ? ' · ' + v.module : ''}`, place: `🎬 نيرديو${v.module ? ' · مديول ' + v.module : ''}`, link: v.link || null, code: '', nerdio: true } : null; } catch { return null; } }
 // v2.43 a batch without the automatic team: the follower + the supervisor are warned right away that the file is already here
 async function manualAlert(fid) {
@@ -507,8 +523,9 @@ async function manualAlert(fid) {
   const m = sameAs(fid); if (!m) return false; const key = `mcmp:${D.aid()}:${fid}`; if (one('SELECT 1 FROM alert_log WHERE key=?', key)) return false; run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', key, Date.now());
   const AC = require('./autocoord'), to = [...AC.followers(f.batch_id), ...AC.deciders(f.batch_id)].filter((u, i, a) => u.tg_id && a.findIndex(y => String(y.tg_id) === String(u.tg_id)) === i);
   const who = f.leader_id ? `الليدر ${(one('SELECT name FROM leaders WHERE id=?', f.leader_id) || {}).name || ''}` : f.by_user ? userName(f.by_user) : '';
-  const text = `⚠️ ماتبعتهاش للدكتور قبل ما تتأكد\nالملف ${f.id} «${f.title}» · دفعة ${b.code}${who ? ` · من ${who}` : ''}\nموجود قبل كده بنسبة ${m.content}%: «${m.title}»${m.code ? ` · ${m.code}` : ''}${m.doctor ? ` · د. ${m.doctor}` : ''}${m.place ? `\n${m.place}` : ''}\nالحالة: ${m.st}`;
-  const rows = m.ref ? [[{ text: `🔁 هي نفسها${m.code ? ` (${m.code.replace(/^ملف \d+ · /, '')})` : ''}`, callback_data: `ldf:pd:${f.id}:${m.ref[0] === 'o' ? 'n' : m.ref}` }]] : [[{ text: '♻️ موجودة على نيرديو (ماتتشرحش)', callback_data: `ldf:r:${f.id}` }]];
+  const text = `⚠️ ماتبعتهاش للدكتور قبل ما تتأكد\nالملف ${f.id} «${f.title}» · دفعة ${b.code}${who ? ` · من ${who}` : ''}\nموجود قبل كده بنسبة ${m.content}%: «${m.title}»${m.code ? ` · ${m.code}` : ''}${m.doctor ? ` · د. ${m.doctor}` : ''}${m.place ? `\n${m.place}` : ''}\nالحالة: ${m.st}${(m.others || []).length ? `\n\nوشبهها كمان:\n${m.others.map(o => `• «${o.title}» ${o.content}%${o.code ? ' · ' + o.code : ''} · ${o.st}`).join('\n')}` : ''}`;
+  const btn = (x, lab) => [{ text: `🔁 ${lab}: «${String(x.title || '').slice(0, 28)}»${x.code ? ` · ${x.code.replace(/^ملف \d+ · /, '')}` : ''}`.slice(0, 64), callback_data: `ldf:pd:${f.id}:${x.ref[0] === 'o' ? 'n' : x.ref}` }];
+  const rows = m.ref ? [btn(m, 'نفس'), ...(m.others || []).filter(o => o.ref).slice(0, 3).map(o => btn(o, 'ولا'))] : [[{ text: '♻️ موجودة على نيرديو (ماتتشرحش)', callback_data: `ldf:r:${f.id}` }]];
   const bot = require('./bot'); for (const u of to) await bot.send(u.tg_id, text, { reply_markup: { inline_keyboard: rows } }).catch(() => null);
   return to.length > 0; }
 function row(f, c = cfg()) {
@@ -674,4 +691,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };

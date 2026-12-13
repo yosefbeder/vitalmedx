@@ -204,9 +204,12 @@ async function compare(ref, opts = {}) {
     // v2.43 lectures / files of the same batch that never got into the queue (e.g. a lecture sent an hour ago) are added first, the newest first
     if (me.batch_id) { const since = Date.now() - 45 * 864e5;
       for (const l of all("SELECT id FROM lectures WHERE batch_id=? AND (lec_file IS NOT NULL OR lec_path IS NOT NULL) AND COALESCE(sent_at,0)>? AND ('l'||id) NOT IN (SELECT ref FROM doc_index)", me.batch_id, since)) enqueue('l' + l.id, 7);
+      // v2.44 every lecture of the same module (any date, explained ones first) and every file of it: an explained lecture with another name is never missed
+      if (me.module_id) { for (const l of all("SELECT id FROM lectures WHERE module_id=? AND (lec_file IS NOT NULL OR lec_path IS NOT NULL) AND ('l'||id) NOT IN (SELECT ref FROM doc_index) ORDER BY (video_at IS NOT NULL) DESC LIMIT 60", me.module_id)) enqueue('l' + l.id, 8);
+        try { for (const f of all("SELECT id FROM lfiles WHERE module_id=? AND (file_id IS NOT NULL OR path IS NOT NULL) AND ('f'||id) NOT IN (SELECT ref FROM doc_index) LIMIT 60", me.module_id)) enqueue('f' + f.id, 8); } catch { /* */ } }
       try { for (const f of all("SELECT id FROM lfiles WHERE batch_id=? AND (file_id IS NOT NULL OR path IS NOT NULL) AND COALESCE(received_at,arrived_at,0)>? AND ('f'||id) NOT IN (SELECT ref FROM doc_index)", me.batch_id, since)) enqueue('f' + f.id, 7); } catch { /* */ } }
     // and read now: it waits for the background (one file at a time) instead of skipping, so nothing of this batch is missed
-    for (const p of all("SELECT ref FROM doc_index WHERE status='pending' AND tries<3 AND ref<>? AND (batch_id=? OR module_id=?) ORDER BY prio DESC, created_at DESC LIMIT 25", ref, me.batch_id || -1, me.module_id || -1)) { for (let i = 0; i < 240 && busy; i++) await new Promise(r => setTimeout(r, 500)); if (busy) break; busy = true; try { await indexOne(p.ref); } finally { busy = false; } } } } catch (e) { console.error('catch up', e.message); }
+    for (const p of all("SELECT ref FROM doc_index WHERE status='pending' AND tries<3 AND ref<>? AND (batch_id=? OR module_id=?) ORDER BY prio DESC, created_at DESC LIMIT 40", ref, me.batch_id || -1, me.module_id || -1)) { for (let i = 0; i < 240 && busy; i++) await new Promise(r => setTimeout(r, 500)); if (busy) break; busy = true; try { await indexOne(p.ref); } finally { busy = false; } } } } catch (e) { console.error('catch up', e.message); }
   const T = th(), mine = pagesFor(ref), myVec = JSON.parse(me.vec || '{}'), LD = require('./leaders');
   // the same file's own chain is not «another file» (the lfile and the lecture made from it, parts of the same lecture)
   const own = new Set([ref]); const mm = meta(ref) || {};

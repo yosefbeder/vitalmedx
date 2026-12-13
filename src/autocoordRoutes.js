@@ -106,8 +106,9 @@ module.exports = function register(route) {
   route('POST', '/api/ac/guides/:id/build', async ({ u, p: params, body }) => {
     const l = lecOf(u, params.id), key = `${D.aid()}:${l.id}`; if (busy.has(key)) return { started: true };
     if (body && body.big && u.role !== 'admin') fail(403, 'الأدمن بس اللي يوافق على تكلفة الملف الكبير');
+    if (body && body.model && !(u.role === 'admin' || u.role === 'supervisor')) fail(403, 'تغيير الموديل للمشرف والأدمن');
     const a = D.aid(); busy.set(key, Date.now());
-    D.withAcademy(a, () => AC.summarize(l.id, { fresh: !!(body && body.fresh), bigOk: !!(body && body.big), batch: !!(body && body.batch) })).catch(e => D.withAcademy(a, () => { try { require('./health').log('guide', `#${l.id}: ${e.message}`); } catch { /* */ } })).finally(() => busy.delete(key));
+    D.withAcademy(a, () => AC.summarize(l.id, { fresh: !!(body && (body.fresh || body.model)), bigOk: !!(body && body.big), batch: !!(body && body.batch), model: body && body.model ? String(body.model).slice(0, 60) : null })).catch(e => D.withAcademy(a, () => { try { require('./health').log('guide', `#${l.id}: ${e.message}`); } catch { /* */ } })).finally(() => busy.delete(key));
     return { started: true };
   });
   route('GET', '/api/ac/guides/:id/pdf', async ({ u, p: params, q, res }) => {
