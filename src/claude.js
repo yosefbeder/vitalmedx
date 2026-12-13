@@ -140,7 +140,22 @@ function logCall(model, tin, tout, cost, system, opts) {
     const a = actor.getStore() || null, [k, n] = opts.kind ? [opts.kind, opts.what || opts.kind] : opts.chat ? ['claude', 'سؤال لـ Claude في الداشبورد'] : kindOf(system);
     D.run('INSERT INTO ai_calls(at,kind,what,ref,by_id,by_name,model,tin,tout,cost) VALUES(?,?,?,?,?,?,?,?,?,?)', Date.now(), k, n, opts.ref ? String(opts.ref).slice(0, 160) : null, a ? a.id : null, a ? a.name : null, model, tin || 0, tout || 0, cost || 0);
     D.run('DELETE FROM ai_calls WHERE at<?', Date.now() - 180 * 86400e3); } catch (e) { console.error('ai log', e.message); }
+  try { limitCheck(opts.kind || (opts.chat ? 'claude' : kindOf(system)[0])); } catch (e) { console.error('ai limit', e.message); }
 }
+/* v2.42 optional monthly limit per kind of work (guides, timetables, channel posts…): a notice at 80% and at 100%;
+   at 100% that kind starts nothing new this month (work already started finishes, never half a file) */
+function limits() { try { const j = JSON.parse(getS('ai_limits') || '{}') || {}; const out = {}; for (const k in j) if (Number(j[k]) > 0) out[k] = Number(j[k]); return out; } catch { return {}; } }
+const monthStart = () => Date.parse(L.dayStr().slice(0, 7) + '-01T00:00:00Z') - 2 * 3600e3;
+const spentKind = k => { try { return Number((D.one('SELECT SUM(cost) c FROM ai_calls WHERE kind=? AND at>=?', k, monthStart()) || {}).c || 0); } catch { return 0; } };
+function limitCheck(k) {
+  const lim = limits()[k]; if (!lim) return; const used = spentKind(k), pct = used / lim, mon = L.dayStr().slice(0, 7);
+  for (const [lvl, at] of [['100', 1], ['80', 0.8]]) if (pct >= at) { const key = `ailim:${k}:${lvl}:${mon}`; try { if (D.one('SELECT 1 FROM alert_log WHERE key=?', key)) return; D.run('INSERT INTO alert_log(key,at) VALUES(?,?)', key, Date.now()); } catch { return; }
+    const name = (KIND.find(x => x[1] === k) || [])[2] || k; require('./bot').sendAdmin(lvl === '100' ? `⛔ حد «${name}» للشهر ده خلص (${used.toFixed(2)}$ من ${lim}$). مفيش شغل جديد من النوع ده لحد أول الشهر أو لحد ما تزوّد الحد.` : `⚠️ حد «${name}» قرب يخلص: اتصرف ${used.toFixed(2)}$ من ${lim}$ (${Math.round(pct * 100)}%).`).catch(() => null); return; }
+}
+const kindBlocked = k => { const lim = limits()[k]; return !!(lim && spentKind(k) >= lim); };
+function spendDaily(days = 30) { try { const from = Date.now() - days * 864e5; return { days: D.all("SELECT date(at/1000 + 7200, 'unixepoch') day, kind, COUNT(*) calls, SUM(cost) cost FROM ai_calls WHERE at>=? GROUP BY day, kind ORDER BY day DESC", from),
+  perFile: D.all("SELECT date(at/1000 + 7200, 'unixepoch') day, COUNT(DISTINCT ref) files, SUM(cost) cost FROM ai_calls WHERE at>=? AND kind='guide' AND ref IS NOT NULL GROUP BY day ORDER BY day DESC", from).map(r => ({ ...r, per_file: r.files ? r.cost / r.files : null })),
+  limits: Object.entries(limits()).map(([k, lim]) => ({ kind: k, name: (KIND.find(x => x[1] === k) || [])[2] || k, limit: lim, used: spentKind(k) })), kinds: KIND.map(x => ({ kind: x[1], name: x[2] })) }; } catch (e) { return { days: [], perFile: [], limits: [], kinds: [] }; } }
 function callLog({ from, to, kind, limit = 300 } = {}) {
   try { D.cur().exec('CREATE TABLE IF NOT EXISTS ai_calls(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT, what TEXT, ref TEXT, by_id INTEGER, by_name TEXT, model TEXT, tin INTEGER, tout INTEGER, cost REAL); CREATE INDEX IF NOT EXISTS ai_calls_at ON ai_calls(at);'); } catch { /* */ }
   const f = from || Date.now() - 30 * 86400e3, t = to || Date.now() + 1, w = kind ? ' AND kind=?' : '', args = kind ? [f, t, kind] : [f, t];
@@ -290,4 +305,4 @@ async function dailyBrief(force, useAI = false) {
   return text;
 }
 async function tick() { const hm = L.localHM ? L.localHM() : ''; const at = (D.core.prepare("SELECT value FROM platform_settings WHERE key='brief_time'").get() || {}).value; const t = at ? JSON.parse(at) : '23:00'; if (t && hm >= t) await dailyBrief(false); }
-module.exports = { listModels, canBatch, batchSubmit, batchPoll, knownPrice, customPrices, logUsage, logCall, actor, callLog, priceOf, provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };
+module.exports = { limits, kindBlocked, spendDaily, listModels, canBatch, batchSubmit, batchPoll, knownPrice, customPrices, logUsage, logCall, actor, callLog, priceOf, provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };

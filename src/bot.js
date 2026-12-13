@@ -17,6 +17,7 @@ const splitText = (t, max = 3900) => { const out = []; let rest = t; while (rest
 async function call(method, params) {
   if (!enabled()) return null;
   if (params && typeof params.text === 'string') params = { ...params, text: L.toEn(params.text) }; if (params && typeof params.caption === 'string') params = { ...params, caption: L.toEn(params.caption) };
+  try { params = require('./codefmt').body(params); } catch { /* */ } // v2.42 batch codes with an arrow
   if (method === 'sendMessage' && params.text && params.text.length > 4000) {
     const parts = splitText(params.text), { reply_markup, ...base } = params; let r = null;
     for (let i = 0; i < parts.length; i++) r = await call1(method, { ...base, text: parts[i], ...(i === parts.length - 1 && reply_markup ? { reply_markup } : {}) });
@@ -43,9 +44,9 @@ async function sendFile(method, field, chat_id, buf, filename, caption, mime, re
   try {
     const fd = new FormData();
     fd.append('chat_id', String(chat_id));
-    if (caption) fd.append('caption', L.toEn(caption).slice(0, 1024));
+    if (caption) { let cp = L.toEn(caption); try { cp = require('./codefmt').apply(cp); } catch { /* */ } fd.append('caption', cp.slice(0, 1024)); }
     if (replyTo) fd.append('reply_to_message_id', String(replyTo));
-    if (markup) fd.append('reply_markup', JSON.stringify(markup));
+    if (markup) { let mk = markup; try { mk = require('./codefmt').body({ reply_markup: markup }).reply_markup; } catch { /* */ } fd.append('reply_markup', JSON.stringify(mk)); }
     fd.append(field, new Blob([buf], { type: mime || 'application/octet-stream' }), filename);
     const r = await fetch(`${TG}/bot${curToken()}/${method}`, { method: 'POST', body: fd });
     const j = await r.json();
@@ -81,7 +82,7 @@ async function sendLecture(l, files = []) {
   const d = one('SELECT tg_id FROM users WHERE id=?', l.doctor_id);
   if (!d || !d.tg_id) return false;
   const keep = r => { if (r && r.message_id) run('INSERT INTO lecture_msgs(lecture_id,chat,msg_id) VALUES(?,?,?)', l.id, String(d.tg_id), r.message_id); };
-  keep(await send(d.tg_id, lectureText(l)));
+  keep(await send(d.tg_id, lectureText(l), { reply_markup: { inline_keyboard: [...require('./lecx').prepKb(l), [{ text: '✂️ هشرحها على كذا جزء', callback_data: `pq:${l.id}` }, { text: '💰 طلب تعديل السعر', callback_data: `prr:${l.id}` }]] } }));
   for (const f of files) {
     const r = await sendFile('sendDocument', 'document', d.tg_id, f.buf, f.name, f.label, f.mime); keep(r);
     if (r && r.document) run(`UPDATE lectures SET ${f.field}=? WHERE id=?`, r.document.file_id, l.id);
@@ -125,7 +126,7 @@ async function lectureCancelled(l, msgs = []) {
 }
 async function notifyPriceChange(l, old) {
   const d = one('SELECT tg_id FROM users WHERE id=?', l.doctor_id);
-  if (d && d.tg_id) await send(d.tg_id, `تعديل سعر المحاضرة #${l.id}\n${l.name}\nالسعر القديم: ${money(old)}\nالسعر الجديد: ${money(l.price)}`);
+  if (d && d.tg_id) await send(d.tg_id, `تعديل سعر المحاضرة #${l.id}\n${l.name}\nالسعر القديم: ${money(old)}\nالسعر الجديد: ${money(l.price)}${l.price_reason ? `\nالسبب: ${l.price_reason}` : ''}`);
 }
 async function sendTicket(t) {
   const d = one('SELECT tg_id FROM users WHERE id=?', t.doctor_id);
@@ -431,10 +432,11 @@ async function handleUpdate(u) {
   }
   // files
   let kind = null, fileId = null;
-  if (m.video) { kind = 'video'; fileId = m.video.file_id; }
-  else if (m.document) { const mime = m.document.mime_type || ''; kind = mime.startsWith('video/') ? 'video' : 'q'; fileId = m.document.file_id; }
+  let fuid = null;
+  if (m.video) { kind = 'video'; fileId = m.video.file_id; fuid = m.video.file_unique_id || null; }
+  else if (m.document) { const mime = m.document.mime_type || ''; kind = mime.startsWith('video/') ? 'video' : 'q'; fileId = m.document.file_id; fuid = m.document.file_unique_id || null; }
   if (kind) {
-    const p = run('INSERT INTO bot_pending(tg_id,kind,file_id,created_at) VALUES(?,?,?,?)', from, kind, fileId, Date.now());
+    const p = run('INSERT INTO bot_pending(tg_id,kind,file_id,uid,created_at) VALUES(?,?,?,?,?)', from, kind, fileId, fuid, Date.now());
     const { ls, kb } = pickKeyboard(user.id, kind, Number(p.lastInsertRowid));
     const what = kind === 'video' ? 'الفيديو' : 'ملف الأسئلة';
     if (!ls.length) return send(chat, `استلمت ${what}، بس مفيش محاضرات مستنية ${what} منك دلوقتي.\nلو دي مراجعة إنت عاملها من عندك، دوس الزرار ده:`, kb([[{ text: '🔁 دي مراجعة من عندي', callback_data: `rvs:${p.lastInsertRowid}` }]]));
@@ -478,6 +480,26 @@ async function onCallback(q) {
     await call('answerCallbackQuery', { callback_query_id: q.id }); if (!(await sendLecFile(chat, l))) return send(chat, `المحاضرة #${l.id} مفيهاش ملف. كلّم مسؤول الدفعة.`); return;
   }
   if (/^mj:/.test(q.data || '')) return require('./meetings').onCallback(q, one('SELECT * FROM users WHERE tg_id=? AND active=1', from));
+  // v2.42 the doctor's status · parts · price requests
+  if (/^ps:\d+:(prep|rec)$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); const [, id, st] = q.data.split(':');
+    try { const r = await require('./lecx').setPrep(u, Number(id), st); await ans(q, r.label); const l = one('SELECT * FROM lectures WHERE id=?', Number(id)); return module.exports.editKeyboard(q, [...require('./lecx').prepKb(l), [{ text: '✂️ هشرحها على كذا جزء', callback_data: `pq:${l.id}` }, { text: '💰 طلب تعديل السعر', callback_data: `prr:${l.id}` }]]); } catch (e) { return ans(q, e.message); } }
+  if (/^pq:\d+$/.test(q.data || '')) { const u = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from), l = u && one('SELECT * FROM lectures WHERE id=? AND doctor_id=?', Number(q.data.slice(3)), u.id); if (!l) return ans(q, 'مش موجودة'); await ans(q);
+    return send(chat, `✂️ المحاضرة #${l.id} «${l.name}» هتشرحها على كام فيديو؟ (بنفس السعر)\nالمحاضرة هتفضل مفتوحة لحد ما تبعت آخر جزء.`, kb([[1, 2, 3, 4, 5].map(n => ({ text: n === 1 ? 'فيديو واحد' : `${n} أجزاء`, callback_data: `pz:${l.id}:${n}` }))])); }
+  if (/^pz:\d+:[1-5]$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); const [, id, n] = q.data.split(':'), l = u && one('SELECT * FROM lectures WHERE id=?', Number(id)); if (!l || (u.role === 'doctor' && l.doctor_id !== u.id)) return ans(q, 'مش موجودة');
+    try { require('./lecx').setParts(u, l.id, Number(n)); await ans(q, '✓'); await module.exports.editKeyboard(q, []); const { ids } = { ids: [one('SELECT coordinator_id c FROM batches WHERE id=?', l.batch_id)].map(x => x && x.c).filter(Boolean) };
+      for (const cid of ids) { const c = one('SELECT tg_id FROM users WHERE id=? AND active=1', cid); if (c && c.tg_id && String(c.tg_id) !== from) await send(c.tg_id, `✂️ ${u.name}: المحاضرة #${l.id} «${l.name}» هتتشرح على ${n === '1' ? 'فيديو واحد' : n + ' أجزاء'} (بنفس السعر).`).catch(() => null); }
+      return send(chat, Number(n) === 1 ? `تمام، المحاضرة #${l.id} فيديو واحد.` : `تمام ✓ المحاضرة #${l.id} على ${n} أجزاء. ابعت كل جزء لما يخلص واختار المحاضرة، وهقولك فاضل كام.`); } catch (e) { return ans(q, e.message); } }
+  if (/^pt:\d+:\d+:[1-5]$/.test(q.data || '')) { const u = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from); const [, pend, lid, n] = q.data.split(':'); if (!u) return ans(q);
+    try { require('./lecx').setParts(u, Number(lid), Number(n)); } catch (e) { return ans(q, e.message); } q.data = `p:${pend}:${lid}`; return onCallback(q); }
+  if (/^pu:\d+:[2-5]$/.test(q.data || '')) { const u = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from); const [, id, n] = q.data.split(':'), l = u && one('SELECT * FROM lectures WHERE id=? AND doctor_id=?', Number(id), u.id); if (!l) return ans(q, 'مش موجودة');
+    if (!l.video_at || l.video_ok_at || l.parts > 1) return ans(q, 'مينفعش دلوقتي'); run('INSERT OR IGNORE INTO lecture_parts(lecture_id,n,file_id,uid,at) VALUES(?,1,?,?,?)', l.id, l.video_file, l.video_uid || null, l.video_at);
+    run('UPDATE lectures SET parts=?, video_at=NULL, video_file=NULL, video_uid=NULL WHERE id=?', Number(n), l.id); audit(u.id, 'lecture_parts', { id: l.id, parts: Number(n), from_whole: true }); await ans(q, '✓'); await module.exports.editKeyboard(q, []);
+    const c = one('SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.coordinator_id WHERE b.id=? AND u.active=1', l.batch_id); if (c && c.tg_id) await send(c.tg_id, `🎬 ${u.name}: الفيديو اللي اتبعت في #${l.id} «${l.name}» جزء 1 من ${n} · فاضل ${Number(n) - 1}`).catch(() => null);
+    return send(chat, `تمام ✓ ده جزء 1 من ${n} للمحاضرة #${l.id}. ابعت الباقي لما يخلص، والمحاضرة لسه مفتوحة عندك.`); }
+  if (/^prr:\d+$/.test(q.data || '')) { const u = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from), l = u && one('SELECT * FROM lectures WHERE id=? AND doctor_id=?', Number(q.data.slice(4)), u.id); if (!l) return ans(q, 'مش موجودة'); await ans(q);
+    setFlow(from, 'prq', 'text', { id: l.id }); return send(chat, `💰 المحاضرة #${l.id} «${l.name}» · سعرها دلوقتي ${l.price}\nاكتب السعر اللي شايفه والسبب في رسالة واحدة، مثلًا:\n400 - المحاضرة قصيرة\n(/cancel للإلغاء)`); }
+  if (/^prq:\d+:(ok|no)$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); const [, id, a] = q.data.split(':');
+    try { const r = await require('./lecx').decidePrice(u, Number(id), a); await ans(q, '✓'); await module.exports.editKeyboard(q, []); return send(chat, `✓ ${r.msg}`); } catch (e) { return ans(q, e.message); } }
   if (q.data === 'noop') return call('answerCallbackQuery', { callback_query_id: q.id });
   const m = /^p:(\d+):(\d+)$/.exec(q.data || '');
   const user = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from);
@@ -487,8 +509,15 @@ async function onCallback(q) {
   if (!p || !l) { await call('answerCallbackQuery', { callback_query_id: q.id, text: 'الطلب ده انتهى' }); return; }
   const [fileCol, atCol, what] = p.kind === 'video' ? ['video_file', 'video_at', 'الفيديو'] : ['q_file', 'q_at', 'ملف الأسئلة'];
   if (l[atCol]) { await call('answerCallbackQuery', { callback_query_id: q.id, text: 'اتسلم قبل كده' }); return; }
-  const at = Date.now();
+  const at = Date.now(), LX = require('./lecx');
+  if (p.kind === 'video' && l.parts > 1) { const pr = LX.addPart(l, p.file_id, p.uid, at); LX.afterVideo(l, p.uid, at, pr).catch(e => console.error('quick check', e.message));
+    if (!pr.last) { run('DELETE FROM bot_pending WHERE id=?', p.id); audit(user.id, 'deliver_part', { lecture: l.id, n: pr.n }); await call('answerCallbackQuery', { callback_query_id: q.id, text: 'تم ✓' });
+      const c = one('SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.coordinator_id WHERE b.id=? AND u.active=1', l.batch_id); if (c && c.tg_id) await send(c.tg_id, `🎬 ${user.name} بعت جزء ${pr.n} من ${pr.of} في المحاضرة #${l.id} «${l.name}» · فاضل ${pr.of - pr.n}`).catch(() => null);
+      const t2 = `استلمت جزء ${pr.n} من ${pr.of} للمحاضرة #${l.id} ✓\n${l.name}\nفاضل ${pr.of - pr.n} ${pr.of - pr.n === 1 ? 'جزء' : 'أجزاء'}، والمحاضرة لسه مفتوحة عندك.`;
+      if (chat && q.message) return call('editMessageText', { chat_id: chat, message_id: q.message.message_id, text: t2 }); return send(chat, t2); } }
+  else if (p.kind === 'video') LX.afterVideo(l, p.uid, at, null).catch(e => console.error('quick check', e.message));
   run(`UPDATE lectures SET ${fileCol}=?, ${atCol}=? WHERE id=?`, p.file_id, at, l.id);
+  if (p.kind === 'video' && p.uid) run('UPDATE lectures SET video_uid=? WHERE id=?', p.uid, l.id);
   run('DELETE FROM bot_pending WHERE id=?', p.id);
   audit(user.id, 'deliver', { lecture: l.id, kind: p.kind });
   if (p.kind !== 'video') { const aid = require('./db').aid(); setImmediate(() => require('./db').withAcademy(aid, () => require('./autocoord').onDelivered(l.id, 'q')).catch(e => console.error('ac deliver', e.message))); } // v2.32 AI review
@@ -497,6 +526,8 @@ async function onCallback(q) {
   const txt = `تم ربط ${what} بالمحاضرة #${l.id} ✓\n${l.name}\nوقت الاستلام: ${fmt(at)} · ${late ? 'متأخر، والتأخير اتسجل' : 'في الموعد'}`;
   if (chat && q.message) await call('editMessageText', { chat_id: chat, message_id: q.message.message_id, text: txt });
   else await send(chat, txt);
+  // v2.42 a video for a lecture with no parts set = the whole lecture; one tap turns it into «part 1 of N» (the lecture stays open)
+  if (p.kind === 'video' && !l.parts) await send(chat, 'لو الفيديو ده جزء من المحاضرة بس، دوس عدد الأجزاء والمحاضرة هتفضل مفتوحة لحد آخر جزء:', kb([[2, 3, 4, 5].map(n => ({ text: `جزء 1 من ${n}`, callback_data: `pu:${l.id}:${n}` }))])).catch(() => null);
 }
 const ans = (q, text) => call('answerCallbackQuery', { callback_query_id: q.id, ...(text ? { text } : {}) });
 const editMsg = (q, text, extra) => (q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).then(() => send(q.message.chat.id, text, extra || {})) : null);
@@ -1041,6 +1072,8 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
     const r = await require('./actions').sendChat(user, to, { body: text || m.caption || '', file: mc ? { file_id: mc[1], kind: mc[0] } : null });
     return send(chat, r.delivered ? `↗️ اتبعتت لـ ${to.name} ✓` : `↗️ اتسجلت لـ ${to.name}، بس هو مش رابط البوت (هيشوفها في اللوحة).`, endKb('⏹ إنهاء المحادثة'));
   }
+  if (fl.kind === 'prq' && text) { const mm = /([\d.]+)\s*[-–—:،,]?\s*([\s\S]*)/.exec(text.replace(/[٠-٩]/g, c => '٠١٢٣٤٥٦٧٨٩'.indexOf(c))); if (!mm || !mm[2].trim()) return send(chat, 'اكتب السعر والسبب، مثلًا: 400 - المحاضرة قصيرة');
+    endFlow(tg); try { await require('./lecx').requestPrice(user, d.id, Number(mm[1]), mm[2].trim()); return send(chat, '✓ طلبك وصل للمشرف، وهيوصلك الرد هنا.'); } catch (e) { return send(chat, '⚠️ ' + e.message); } }
   if (fl.kind === 'gfx' && text) { endFlow(tg); try { await require('./guide').reportFix(user, d.id, text.slice(0, 1500)); return send(chat, '✓ شكرًا، الغلطة وصلت للمشرف وهتتصلح قبل ما الملف يتنشر للطلبة.'); } catch (e) { return send(chat, '⚠️ ' + e.message); } }
   if (fl.kind === 'frn' && text) { const l = await fileReviewed(user, d.id, false, text.slice(0, 1000)); endFlow(tg); return send(chat, l ? '✓ اتسجل، والغلط وصل لماسك الدفعة.' : 'مش مسموح'); }
   if (fl.kind === 'th') return onThreadInput(d, m, user, chat, tg, text, mc);

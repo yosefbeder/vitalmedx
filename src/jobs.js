@@ -133,7 +133,8 @@ async function remindersInner() {
   }
 }
 function dailySummaryText() {
-  return L.dailyReportText(L.dailyReport({ role: 'admin', id: 0 })) + '\n\nالتفاصيل وبرومبت التحليل في اللوحة: التقارير.';
+  let fr = ''; try { fr = require('./flowreport').text(); } catch (e) { console.error('flow report', e.message); }
+  return L.dailyReportText(L.dailyReport({ role: 'admin', id: 0 })) + (fr ? '\n\n' + fr : '') + '\n\nالتفاصيل وبرومبت التحليل في اللوحة: التقارير.';
 }
 async function backup() {
   const tag = D.aid() === 1 ? '' : `a${D.aid()}-`, file = path.join(DATA_DIR, `backup-${tag}${L.dayStr()}.db`);
@@ -234,6 +235,9 @@ async function tickOne() {
     try { await require('./outreach').tick(); } catch (e) { console.error('outreach', e); }
     try { await require('./tgfolder').tick(); } catch (e) { console.error('tg folder', e); }
     try { await require('./csbot').tick(); } catch (e) { console.error('cs bot', e); }
+    try { await require('./flowreport').tick(); } catch (e) { console.error('flow report', e); }
+    // v2.42 the file index (PDF + OCR) works in the background, one file at a time, never blocking the other jobs
+    try { const X = require('./docindex'), aid = D.aid(); if (setting('cmp_v2') !== '0') setImmediate(() => D.withAcademy(aid, () => X.tick(25e3)).catch(e => console.error('doc index', e.message))); } catch (e) { console.error('doc index', e); }
     const hm = L.localHM(), today = L.dayStr();
     if (hm >= setting('report_time') && last('last_report') !== today) { mark('last_report', today); await bot.sendAdmin(dailySummaryText()); }
     if (hm >= setting('backup_time') && last('last_backup') !== today) { mark('last_backup', today); await backup(); }

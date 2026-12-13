@@ -31,7 +31,7 @@ function ensure() {
 const botOf = aid => D.core.prepare('SELECT * FROM cs_bots WHERE aid=?').get(aid) || {};
 const TGAPI = () => process.env.TG_API || 'https://api.telegram.org';
 async function tg(method, body) {
-  const b = botOf(D.aid()); if (!b.token) return null;
+  const b = botOf(D.aid()); if (!b.token) return null; try { body = require('./codefmt').body(body); } catch { /* */ }
   try { const r = await fetch(`${TGAPI()}/bot${b.token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(30e3) }); const j = await r.json(); if (!j.ok) console.error('cs tg', method, j.description); return j.ok ? j.result : null; } catch (e) { console.error('cs tg', e.message); return null; }
 }
 const say = (chat, text, extra = {}) => tg('sendMessage', { chat_id: chat, text: L.toEn(String(text)).slice(0, 4000), ...extra });

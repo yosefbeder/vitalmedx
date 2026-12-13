@@ -170,6 +170,10 @@ module.exports = function register(route) {
     const date = body.date === '' || body.date === null ? null : body.date !== undefined ? (/^\d{4}-\d{2}-\d{2}$/.test(String(body.date)) ? String(body.date) : fail(400, 'التاريخ لازم YYYY-MM-DD')) : it.date;
     run('UPDATE lec_plan SET title=?, subject=?, date=?, num=? WHERE id=?', body.title !== undefined ? (String(body.title).trim().slice(0, 200) || fail(400, 'العنوان مطلوب')) : it.title, body.subject !== undefined ? String(body.subject).trim().slice(0, 80) || null : it.subject, date, body.num !== undefined ? int(body.num) : it.num, it.id); return { ok: true };
   });
+  // v2.42 a lecture of the timetable marked by hand: explained before (an older module / Nerdio) or cancelled → not «ناقصة» any more; «clear» undoes it
+  route('POST', '/api/ac/lec-plan/:id/mark', async ({ u, p, body }) => { staff(u); AC.ensure(); const it = one('SELECT * FROM lec_plan WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); canB(u, it.batch_id);
+    const m = body.mark === 'before' ? 'before' : body.mark === 'cancelled' ? 'cancelled' : body.mark === 'clear' ? null : fail(400, 'اختار: اتشرحت قبل كده أو ملغية');
+    run('UPDATE lec_plan SET mark=?, mark_note=?, mark_by=?, mark_at=? WHERE id=?', m, m ? String(body.note || '').trim().slice(0, 300) || null : null, m ? u.id : null, m ? Date.now() : null, it.id); D.audit(u.id, 'lec_plan_mark', { id: it.id, mark: m }); return { ok: true }; });
   route('DELETE', '/api/ac/lec-plan/:id', async ({ u, p }) => { staff(u); AC.ensure(); const it = one('SELECT * FROM lec_plan WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); canB(u, it.batch_id); run('DELETE FROM lec_plan WHERE id=?', it.id); return { ok: true }; });
   // v2.35 collections (past-years questions)
   const COL = require('./collections');

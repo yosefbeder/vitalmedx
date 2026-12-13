@@ -163,6 +163,11 @@ for (const [c, d] of [['qa', 'TEXT'], ['qa_by', 'INTEGER'], ['qa_at', 'INTEGER']
 for (const [c, d] of [['paused_at', 'INTEGER'], ['paused_by', 'INTEGER'], ['pause_total', 'INTEGER NOT NULL DEFAULT 0'], ['pause_reminded_at', 'INTEGER'], ['qrem_at', 'INTEGER']]) addCol('tickets', c, d);
 db.exec(`CREATE TABLE IF NOT EXISTS task_defs(id INTEGER PRIMARY KEY, role TEXT NOT NULL, title TEXT NOT NULL, freq TEXT NOT NULL DEFAULT 'daily', per_batch INTEGER NOT NULL DEFAULT 0, required INTEGER NOT NULL DEFAULT 1, need_note INTEGER NOT NULL DEFAULT 0, ord INTEGER NOT NULL DEFAULT 0, user_id INTEGER, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER);
   CREATE TABLE IF NOT EXISTS task_done(id INTEGER PRIMARY KEY, def_id INTEGER NOT NULL, user_id INTEGER NOT NULL, batch_id INTEGER, day TEXT NOT NULL, note TEXT, at INTEGER NOT NULL, UNIQUE(def_id, user_id, batch_id, day));`);
+// v2.42 parts of a lecture, the doctor's own status, the reason of a price, price requests from doctors, same-video check
+for (const [c, d] of [['parts', 'INTEGER'], ['prep_state', 'TEXT'], ['prep_at', 'INTEGER'], ['video_uid', 'TEXT'], ['price_reason', 'TEXT'], ['quick_alert', 'INTEGER']]) addCol('lectures', c, d);
+addCol('price_log', 'reason', 'TEXT'); addCol('bot_pending', 'uid', 'TEXT');
+db.exec(`CREATE TABLE IF NOT EXISTS lecture_parts(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL, n INTEGER NOT NULL, file_id TEXT NOT NULL, uid TEXT, at INTEGER NOT NULL, UNIQUE(lecture_id, n));
+  CREATE TABLE IF NOT EXISTS price_req(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL, doctor_id INTEGER NOT NULL, price REAL NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', decided_by INTEGER, decided_at INTEGER, final_price REAL, final_reason TEXT, at INTEGER NOT NULL);`);
 for (const r of db.prepare("SELECT id FROM users WHERE link_code LIKE 'OW-%'").all()) db.prepare('UPDATE users SET link_code=? WHERE id=?').run(vmCode(), r.id); // owners link to the bot like everyone
 }
 const vmCode = () => 'VM-' + Array.from(require('node:crypto').randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');

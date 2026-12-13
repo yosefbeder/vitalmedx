@@ -14,6 +14,7 @@ let ready = 0;
 function ensure() {
   if (ready === D.aid()) return; ready = D.aid();
   D.cur().exec(`CREATE TABLE IF NOT EXISTS tg_chans(module_id INTEGER PRIMARY KEY, channel_id TEXT NOT NULL, title TEXT, created_at INTEGER, synced_at INTEGER, error TEXT);
+    CREATE TABLE IF NOT EXISTS tg_fail(module_id INTEGER NOT NULL, kind TEXT NOT NULL, ref_id INTEGER NOT NULL, err TEXT, n INTEGER NOT NULL DEFAULT 1, at INTEGER NOT NULL, PRIMARY KEY(module_id, kind, ref_id));
     CREATE TABLE IF NOT EXISTS tg_posts(module_id INTEGER NOT NULL, kind TEXT NOT NULL, ref_id INTEGER NOT NULL, msg_id INTEGER, at INTEGER, PRIMARY KEY(module_id, kind, ref_id));`);
 }
 const on = () => setting('tgf_on') === '1';
@@ -28,7 +29,9 @@ function itemsOf(m) {
     const hasFile = !!(l.sum_path && fs.existsSync(l.sum_path));
     // v2.41 the video waits for its file (questions / guide) so the two are posted next to each other (up to a day; then the video goes alone)
     const waitFile = !hasFile && l.video_at && Date.now() - l.video_at < 86400e3 && setting('guide_on') !== '0' && (() => { try { return require('./claude').enabled(); } catch { return false; } })();
-    if (l.video_file && l.video_at && !waitFile) out.push({ kind: 'video', ref: l.id, file_id: l.video_file, caption: `🎬 ${cleanT(l.name)}${subj ? `\n${subj}` : ''}`, at: l.video_at });
+    const pts = l.parts > 1 && l.video_at ? all('SELECT id, n, file_id, at FROM lecture_parts WHERE lecture_id=? ORDER BY n', l.id) : [];
+    if (pts.length && !waitFile) { for (const p of pts) out.push({ kind: 'vpart', ref: p.id, file_id: p.file_id, caption: `🎬 ${cleanT(l.name)} · جزء ${p.n} من ${l.parts}${subj ? `\n${subj}` : ''}`, at: l.video_at + p.n }); } // v2.42 every part, in order
+    else if (l.video_file && l.video_at && !waitFile) out.push({ kind: 'video', ref: l.id, file_id: l.video_file, caption: `🎬 ${cleanT(l.name)}${subj ? `\n${subj}` : ''}`, at: l.video_at });
     if (hasFile) { let lab = '📘 دليل المحاضرة'; try { const g = l.guide_id ? require('./guide').get(l.guide_id) : null; if (g) lab = require('./guide').fileAr(g); } catch { /* */ } out.push({ kind: 'guide', ref: l.id, path: l.sum_path, caption: `${lab}: ${cleanT(l.name)}`, at: l.video_at || l.sent_at }); }
   }
   // lectures that are only on Nerdio (older ones, or uploaded there by hand): copied from Nerdio
@@ -46,8 +49,12 @@ async function ensureChannel(m) {
 async function postOne(chan, m, it) {
   let fp = null, tmp = null;
   try {
-    if (it.kind === 'video') { const NX = require('./nerdiomcp'); tmp = await NX.tgToFile(it.file_id, '.mp4'); fp = TU.outFile(`v${it.ref}.mp4`); fs.copyFileSync(tmp, fp); }
-    else if (it.kind === 'nx') { fp = TU.outFile(it.video ? `n${it.ref}.mp4` : `n${it.ref}.pdf`); const r0 = await fetch(it.url, { signal: AbortSignal.timeout(40 * 60e3) }); if (!r0.ok || !r0.body) throw new Error(`نيرديو مدّاش الملف (${r0.status})`);
+    if (it.kind === 'video' || it.kind === 'vpart') { const NX = require('./nerdiomcp'); tmp = await NX.tgToFile(it.file_id, '.mp4'); fp = TU.outFile(`${it.kind === 'vpart' ? 'p' : 'v'}${it.ref}.mp4`); fs.copyFileSync(tmp, fp); }
+    else if (it.kind === 'nx') { fp = TU.outFile(it.video ? `n${it.ref}.mp4` : `n${it.ref}.pdf`);
+      // v2.42 Nerdio files are protected: try with the academy's Nerdio sign-in; still refused → a clear reason, and it's not retried every hour
+      let r0 = await fetch(it.url, { signal: AbortSignal.timeout(40 * 60e3) });
+      if (r0.status === 401 || r0.status === 403) { try { const tok = await require('./nerdiomcp').token(); r0 = await fetch(it.url, { headers: { authorization: 'Bearer ' + tok }, signal: AbortSignal.timeout(40 * 60e3) }); } catch { /* no token */ } }
+      if (!r0.ok || !r0.body) throw Object.assign(new Error(r0.status === 403 || r0.status === 401 ? 'نيرديو رافض تحميل الملف (محمي). محتاج لينك تحميل من نيرديو' : `نيرديو مدّاش الملف (${r0.status})`), { nx403: r0.status === 403 || r0.status === 401 });
       const { Readable } = require('node:stream'), { pipeline } = require('node:stream/promises'); await pipeline(Readable.fromWeb(r0.body), fs.createWriteStream(fp)); }
     else { fp = TU.outFile(path.basename(it.path)); fs.copyFileSync(it.path, fp); }
     const r = await TU.post(chan, { file: fp, caption: it.caption, document: it.kind === 'guide' || (it.kind === 'nx' && !it.video) });
@@ -66,10 +73,14 @@ async function sync(force) {
     const items = itemsOf(m); if (!items.length && !one('SELECT 1 FROM tg_chans WHERE module_id=?', m.id)) continue;
     let chan; try { const had = !!one('SELECT 1 FROM tg_chans WHERE module_id=?', m.id); chan = await ensureChannel(m); if (!had) made++; } catch (e) { errors.push(`${m.name}: ${e.message}`); if (e.status === 429) break; continue; }
     const done = new Set(all('SELECT kind, ref_id FROM tg_posts WHERE module_id=?', m.id).map(x => x.kind + x.ref_id));
-    for (const it of items.filter(x => !done.has(x.kind + x.ref)).sort((a, b) => a.at - b.at)) {
-      if (posted >= PER_RUN) break;
-      try { await postOne(chan, m, it); posted++; await new Promise(r => setTimeout(r, 2500 + Math.random() * 2500)); }
-      catch (e) { errors.push(`${m.name} #${it.ref}: ${e.message}`); run('UPDATE tg_chans SET error=? WHERE module_id=?', String(e.message).slice(0, 200), m.id); if (e.status === 429) { posted = PER_RUN; break; } }
+    const failed = new Set(all('SELECT kind, ref_id FROM tg_fail WHERE module_id=? AND at>?', m.id, Date.now() - (24 * 3600e3)).map(x => x.kind + x.ref_id));
+    let nxBlocked = false; // v2.42 the platform's own lectures (Telegram videos) first, Nerdio copies after; one refusal from Nerdio = skip its items this run
+    for (const it of items.filter(x => !done.has(x.kind + x.ref) && !failed.has(x.kind + x.ref)).sort((a, b) => ((a.kind === 'nx') - (b.kind === 'nx')) || a.at - b.at)) {
+      if (posted >= PER_RUN) break; if (nxBlocked && it.kind === 'nx') continue;
+      try { await postOne(chan, m, it); posted++; run('DELETE FROM tg_fail WHERE module_id=? AND kind=? AND ref_id=?', m.id, it.kind, it.ref); await new Promise(r => setTimeout(r, 2500 + Math.random() * 2500)); }
+      catch (e) { errors.push(`${m.name} #${it.ref}: ${e.message}`); run('UPDATE tg_chans SET error=? WHERE module_id=?', String(e.message).slice(0, 200), m.id);
+        run('INSERT INTO tg_fail(module_id,kind,ref_id,err,at) VALUES(?,?,?,?,?) ON CONFLICT(module_id,kind,ref_id) DO UPDATE SET err=excluded.err, n=tg_fail.n+1, at=excluded.at', m.id, it.kind, it.ref, String(e.message).slice(0, 200), Date.now());
+        if (e.nx403) nxBlocked = true; if (e.status === 429) { posted = PER_RUN; break; } }
     }
     run('UPDATE tg_chans SET synced_at=? WHERE module_id=?', Date.now(), m.id);
     if (posted >= PER_RUN) break;
@@ -88,6 +99,6 @@ async function tick() {
 }
 function view() {
   ensure(); const ms = modulesAll(), ch = Object.fromEntries(all('SELECT * FROM tg_chans').map(x => [x.module_id, x]));
-  return { ...cfg(), backlog: backlog(), modules: ms.map(m => ({ id: m.id, name: m.name, batch: m.code, uni: m.uni, status: m.status, channel: !!ch[m.id], synced_at: ch[m.id] ? ch[m.id].synced_at : null, error: ch[m.id] ? ch[m.id].error : null, posts: one('SELECT COUNT(*) n FROM tg_posts WHERE module_id=?', m.id).n, items: itemsOf(m).length })) };
+  return { ...cfg(), backlog: backlog(), modules: ms.map(m => ({ id: m.id, name: m.name, batch: m.code, uni: m.uni, status: m.status, channel: !!ch[m.id], synced_at: ch[m.id] ? ch[m.id].synced_at : null, error: ch[m.id] ? ch[m.id].error : null, posts: one('SELECT COUNT(*) n FROM tg_posts WHERE module_id=?', m.id).n, ...(() => { const it = itemsOf(m); return { items: it.length, platform: it.filter(x => x.kind !== 'nx').length, nerdio: it.filter(x => x.kind === 'nx').length }; })(), failing: (one('SELECT COUNT(*) n FROM tg_fail WHERE module_id=?', m.id) || {}).n || 0, lectures: (one('SELECT COUNT(*) n FROM lectures WHERE module_id=?', m.id) || {}).n || 0 })), no_module: (one('SELECT COUNT(*) n FROM lectures WHERE module_id IS NULL AND video_at IS NOT NULL AND sent_at>=?', Number(setting('v242_since') || Date.now())) || {}).n || 0 };
 }
 module.exports = { ensure, tick, sync, view, itemsOf, backlog, cfg };

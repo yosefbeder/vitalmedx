@@ -251,6 +251,7 @@ const get = id => { ensure(); return one('SELECT * FROM guides WHERE id=?', id);
 async function build(opts) {
   ensure(); const CL = require('./claude'); if (!CL.enabled()) throw err('مفتاح الـ AI مش متظبط');
   if (CL.blocked()) throw err('مفتاح الـ AI واقف', 503, { held: true });
+  if (CL.kindBlocked && CL.kindBlocked('guide')) throw err('حد ملفات المحاضرات للشهر ده خلص (الإعدادات ← الذكاء الاصطناعي)', 503, { held: true });
   const buf = opts.buf; if (!buf || !buf.length) throw err('مفيش ملف للمحاضرة');
   const kind = MODES.includes(opts.mode) ? opts.mode : modeOf(opts.batch_id, opts.uni_id);
   const h = sha(buf), T = Date.now(), old = one("SELECT * FROM guides WHERE sha=? AND status='done' AND doc_path IS NOT NULL AND COALESCE(kind,'full')=? ORDER BY id DESC", h, kind);

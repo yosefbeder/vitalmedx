@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.41.0';
+const VERSION = '2.42.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -151,6 +151,7 @@ route('GET', '/api/me', async ({ u, req }) => {
   const imp = x.role !== 'admin' ? A.impFromReq(req) : null;
   const ac = D.academy(D.aid());
   const bu = ac.bot_username || process.env.BOT_USERNAME || null;
+  x.codes = u.role === 'doctor' ? {} : (() => { try { return Object.fromEntries(require('./codefmt').map()); } catch { return {}; } })(); // v2.42 batch codes with an arrow (doctors never see codes)
   return { ...x, owner: !!u.owner_id, accounts: !u.owner_id && req ? (accts => accts.length > 1 ? accts : undefined)(accountsOf(A.readRaw(req, 'accts', 'accts:'))) : undefined, fb: ['admin', 'supervisor', 'cs'].includes(x.role) || require('./feedback').handlers().includes(x.id), bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, hide: require('./vis').hideList(x), grants: require('./vis').grants(x), owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
     impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), pb: { sup: setting('pb_sup') === '1', on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     timing: { coordinator: L.timing('coordinator'), supervisor: L.timing('supervisor'), cs: L.timing('cs') }, timing_users: (() => { try { return JSON.parse(setting('timing_users') || '{}'); } catch { return {}; } })(),
@@ -361,7 +362,9 @@ route('GET', '/api/lectures', async ({ u, q }) => {
 route('GET', '/api/lectures/:id', async ({ u, p }) => {
   const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
   if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
-  const d = sanitizeLecture(l, u); d.has_lec_file = !!(l.lec_file || l.lec_path); delete d.lec_path; if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
+  const d = sanitizeLecture(l, u); d.has_lec_file = !!(l.lec_file || l.lec_path); delete d.lec_path;
+  if (u.role !== 'doctor') { try { const lf = one('SELECT id, leader_id, by_user, note, note_kind FROM lfiles WHERE lecture_id=? ORDER BY id LIMIT 1', l.id); if (lf) { const ld = lf.leader_id ? one('SELECT name FROM leaders WHERE id=?', lf.leader_id) : null, bu = lf.by_user ? one('SELECT name FROM users WHERE id=?', lf.by_user) : null; d.from_file = { id: lf.id, by: ld ? `الليدر ${ld.name}` : bu ? bu.name : null, note: lf.note_kind === 'sender' ? lf.note : null }; } } catch { /* no leaders yet */ } }
+  { const LX = require('./lecx'); d.prep_label = LX.prepLabel(l); d.parts_done = LX.partsDone(l); d.base_price = LX.basePrice(l); d.price_reason = l.price_reason || null; if (u.role !== 'doctor') { d.price_reqs = LX.requests(l.id); d.parts_list = LX.parts(l.id).map(x => ({ n: x.n, at: x.at })); d.quick_alert = !!l.quick_alert; } delete d.video_uid; } if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
   return d;
 });
 route('POST', '/api/lectures', async ({ u, body, files }) => ACT_.createLecture(u, body, files));
@@ -490,7 +493,7 @@ const MOD = require('./modules');
 route('GET', '/api/batches/:id/modules', async ({ u, p }) => { try { return { list: MOD.list(u, int(p.id)), can_edit: u.role === 'admin' || (u.role === 'supervisor' && (one('SELECT supervisor_id FROM batches WHERE id=?', int(p.id)) || {}).supervisor_id === u.id) }; } catch (e) { fail(e.status || 400, e.message); } });
 route('GET', '/api/batches/:id/open-modules', async ({ u, p }) => { if (u.role === 'doctor') fail(403, 'مش مسموح'); return MOD.openFor(int(p.id)); });
 route('POST', '/api/batch-modules', async ({ u, body }) => { try { return MOD.save(u, body); } catch (e) { fail(e.status || 400, e.message); } });
-route('PATCH', '/api/batch-modules/:id', async ({ u, p, body }) => { try { return MOD.setStatus(u, int(p.id), !!body.done); } catch (e) { fail(e.status || 400, e.message); } });
+route('PATCH', '/api/batch-modules/:id', async ({ u, p, body }) => { try { return MOD.setStatus(u, int(p.id), !!body.done, body.reason); } catch (e) { fail(e.status || 400, e.message); } });
 route('DELETE', '/api/batch-modules/:id', async ({ u, p }) => { try { return MOD.remove(u, int(p.id)); } catch (e) { fail(e.status || 400, e.message); } });
 route('GET', '/api/exams', async ({ u, q }) => { if (u.role === 'doctor') fail(403, 'مش مسموح'); return MOD.exams(u, { all: q.all === '1' }); });
 route('POST', '/api/exams/:id/confirm', async ({ u, p, body }) => { try { return MOD.confirm(u, int(p.id), String(body.kind || ''), str(body.note, 500)); } catch (e) { fail(e.status || 400, e.message); } });
@@ -557,15 +560,14 @@ route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
       const c = (v, m) => Math.max(0, Math.min(m, Number(v) || 0));
       run('UPDATE lectures SET r_video=?, r_q=?, r_instr=?, r_comm=? WHERE id=?', c(body.r_video, 40), c(body.r_q, 10), c(body.r_instr, 10), c(body.r_comm, 5), l.id); break; }
     case 'uploaded': if (!(l.video_ok_at && l.q_ok_at)) fail(400, 'لازم الفيديو والأسئلة يتعتمدوا الأول'); if (body.dash === undefined && body.chan === undefined) body.dash = body.chan = 1; if (!body.dash && !body.chan) fail(400, 'علّم اترفع فين'); run('UPDATE lectures SET uploaded_at=?, uploaded_by=?, up_dash=?, up_chan=? WHERE id=?', t, u.id, body.dash ? 1 : 0, body.chan ? 1 : 0, l.id); break;
-    case 'price': {
-      if (l.settlement_id) fail(400, 'المحاضرة دي اتحاسبت خلاص');
+    case 'price': { // v2.42 a price different from the doctor's price needs a reason (the doctor sees it too)
       const np = real(body.price); if (np == null || np < 0) fail(400, 'السعر غلط');
-      run('INSERT INTO price_log(lecture_id,old,new,by,at) VALUES(?,?,?,?,?)', l.id, l.price, np, u.id, t);
-      run('UPDATE lectures SET price=? WHERE id=?', np, l.id); await bot.notifyPriceChange({ ...l, price: np }, l.price); break; }
+      try { await require('./lecx').setPrice(u, l, np, body.reason); } catch (e) { fail(e.status || 400, e.message); } break; }
+    case 'parts': { try { require('./lecx').setParts(u, l.id, int(body.parts)); } catch (e) { fail(e.status || 400, e.message); } break; }
     case 'forward': {
       const me = one('SELECT tg_id FROM users WHERE id=?', u.id);
       if (!me.tg_id) fail(400, 'اربط حسابك بالبوت الأول من صفحة حسابي');
-      if (l.video_file) await bot.forwardFile(me.tg_id, l.video_file, 'video', `#${l.id} ${l.name} · فيديو`);
+      { const pts = l.parts > 1 ? all('SELECT n, file_id FROM lecture_parts WHERE lecture_id=? ORDER BY n', l.id) : []; if (pts.length) { for (const x of pts) await bot.forwardFile(me.tg_id, x.file_id, 'video', `#${l.id} ${l.name} · فيديو جزء ${x.n} من ${l.parts}`); } else if (l.video_file) await bot.forwardFile(me.tg_id, l.video_file, 'video', `#${l.id} ${l.name} · فيديو`); }
       if (l.q_file) await bot.forwardFile(me.tg_id, l.q_file, 'doc', `#${l.id} ${l.name} · ملف الأسئلة`);
       if (l.lec_file || l.lec_path) await bot.sendLecFile(me.tg_id, l);
       break; }
@@ -1581,6 +1583,7 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
 });
 require('./v240Routes')(route); // v2.40 guide instructions, model per university, costs
 require('./v240Ops')(route); // v2.40 Telegram account, outreach, CS bot, last-year modules
+require('./v242Routes')(route); // v2.42 compare by content, price reasons, one settings page, AI spending, server
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;
   try {

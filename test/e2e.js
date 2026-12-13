@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 
 const DATA = fs.mkdtempSync('/tmp/vmx-');
 const PORT = 3911, TGP = 3912, SECRET = 'testsecret';
-const tgCalls = [], allTg = [];
+const tgCalls = [], allTg = [], arrowSeen = [];
 let msgId = 1000;
 const claudeCalls = [];
 const tg = http.createServer((req, res) => {
@@ -24,7 +24,7 @@ const tg = http.createServer((req, res) => {
     if (req.url.startsWith('/file/') && /\/docs\/AC/.test(req.url)) return res.end('ACDATA ' + req.url); // v2.41 each test document has its own bytes (files are now compared by content)
     if (req.url.startsWith('/file/')) { res.setHeader('content-type', 'audio/ogg'); return res.end('OGGDATA'); }
     const method = req.url.split('/').pop(); const raw = Buffer.concat(chunks);
-    let body = {}; try { body = JSON.parse(raw.toString()); } catch { body = { multipart: true, size: raw.length, text: raw.toString('latin1').slice(0, 3000) }; }
+    let body = {}; const unArrow = t => t.replace(/\u200E([^\u200E]{1,30})\u200E/g, (a, c) => c.replace(/→/g, '-')); /* v2.42 codes are shown «1→1»: the older tests read them as «1-1» */ try { const t0 = raw.toString(); if (/\\u200e|\u200E/i.test(t0)) arrowSeen.push(t0.slice(0, 300)); body = JSON.parse(unArrow(t0.replace(/\\u200e/gi, '\u200E'))); } catch { body = { multipart: true, size: raw.length, text: raw.toString('latin1').slice(0, 3000) }; }
     const token = (req.url.split('/')[1] || '').replace(/^bot/, '');
     tgCalls.push({ method, body, token }); allTg.push(JSON.stringify(body).slice(0, 4000));
     let result = true;
@@ -427,7 +427,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await admin.req('PATCH', '/api/lectures/' + LS.id, { action: 'cancel' });
     // supervisor has every coordinator permission on his batches
     const SL = await sup.req('POST', '/api/lectures', { force: 1,  batch_id: b11.id, doctor_id: d.id, type: 'revision', name: 'Sent by supervisor' }); ok(SL.id, 'supervisor sends lecture');
-    await sup.req('PATCH', '/api/lectures/' + SL.id, { action: 'price', price: 123 }); ok((await sup.req('GET', '/api/lectures/' + SL.id)).price === 123, 'supervisor edits price');
+    await sup.req('PATCH', '/api/lectures/' + SL.id, { action: 'price', price: 123, reason: 'محاضرة قصيرة' }); ok((await sup.req('GET', '/api/lectures/' + SL.id)).price === 123, 'supervisor edits price');
     ok((await sup.req('GET', '/api/lectures/' + SL.id)).can_cancel === true, 'sender may delete own undelivered lecture');
     ok((await sup.req('POST', '/api/tickets', { kind: 'problem', batch_id: b11.id, body: 'مشكلة من المشرف' })).id, 'supervisor opens ticket');
     const supId = (await sup.req('GET', '/api/me')).id, notMine = (await admin.req('GET', '/api/batches')).find(b => b.supervisor_id && b.supervisor_id !== supId);
@@ -1080,7 +1080,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const pb = await admin.req('POST', '/api/batch-modules', { batch_id: b11.id, name: 'Resp', track: 'human', term: 'first', ord: 2, parallel: 1 }); ok(pa.id && pb.id, 'parallel modules can share an order');
       const om = await walaa.req('GET', `/api/batches/${b11.id}/open-modules`); ok(om.length === 3, 'open modules for sending');
       await admin.req('PATCH', '/api/batch-modules/' + pb.id, { done: true }); ok((await walaa.req('GET', `/api/batches/${b11.id}/open-modules`)).length === 2, 'finished module closed for sending');
-      await admin.req('PATCH', '/api/batch-modules/' + pb.id, { done: false }); ok((await walaa.req('GET', `/api/batches/${b11.id}/open-modules`)).length === 3, 'reopened (summer course)');
+      await admin.req('PATCH', '/api/batch-modules/' + pb.id, { done: false }).then(() => ok(false), e => ok(e.status === 400, 'reopen needs a reason (v2.42)')); await admin.req('PATCH', '/api/batch-modules/' + pb.id, { done: false, reason: 'كورس صيفي' }); ok((await walaa.req('GET', `/api/batches/${b11.id}/open-modules`)).length === 3, 'reopened (summer course)');
       const lm1 = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Brain 1', module_id: m1.id });
       ok(!('module_name' in (await doc.req('GET', '/api/lectures/' + lm1.id))) && (await walaa.req('GET', '/api/lectures/' + lm1.id)).module_name === 'Neuro', 'module hidden from the doctor by default');
       tgCalls.length = 0; const lm2 = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Brain 2', module_id: m1.id, show_module: '1' }); await sleep(80);
@@ -2235,8 +2235,8 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const chF = mkF('Cardiac cycle 2026'); const cpth = path.join(DATA, 'changed.pdf'); fs.writeFileSync(cpth, await pdfOf(['Systole lasts 0.3 seconds', 'Diastole lasts 0.5 seconds', 'Isovolumetric contraction closes the AV valves', 'New: the dicrotic notch marks aortic valve closure'])); A1(() => DB.run('UPDATE lfiles SET path=? WHERE id=?', cpth, chF.id));
       const r2 = await A1(() => OY.compareOne(m1.id, 'f' + chF.id, 'Cardiac cycle 2026')); ok(r2.verdict === 'changed' && r2.diff.added.some(l => /dicrotic notch/.test(l)), 'changed → exactly what was added');
       tgCalls.length = 0; const of3 = mkF('Cardiac cycle'); const p3 = path.join(DATA, 'same3.pdf'); fs.writeFileSync(p3, oldBuf); A1(() => DB.run('UPDATE lfiles SET path=? WHERE id=?', p3, of3.id)); await A1(() => AC.onFile(A1(() => DB.one('SELECT * FROM lfiles WHERE id=?', of3.id))));
-      const osj = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='oldsame' AND lfile_id=?", of3.id)); ok(osj && said(/نفس ملف السنة اللي فاتت/), 'a new file equal to last year\'s asks before any work');
-      await A1(() => AC.decide(aU, osj, 'reuse')); ok(A1(() => DB.one('SELECT status FROM lfiles WHERE id=?', of3.id)).status === 'reused', 'reused with one tap, no cost');
+      const osj = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='cmp' AND lfile_id=?", of3.id)); ok(osj && said(/اتشرحت قبل كده/), 'v2.42 a new file equal to last year\'s is closed by content before any work (with «تتشرح برضه»)');
+      ok(['reused', 'dup'].includes(A1(() => DB.one('SELECT status FROM lfiles WHERE id=?', of3.id)).status), 'closed as explained before (same file as last year / as an earlier file), no cost');
       const rep = await walaa.req('GET', `/api/oldyear/${m1.id}`); ok(rep.counts.same >= 1 && rep.counts.changed >= 1 && rep.rows.some(r => r.diff), 'per-module report: same / changed / new');
       A1(() => { OY.ensure(); DB.run("INSERT INTO nx_contents(content_id,module_id,title,kind,section,url,seen_at) VALUES('NXV1',?,?,?,?,?,?)", m1.id, 'Heart sounds', 'VIDEO', 'Physiology', null, Date.now()); });
       const se = await walaa.req('GET', `/api/lfiles/search?batch_id=${b11.id}&q=heart sounds`); ok(se.some(x => x.kind === 'nerdio' && /على نيرديو/.test(x.status_label)), 'lectures only on Nerdio are known to «حالة المحاضرة»');
@@ -2297,7 +2297,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         await sup.req('POST', `/api/lfiles/${lx}/act`, { act: 'edit', title: 'Right name', type: 'practical' }); ok(A1(() => DB.one('SELECT title, type FROM lfiles WHERE id=?', lx)).title === 'Right name', 'v2.41 supervisor edits a file');
         await walaa.req('POST', `/api/lfiles/${lx}/act`, { act: 'delete' }).then(() => ok(false), e => ok(e.status === 403, 'batch followers cannot delete'));
         await sup.req('POST', `/api/lfiles/${lx}/act`, { act: 'delete' }); ok(!A1(() => DB.one('SELECT 1 FROM lfiles WHERE id=?', lx)), 'v2.41 supervisor deletes a file sent by mistake');
-        const dd = A1(() => DB.one("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY id")), Lx = await admin.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: dd.id, type: 'theory', name: 'Lec 88 to delete', price: 100, force: true }).catch(() => null);
+        const dd = A1(() => DB.one("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY id")), Lx = await admin.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: dd.id, type: 'theory', name: 'Lec 88 to delete', price: 100, price_reason: 'تجربة', force: true }).catch(() => null);
         if (Lx && Lx.id) { A1(() => DB.run('UPDATE lectures SET video_at=? WHERE id=?', Date.now(), Lx.id));
           await sup.req('PATCH', '/api/lectures/' + Lx.id, { action: 'cancel' }).then(() => ok(false), e => ok(e.status === 409, 'v2.41 video delivered → the supervisor is warned first'));
           tgCalls.length = 0; await sup.req('PATCH', '/api/lectures/' + Lx.id, { action: 'cancel', force: true }); ok(!A1(() => DB.one('SELECT 1 FROM lectures WHERE id=?', Lx.id)), 'v2.41 supervisor deletes any lecture sent to a doctor in his batches'); }
@@ -2329,6 +2329,72 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       { // leaders bot: «don't know the subject»
         tgCalls.length = 0; await sm({ document: { file_id: 'STF9', file_name: 's9.pdf', mime_type: 'application/pdf' }, caption: 'Lec 99 No subject' }); await sc(`ld:b:${b11.id}`); await sc('ld:o:st'); 
         const kbs = JSON.stringify(tgCalls.map(c => c.body.reply_markup || {})); if (kbs.includes('ld:sx')) { await sc('ld:sx'); ok(!A1(() => DB.one("SELECT subject_id FROM lfiles WHERE title='Lec 99 No subject'")).subject_id, 'v2.41 leaders bot: continue without a subject'); } else ok(false, 'leaders bot: the «مش عارف المادة» button is shown');
+      }
+      { // ---------- v2.42 ----------
+        const cb2 = async (from, data) => { await hook({ update_id: upd++, callback_query: { id: 'v' + upd, from: { id: from }, data, message: { message_id: 91, chat: { id: from } } } }); await sleep(150); };
+        const dd = A1(() => DB.one("SELECT u.id, u.tg_id FROM users u JOIN doctors d ON d.user_id=u.id WHERE u.role='doctor' AND u.active=1 AND u.tg_id IS NOT NULL ORDER BY u.id")), dtg = Number(dd.tg_id);
+        A1(() => DB.run('UPDATE doctors SET price_theory=500 WHERE user_id=?', dd.id));
+        // the reason of a price
+        await admin.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: dd.id, type: 'theory', name: 'V242 price', price: 300, force: 1 }).then(() => ok(false), e => ok(e.status === 400 && /سبب السعر/.test(e.message), 'v2.42 a price different from the doctor\'s needs a reason'));
+        const PL = await admin.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: dd.id, type: 'theory', name: 'V242 price', price: 300, price_reason: 'محاضرة قصيرة', force: 1 });
+        ok((await admin.req('GET', '/api/lectures/' + PL.id)).price_reason === 'محاضرة قصيرة', 'the reason is kept and shown');
+        const same = await admin.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: dd.id, type: 'theory', name: 'V242 normal', force: 1 }); ok(same.id, 'the doctor\'s own price needs no reason');
+        // the doctor's status
+        tgCalls.length = 0; await cb2(dtg, `ps:${same.id}:prep`); ok(A1(() => DB.one('SELECT prep_state FROM lectures WHERE id=?', same.id)).prep_state === 'prep', 'v2.42 the doctor marks «بدأت التحضير»');
+        ok((await admin.req('GET', '/api/lectures/' + same.id)).prep_label.includes('بيحضّر'), 'the team sees the status without asking');
+        await cb2(dtg, `ps:${same.id}:rec`); ok(A1(() => DB.one('SELECT prep_state FROM lectures WHERE id=?', same.id)).prep_state === 'rec', '«بدأت التسجيل»');
+        // parts: 2 videos, same price, open until the last one; the first came too fast → the supervisor is told
+        await cb2(dtg, `pz:${same.id}:2`); ok(A1(() => DB.one('SELECT parts FROM lectures WHERE id=?', same.id)).parts === 2, 'v2.42 the doctor chooses 2 parts');
+        const deliver = async (fid, uid) => { tgCalls.length = 0; await hook(msg(dtg, { video: { file_id: fid, file_unique_id: uid, mime_type: 'video/mp4' } })); await sleep(150);
+          const k = tgCalls.map(c => c.body.reply_markup && c.body.reply_markup.inline_keyboard).filter(Boolean).flat(2).find(b => b.callback_data && b.callback_data.endsWith(':' + same.id) && /^p:/.test(b.callback_data)); if (k) await cb2(dtg, k.callback_data); return !!k; };
+        ok(await deliver('V242A', 'U242A'), 'picker shows the lecture');
+        let L2 = A1(() => DB.one('SELECT * FROM lectures WHERE id=?', same.id)); ok(!L2.video_at && A1(() => DB.one('SELECT COUNT(*) n FROM lecture_parts WHERE lecture_id=?', same.id)).n === 1, 'part 1 of 2: the lecture stays open');
+        ok(tgCalls.some(c => /جزء 1 من 2/.test(c.body.text || '')), 'the doctor is told one part is left');
+        ok(L2.quick_alert === 1, 'v2.42 delivered within minutes → flagged for the supervisor');
+        await deliver('V242B', 'U242B'); L2 = A1(() => DB.one('SELECT * FROM lectures WHERE id=?', same.id)); ok(L2.video_at && L2.video_file === 'V242B', 'the last part delivers the lecture');
+        ok((await admin.req('GET', '/api/lectures/' + same.id)).parts_done === 2, 'both parts kept');
+        // the same video again on another lecture
+        const L3 = await admin.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: dd.id, type: 'theory', name: 'V242 reuse', force: 1 }); A1(() => DB.run('UPDATE lectures SET sent_at=? WHERE id=?', Date.now() - 5 * 3600e3, L3.id));
+        tgCalls.length = 0; await hook(msg(dtg, { video: { file_id: 'V242C', file_unique_id: 'U242A', mime_type: 'video/mp4' } })); await sleep(150);
+        const k3 = tgCalls.map(c => c.body.reply_markup && c.body.reply_markup.inline_keyboard).filter(Boolean).flat(2).find(b => b.callback_data && b.callback_data.endsWith(':' + L3.id) && /^p:/.test(b.callback_data)); if (k3) await cb2(dtg, k3.callback_data);
+        ok(A1(() => DB.one('SELECT quick_alert FROM lectures WHERE id=?', L3.id)).quick_alert === 1 && tgCalls.some(c => /نفس فيديو المحاضرة/.test(c.body.text || '')), 'v2.42 the same video as another lecture → told');
+        ok(tgCalls.some(c => /جزء 1 من/.test(JSON.stringify(c.body.reply_markup || {}))), 'a whole video can be turned into «part 1 of N»');
+        // a doctor asks to change a price → the supervisor approves the doctor's reason
+        await cb2(dtg, `prr:${PL.id}`); tgCalls.length = 0; await hook(msg(dtg, { text: '450 - المحاضرة طويلة' })); await sleep(150);
+        const pr = A1(() => DB.one("SELECT * FROM price_req WHERE lecture_id=? AND status='pending'", PL.id)); ok(pr && pr.price === 450 && /طويلة/.test(pr.reason), 'v2.42 the doctor\'s price request with his reason');
+        await walaa.req('POST', '/api/price-req/' + pr.id, { action: 'ok' }).then(() => ok(false), e => ok(e.status === 403, 'only the supervisor/admin decides prices'));
+        await admin.req('POST', '/api/price-req/' + pr.id, { action: 'ok' }); const PL2 = await admin.req('GET', '/api/lectures/' + PL.id); ok(PL2.price === 450 && /طويلة/.test(PL2.price_reason), 'approved with the doctor\'s reason');
+        await admin.req('PATCH', '/api/lectures/' + PL.id, { action: 'price', price: 200 }).then(() => ok(false), e => ok(e.status === 400, 'editing a price to a different one needs a reason'));
+        ok((await admin.req('GET', '/api/price-issues')).issues.every(x => x.id !== PL.id), 'a price with a reason is not a warning');
+        // one settings page
+        const wh = await admin.req('GET', '/api/work-hub'); ok(wh.items.some(i => i.key === 'cmp_same') && wh.levels.compare === 'auto', 'v2.42 «إعدادات الشغل» in one page');
+        await admin.req('PUT', '/api/work-hub', { values: { cmp_same: 85, cmp_review: 90 } }).then(() => ok(false), e => ok(e.status === 400, 'review % must stay under same %'));
+        await admin.req('PUT', '/api/work-hub', { values: { cmp_same: 88, quick_min: 30 }, levels: { compare: 'suggest', clean: 'suggest', doctor: 'suggest' } });
+        ok(A1(() => DB.setting('cmp_same')) === '88' && A1(() => DB.setting('quick_min')) === '30', 'settings saved');
+        const swh = await sup.req('GET', '/api/work-hub'); ok(!swh.can_edit && swh.items.every(i => i.key === 'quick_min'), 'the supervisor sees only what is his');
+        await sup.req('GET', '/api/server/status').then(() => ok(false), e => ok(e.status === 403, 'server status is for the admin'));
+        const ss = await admin.req('GET', '/api/server/status'); ok(ss.mem && ss.mem.total > 0 && ss.queue, 'v2.42 server space / memory / queue');
+        const bl = await admin.req('GET', '/api/batch-labels'); ok(bl.some(b => b.id === b11.id && b.label.includes(b11.code)), 'v2.42 a code with its university / batch / module');
+        ok(Array.isArray((await admin.req('GET', '/api/lectures-search?q=glutathione')).rows), 'v2.42 search inside the files');
+        ok(arrowSeen.some(t => /\u200E[\w]+→[\w]+\u200E/.test(t)), 'v2.42 batch codes go out as «1→1» (university → batch)');
+        // whoever sends a file: its code at once, then «add a note» / «done»; the note is understood
+        await sc('ld:y:theory'); await sleep(200); // the file of the test before is still at its last step
+        tgCalls.length = 0; await sm({ document: { file_id: 'STF42', file_name: 's42.pdf', mime_type: 'application/pdf' }, caption: 'Lec 42 Note test' }); await sc(`ld:b:${b11.id}`); await sc('ld:o:st'); await sc('ld:sx'); await sc('ld:y:theory'); await sleep(400);
+        const f42 = A1(() => DB.one("SELECT * FROM lfiles WHERE title='Lec 42 Note test'"));
+        ok(f42 && f42.status !== 'draft' && tgCalls.some(c => (c.body.text || '').includes('كود الملف: ' + f42.id)), 'v2.42 the sender gets the file code right away');
+        ok(tgCalls.some(c => /ld:nt:/.test(JSON.stringify(c.body.reply_markup || {}))), 'v2.42 «إضافة ملاحظة على المحاضرة» / «خلصت»');
+        await sc('ld:nt:' + f42.id); await sm({ text: 'المحاضرة دي مهمة جدا' }); await sleep(200);
+        const f42b = A1(() => DB.one('SELECT * FROM lfiles WHERE id=?', f42.id)); ok(f42b.prio === 3 && /مهمة/.test(f42b.note || ''), 'the note is understood → top priority');
+        const LDm = require('../src/leaders'); ok(LDm.readNote('مستعجلة شوية').prio === 2 && LDm.readNote('دي مراجعة').type === 'revision' && LDm.readNote('الملف ده ملغي').cancel, 'notes: urgent / revision / cancelled');
+        // the timetable: a missing lecture marked «explained before» or «cancelled»
+        const pl0 = await admin.req('POST', '/api/ac/lec-plan', { batch_id: b11.id, text: 'Pathology | Lec 1 V242 old one | 2020-01-01\nPathology | Lec 2 V242 cancelled | 2020-01-02' });
+        const pls = await admin.req('GET', `/api/ac/lec-plan?batch_id=${b11.id}`), p1 = pls.find(x => /V242 old one/.test(x.title)), p2 = pls.find(x => /V242 cancelled/.test(x.title));
+        ok(pl0.added >= 2 && p1 && p1.status === 'missing', 'a planned lecture whose date passed is «ناقصة»');
+        await admin.req('POST', `/api/ac/lec-plan/${p1.id}/mark`, { mark: 'before', note: 'مديول السنة اللي فاتت' }); await admin.req('POST', `/api/ac/lec-plan/${p2.id}/mark`, { mark: 'cancelled' });
+        const pls2 = await admin.req('GET', `/api/ac/lec-plan?batch_id=${b11.id}`); ok(pls2.find(x => x.id === p1.id).status === 'before' && pls2.find(x => x.id === p2.id).status === 'cancelled', 'v2.42 marked by hand: explained before / cancelled');
+        ok(!(await admin.req('GET', `/api/ac/gaps?batch_id=${b11.id}`)).some(g => g.id === p1.id || g.id === p2.id), 'marked lectures are not «missing» any more (leaders aren\'t asked)');
+        for (const x of [p1, p2]) await admin.req('DELETE', '/api/ac/lec-plan/' + x.id);
+        await admin.req('PUT', '/api/work-hub', { levels: { compare: 'auto', clean: 'suggest', doctor: 'suggest' }, values: { cmp_same: 90, quick_min: 60 } });
       }
       tgu.close(); delete process.env.TGUSER_URL; delete process.env.ANTHROPIC_API_KEY;
     }

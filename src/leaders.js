@@ -17,7 +17,7 @@ D.core.exec('CREATE TABLE IF NOT EXISTS ld_bots(aid INTEGER PRIMARY KEY, token T
 const ensured = new Set();
 function ensure() {
   const aid = D.aid(); if (ensured.has(aid)) return; ensured.add(aid);
-  for (const c of ['alert_esc INTEGER', 'link TEXT', 'src TEXT', 'src_leader INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} }
+  for (const c of ['alert_esc INTEGER', 'link TEXT', 'src TEXT', 'src_leader INTEGER', 'prio INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} }
   for (const c of ['by_user INTEGER', 'batch_id INTEGER']) { try { D.cur().exec('ALTER TABLE leader_msgs ADD COLUMN ' + c); } catch {} }
   D.cur().exec(`CREATE TABLE IF NOT EXISTS leaders(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, name TEXT NOT NULL, phone TEXT, module_id INTEGER, code TEXT UNIQUE, tg_id TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER, created_by INTEGER, linked_at INTEGER, last_at INTEGER);
     CREATE TABLE IF NOT EXISTS lfiles(id INTEGER PRIMARY KEY, batch_id INTEGER, module_id INTEGER, leader_id INTEGER, by_user INTEGER, title TEXT, norm TEXT, subject_id INTEGER, subject_name TEXT, type TEXT,
@@ -71,6 +71,7 @@ const TGAPI = () => process.env.TG_API || 'https://api.telegram.org';
 async function tg(method, body) {
   const b = botOf(D.aid()); if (!b.token) return null;
   if (body && typeof body.text === 'string') body = { ...body, text: L.toEn(body.text).slice(0, 4000) };
+  try { body = require('./codefmt').body(body); } catch { /* */ }
   try { const r = await fetch(`${TGAPI()}/bot${b.token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }); const j = await r.json(); if (!j.ok) console.error('ld tg', method, j.description); return j.ok ? j.result : null; } catch (e) { console.error('ld tg', method, e.message); return null; }
 }
 const say = (chat, text, extra = {}) => tg('sendMessage', { chat_id: chat, text, ...extra });
@@ -191,6 +192,7 @@ async function onUpdate(aid, u) {
       if (buf) run('UPDATE lfiles SET path=?, size=COALESCE(size,?), sha1=? WHERE id=?', storeBuf(id, file.name, buf), buf.length, crypto.createHash('sha1').update(buf).digest('hex'), id);
       return null;
     }
+    if (st.step === 'note' && text && !isMenu(text) && !/^(خلصت|خلاص|تم|done|\/done)$/i.test(text)) return saveNote(chat, st.data.fid, text, `الليدر ${ld.name}`);
     if (/^(خلصت|خلاص|تم|done|\/done)$/i.test(text)) return finish(chat, ld);
     const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat);
     if (d && text && st.step === 'newsubj' && d.step === 'subject') return addSubject(chat, ld, d, text);
@@ -255,6 +257,7 @@ async function onStaff(chat, sf, m, text) {
     return null;
   }
   const actor = { id: null, name: sf.name, batch_id: null };
+  if (st.step === 'note' && text && !isMenu(text) && !/^(خلصت|خلاص|تم|done|\/done)$/i.test(text)) return saveNote(chat, st.data.fid, text, `${STAFF_ROLES[sf.role]} ${sf.name}`);
   if (/^(خلصت|خلاص|تم|done|\/done)$/i.test(text)) return finish(chat, actor);
   const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat);
   if (d && text) { actor.batch_id = d.batch_id;
@@ -297,10 +300,42 @@ function pickSubject(chat, d, sid, raw) {
   run("UPDATE lfiles SET subject_id=?, subject_name=?, step='type' WHERE id=?", sid || null, raw || (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name || null, d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
 async function pickType(chat, d, t) {
   const n = Date.now(); run("UPDATE lfiles SET type=?, status='new', step=NULL, received_at=?, norm=? WHERE id=?", t, n, tokens(d.title).join(' '), d.id);
-  const f = one('SELECT * FROM lfiles WHERE id=?', d.id); await notifyNew(f);
+  const f = one('SELECT * FROM lfiles WHERE id=?', d.id);
   const next = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", d.chat || chat);
-  await say(chat, `وصلت ✅ «${f.title}» · ${subjLabel(f)} · ${TYPES[t]}${next ? '' : '\n\nابعت الملف اللي بعده، أو اكتب «خلصت» لو مفيش تاني.'}`, next ? {} : ik([[{ text: '✅ خلصت', callback_data: 'ld:done' }]]));
+  // v2.42 every file gets its code right away; then «add a note» or «done»
+  await say(chat, `وصلت ✅ «${f.title}» · ${subjLabel(f)} · ${TYPES[t]}\n🆔 كود الملف: ${f.id}${f.file_id || f.path ? '\n🔍 ببص لو اتشرحت قبل كده، وهقولك حالتها.' : ''}`, next ? {} : ik([[{ text: '📝 إضافة ملاحظة على المحاضرة', callback_data: `ld:nt:${f.id}` }], [{ text: '✅ خلصت', callback_data: 'ld:done' }]]));
+  const aid = D.aid(); setImmediate(() => D.withAcademy(aid, async () => { try { await notifyNew(f); } catch (e) { console.error('ld notify', e.message); } try { await senderStatus(chat, f.id); } catch (e) { console.error('ld status', e.message); } }));
   if (next) await prompt(chat, next);
+}
+// v2.42 to whoever sent the file: the same lecture is already here (≥ «same» %) → its code and where it is now (at the doctor / preparing / recording / explained / on Nerdio)
+async function senderStatus(chat, fid) {
+  const X = require('./docindex'); if (setting('cmp_v2') === '0') return; const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f || (!f.file_id && !f.path)) return;
+  const r = X.result('f' + fid) || await X.compare('f' + fid); if (!r || !r.ok) return;
+  const T = r.th || X.th(), x = [...r.current, ...r.old].find(m => m.same_file || m.content >= T.same);
+  const v = !x && (r.nerdio || []).find(m => m.content != null && m.content >= T.same);
+  if (!x && !v) return;
+  let st = '';
+  if (x && x.lecture_id) { const l = one('SELECT * FROM lectures WHERE id=?', x.lecture_id); if (l) { const LX = require('./lecx'); st = l.video_at ? `✅ اتشرحت (${new Date(l.video_at + 3 * 3600e3).toISOString().slice(0, 10)})` : `👨‍⚕️ عند الدكتور · ${LX.prepLabel(l)}`; } }
+  else if (x && x.kind === 'file') st = x.inflight ? '📥 وصلت قبل كده ولسه في الدورة' : '📂 وصلت قبل كده';
+  else if (x && x.kind === 'old') st = '🗃 متشرحة السنة اللي فاتت';
+  else if (v) st = `🎬 موجودة على نيرديو${v.module ? ' · ' + v.module : ''}`;
+  const code = x ? (x.lecture_id ? `محاضرة #${x.lecture_id}` : x.file_id ? `ملف ${x.file_id}` : '') : '';
+  return say(chat, `♻️ الملف ${fid} «${f.title}» موجود قبل كده (تطابق ${x ? (x.same_file ? 100 : x.content) : v.content}%)\n«${x ? x.title : v.title}»${code ? ` · ${code}` : ''}\nالحالة: ${st}`, ik([[{ text: '📝 إضافة ملاحظة', callback_data: `ld:nt:${fid}` }], [{ text: '✅ خلصت', callback_data: 'ld:done' }]]));
+}
+// v2.42 a note on a file from whoever sent it, understood: «مهمة جدا» → top priority, «مستعجلة» → important, «ملغية» → told to the reviewer, «مراجعة/عملي» → the type
+function readNote(t) { const s = String(t || '').toLowerCase(), out = {};
+  if (/مهم(ه|ة)? (جدا|جداً|اوي|قوي)|ضروري|عاجل|urgent|very important/.test(s)) out.prio = 3; else if (/مستعجل|مهم|important|بسرعه|بسرعة/.test(s)) out.prio = 2; else if (/مش مهم|مش مستعجل|براحت/.test(s)) out.prio = 0;
+  if (/ملغي|اتلغت|مش علينا|cancel/.test(s)) out.cancel = true; if (/مراجع|revision/.test(s)) out.type = 'revision'; else if (/عملي|practical|osce|lab/.test(s)) out.type = 'practical';
+  return out; }
+const NOTE_LABEL = x => [x.prio === 3 ? '🔴 مهمة جدًا' : x.prio === 2 ? '🟠 مهمة' : x.prio === 0 ? '⚪ مش مستعجلة' : null, x.cancel ? '🚫 ممكن تكون ملغية' : null, x.type ? `النوع: ${TYPES[x.type] || x.type}` : null].filter(Boolean).join(' · ');
+async function saveNote(chat, fid, text, who) {
+  const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f) return say(chat, 'الملف مش موجود');
+  const x = readNote(text), n = Date.now(); run('UPDATE lfiles SET note=?, note_kind=?, note_at=? WHERE id=?', String(text).slice(0, 1000), 'sender', n, f.id);
+  if (x.prio != null) run('UPDATE lfiles SET prio=? WHERE id=?', x.prio, f.id); if (x.type && !f.lecture_id) run('UPDATE lfiles SET type=? WHERE id=?', x.type, f.id);
+  if (f.lecture_id && x.prio != null) run('UPDATE lectures SET priority=? WHERE id=?', x.prio, f.lecture_id);
+  const b = batchOf(f.batch_id) || {}, lab = NOTE_LABEL(x), msg = `📝 ملاحظة على الملف ${f.id} «${f.title}» · دفعة ${b.code || ''}\nمن: ${who}\n«${String(text).slice(0, 500)}»${lab ? `\n← ${lab}` : ''}`;
+  const ids = [b.coordinator_id, b.supervisor_id].filter(Boolean); for (const id of [...new Set(ids)]) { const u = one('SELECT tg_id FROM users WHERE id=? AND active=1', id); if (u && u.tg_id) await require('./bot').send(u.tg_id, msg).catch(() => null); }
+  setState(chat, 'idle'); return say(chat, `✓ الملاحظة اتسجلت على الملف ${f.id}${lab ? ` (${lab})` : ''} ووصلت للمسؤول.`, ik([[{ text: '📝 ملاحظة تانية', callback_data: `ld:nt:${f.id}` }], [{ text: '✅ خلصت', callback_data: 'ld:done' }]]));
 }
 async function finish(chat, ld) {
   const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat); if (d) { await say(chat, 'لسه فيه ملف ناقص بياناته 👇'); return prompt(chat, d); }
@@ -314,6 +349,7 @@ async function onCb(q) {
   if (sf) ld = { id: null, name: sf.name, batch_id: null };
   if (sf && k === 'pb') { const st1 = state(chat), bid = Number(v) || null; if (bid && !staffBatches(sf).some(b => b.id === bid)) return null; const kk = st1.data.k || 'msg'; setState(chat, kk, { bid }); return say(chat, kk === 'tt' ? TT_HOWTO : kk === 'msg' ? 'اكتب رسالتك للإدارة:' : 'اكتب الفيدباك:'); }
   if (k === 'done') return finish(chat, ld);
+  if (k === 'nt') { const f = one('SELECT id, title, chat FROM lfiles WHERE id=?', Number(v)); if (!f || String(f.chat) !== chat) return say(chat, 'الملف ده مش موجود'); setState(chat, 'note', { fid: f.id }); return say(chat, `📝 اكتب ملاحظتك على الملف ${f.id} «${f.title}» (مثلًا: المحاضرة دي مهمة جدًا):`); }
   if (k === 'fb') { setState(chat, 'fb'); return say(chat, 'قولّنا رأيك بصراحة في الأسبوع اللي فات: الحلو والوحش 🙏'); }
   const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat); if (!d) return say(chat, 'الملف ده بياناته خلصت ✓ ابعت الملف اللي بعده.');
   if (!ld.batch_id) ld.batch_id = d.batch_id;
@@ -595,4 +631,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };

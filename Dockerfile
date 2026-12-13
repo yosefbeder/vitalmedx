@@ -5,6 +5,10 @@ RUN apk add --no-cache tzdata poppler-utils chromium font-noto font-noto-arabic 
 ENV CHROME_BIN=/usr/bin/chromium-browser
 # v2.39 PowerPoint/Word lectures → slide pictures for «دليل المحاضرة» (optional: if it can't be installed, those files get a text-only guide)
 RUN apk add --no-cache libreoffice-impress libreoffice-writer || apk add --no-cache libreoffice || true
+# v2.42 pictures inside lecture files are read on the server (OCR, English + Arabic) so they are compared by content too (free, no AI);
+# LibreOffice Draw turns a picture into a PDF page
+RUN apk add --no-cache tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-ara || apk add --no-cache tesseract-ocr || true
+RUN apk add --no-cache libreoffice-draw || true
 WORKDIR /app
 COPY package.json ./
 COPY src ./src

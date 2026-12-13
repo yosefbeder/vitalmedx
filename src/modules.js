@@ -9,6 +9,7 @@ function ensure() {
   if (done_.has(D.aid())) return; done_.add(D.aid());
   D.cur().exec(`CREATE TABLE IF NOT EXISTS modules(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, name TEXT NOT NULL, code TEXT, track TEXT, term TEXT, ord INTEGER, parallel INTEGER NOT NULL DEFAULT 0,
       start_date TEXT, end_date TEXT, status TEXT NOT NULL DEFAULT 'open', done_at INTEGER, created_by INTEGER, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS module_log(id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL, action TEXT NOT NULL, reason TEXT, by_id INTEGER, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS module_exams(id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL, date TEXT NOT NULL, title TEXT, coord_done_at INTEGER, coord_by INTEGER, sup_ok_at INTEGER, sup_by INTEGER, sup_note TEXT, notified_at INTEGER, created_at INTEGER NOT NULL);`);
   for (const [c, d] of [['module_id', 'INTEGER'], ['show_module', 'INTEGER NOT NULL DEFAULT 0']]) { try { D.cur().exec(`ALTER TABLE lectures ADD COLUMN ${c} ${d}`); } catch {} }
   D.cur().exec('CREATE TABLE IF NOT EXISTS module_subjects(module_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, PRIMARY KEY(module_id, subject_id))'); try { D.cur().exec('DELETE FROM module_subjects WHERE module_id NOT IN (SELECT id FROM modules)'); } catch { /* first run */ } // v2.29 the subjects of each module (leaders pick from them)
@@ -54,9 +55,26 @@ function save(u, b) {
   D.audit(u.id, id ? 'module_edit' : 'module_add', { id: mid, batch: bid });
   return { ok: true, id: mid };
 }
-function setStatus(u, id, done) {
+// v2.42 a module that ended is «خلص»; opening it again (a summer course…) needs a reason, and every close/open is kept
+function setStatus(u, id, done, reason) {
   ensure(); const m = one('SELECT * FROM modules WHERE id=?', id) || fail(404, 'مش موجود'); if (!canManage(u, m.batch_id)) fail(403, 'مش مسموح');
-  run('UPDATE modules SET status=?, done_at=? WHERE id=?', done ? 'done' : 'open', done ? Date.now() : null, id); D.audit(u.id, done ? 'module_done' : 'module_reopen', { id }); return { ok: true };
+  const why = String(reason || '').trim().slice(0, 300); if (!done && m.status === 'done' && !why) fail(400, 'اكتب سبب إعادة فتح الموديول');
+  run('UPDATE modules SET status=?, done_at=? WHERE id=?', done ? 'done' : 'open', done ? Date.now() : null, id);
+  run('INSERT INTO module_log(module_id,action,reason,by_id,at) VALUES(?,?,?,?,?)', id, done ? 'done' : 'reopen', why || null, u.id, Date.now());
+  D.audit(u.id, done ? 'module_done' : 'module_reopen', { id, reason: why || undefined }); return { ok: true };
+}
+const statusLog = mid => { ensure(); return all('SELECT ml.*, u.name by_name FROM module_log ml LEFT JOIN users u ON u.id=ml.by_id WHERE module_id=? ORDER BY at DESC LIMIT 30', mid); };
+// v2.42 lectures without a module: the module of the same batch whose dates hold the day the lecture was sent (one module only, else left alone)
+function linkLectures() {
+  ensure(); let n = 0;
+  // only lectures sent from v2.42 on: the older ones are on Nerdio already (the owner's call), so they're left as they are
+  let since = Number(D.setting('v242_since') || 0); if (!since) { since = Date.now(); D.run("INSERT INTO settings(key,value) VALUES('v242_since',?) ON CONFLICT(key) DO NOTHING", String(since)); since = Number(D.setting('v242_since')); }
+  for (const l of all('SELECT id, batch_id, sent_at FROM lectures WHERE module_id IS NULL AND sent_at>=? ORDER BY id DESC LIMIT 2000', since)) {
+    const day = L.dayStr(l.sent_at), ms = all("SELECT id FROM modules WHERE batch_id=? AND start_date IS NOT NULL AND start_date<=? AND (end_date IS NULL OR end_date='' OR end_date>=?)", l.batch_id, day, day);
+    if (ms.length === 1) { run('UPDATE lectures SET module_id=? WHERE id=? AND module_id IS NULL', ms[0].id, l.id); n++; }
+    else if (!ms.length) { const all1 = all('SELECT id FROM modules WHERE batch_id=?', l.batch_id); if (all1.length === 1) { run('UPDATE lectures SET module_id=? WHERE id=? AND module_id IS NULL', all1[0].id, l.id); n++; } }
+  }
+  return n;
 }
 function remove(u, id) {
   ensure(); const m = one('SELECT * FROM modules WHERE id=?', id) || fail(404, 'مش موجود'); if (!canManage(u, m.batch_id)) fail(403, 'مش مسموح');
@@ -110,8 +128,10 @@ function confirm(u, id, kind, note) {
 }
 function notify(ids, text, rows) { const bot = require('./bot'); for (const id of ids.filter(Boolean)) { const p = one('SELECT tg_id FROM users WHERE id=? AND active=1', id); if (p && p.tg_id) bot.send(p.tg_id, text, rows ? { reply_markup: { inline_keyboard: rows } } : {}).catch(() => null); } }
 // a week before each exam: tell the coordinator and the supervisor; on the day before: remind if not confirmed
+const lastLink = {};
 async function tick() {
   ensure(); const today = L.dayStr();
+  if (Date.now() - (lastLink[D.aid()] || 0) > 30 * 60e3) { lastLink[D.aid()] = Date.now(); try { linkLectures(); } catch (e) { console.error('link lectures', e.message); } }
   for (const e of all('SELECT * FROM module_exams WHERE date>=? AND date<=?', today, L.dayStr(Date.now() + 7 * 864e5))) {
     const r = examRow(e), key = `mx:${e.id}:${r.days <= 1 ? 'last' : 'week'}`;
     if (one('SELECT 1 FROM alert_log WHERE key=?', key)) continue; if (r.days <= 1 && e.sup_ok_at) continue;
@@ -140,4 +160,4 @@ function batchIssues(bid, T = Date.now()) {
   }
   return out;
 }
-module.exports = { modSubjects, setSubjects, batchIssues, TRACK, TERM, ensure, list, save, setStatus, remove, openFor, exams, confirm, reviewsFrac, tick, onCallback, examFrac };
+module.exports = { statusLog, linkLectures, modSubjects, setSubjects, batchIssues, TRACK, TERM, ensure, list, save, setStatus, remove, openFor, exams, confirm, reviewsFrac, tick, onCallback, examFrac };

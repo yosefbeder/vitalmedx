@@ -28,6 +28,8 @@ async function createLecture(u, body, files = {}) {
   const name = req1(str(body.name, 200), 'اسم المحاضرة');
   const price = kind === 'repeat' ? (real(body.price) ?? fail(400, 'اكتب سعر المحاضرة المعادة بإيدك')) : (real(body.price) ?? doc[`price_${type}`]);
   if (!(price >= 0)) fail(400, 'السعر غلط');
+  const base = kind === 'repeat' ? null : doc[`price_${type}`], preason = str(body.price_reason, 300); // v2.42 a price different from the doctor's needs a reason
+  if (base != null && real(body.price) != null && Number(price) !== Number(base) && !preason) fail(400, `اكتب سبب السعر (سعر الدكتور ${base})`);
   const covers = type === 'revision' ? parseCovers(body.covers, bid) : [];
   const coord = u.role === 'coordinator' ? u.id : (one('SELECT coordinator_id FROM batches WHERE id=?', bid) || {}).coordinator_id || u.id;
   const av = L.docAvail(did); if (av.suspended) fail(400, `${doc.name} مش متاح في الوقت الحالي (متعلّق مؤقتًا${av.suspended.reason ? `: ${av.suspended.reason}` : ''}). اختار دكتور تاني.`);
@@ -40,7 +42,8 @@ async function createLecture(u, body, files = {}) {
   const mid = int(body.module_id) || null;
   if (mid) { require('./modules').ensure(); const m = one("SELECT * FROM modules WHERE id=? AND batch_id=? AND status='open'", mid, bid); if (!m) fail(400, 'الموديول ده مش في الدفعة دي أو اتقفل'); run('UPDATE lectures SET module_id=?, show_module=? WHERE id=?', mid, (body.show_module === true || body.show_module === '1' || body.show_module === 'on' || body.show_module === 1) ? 1 : 0, Number(r.lastInsertRowid)); }
   const l = one('SELECT * FROM lectures WHERE id=?', Number(r.lastInsertRowid));
-  run('UPDATE lectures SET created_by=? WHERE id=?', u.id, l.id);
+  run('UPDATE lectures SET created_by=? WHERE id=?', u.id, l.id); if (preason) run('UPDATE lectures SET price_reason=? WHERE id=?', preason, l.id);
+  if (int(body.parts) > 1) run('UPDATE lectures SET parts=? WHERE id=?', Math.min(5, int(body.parts)), l.id);
   if (subj || warn) run('UPDATE lectures SET subject_id=?, forced=? WHERE id=?', subj, warn, l.id);
   if (files.lec) { // keep the lecture file on the server too, so the doctor can get it again any time
     const path = require('node:path'), fs = require('node:fs'), aid = require('./db').aid(), dir = path.join(require('./db').DATA_DIR, 'attachments', ...(aid === 1 ? [] : [`a${aid}`]));
@@ -54,6 +57,13 @@ async function createLecture(u, body, files = {}) {
   if (files.lec && !u.ac) await bot.fileToSupervisor(one('SELECT * FROM lectures WHERE id=?', l.id), u).catch(e => console.error('file review', e.message));
   const today = all('SELECT COUNT(*) n FROM lectures WHERE doctor_id=? AND sent_at>=?', did, L.dayStart())[0].n;
   try { require('./leaders').onLecture(one('SELECT * FROM lectures WHERE id=?', l.id)); } catch (e) { console.error('leaders link', e.message); }
+  // v2.42 the same content sent again (to this doctor or another one): the supervisor knows right away, before the second doctor starts
+  if (files.lec && !u.ac && require('./db').setting('cmp_v2') !== '0') { const aid = require('./db').aid(); setImmediate(() => require('./db').withAcademy(aid, async () => { try {
+    const X = require('./docindex'), r = await X.compare('l' + l.id), x = r && r.ok && r.current.find(m => m.ref[0] === 'l' && (m.inflight || m.video));
+    if (x && (x.content >= r.th.review || x.same_file)) { const b = one('SELECT code, supervisor_id FROM batches WHERE id=?', l.batch_id) || {}, sup = b.supervisor_id && one('SELECT tg_id FROM users WHERE id=? AND active=1', b.supervisor_id);
+      const t = `⚠️ محاضرة اتبعتت بنفس محتوى محاضرة تانية\n#${l.id} «${l.name}» · ${b.code || ''} · ${doc.name}\nشبه: ${X.line(x)}\nلو مكررة امسحها قبل ما الدكتور يبدأ.`;
+      if (sup && sup.tg_id) await bot.send(sup.tg_id, t, { reply_markup: { inline_keyboard: [[{ text: '🗑 امسح المحاضرة الجديدة', callback_data: `lx:${l.id}` }]] } }).catch(() => null); else await bot.sendAdmin(t).catch(() => null); }
+  } catch (e) { console.error('dup check', e.message); } })); }
   // v2.29 a more important lecture jumped ahead of older ones: tell the doctor the new order and that waiting ones won't count as late
   let jumped = 0; try { const q = L.queueSort(all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR (no_q=0 AND q_at IS NULL))', did)), pos = q.findIndex(x => x.id === l.id);
     jumped = q.slice(pos + 1).filter(x => x.sent_at < l.sent_at).length;

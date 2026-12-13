@@ -1,0 +1,114 @@
+'use strict';
+// v2.42 routes: compare by content, price reasons/requests, lecture content search, one «إعدادات الشغل» page, AI spending, server status
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFile } = require('node:child_process');
+const D = require('./db');
+const L = require('./logic');
+const { fail } = require('./actions');
+const { one, all, run, setting } = D;
+const int = v => (v == null || v === '' ? null : Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : null);
+const str = (v, n = 200) => (v == null ? '' : String(v).trim().slice(0, n));
+const setS = (k, v) => (v == null || v === '' ? run('DELETE FROM settings WHERE key=?', k) : run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v)));
+const sh = (cmd, args) => new Promise(ok => execFile(cmd, args, { timeout: 20e3 }, (e, out) => ok(e ? '' : String(out))));
+
+// every setting of the work in one place: [key, section, label, help, type, default, options, who]
+// who: 'boss' = admin + supervisor see it, 'admin', 'owner'
+const WS = [
+  // 📥 الملفات
+  ['cmp_v2', 'files', 'المقارنة بالمحتوى قبل أي شغل', 'كل ملف جديد يتقارن بكل الملفات بالمحتوى قبل ما يروح لدكتور.', 'bool', '1', null, 'admin'],
+  ['ocr_on', 'files', 'قراية الصفحات اللي هي صور (OCR)', 'الصفحات اللي معمولة صور تتقري عشان تتقارن هي كمان. مجاني على السيرفر.', 'bool', '1', null, 'admin'],
+  // 🔍 المقارنة
+  ['cmp_same', 'cmp', 'نسبة «نفس المحاضرة»', 'لو محتوى الملف الجديد موجود في محاضرة قبل كده بالنسبة دي أو أكتر، يتعامل معاها إنها اتشرحت.', 'num', '90', [50, 100], 'admin'],
+  ['cmp_review', 'cmp', 'نسبة «يروح للمشرف»', 'من النسبة دي لحد نسبة «نفس المحاضرة»: المشرف يقرر (نفسها / السلايدات الجديدة بس / تتشرح كاملة).', 'num', '70', [30, 99], 'admin'],
+  ['cmp_extra', 'cmp', 'تحديد السلايدات الزيادة من نسبة', 'لو التشابه النسبة دي أو أكتر، يتكتب أرقام السلايدات الجديدة بالظبط.', 'num', '80', [50, 100], 'admin'],
+  ['cmp_review_by', 'cmp', 'مين يقرر في المقارنة', 'اللي يستلم الملفين جنب بعض ويقرر.', 'sel', 'supervisor', [['supervisor', 'المشرف'], ['follower', 'متابع الدفعة'], ['both', 'الاتنين']], 'admin'],
+  // ✅ المراجعة
+  ['guide_review', 'review', 'مراجعة النسخة النضيفة قبل الدكتور', 'مين يشوف النسخة اللي هتروح للدكتور قبل ما تتبعت.', 'sel', 'supervisor', [['supervisor', 'المشرف'], ['follower', 'متابع الدفعة'], ['none', 'من غير مراجعة']], 'admin'],
+  ['doctor_confirm', 'review', 'تأكيد الدكتور في أول الدورة', 'المتابع/المشرف يختار الدكتور بضغطة (المنصة بتقترح الأنسب).', 'bool', '1', null, 'admin'],
+  // 🎬 الدكاترة
+  ['quick_min', 'doctors', 'تنبيه التسليم السريع (دقيقة)', 'لو أول فيديو اتسلم في أقل من المدة دي من الإرسال، يجي تنبيه للمشرف والمتابع.', 'num', '60', [5, 1440], 'boss'],
+  // ⏰ التنبيهات
+  ['q_rem_minutes', 'alerts', 'تذكير أسئلة الطلبة كل (دقيقة)', 'تذكير الدكتور والمتابع والمشرف بالأسئلة المفتوحة.', 'num', '120', [15, 1440], 'admin'],
+  ['q_rem_from', 'alerts', 'التذكير يبدأ الساعة', '', 'time', '09:00', null, 'admin'],
+  ['q_rem_to', 'alerts', 'التذكير يقف الساعة', '', 'time', '23:00', null, 'admin'],
+  ['pause_remind_hours', 'alerts', 'تذكير السؤال الموقوف بعد (ساعة)', '', 'num', '24', [1, 240], 'admin'],
+  ['stuck_hours', 'alerts', 'ملف واقف في نفس المرحلة أكتر من (ساعة)', 'تنبيه للمسؤول عن المرحلة، وبعدها للمشرف.', 'num', '6', [1, 72], 'admin'],
+];
+const SECTIONS = [['files', '📥 استلام الملفات'], ['cmp', '🔍 المقارنة'], ['review', '✅ المراجعة'], ['doctors', '🎬 الدكاترة'], ['alerts', '⏰ التنبيهات والتذكيرات'], ['auto', '🤖 الأوتوماتيك'], ['ai', '🧠 الذكاء الاصطناعي'], ['server', '🖥 السيرفر']];
+const canSee = (u, who) => who === 'boss' ? ['admin', 'supervisor'].includes(u.role) : who === 'owner' ? !!u.owner_id : u.role === 'admin';
+
+module.exports = function register(route) {
+  const X = require('./docindex'), LX = require('./lecx');
+  const staff = u => { if (!['admin', 'supervisor', 'coordinator', 'cs'].includes(u.role)) fail(403, 'مش مسموح'); };
+  const boss = u => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'للأدمن والمشرف بس'); };
+  const admin = u => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); };
+  const owner = u => { if (!u.owner_id) fail(403, 'لمالك المنصة بس'); };
+  const wrap = async fn => { try { return await fn(); } catch (e) { if (e.status) fail(e.status, e.message); throw e; } };
+  const bidOk = (u, bid) => { const ids = L.batchIds(u); if (bid && ids && !ids.includes(Number(bid))) fail(403, 'الدفعة دي مش بتاعتك'); };
+  const refBatch = ref => { const r = one('SELECT batch_id FROM doc_index WHERE ref=?', ref); return r ? r.batch_id : null; };
+
+  /* ---------- compare ---------- */
+  // the manual way: a file picked in «ابعت محاضرة» is compared before the lecture is sent
+  route('POST', '/api/cmp/check', async ({ u, body, files }) => { staff(u); const f = files.lec || files.file; if (!f) fail(400, 'مفيش ملف'); bidOk(u, int(body.batch_id));
+    return wrap(() => X.checkUpload(f, { batch_id: int(body.batch_id), subject_id: int(body.subject_id), title: str(body.name, 200) || f.name })); });
+  route('GET', '/api/cmp/queue', async ({ u }) => { staff(u); X.ensure(); return { ...X.queue(), accuracy: X.accuracy(30), levels: require('./autocoord').levels() }; });
+  route('GET', '/api/cmp/pending', async ({ u }) => { staff(u); require('./autocoord').ensure(); const ids = L.batchIds(u);
+    return all("SELECT * FROM ac_jobs WHERE kind='cmp' AND status='pending' ORDER BY id DESC LIMIT 60").filter(j => !ids || ids.includes(j.batch_id)).map(j => { const f = j.lfile_id ? one('SELECT id, title, batch_id FROM lfiles WHERE id=?', j.lfile_id) : null; return { id: j.id, at: j.created_at, data: JSON.parse(j.data || '{}'), file: f, result: f ? X.result('f' + f.id) : null, batch: (one('SELECT code FROM batches WHERE id=?', j.batch_id) || {}).code }; }); });
+  route('GET', '/api/cmp/result/:ref', async ({ u, p }) => { staff(u); const ref = str(p.ref, 40); bidOk(u, refBatch(ref)); return X.result(ref) || fail(404, 'لسه متقارنش'); });
+  route('POST', '/api/cmp/run/:ref', async ({ u, p }) => { staff(u); const ref = str(p.ref, 40); if (!/^[flox][\w]+$/.test(ref)) fail(400, 'غلط'); bidOk(u, refBatch(ref)); return wrap(() => X.compare(ref)); });
+  // the PDF copy of any indexed file (every format was turned into PDF, so it opens next to the other one)
+  route('GET', '/api/cmp/pdf/:ref', async ({ req, u, p, q, res }) => { staff(u); const ref = str(p.ref, 40); bidOk(u, refBatch(ref)); const fp = X.pdfOf(ref) || fail(404, 'الملف ده لسه متحولش');
+    return require('./fileview').send(req, res, fp, 'application/pdf', `${ref}.pdf`, q.dl !== '1'); });
+  route('GET', '/api/cmp/pages/:ref', async ({ u, p }) => { staff(u); const ref = str(p.ref, 40); bidOk(u, refBatch(ref)); const fp = X.pdfOf(ref) || fail(404, 'الملف ده لسه متحولش'); return wrap(async () => { const r = await require('./fileview').pages(fp); return { ...r, urls: r.key ? Array.from({ length: Math.min(r.pages, r.limit || 80) }, (_, i) => `/api/pages/${r.key}/${i + 1}`) : [] }; }); });
+  route('POST', '/api/cmp/decide/:id', async ({ u, p, body }) => { staff(u); const AC = require('./autocoord'); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); const a = { same: 'same', extract: 'extract', full: 'full' }[body.action] || fail(400, 'اختار');
+    return wrap(() => AC.decide(u, j, a)); });
+  route('POST', '/api/cmp/reindex', async ({ u }) => { admin(u); X.ensure(); const n = X.seedAll(); run("UPDATE doc_index SET status='pending', tries=0 WHERE status='error'"); return { ok: true, queued: n }; });
+
+  /* ---------- prices ---------- */
+  route('POST', '/api/price-req/:id', async ({ u, body, p }) => { boss(u); return wrap(() => LX.decidePrice(u, int(p.id), ['ok', 'no', 'edit'].includes(body.action) ? body.action : fail(400, 'اختار'), body.price, str(body.reason, 300))); });
+  route('GET', '/api/price-issues', async ({ u }) => { boss(u); return { issues: LX.priceIssues(L.batchIds(u)), requests: LX.pendingRequests(L.batchIds(u)) }; });
+
+  /* ---------- lectures: search in the content of the files ---------- */
+  route('GET', '/api/lectures-search', async ({ u, q }) => { staff(u); const s = str(q.q, 100); if (s.length < 2) return { rows: [] }; const ids = L.batchIds(u);
+    const hits = X.searchContent(s).filter(h => h.lecture_id).map(h => ({ ...h, l: one('SELECT l.id, l.name, l.batch_id, l.sent_at, u.name doctor FROM lectures l LEFT JOIN users u ON u.id=l.doctor_id WHERE l.id=?', h.lecture_id) })).filter(h => h.l && (!ids || ids.includes(h.l.batch_id)));
+    return { rows: hits.slice(0, 30).map(h => ({ id: h.l.id, name: h.l.name, doctor: h.l.doctor, batch: (one('SELECT code FROM batches WHERE id=?', h.l.batch_id) || {}).code, pages: h.pages.slice(0, 8) })) }; });
+  // a batch code with its university · batch · open module (the people who send lectures see this next to the code)
+  route('GET', '/api/batch-labels', async ({ u }) => { staff(u); const ids = L.batchIds(u);
+    return all('SELECT b.id, b.code, b.year, un.name uni FROM batches b LEFT JOIN universities un ON un.id=b.university_id WHERE b.active=1 ORDER BY b.code').filter(b => !ids || ids.includes(b.id)).map(b => { let mods = []; try { mods = all("SELECT name FROM modules WHERE batch_id=? AND status='open' ORDER BY term, ord", b.id).map(m => m.name); } catch { /* */ }
+      return { id: b.id, code: b.code, label: [b.code, b.uni, b.year ? `دفعة ${b.year}` : null, mods.join(' / ') || null].filter(Boolean).join(' · ') }; }); });
+
+  /* ---------- «إعدادات الشغل»: one page ---------- */
+  route('GET', '/api/work-hub', async ({ u }) => { staff(u); const AC = require('./autocoord');
+    const items = WS.filter(w => canSee(u, w[7])).map(([key, sec, label, help, type, def, opts]) => ({ key, sec, label, help, type, def, opts, value: setting(key) ?? def }));
+    const out = { sections: SECTIONS, items, can_edit: u.role === 'admin', levels: AC.levels(), level_def: AC.LEVEL_DEF };
+    if (['admin', 'supervisor'].includes(u.role)) { X.ensure(); out.accuracy = X.accuracy(30); out.queue = X.queue(); try { const FR = require('./flowreport'); out.flow = { today: FR.text(Date.now(), L.batchIds(u)), week: FR.sources(Date.now() - 7 * 864e5, Date.now() + 1, L.batchIds(u)) }; } catch { /* */ } }
+    if (u.owner_id) { const CL = require('./claude'); out.ai = { config: CL.getConfig(), spend: CL.spendDaily(30) }; }
+    return out; });
+  route('PUT', '/api/work-hub', async ({ u, body }) => { admin(u); const vals = body.values || {}, AC = require('./autocoord'), changed = [];
+    { const sm = Number(vals.cmp_same ?? setting('cmp_same') ?? 90), rv = Number(vals.cmp_review ?? setting('cmp_review') ?? 70); if (rv >= sm) fail(400, 'نسبة «يروح للمشرف» لازم تبقى أقل من نسبة «نفس المحاضرة»'); }
+    for (const [key, , , , type, def, opts, who] of WS) { if (!(key in vals) || !canSee(u, who)) continue; let v = vals[key];
+      if (type === 'bool') v = v === true || v === '1' || v === 1 ? '1' : '0';
+      else if (type === 'num') { v = Number(v); if (!Number.isFinite(v) || (opts && (v < opts[0] || v > opts[1]))) fail(400, `قيمة «${key}» لازم بين ${opts[0]} و ${opts[1]}`); v = String(v); }
+      else if (type === 'sel') { if (!opts.some(o => o[0] === v)) fail(400, 'اختيار غلط'); }
+      else if (type === 'time') { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v))) fail(400, 'الوقت غلط'); }
+      setS(key, v); changed.push(key); }
+    if (body.levels) { const lv = {}; for (const k in AC.LEVEL_DEF) if (['manual', 'suggest', 'auto'].includes(body.levels[k])) lv[k] = body.levels[k]; setS('step_levels', JSON.stringify(lv));
+      // the levels drive the settings that already exist (one switch, no two places for the same thing)
+      if (lv.clean === 'auto') setS('guide_review', 'none'); else if (lv.clean && setting('guide_review') === 'none') setS('guide_review', 'supervisor');
+      if (lv.doctor === 'auto') setS('doctor_confirm', '0'); else if (lv.doctor) setS('doctor_confirm', '1'); changed.push('levels'); }
+    if (u.owner_id && body.ai_limits) { const lim = {}; for (const k in body.ai_limits) { const n = Number(body.ai_limits[k]); if (n > 0) lim[String(k).slice(0, 30)] = Math.round(n * 100) / 100; } setS('ai_limits', JSON.stringify(lim)); changed.push('ai_limits'); }
+    D.audit(u.id, 'work_hub', { changed }); return { ok: true, changed }; });
+  route('POST', '/api/work-hub/reset/:sec', async ({ u, p }) => { admin(u); const sec = str(p.sec, 20); for (const w of WS) if (w[1] === sec && canSee(u, w[7])) run('DELETE FROM settings WHERE key=?', w[0]); if (sec === 'auto') run("DELETE FROM settings WHERE key='step_levels'"); D.audit(u.id, 'work_hub_reset', { sec }); return { ok: true }; });
+
+  /* ---------- AI spending (owner) ---------- */
+  route('GET', '/api/ai/spend', async ({ u, q }) => { owner(u); const CL = require('./claude'); return { ...CL.spendDaily(Math.min(180, int(q.days) || 30)), log: CL.callLog({ from: Date.now() - (Math.min(180, int(q.days) || 30)) * 864e5, limit: 500 }).rows }; });
+
+  /* ---------- the server: space, memory, load, queue, last backup ---------- */
+  route('GET', '/api/server/status', async ({ u }) => { admin(u); X.ensure();
+    const df = await sh('df', ['-Pk', D.DATA_DIR]), ln = df.trim().split('\n')[1] || '', parts = ln.split(/\s+/), kb = n => Number(n) * 1024;
+    const disk = parts.length >= 5 ? { total: kb(parts[1]), used: kb(parts[2]), free: kb(parts[3]), pct: Math.round((Number(parts[2]) / Number(parts[1])) * 100) } : null;
+    let dataSize = 0; try { const du = await sh('du', ['-sk', D.DATA_DIR]); dataSize = kb((du.split(/\s+/)[0]) || 0); } catch { /* */ }
+    const backups = fs.readdirSync(D.DATA_DIR).filter(f => /^backup-.*\.db$/.test(f)).map(f => ({ f, at: fs.statSync(path.join(D.DATA_DIR, f)).mtimeMs })).sort((a, b) => b.at - a.at);
+    const mem = { total: os.totalmem(), free: os.freemem(), used: os.totalmem() - os.freemem(), pct: Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100), app: process.memoryUsage().rss };
+    const warn = []; if (disk && disk.pct >= 85) warn.push(`المساحة قربت تخلص (${disk.pct}%)`); if (mem.pct >= 92) warn.push(`الذاكرة مليانة (${mem.pct}%)`);
+    return { disk, data: dataSize, mem, load: os.loadavg().map(x => Math.round(x * 100) / 100), cpus: os.cpus().length, uptime: Math.round(process.uptime()), queue: X.queue(), backup: backups[0] ? { at: backups[0].at, count: backups.length } : null, warn }; });
+};

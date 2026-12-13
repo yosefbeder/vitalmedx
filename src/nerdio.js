@@ -138,12 +138,14 @@ async function pushMcp(j, l, p, fail, forceCourse) {
     const courseId = forceCourse || await courseFor(m), kind = p.kind === 'review' ? 'review' : p.part;
     const { section } = await ensureSec(courseId, kind, p.subject), have = new Set(((section.content || []).map(x => `${x.type}:${x.title}`)));
     done.course = courseId; done.section = section.id; save();
-    const items = [['video', 'VIDEO', p.title, () => NX().tgToFile(l.video_file, '.mp4'), 'video/mp4', 'lecture.mp4']];
+    // v2.42 a lecture on several videos → one Nerdio video per part, in order («… - جزء 1 من 3»)
+    const pts = l.parts > 1 ? all('SELECT n, file_id FROM lecture_parts WHERE lecture_id=? ORDER BY n', l.id) : [];
+    const items = pts.length ? pts.map(x => [x.n === 1 ? 'video' : `video${x.n}`, 'VIDEO', `${p.title} - جزء ${x.n} من ${l.parts}`, () => NX().tgToFile(x.file_id, '.mp4'), 'video/mp4', `part${x.n}.mp4`]) : [['video', 'VIDEO', p.title, () => NX().tgToFile(l.video_file, '.mp4'), 'video/mp4', 'lecture.mp4']];
     if (p.has.questions) items.push(['questions', 'PDF', `MCQ ${p.title}`, () => NX().tgToFile(l.q_file, '.pdf'), 'application/pdf', 'mcq.pdf']);
     if (p.has.summary && require('node:fs').existsSync(l.sum_path)) items.push(['summary', 'PDF', p.guide ? `${p.gkind === 'questions' ? 'Lecture + Questions' : 'Lecture Guide'} - ${p.title}` : `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', p.guide ? 'guide.pdf' : 'notes.pdf']);
     for (const [k, type, title, get, mime, fname] of items) {
       if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] || 'exists'; continue; }
-      let f; try { f = await get(); } catch (e) { if (k === 'video' && (e.status === 413 || /20 ميجا|too big/i.test(e.message))) { done.video_skipped = 'الفيديو أكبر من 20 ميجا: يترفع بإيدك لحد ما سيرفر تليجرام المحلي يشتغل'; save(); continue; } throw e; }
+      let f; try { f = await get(); } catch (e) { if (/^video/.test(k) && (e.status === 413 || /20 ميجا|too big/i.test(e.message))) { done.video_skipped = 'الفيديو أكبر من 20 ميجا: يترفع بإيدك لحد ما سيرفر تليجرام المحلي يشتغل'; save(); continue; } throw e; }
       if (f !== l.sum_path) tmp.push(f);
       done[k] = await NX().uploadContent({ courseId, sectionId: section.id, title, type, file: f, mime, shareable: dlOn('lectures'), filename: `${p.title.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - ${fname}` }); save();
     }
@@ -163,7 +165,7 @@ async function sheet({ fresh = false } = {}) {
     for (const us of users.slice(0, 10)) {
       const b = await NX().read('get:courses/board', null, { userId: us.id }), cats = new Map(((b && b.categories) || []).map(x => [x.id, x.title]));
       for (const x of (b && b.courses) || []) { if (x.isDeleted) continue; const sec = x.sections || [];
-        rows.push({ id: x.id, title: x.title, owner: us.fullName, year: cats.get(x.categoryId) || x.year || null, published: !!x.isPublished, price: x.priceCent != null ? x.priceCent / 100 : null, currency: x.currency || '',
+        rows.push({ id: x.id, title: x.title, owner: us.fullName, year: yearName(cats.get(x.categoryId) || x.year || null), published: !!x.isPublished, price: x.priceCent != null ? x.priceCent / 100 : null, currency: x.currency || '',
           students: (x._count || {}).enrollments || 0, pending_payments: x.pendingPaymentsCount || 0, contents: sec.reduce((a, s) => a + ((s._count || {}).content || 0), 0), quizzes: sec.reduce((a, s) => a + ((s._count || {}).quizzes || 0), 0) }); }
     }
     const mods = all('SELECT m.id, m.name, m.nerdio_course_id, b.code FROM modules m JOIN batches b ON b.id=m.batch_id WHERE m.nerdio_course_id IS NOT NULL');
@@ -171,10 +173,12 @@ async function sheet({ fresh = false } = {}) {
     c = { at: Date.now(), rows }; set('nerdio_sheet', JSON.stringify(c)); return c;
   } catch (e) { try { require('./health').log('nerdio', 'الشيت: ' + e.message); } catch { /* */ } return c ? { ...c, stale: true, error: e.message } : { error: e.message, rows: [] }; }
 }
+// v2.42 Nerdio gives the year as text or as an object ({ name/title… }) → always text (was «[object Object]» in the report)
+function yearName(y) { if (y == null) return null; if (typeof y !== 'object') return String(y); return String(y.name || y.title || y.label || y.nameAr || y.nameEn || y.value || '') || null; }
 const cachedSheet = () => { try { return JSON.parse(setting('nerdio_sheet') || 'null'); } catch { return null; } };
 const sheetText = c => !c || !c.rows ? [] : [`[شيت نيرديو] ${c.rows.length} كورس · ${c.rows.reduce((a, r) => a + r.students, 0)} طالب مشترك · ${c.rows.reduce((a, r) => a + r.pending_payments, 0)} دفعة مستنية مراجعة${c.stale ? ` · (آخر قراءة ${new Date(c.at).toISOString().slice(0, 16).replace('T', ' ')})` : ''}`,
   'الكورس | السنة | منشور | السعر | المشتركين | مدفوعات مستنية | محتوى | كويزات | الموديول عندنا (الدفعة) | محاضراتنا',
-  ...c.rows.map(r => `${r.title} | ${r.year || '—'} | ${r.published ? 'أيوه' : 'لأ'} | ${r.price != null ? r.price + ' ' + r.currency : '—'} | ${r.students} | ${r.pending_payments} | ${r.contents} | ${r.quizzes} | ${r.module ? `${r.module} (${r.batch})` : 'مش مربوط'} | ${r.our_lectures ?? '—'}`)];
+  ...c.rows.map(r => `${r.title} | ${yearName(r.year) || '—'} | ${r.published ? 'أيوه' : 'لأ'} | ${r.price != null ? r.price + ' ' + r.currency : '—'} | ${r.students} | ${r.pending_payments} | ${r.contents} | ${r.quizzes} | ${r.module ? `${r.module} (${r.batch})` : 'مش مربوط'} | ${r.our_lectures ?? '—'}`)];
 // v2.39 a question bank / collection PDF → the module's course on Nerdio (قسم المراجعة ← the subject), download as the owner set it
 async function uploadPdf({ module_id, subject, title, file, kind }) {
   ensure(); if (!NX().connected()) throw Object.assign(new Error('اربط نيرديو الأول'), { status: 400 });
