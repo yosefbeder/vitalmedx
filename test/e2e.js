@@ -2375,7 +2375,6 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         await sup.req('GET', '/api/server/status').then(() => ok(false), e => ok(e.status === 403, 'server status is for the admin'));
         const ss = await admin.req('GET', '/api/server/status'); ok(ss.mem && ss.mem.total > 0 && ss.queue, 'v2.42 server space / memory / queue');
         const bl = await admin.req('GET', '/api/batch-labels'); ok(bl.some(b => b.id === b11.id && b.label.includes(b11.code)), 'v2.42 a code with its university / batch / module');
-        ok(Array.isArray((await admin.req('GET', '/api/lectures-search?q=glutathione')).rows), 'v2.42 search inside the files');
         ok(arrowSeen.some(t => /\u200E[\w]+→[\w]+\u200E/.test(t)), 'v2.42 batch codes go out as «1→1» (university → batch)');
         // whoever sends a file: its code at once, then «add a note» / «done»; the note is understood
         await sc('ld:y:theory'); await sleep(200); // the file of the test before is still at its last step

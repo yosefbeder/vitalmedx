@@ -67,10 +67,6 @@ module.exports = function register(route) {
   route('POST', '/api/price-req/:id', async ({ u, body, p }) => { boss(u); return wrap(() => LX.decidePrice(u, int(p.id), ['ok', 'no', 'edit'].includes(body.action) ? body.action : fail(400, 'اختار'), body.price, str(body.reason, 300))); });
   route('GET', '/api/price-issues', async ({ u }) => { boss(u); return { issues: LX.priceIssues(L.batchIds(u)), requests: LX.pendingRequests(L.batchIds(u)) }; });
 
-  /* ---------- lectures: search in the content of the files ---------- */
-  route('GET', '/api/lectures-search', async ({ u, q }) => { staff(u); const s = str(q.q, 100); if (s.length < 2) return { rows: [] }; const ids = L.batchIds(u);
-    const hits = X.searchContent(s).filter(h => h.lecture_id).map(h => ({ ...h, l: one('SELECT l.id, l.name, l.batch_id, l.sent_at, u.name doctor FROM lectures l LEFT JOIN users u ON u.id=l.doctor_id WHERE l.id=?', h.lecture_id) })).filter(h => h.l && (!ids || ids.includes(h.l.batch_id)));
-    return { rows: hits.slice(0, 30).map(h => ({ id: h.l.id, name: h.l.name, doctor: h.l.doctor, batch: (one('SELECT code FROM batches WHERE id=?', h.l.batch_id) || {}).code, pages: h.pages.slice(0, 8) })) }; });
   // a batch code with its university · batch · open module (the people who send lectures see this next to the code)
   route('GET', '/api/batch-labels', async ({ u }) => { staff(u); const ids = L.batchIds(u);
     return all('SELECT b.id, b.code, b.year, un.name uni FROM batches b LEFT JOIN universities un ON un.id=b.university_id WHERE b.active=1 ORDER BY b.code').filter(b => !ids || ids.includes(b.id)).map(b => { let mods = []; try { mods = all("SELECT name FROM modules WHERE batch_id=? AND status='open' ORDER BY term, ord", b.id).map(m => m.name); } catch { /* */ }
