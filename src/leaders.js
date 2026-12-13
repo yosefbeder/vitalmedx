@@ -326,7 +326,8 @@ function prevStatus(ref, extra = {}) {
 async function tellSender(fid, ps, why) {
   try { const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f || !ps) return false;
     const key = `sstat:${D.aid()}:${fid}:${ps.key}`; if (one('SELECT 1 FROM alert_log WHERE key=?', key)) return false; run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', key, Date.now());
-    const text = `${why || '♻️'} الملف ${fid} «${f.title}» ${ps.key === 'done' && why ? 'اتشرحت خلاص' : 'موجودة قبل كده'}${ps.title && ps.title !== f.title ? `\nزي «${ps.title}»` : ''}${ps.code ? ` · ${ps.code}` : ''}\nالحالة: ${ps.st}`;
+    const sa = sameAs(fid), place = sa && sa.place ? `\n${sa.place}` : '';
+    const text = `${why || '♻️'} الملف ${fid} «${f.title}» ${ps.key === 'done' && why ? 'اتشرحت خلاص' : 'موجودة قبل كده'}${ps.title && ps.title !== f.title ? `\nزي «${ps.title}»` : ''}${ps.code ? ` · ${ps.code}` : ''}${place}\nالحالة: ${ps.st}`;
     if (f.chat) { await say(f.chat, text); return true; }
     if (f.by_user) { const u = one('SELECT tg_id FROM users WHERE id=? AND tg_id IS NOT NULL', f.by_user); if (u) { await require('./bot').send(u.tg_id, text).catch(() => null); return true; } }
   } catch (e) { console.error('tellSender', e.message); } return false; }
@@ -432,7 +433,8 @@ function act(u, f, a, x = {}) {
   else if (a === 'reused') { if (!['new', 'sup'].includes(f.status)) throw Object.assign(new Error('الملف ده اتقفل أو اتبعت للدكتور خلاص'), { status: 400 });
     run("UPDATE lfiles SET status='reused', closed_at=?, closed_by=? WHERE id=?", n, u.id, f.id); }
   else if (a === 'dup') { if (!x.dup_of && !x.dup_lecture) throw Object.assign(new Error('اختار المحاضرة اللي اتبعتت قبل كده'), { status: 400 });
-    run("UPDATE lfiles SET status='dup', dup_of=?, dup_lecture=?, closed_at=?, closed_by=? WHERE id=?", x.dup_of || null, x.dup_lecture || null, n, u.id, f.id); }
+    run("UPDATE lfiles SET status='dup', dup_of=?, dup_lecture=?, closed_at=?, closed_by=? WHERE id=?", x.dup_of || null, x.dup_lecture || null, n, u.id, f.id);
+    { const ps = prevStatus(x.dup_lecture ? 'l' + x.dup_lecture : 'f' + x.dup_of), aid = D.aid(); if (ps) setImmediate(() => D.withAcademy(aid, () => tellSender(f.id, ps).catch(() => null))); } } // v2.43 the sender hears what happened to it
   else if (a === 'cancel' || a === 'note') { const note = String(x.note || '').trim().slice(0, 1000), kind = NOTE_KINDS[x.note_kind] ? x.note_kind : 'other'; if (!note && kind === 'other') throw Object.assign(new Error('اكتب الملاحظة'), { status: 400 });
     run(`UPDATE lfiles SET note=?, note_kind=?, note_by=?, note_at=?${a === 'cancel' ? ", status='cancel', closed_at=?, closed_by=?" : ''} WHERE id=?`, note || null, kind, u.id, n, ...(a === 'cancel' ? [n, u.id] : []), f.id);
     if (f.by_user && f.by_user !== u.id) { const cs = one('SELECT tg_id FROM users WHERE id=?', f.by_user); if (cs && cs.tg_id) require('./bot').send(cs.tg_id, `📝 ملاحظة على المحاضرة اللي بعتّها «${f.title}» (دفعة ${batchOf(f.batch_id).code}):\n${NOTE_KINDS[kind]}${note ? `: ${note}` : ''}${a === 'cancel' ? '\n(اتقفلت ومش هتتشرح)' : ''}\n— ${u.name}`).catch(() => null); } }
@@ -493,15 +495,19 @@ function similar(f, min = 0.3) {
 }
 // v2.43 the earlier lecture / file this one equals (≥ the «same» %), with its status: shown on the card and to the follower before «اتبعتت للدكتور»
 function sameAs(fid) { try { const X = require('./docindex'), r = X.result('f' + fid); if (!r || !r.ok) return null; const T = r.th || X.th();
-  const x = [...(r.current || []), ...(r.old || [])].find(m => m.same_file || m.content >= T.same); if (x) { const ps = prevStatus(x.ref || (x.lecture_id ? 'l' + x.lecture_id : null)); return { ref: x.ref, title: x.title, content: x.same_file ? 100 : x.content, st: ps ? ps.st : '', code: ps ? ps.code : '', doctor: x.lecture_id ? (one('SELECT u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.id=?', x.lecture_id) || {}).name || null : null, old: x.section === 'old' }; }
-  const v = (r.nerdio || []).find(m => m.content != null && m.content >= T.same); return v ? { ref: null, title: v.title, content: v.content, st: `🎬 موجودة على نيرديو${v.module ? ' · ' + v.module : ''}`, code: '', nerdio: true } : null; } catch { return null; } }
+  const placeOf = x => { try { const lid = x.lecture_id || (x.ref && x.ref[0] === 'l' ? Number(x.ref.slice(1)) : null), fid = x.ref && x.ref[0] === 'f' ? Number(x.ref.slice(1)) : null;
+    const src = lid ? one('SELECT batch_id, module_id FROM lectures WHERE id=?', lid) : fid ? one('SELECT batch_id, module_id FROM lfiles WHERE id=?', fid) : null; if (x.section === 'old') return { text: `🗃 السنة اللي فاتت${x.module ? ' · مديول ' + x.module : ''}`, link: null };
+    if (!src) return null; const b = one('SELECT code FROM batches WHERE id=?', src.batch_id), md = src.module_id ? modName(src.module_id) : null;
+    return { text: `📍 دفعة ${b ? b.code : '?'}${md ? ` · مديول ${md}` : ''}${lid ? ` · محاضرة #${lid}` : fid ? ` · ملف ${fid}` : ''}`, link: lid ? `#lec/${lid}` : null }; } catch { return null; } };
+  const x = [...(r.current || []), ...(r.old || [])].find(m => m.same_file || m.content >= T.same); if (x) { const ps = prevStatus(x.ref || (x.lecture_id ? 'l' + x.lecture_id : null)), pl = placeOf(x); return { place: pl ? pl.text : '', link: pl ? pl.link : null, ref: x.ref, title: x.title, content: x.same_file ? 100 : x.content, st: ps ? ps.st : '', code: ps ? ps.code : '', doctor: x.lecture_id ? (one('SELECT u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.id=?', x.lecture_id) || {}).name || null : null, old: x.section === 'old' }; }
+  const v = (r.nerdio || []).find(m => m.content != null && m.content >= T.same); return v ? { ref: null, title: v.title, content: v.content, st: `🎬 موجودة على نيرديو${v.module ? ' · ' + v.module : ''}`, place: `🎬 نيرديو${v.module ? ' · مديول ' + v.module : ''}`, link: v.link || null, code: '', nerdio: true } : null; } catch { return null; } }
 // v2.43 a batch without the automatic team: the follower + the supervisor are warned right away that the file is already here
 async function manualAlert(fid) {
   const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f || !['new', 'sup'].includes(f.status)) return false; const b = one('SELECT auto, code FROM batches WHERE id=?', f.batch_id); if (!b || b.auto) return false;
   const m = sameAs(fid); if (!m) return false; const key = `mcmp:${D.aid()}:${fid}`; if (one('SELECT 1 FROM alert_log WHERE key=?', key)) return false; run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', key, Date.now());
   const AC = require('./autocoord'), to = [...AC.followers(f.batch_id), ...AC.deciders(f.batch_id)].filter((u, i, a) => u.tg_id && a.findIndex(y => String(y.tg_id) === String(u.tg_id)) === i);
   const who = f.leader_id ? `الليدر ${(one('SELECT name FROM leaders WHERE id=?', f.leader_id) || {}).name || ''}` : f.by_user ? userName(f.by_user) : '';
-  const text = `⚠️ ماتبعتهاش للدكتور قبل ما تتأكد\nالملف ${f.id} «${f.title}» · دفعة ${b.code}${who ? ` · من ${who}` : ''}\nموجود قبل كده بنسبة ${m.content}%: «${m.title}»${m.code ? ` · ${m.code}` : ''}${m.doctor ? ` · د. ${m.doctor}` : ''}\nالحالة: ${m.st}`;
+  const text = `⚠️ ماتبعتهاش للدكتور قبل ما تتأكد\nالملف ${f.id} «${f.title}» · دفعة ${b.code}${who ? ` · من ${who}` : ''}\nموجود قبل كده بنسبة ${m.content}%: «${m.title}»${m.code ? ` · ${m.code}` : ''}${m.doctor ? ` · د. ${m.doctor}` : ''}${m.place ? `\n${m.place}` : ''}\nالحالة: ${m.st}`;
   const rows = m.ref ? [[{ text: `🔁 هي نفسها${m.code ? ` (${m.code.replace(/^ملف \d+ · /, '')})` : ''}`, callback_data: `ldf:pd:${f.id}:${m.ref[0] === 'o' ? 'n' : m.ref}` }]] : [[{ text: '♻️ موجودة على نيرديو (ماتتشرحش)', callback_data: `ldf:r:${f.id}` }]];
   const bot = require('./bot'); for (const u of to) await bot.send(u.tg_id, text, { reply_markup: { inline_keyboard: rows } }).catch(() => null);
   return to.length > 0; }

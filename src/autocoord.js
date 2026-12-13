@@ -180,7 +180,7 @@ async function cmpStep(f, opts = {}) {
     const LD = require('./leaders'); dupOf(actor(f.batch_id), f, best.ref[0] === 'o' ? 'n' : best.ref); X.decide('f' + f.id, best.ref, 'same', null, { step: 'compare-auto' });
     const j = job('cmp', f.batch_id, { level: r.level, best: best.ref, auto: true }, { lfile_id: f.id, key: `cmp:${f.id}:auto` });
     const ps = LD.prevStatus(best.ref); if (ps) await LD.tellSender(f.id, ps);
-    const text = `♻️ مسؤول تنظيم الملفات · دفعة ${b.code} · الملف ${f.id}${whoSent(f) ? ` · 📤 ${whoSent(f)}` : ''}\n«${title}» اتشرحت قبل كده (تطابق المحتوى ${best.content}%)، فمش هتروح لدكتور.${ps ? `\n📌 حالة القديمة («${ps.title}»${ps.code ? ' · ' + ps.code : ''}): ${ps.st}\nالملف الجديد واخد نفس الحالة.` : ''}\n\n${X.summaryText(r)}`;
+    const text = `♻️ مسؤول تنظيم الملفات · دفعة ${b.code} · الملف ${f.id}${whoSent(f) ? ` · 📤 ${whoSent(f)}` : ''}\n«${title}» اتشرحت قبل كده (تطابق المحتوى ${best.content}%)، فمش هتروح لدكتور.${ps ? `\n📌 القديمة: «${ps.title}»${ps.code ? ' · ' + ps.code : ''}${(() => { const sa = LD.sameAs(f.id); return sa && sa.place ? '\n' + sa.place : ''; })()}\nحالتها: ${ps.st}\nالملف الجديد واخد نفس الحالة.` : ''}\n\n${X.summaryText(r)}`;
     for (const u of cmpWho(f.batch_id)) await bot().send(u.tg_id, text.slice(0, 3900), j ? { reply_markup: { inline_keyboard: [[{ text: '🆕 لأ، تتشرح برضو', callback_data: `ac:cf:${j.id}` }]] } } : {}).catch(() => null);
     return; }
   if (r.level === 'move') { // v2.43 explained before somewhere else: not explained again, the supervisor moves it into this module
