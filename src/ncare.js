@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS monthly(month TEXT PRIMARY KEY, data TEXT, ai TEXT, a
 const nz = a => a.map(x => (x === undefined ? null : typeof x === 'boolean' ? (x ? 1 : 0) : x));
 for (const [c, d] of [['excluded', 'INTEGER DEFAULT 0'], ['excluded_at', 'INTEGER'], ['rate', 'REAL'], ['first_course_at', 'TEXT'], ['last_paid_at', 'TEXT']]) { try { db.exec(`ALTER TABLE teachers ADD COLUMN ${c} ${d}`); } catch { /* there */ } }
 for (const [c, d] of [['await_since', 'INTEGER'], ['await_alerted', 'INTEGER DEFAULT 0'], ['id_tried', 'INTEGER DEFAULT 0'], ['added_by', 'TEXT']]) { try { db.exec(`ALTER TABLE contacts ADD COLUMN ${c} ${d}`); } catch { /* there */ } }
+db.exec('CREATE TABLE IF NOT EXISTS rec_done(id INTEGER PRIMARY KEY, teacher_id TEXT, kind TEXT, at INTEGER)');
 db.exec('CREATE TABLE IF NOT EXISTS sent_log(id INTEGER PRIMARY KEY, at INTEGER, to_name TEXT, to_ref TEXT, text TEXT, status TEXT, dir TEXT)');
 try { db.exec('ALTER TABLE contacts ADD COLUMN greeted_at INTEGER'); } catch { /* there */ }
 for (const [c, d] of [['own', 'INTEGER DEFAULT 0'], ['pending', 'INTEGER DEFAULT 0'], ['suspended_at', 'INTEGER'], ['suspended_by', 'TEXT']]) { try { db.exec(`ALTER TABLE teachers ADD COLUMN ${c} ${d}`); } catch { /* there */ } }
@@ -85,7 +86,7 @@ const DEF = {
   store_googleplay: 'https://play.google.com/store/apps/details?id=app.nerdio',
   store_appgallery: 'https://appgallery.huawei.com/app/C118858649',
   steps_video: '', steps_video_name: '',
-  late_minutes: '60', lead_stuck_days: '3', usd_rate: '50', rating_hours: '48', feedback_days: '7',
+  late_minutes: '60', lead_stuck_days: '3', dormant_days: '30', usd_rate: '50', rating_hours: '48', feedback_days: '7',
   settle_mode: 'notify', settle_amount: '3000', settle_days: '30',
   fb_day: '10', fb_on: '1', fb_store: '1', report_day: '1',
   dev_limit: '2', dev_days: '30', approve_hours: '24',
@@ -367,7 +368,7 @@ async function sync() {
     let n = 0;
     for (const t of teachers) {
       if (t.deletedAt || /^deleted-/.test(t.mobileNumber || '')) { run('UPDATE teachers SET deleted=1 WHERE id=?', t.id); continue; }
-      const list = []; let paid = 0, free = 0, low = 0, pend = 0, lifeGross = 0, lifeCom = 0, firstCourse = null, lastPaid = null, lastRate = null, lastRateAt = '';
+      const list = []; let paid = 0, free = 0, low = 0, pend = 0, lifeGross = 0, lifeCom = 0, firstCourse = null, lastPaid = null, lastRate = null, lastRateAt = '', p30 = 0, p60 = 0;
       for (const c of by.get(t.id) || []) {
         if (c.createdAt && (!firstCourse || c.createdAt < firstCourse)) firstCourse = c.createdAt;
         const base = c.priceCent || 0, tiers = new Map(); let cp = 0, cf = 0, cl = 0, cu = 0, egp = 0, com = 0;
@@ -377,6 +378,8 @@ async function sync() {
             let got = 0; for (const pm of e.payments || []) if (pm.status === 'CONFIRMED' && !pm.refundedPaymentId) { egp += pm.amountCent || 0; com += pm.commissionAmountCent || 0; got += pm.amountCent || 0;
               if (pm.createdAt && pm.createdAt > lastRateAt) { lastRateAt = pm.createdAt; if (pm.commissionRate != null) lastRate = Number(pm.commissionRate); } if (e.studentId !== c.authorId && pm.createdAt && (!lastPaid || pm.createdAt > lastPaid)) lastPaid = pm.createdAt; }
             if (e.studentId && e.studentId === c.authorId) continue; // the teacher subscribed to his own course: his money counts (Nerdio takes commission on it), but he's not a student
+            { const fp = (e.payments || []).filter(pm => pm.status === 'CONFIRMED' && !pm.refundedPaymentId && pm.createdAt).map(pm => Date.parse(pm.createdAt)).sort((a, b) => a - b)[0]; // when this student first paid: last 30 days / the 30 before
+              if (fp) { const age = now() - fp; if (age < 30 * 864e5) p30++; else if (age < 60 * 864e5) p60++; } }
             if (e.isFree || !e.totalAmountCent) { cf++; continue; }                 // free
             if (!got && !(e.amountPaidCent > 0)) { cu++; continue; }               // a price was set but nothing paid yet
             cp++; tiers.set(e.totalAmountCent, (tiers.get(e.totalAmountCent) || 0) + 1); if (base && e.totalAmountCent < base) cl++;
@@ -395,7 +398,7 @@ async function sync() {
         life_gross: lifeGross / 100, life_commission: lifeCom / 100,
         fin_gross: ((FIN.past.get(t.id) || {}).gross || 0) / 100 + ((f.automaticGrossAmountMinor || 0) + (f.manualGrossAmountMinor || 0)) / 100,
         fin_commission: ((FIN.past.get(t.id) || {}).commission || 0) / 100 + ((f.automaticCommissionAmountMinor || 0) + (f.manualCommissionAmountMinor || 0)) / 100,
-        fin_fees: ((FIN.past.get(t.id) || {}).fees || 0) / 100 + (f.customFeeAmountMinor || 0) / 100, settlements: (FIN.past.get(t.id) || {}).n || 0, setl_list: ((FIN.past.get(t.id) || {}).list || []).slice(0, 30) };
+        fin_fees: ((FIN.past.get(t.id) || {}).fees || 0) / 100 + (f.customFeeAmountMinor || 0) / 100, settlements: (FIN.past.get(t.id) || {}).n || 0, setl_list: ((FIN.past.get(t.id) || {}).list || []).slice(0, 30), p30, p60 };
       const owedSince = owedNow > 0 ? (prev && prev.owed_since) || now() : null;
       const rateNow = t.commissionRate != null ? Number(t.commissionRate) : lastRate;
       run(`INSERT INTO teachers(id,name,phone,tg_username,commission,custom_fees,students_count,revenue_cent,cloud_usd,finance,courses,paid,free,low,created_at,deleted,synced_at,owed_since,own,pending,rate,first_course_at,last_paid_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)
@@ -459,7 +462,7 @@ function summary() {
   const ts = teachers();
   return { teachers: ts.length, paid: ts.reduce((a, x) => a + x.paid, 0), free: ts.reduce((a, x) => a + x.free, 0), gross: ts.reduce((a, x) => a + x.life_gross, 0), net: ts.reduce((a, x) => a + x.net, 0),
     owed: ts.reduce((a, x) => a + x.owed, 0), due: ts.reduce((a, x) => a + x.due, 0),
-    waiting: one('SELECT COUNT(*) n FROM contacts WHERE await_since IS NOT NULL').n, leads: one("SELECT COUNT(*) n FROM contacts WHERE kind='lead' AND COALESCE(lead_stage,'')<>'done'").n };
+    waiting: one('SELECT COUNT(*) n FROM contacts WHERE await_since IS NOT NULL').n, leads: one("SELECT COUNT(*) n FROM contacts WHERE kind='lead' AND COALESCE(lead_stage,'')<>'done'").n, recs: recs().length };
 }
 function setExcluded(id, on) {
   const t = one('SELECT * FROM teachers WHERE id=?', id) || (() => { throw err('مش موجود', 404); })();
@@ -492,6 +495,27 @@ async function closeAccount(id, { amount, waive, file }) {
   setTimeout(() => sync().catch(e => console.error('ncare sync after settle', e.message)), 5000);
   return teacher(t.id);
 }
+
+/* ---------------- recommendations: who needs you, from Nerdio's numbers only ---------------- */
+const REC = { dormant: ['😴', 'نايم'], owed: ['💰', 'عليه فلوس من زمان'], no_student: ['🎓', 'مفيش ولا طالب'], losing: ['📉', 'بيخسّرك'], no_course: ['📭', 'مرفعش حاجة'], free: ['🎁', 'مجاني كتير'], low: ['🏷️', 'أسعار أقل'], star: ['⭐', 'نجم صاعد'] };
+function recs() {
+  const days = num('dormant_days') || 30, out = [], done = new Set(all('SELECT teacher_id, kind FROM rec_done WHERE at>?', now() - 30 * 864e5).map(x => x.teacher_id + ':' + x.kind));
+  const ago = s => s ? (now() - Date.parse(s)) / 864e5 : null;
+  for (const t of all(`SELECT * FROM teachers WHERE ${LIVE}`)) {
+    const v = view(t), f = J(t.finance, {}), add = (kind, pr, why, todo) => { if (!done.has(t.id + ':' + kind)) out.push({ id: t.id, name: t.name, tg_link: v.tg_link, kind, icon: REC[kind][0], label: REC[kind][1], pr, why, todo }); };
+    const lp = ago(t.last_paid_at), fc = ago(t.first_course_at), jn = ago(t.created_at);
+    if (v.paid > 0 && lp != null && lp >= days) { const months = Math.max(1, (Date.parse(t.last_paid_at) - Date.parse(t.first_course_at || t.created_at || t.last_paid_at)) / (30 * 864e5)); add('dormant', 1, `مفيش طالب دفعله من ${Math.floor(lp)} يوم، وكان عنده ${v.paid} طالب دافع (حوالي ${Math.max(1, Math.round(v.paid / months))} في الشهر)`, 'كلّمه واسأله وقف ليه، وفيه حاجة نساعده فيها؟'); }
+    if (v.owed > 0 && v.owed_since && now() - v.owed_since >= 30 * 864e5) add('owed', 1, `عليه ${money(v.owed)} ج من ${Math.floor((now() - v.owed_since) / 864e5)} يوم`, 'اطلب منه يقفّل الحساب، ولما يدفع قفّله من ملفه');
+    if (v.courses_count && !v.paid && fc != null && fc >= 21) add('no_student', 2, `رفع أول كورس من ${Math.floor(fc)} يوم ومفيش ولا طالب دفع`, 'ساعده في السعر والتسويق للكورس');
+    if (v.net <= -100 && jn != null && jn >= 30) add('losing', 2, `تكلفة تخزينه ${money(v.cloud_cost)} ج وعمولتك منه ${money(v.life_commission + v.life_fees)} ج، يعني خسارة ${money(-v.net)} ج`, 'اتفق معاه على رسوم تخزين أو نسبة أعلى');
+    if (!v.courses_count && jn != null && jn >= 14) add('no_course', 3, `فتح حساب من ${Math.floor(jn)} يوم ومرفعش ولا كورس`, 'ابعتله خطوات رفع أول كورس واعرض عليه مساعدة');
+    if (v.students >= 10 && v.free / v.students >= 0.5) add('free', 3, `${Math.round(v.free / v.students * 100)}٪ من طلابه مجاني (${v.free} من ${v.students})`, 'اسأله ليه، واتفقوا على حد للمجاني');
+    if (v.low >= 10) add('low', 4, `${v.low} طالب اشتركوا بأقل من سعر الكورس الأساسي`, 'اتأكد إنها خصومات متفق عليها');
+    if ((f.p30 || 0) >= 10 && (f.p30 || 0) >= 2 * (f.p60 || 0)) add('star', 5, `جاب ${f.p30} طالب دافع آخر ٣٠ يوم${f.p60 ? `، أكتر من ضعف الـ ${f.p60} اللي قبلهم` : ''}`, 'اشكره، وشوف إزاي يكبر أكتر (كورس جديد، إعلان)');
+  }
+  return out.sort((a, b) => a.pr - b.pr || a.name.localeCompare(b.name));
+}
+function recDone(id, kind) { if (!REC[kind]) throw err('نوع مش معروف'); run('INSERT INTO rec_done(teacher_id,kind,at) VALUES(?,?,?)', id, kind, now()); return { ok: true }; }
 
 /* ---------------- the Nerdio Telegram account: read only ---------------- */
 const logMsg = (cid, dir, text, tid) => run('INSERT INTO msgs(contact_id,ticket_id,dir,text,at) VALUES(?,?,?,?,?)', cid, tid || null, dir, text, now());
@@ -678,6 +702,12 @@ async function slowTick() {
     run('UPDATE contacts SET lead_alerted_at=? WHERE id=?', now(), c.id); await toOwner(`🧭 دكتور جديد واقف: ${c.name || c.tg_name || ''}${c.phone ? ' ' + c.phone : ''}\n${LBL[c.lead_stage]} من أكتر من ${days} أيام.`);
   }
   const day = L().dayStr(), hm = L().localHM(), m = day.slice(0, 7);
+  // every Sunday: how many recommendations are waiting
+  if (new Date(day + 'T12:00:00Z').getUTCDay() === 0 && hm >= '11:00' && getS('rec_week') !== day) {
+    setS('rec_week', day); const R = recs();
+    if (R.length) { const by = {}; for (const r of R) by[r.kind] = (by[r.kind] || 0) + 1;
+      await toOwner(`💡 عندك ${R.length} ترشيح في «دكاترة Nerdio»:\n` + Object.keys(REC).filter(k => by[k]).map(k => `${REC[k][0]} ${REC[k][1]}: ${by[k]}`).join('\n') + '\n\nافتح «دكاترة Nerdio» ← «💡 ترشيحات».'); }
+  }
   // monthly feedback: a reminder only, nothing is sent alone
   if (getS('fb_on') === '1' && Number(day.slice(8)) >= num('fb_day') && hm >= '12:00' && getS('fb_month') !== m) {
     setS('fb_month', m); await toOwner('📣 ميعاد فيدباك الشهر جه. مفيش حاجة بتتبعت غير لما تدوس: «دكاترة Nerdio» ← الفيدباك ← «ابعت».');
@@ -720,6 +750,6 @@ async function status() {
 const requests = () => all("SELECT * FROM requests WHERE status='done' ORDER BY decided_at DESC LIMIT 300");
 function setKind(id, kind) { if (!['student', 'teacher', 'lead', 'unknown'].includes(kind)) throw err('نوع غلط'); run("UPDATE contacts SET kind=?, lead_stage=CASE WHEN ?='lead' THEN COALESCE(lead_stage,'talking') ELSE lead_stage END, lead_since=CASE WHEN ?='lead' THEN COALESCE(lead_since,?) ELSE lead_since END WHERE id=?", kind, kind, kind, now(), id); return { ok: true }; }
 
-module.exports = { suspend, restore, suspendedList, excludedList, setExcluded, setCommission, closeAccount, start, sync, status, summary, teachers, teacher, leads, addLead, delLead,
+module.exports = { recs, recDone, suspend, restore, suspendedList, excludedList, setExcluded, setCommission, closeAccount, start, sync, status, summary, teachers, teacher, leads, addLead, delLead,
   waiting, doneWaiting, feedbackList, campaign, campaignPreview, requests, reports, buildMonth, analyze, prevMonth, settingsGet, settingsSet, sentLog,
   _fail: m => { throw err(m); }, TU, NX, _run: { readInbox, flushQueue, slowTick, onBotUpdate, db }, _t: { isChat, normPhone, findPhone, parseRating, pick, variants, samePhone } };

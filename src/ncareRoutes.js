@@ -22,6 +22,8 @@ module.exports = function register(route) {
   route('POST', '/api/ncare/teachers/:id/suspend', async ({ u, p }) => { own(u); return wrap(() => NC.suspend(p.id, u.name)); });
   route('POST', '/api/ncare/teachers/:id/restore', async ({ u, p }) => { own(u); return wrap(() => NC.restore(p.id)); });
 
+  route('GET', '/api/ncare/recs', async ({ u }) => { own(u); return NC.recs(); });
+  route('POST', '/api/ncare/recs/done', async ({ u, body }) => { own(u); return wrap(() => NC.recDone(String(body.id || ''), String(body.kind || ''))); });
   route('GET', '/api/ncare/leads', async ({ u }) => { own(u); return NC.leads(); });
   route('POST', '/api/ncare/leads', async ({ u, body }) => { own(u); return wrap(() => { const p = String(body.phone || '').trim(); if (!body.name || !p) NC._fail('اكتب الاسم والرقم'); return NC.addLead(String(body.name).trim(), p, u.name); }); });
   route('DELETE', '/api/ncare/leads/:id', async ({ u, p }) => { own(u); return NC.delLead(Number(p.id)); });

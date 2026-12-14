@@ -252,7 +252,7 @@ async function boot() {
   const lecH = /^#lec\/(\d+)/.exec(location.hash); if (lecH && ME.role !== 'bankonly') setTimeout(() => openLecture(Number(lecH[1])), 400); // v2.42 a lecture link from the bot
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.44.4</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.44.5</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const st = /^#student\/([\w-]+)/.exec(location.hash); if (st) return openStudent(st[1]); const lh = /^#lec\/(\d+)/.exec(location.hash); if (lh) return openLecture(Number(lh[1])); const h = location.hash.slice(1); if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -2536,9 +2536,9 @@ V.exams = async () => {
   document.querySelectorAll('[data-exn]').forEach(b => (b.onclick = () => { const n = prompt('إيه الناقص؟') || ''; go(b.dataset.exn, 'reject', n); }));
 };
 
-/* ================= «دكاترة Nerdio» (owner only) — v2.44.4 ================= */
+/* ================= «دكاترة Nerdio» (owner only) — v2.44.5 ================= */
 const NCS = { tab: 'doctors', q: '', f: 'all', ff: 'all' };
-const NC_TABS = [['doctors', '🩺 الدكاترة'], ['waiting', '⏰ مستنيين رد'], ['leads', '🆕 الجداد'], ['feedback', '⭐ الفيدباك'], ['report', '📈 التقرير الشهري'], ['log', '📱 ريست وباسورد'], ['settings', '⚙️ الربط والإعدادات']];
+const NC_TABS = [['doctors', '🩺 الدكاترة'], ['recs', '💡 ترشيحات'], ['waiting', '⏰ مستنيين رد'], ['leads', '🆕 الجداد'], ['feedback', '⭐ الفيدباك'], ['report', '📈 التقرير الشهري'], ['log', '📱 ريست وباسورد'], ['settings', '⚙️ الربط والإعدادات']];
 const ncAgo = t => t ? dur(Date.now() - t) : '—';
 const ncDate = s => { if (!s) return '—'; const d = new Date(typeof s === 'number' ? s : Date.parse(s)); return isNaN(d) ? '—' : d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' }); };
 const ncNet = n => n < 0 ? `<b class="red">خسارة ${money(-n)}</b>` : `<b>${money(n)}</b>`;
@@ -2550,7 +2550,7 @@ async function ncSoft() { const y = window.scrollY; await V.ncare(); window.scro
 V.ncare = async () => {
   const [s, st] = await Promise.all([api('GET', '/api/ncare/summary'), api('GET', '/api/ncare/status')]);
   if (!st.nerdio.connected && !['settings', 'waiting', 'leads', 'log'].includes(NCS.tab)) NCS.tab = 'settings';
-  const badge = { waiting: s.waiting, leads: s.leads };
+  const badge = { waiting: s.waiting, leads: s.leads, recs: s.recs };
   $('#main').innerHTML = `<div class="row sp"><h2>🧑‍⚕️ دكاترة Nerdio</h2><div class="row" style="gap:6px"><span class="mut">${st.nerdio.expired ? '<b class="red">⚠️ الدخول على نيرديو انتهى: «الربط والإعدادات» ← «فصل» ← «ربط نيرديو»</b>' : st.sync_error ? `<b class="red">⚠️ ${esc(st.sync_error)}</b>` : st.last_sync ? `آخر تحديث للأرقام من ${ncAgo(st.last_sync)}` : 'الأرقام لسه متحدثتش'}</span><button class="btn g sm" id="ncsync">🔄 حدّث الأرقام</button></div></div>
   <div class="kpis">${kpi(s.teachers, 'دكتور')}${kpi(money(s.paid), 'طالب دافع')}${kpi(money(s.free), 'طالب مجاني')}${kpi(money(s.gross) + ' ج', 'دخل الدكاترة كله')}${kpi((s.net < 0 ? '-' : '') + money(Math.abs(s.net)) + ' ج', 'صافي ربحك منهم كله', s.net < 0)}${kpi(money(s.owed) + ' ج', 'ليك عند الدكاترة (كاش)', s.owed > 0)}${kpi(money(s.due) + ' ج', 'عليك للدكاترة (أونلاين)')}${kpi(s.waiting, 'مستنيين رد', s.waiting > 0)}</div>
   <div class="tabs" style="flex-wrap:wrap">${NC_TABS.map(([k, l]) => `<button data-nct="${k}" class="${NCS.tab === k ? 'on' : ''}">${l}${badge[k] ? ` <b class="p bad">${badge[k]}</b>` : ''}</button>`).join('')}</div><div id="ncb" style="margin-top:12px"></div>`;
@@ -2641,6 +2641,14 @@ async function ncShrink(file) {
   try { const bmp = await createImageBitmap(file), s = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
     const b = await new Promise(r => c.toBlob(r, 'image/jpeg', .82)); return b ? new File([b], 'receipt.jpg', { type: 'image/jpeg' }) : file; } catch { return file; }
 }
+NCV.recs = async () => {
+  const R = await api('GET', '/api/ncare/recs');
+  $('#ncb').innerHTML = `<p class="note">الدكاترة اللي محتاجين منك حاجة، المهم الأول. محسوبة من أرقام نيرديو بس. «✓ اتعمل» بيخفيه، ومش بيرجع غير لو المشكلة لسه موجودة بعد ٣٠ يوم. وكل يوم أحد بيوصلك ملخص على بوت فيتال.</p>
+  ${R.length ? R.map(r => `<div class="card" style="margin-bottom:8px"><div class="row sp"><b><a href="#" data-ncro="${esc(r.id)}">${esc(r.name)}</a></b>${pill(r.icon + ' ' + r.label, r.kind === 'star' ? 'ok' : r.pr <= 2 ? 'bad' : 'warn')}</div><div style="margin:4px 0">${esc(r.why)}</div><div class="mut">💡 ${esc(r.todo)}</div>
+   <div class="row" style="gap:6px;margin-top:6px">${r.tg_link ? `<a class="btn g sm" href="${esc(r.tg_link)}" target="_blank" rel="noopener" style="text-decoration:none">💬 كلّمه</a>` : ''}<button class="btn g sm" data-ncrd="${esc(r.id)}|${r.kind}">✓ اتعمل</button></div></div>`).join('') : empty('مفيش ترشيحات دلوقتي ✓')}`;
+  document.querySelectorAll('[data-ncro]').forEach(a => (a.onclick = e => { e.preventDefault(); ncDoctor(a.dataset.ncro); }));
+  document.querySelectorAll('[data-ncrd]').forEach(b => (b.onclick = async () => { const [id, kind] = b.dataset.ncrd.split('|'); await api('POST', '/api/ncare/recs/done', { id, kind }); b.closest('.card').remove(); ncSoftHeader(); }));
+};
 const NC_KIND = { student: 'طالب', teacher: 'دكتور', lead: 'دكتور جديد', unknown: 'مش معروف' };
 NCV.waiting = async () => {
   const W = await api('GET', '/api/ncare/waiting');
@@ -2715,6 +2723,7 @@ NCV.settings = async st => {
    ${st.staff_link ? `<p style="margin-top:8px">أي حساب من خدمة العملاء يفتح اللينك ده ويدوس Start عشان يتربط:</p><a class="btn g sm" href="${esc(st.staff_link)}" target="_blank" rel="noopener" style="text-decoration:none">ربط حساب بالبوت @${esc(st.bot || '')}</a> <span class="mut">${st.staff_count ? `متربط ${st.staff_count} ✓` : ''}</span>` : ''}</section>
   <section class="panel"><h3>٤. التنبيهات</h3>
    <div class="two"><label>نبّه خدمة العملاء لو رسالة عدّى عليها (دقيقة) من غير رد<input type="number" data-k="late_minutes" value="${esc(S.late_minutes)}"></label><label>نبّهني لو دكتور جديد واقف في خطوة كام يوم<input type="number" data-k="lead_stuck_days" value="${esc(S.lead_stuck_days)}"></label></div>
+   <label>الدكتور «نايم» لو مفيش طالب دفعله من (يوم)<input type="number" data-k="dormant_days" value="${esc(S.dormant_days)}"></label>
    <div class="two"><label>الطالب «بيغيّر جهازه كتير» لو غيّره (مرات)<input type="number" data-k="dev_limit" value="${esc(S.dev_limit)}"></label><label>خلال كام يوم<input type="number" data-k="dev_days" value="${esc(S.dev_days)}"></label></div>
    <div class="two"><label>فكّرني بالفيدباك كل شهر يوم<input type="number" data-k="fb_day" value="${esc(S.fb_day)}"></label><label>يوم التقرير الشهري<input type="number" data-k="report_day" value="${esc(S.report_day)}"></label></div>
    <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-k="fb_on" ${S.fb_on === '1' ? 'checked' : ''}>فكّرني بالفيدباك كل شهر (مش بيتبعت غير لما أدوس)</label>
