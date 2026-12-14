@@ -349,6 +349,66 @@ async def folder(req):
     return ok(count=len(peers[:100]), skipped=max(0, len(peers) - 100))
 
 
+async def folder_chats(req):  # v2.44.6 the people in a chat folder (e.g. «مدرسون») with their last messages: only reads
+    acc = acc_of(req.query.get("acc")); c = await authorized(acc)
+    want = (req.query.get("title") or "").strip(); lim = max(1, min(int(req.query.get("limit") or 30), 100))
+    res = await c(functions.messages.GetDialogFiltersRequest())
+    fl = getattr(res, "filters", res) or []
+    def title_of(f):
+        t = getattr(f, "title", "")
+        return (getattr(t, "text", None) or t or "").strip()
+    titles = [title_of(f) for f in fl if title_of(f)]
+    f = next((f for f in fl if title_of(f) == want), None)
+    if f is None:
+        return ok(found=False, titles=titles, chats=[])
+    me = await c.get_me()
+    out = []
+    for peer in list(getattr(f, "pinned_peers", []) or []) + list(getattr(f, "include_peers", []) or []):
+        try:
+            e = await c.get_entity(peer)
+            if not isinstance(e, types.User) or getattr(e, "bot", False) or e.id == me.id:
+                continue
+            msgs = []
+            for m in await c.get_messages(e, limit=lim):
+                msgs.append({"id": m.id, "out": 1 if m.out else 0, "text": m.message or "", "media": type(m.media).__name__ if m.media else None, "at": int(m.date.timestamp() * 1000)})
+            out.append({"user_id": e.id, "username": getattr(e, "username", None), "phone": getattr(e, "phone", None),
+                        "name": " ".join(x for x in [getattr(e, "first_name", None), getattr(e, "last_name", None)] if x), "msgs": msgs})
+            await asyncio.sleep(0.4)
+        except errors.FloodWaitError as fw:
+            await asyncio.sleep(min(fw.seconds, 30) + 1)
+        except Exception:
+            traceback.print_exc()
+    return ok(found=True, titles=titles, chats=out)
+
+
+async def channel_dms(req):  # v2.44.6 «Direct Messages» of the channels this account runs: only reads (needs a Telethon that knows them)
+    acc = acc_of(req.query.get("acc")); c = await authorized(acc)
+    after = int(req.query.get("after") or 0); out = []; seen = 0; supported = hasattr(types.Channel, "__init__") and "linked_monoforum_id" in types.Channel.__init__.__code__.co_varnames
+    if not supported:
+        return ok(supported=False, channels=0, msgs=[])
+    async for d in c.iter_dialogs():
+        e = d.entity
+        if not isinstance(e, types.Channel) or not getattr(e, "broadcast", False):
+            continue
+        mid = getattr(e, "linked_monoforum_id", None)
+        if not mid:
+            continue
+        try:
+            mf = await c.get_entity(types.PeerChannel(mid)); seen += 1
+            for m in await c.get_messages(mf, limit=200):
+                at = int(m.date.timestamp() * 1000)
+                if at <= after or m.out:
+                    continue
+                sp = getattr(m, "saved_peer_id", None) or m.from_id
+                uid = getattr(sp, "user_id", None)
+                if not uid:
+                    continue
+                out.append({"channel": getattr(e, "title", ""), "msg_id": m.id, "user_id": uid, "text": m.message or "", "media": type(m.media).__name__ if m.media else None, "at": at})
+        except Exception:
+            traceback.print_exc()
+    return ok(supported=True, channels=seen, msgs=out)
+
+
 async def inbox(req):
     acc = acc_of(req.query.get("acc")); after = int(req.query.get("after") or 0)
     rows = db.execute("SELECT id,msg_id,user_id,username,phone,name,text,media,at,out FROM inbox WHERE acc=? AND id>? ORDER BY id LIMIT 200", (acc, after)).fetchall()
@@ -369,7 +429,7 @@ app = web.Application(middlewares=[guard], client_max_size=4 * 1024 * 1024)
 app.add_routes([web.get("/healthz", healthz), web.get("/status", status), web.post("/login/start", login_start), web.post("/login/code", login_code),
                 web.post("/login/password", login_password), web.post("/logout", logout), web.post("/send", send), web.post("/reply", reply),
                 web.post("/channel/create", channel_create), web.post("/channel/post", channel_post), web.post("/folder", folder), web.get("/inbox", inbox), web.post("/stats", msg_stats),
-                web.post("/sendfile", send_file), web.post("/typing", typing)])
+                web.post("/sendfile", send_file), web.post("/typing", typing), web.get("/folder/chats", folder_chats), web.get("/channel/dms", channel_dms)])
 app.on_startup.append(startup)
 
 if __name__ == "__main__":

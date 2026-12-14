@@ -153,3 +153,7 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 3. «🧾 سجل عمليات نيرديو» (الطلبة): every bot action on Nerdio by day / person / student, worked or not, Excel export — admin, supervisor, customer service.
 4. Search by code in the team bot and the customer-service bot: «#200», «200» or «سؤال 200» → the whole question / problem from the start (who sent it, the batch, every added part, where it is now, the reply) with «📂 افتح»; only what the person may see.
 5. Tests: short waits scale on a slow machine (they were failing by timing only).
+
+## v2.46.3 delivered (merge)
+1. Brings together the other chat's 2.44.3 → 2.44.6 («دكاترة Nerdio»: teachers' chats, customer-service tasks, ترشيحات, waiting list, repeated problems, reset/password log, its bot inside its page) and 2.45.0 → 2.46.2 (everything else).
+2. «دكاترة Nerdio» = exactly the other chat's 2.44.6 page and server code; it keeps its own place in the sidebar (🧑‍⚕️ section) with its whole page. The 2.46.1 Nerdio-only changes (own AI key, owner alerts on its bot) were dropped: 2.44.6 rebuilt that part.
