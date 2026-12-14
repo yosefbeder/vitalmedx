@@ -23,7 +23,19 @@ function ensure() {
   for (const c of ['hidden INTEGER NOT NULL DEFAULT 0', 'section_id TEXT']) { try { D.cur().exec('ALTER TABLE nx_contents ADD COLUMN ' + c); } catch { /* there */ } }
 }
 const dir = () => { const d = path.join(D.DATA_DIR, 'oldyear'); fs.mkdirSync(d, { recursive: true }); return d; };
-const isQ = s => /(mcq|question|quiz|exam|past|collection|تجميع|اسئل|أسئل|امتحان|بنك)/i.test(String(s || ''));
+const isQ = s => /(\bmcqs?\b|\bquestions?\b|\bquiz(zes)?\b|\bexams?\b|\bpast\s*papers?\b|\bcollections?\b|تجميع|اسئل|أسئل|امتحان|بنك)/i.test(String(s || '').replace(/[_\-.]+/g, ' ')); // v2.46.5 whole words: «examine / examination» is a lecture, not an exam
+const isQOld = s => /(mcq|question|quiz|exam|past|collection|تجميع|اسئل|أسئل|امتحان|بنك)/i.test(String(s || ''));
+// v2.46.5 files that the old rule called «questions» only because of «examine / past…» are lectures again (compared with this year's files, opened as pages)
+async function fixKinds() { ensure(); if (setting('v2465_oykind')) return 0; D.set ? D.set('v2465_oykind', '1') : run("INSERT INTO settings(key,value) VALUES('v2465_oykind','1') ON CONFLICT(key) DO UPDATE SET value='1'"); let n = 0;
+  for (const o of all("SELECT * FROM old_items WHERE kind='questions' AND src='upload' AND path IS NOT NULL")) { const nm = o.name || o.title; if (!isQOld(nm) || isQ(nm)) continue;
+    let text = null; try { text = (await textOf(fs.readFileSync(o.path), o.name || o.title)).slice(0, 200000); } catch { /* */ }
+    run("UPDATE old_items SET kind='lecture', text=COALESCE(?, text) WHERE id=?", text, o.id); try { require('./docindex').enqueue('o' + o.id); } catch { /* */ } n++; }
+  return n; }
+function setKind(id, kind) { ensure(); const o = one('SELECT * FROM old_items WHERE id=?', id); if (!o) throw err('مش موجود', 404); if (!['lecture', 'questions'].includes(kind)) throw err('اختار النوع');
+  run('UPDATE old_items SET kind=? WHERE id=?', kind, id); if (kind === 'lecture' && !o.text && o.path) textOf(fs.readFileSync(o.path), o.name || o.title).then(t => run('UPDATE old_items SET text=? WHERE id=?', String(t || '').slice(0, 200000), id)).catch(() => null);
+  if (o.path) try { require('./docindex').enqueue('o' + id); } catch { /* */ } return { ok: true }; }
+// v2.46.5 every file of last year has a PDF copy (pages open, compared like a PDF); a failed one is converted again
+function toPdfAgain(id) { ensure(); const o = one('SELECT * FROM old_items WHERE id=?', id); if (!o || !o.path) throw err('الملف مش موجود', 404); const X = require('./docindex'); X.enqueue('o' + id, 5); run("UPDATE doc_index SET status='pending', tries=0 WHERE ref=?", 'o' + id); return { ok: true }; }
 async function textOf(buf, name) {
   const head = buf.slice(0, 4).toString('binary');
   if (head === '%PDF') { const f = path.join(require('node:os').tmpdir(), `oy-${crypto.randomBytes(5).toString('hex')}.pdf`); fs.writeFileSync(f, buf); try { return await sh('pdftotext', ['-layout', '-enc', 'UTF-8', f, '-']); } catch { return ''; } finally { try { fs.unlinkSync(f); } catch { /* */ } } }
@@ -110,7 +122,8 @@ function report(mid) {
   const olds = all('SELECT id, title, subject, kind, src, set_id, banked, path IS NOT NULL has_file FROM old_items WHERE module_id=? ORDER BY id', mid), cmp = all('SELECT * FROM old_cmp WHERE module_id=? ORDER BY id', mid);
   const titleOf = ref => ref.startsWith('f') ? (one('SELECT title FROM lfiles WHERE id=?', Number(ref.slice(1))) || {}).title : (one('SELECT name FROM lectures WHERE id=?', Number(ref.slice(1))) || {}).name;
   const used = new Set(cmp.map(c => c.old_id).filter(Boolean));
-  return { module: { id: m.id, name: m.name, course: setting(`oy_course_${mid}`) || null }, old: olds.map(o => ({ ...o, matched: used.has(o.id) })),
+  const pdfSt = id => { try { const r = one('SELECT status, pages FROM doc_index WHERE ref=?', 'o' + id); return r ? { st: r.status, pages: r.pages || null } : { st: 'none' }; } catch { return { st: 'none' }; } };
+  return { module: { id: m.id, name: m.name, course: setting(`oy_course_${mid}`) || null }, old: olds.map(o => ({ ...o, matched: used.has(o.id), pdf: o.has_file ? pdfSt(o.id) : null })),
     rows: cmp.map(c => ({ ref: c.ref, title: titleOf(c.ref), verdict: c.verdict, score: c.score, old: c.old_id ? (olds.find(o => o.id === c.old_id) || {}).title : null, diff: c.diff ? JSON.parse(c.diff) : null })),
     counts: { same: cmp.filter(c => c.verdict === 'same').length, changed: cmp.filter(c => c.verdict === 'changed').length, new: cmp.filter(c => c.verdict === 'new').length, old_not_yet: olds.filter(o => o.kind === 'lecture' && !used.has(o.id)).length, questions: olds.filter(o => o.kind === 'questions').length, banked: one("SELECT COUNT(*) n FROM qbank WHERE module_id=? AND guide_id IS NULL AND data LIKE '%\"old\":true%'", mid).n } };
 }
@@ -118,9 +131,9 @@ function removeItem(id) { ensure(); const o = one('SELECT * FROM old_items WHERE
 function modulesView() { ensure(); try { require('./modules').ensure(); } catch { /* */ } return all('SELECT m.id, m.name, m.status, b.code, b.id batch_id FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 ORDER BY b.code, m.term, m.ord').map(m => ({ ...m, old: one('SELECT COUNT(*) n FROM old_items WHERE module_id=?', m.id).n, nerdio_only: one('SELECT COUNT(*) n FROM nx_contents WHERE module_id=?', m.id).n })); }
 
 /* ---------- lectures that are only on Nerdio (this year's linked course) ---------- */
-async function syncNerdio() {
+async function syncNerdio(onlyMid) { /* v2.46.5 onlyMid: just this module (before showing a lecture on Nerdio) */
   ensure(); const NX = require('./nerdiomcp'); if (!NX.connected()) return 0; let n = 0;
-  for (const m of all('SELECT * FROM modules WHERE nerdio_course_id IS NOT NULL AND COALESCE(nerdio_ok,1)=1')) {
+  for (const m of all('SELECT * FROM modules WHERE nerdio_course_id IS NOT NULL AND COALESCE(nerdio_ok,1)=1').filter(m => !onlyMid || m.id === onlyMid)) {
     let c; try { c = await NX.course(m.nerdio_course_id); } catch { continue; } if (!c) continue;
     for (const s of c.sections || []) for (const x of s.content || []) { // v2.43 hidden ones too (marked): a lecture hidden in its own module is shown again instead of explained again
       run('INSERT INTO nx_contents(content_id,module_id,title,kind,section,url,created,seen_at,hidden,section_id) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(content_id) DO UPDATE SET module_id=excluded.module_id, title=excluded.title, section=excluded.section, url=excluded.url, seen_at=excluded.seen_at, hidden=excluded.hidden, section_id=excluded.section_id', x.id, m.id, cleanT(x.title), x.type, s.parentSectionId ? NX.cleanName(s.title) : null, x.url || null, x.createdAt || null, Date.now(), x.isHidden ? 1 : 0, s.id || null); n++; }
@@ -137,7 +150,7 @@ function nerdioOnly(mid, q) { const LD = require('./leaders'), xs = nerdioOnlyAl
 // leaders.pool(): known everywhere a lecture's status is looked up
 function poolItems(bid) { try { ensure(); const out = []; for (const m of all('SELECT id FROM modules WHERE batch_id=?', bid)) for (const x of nerdioOnlyAll(m.id).filter(x => x.kind === 'VIDEO' && !x.hidden)) out.push({ key: 'n' + x.content_id, kind: 'nerdio', id: x.content_id, title: x.title, subject: x.section, type: 'theory', status: 'done', status_label: 'على نيرديو ✅', at: x.created ? Date.parse(x.created) : null, module_id: m.id }); return out; } catch { return []; } }
 let lastSync = 0;
-async function tick() { ensure(); bankReady(); if (Date.now() - lastSync > 6 * 3600e3) { lastSync = Date.now(); await syncNerdio().catch(e => console.error('nx contents', e.message)); } }
+async function tick() { ensure(); bankReady(); await fixKinds().catch(e => console.error('oy kinds', e.message)); if (Date.now() - lastSync > 6 * 3600e3) { lastSync = Date.now(); await syncNerdio().catch(e => console.error('nx contents', e.message)); } }
 function reportText() { try { ensure(); const ms = all('SELECT DISTINCT module_id FROM old_items'); if (!ms.length) return ''; return '[موديولات السنة اللي فاتت] ' + ms.map(x => { const r = report(x.module_id); return `${r.module.name}: نفس القديمة ${r.counts.same} · اتغيرت ${r.counts.changed} · جديدة ${r.counts.new} · أسئلة قديمة في البنك ${r.counts.banked}`; }).join(' | '); } catch { return ''; } }
 const nerdioVisible = mid => nerdioOnlyAll(mid).filter(x => !x.hidden);
-module.exports = { nerdioVisible, textOf, textSim, bufOfRef, ensure, addFile, pullNerdio, compareOne, compareModule, forFile, report, removeItem, modulesView, syncNerdio, nerdioOnly, nerdioOnlyAll, poolItems, tick, bankReady, reportText, textSim, diffLines };
+module.exports = { fixKinds, setKind, toPdfAgain, isQ, nerdioVisible, textOf, textSim, bufOfRef, ensure, addFile, pullNerdio, compareOne, compareModule, forFile, report, removeItem, modulesView, syncNerdio, nerdioOnly, nerdioOnlyAll, poolItems, tick, bankReady, reportText, textSim, diffLines };

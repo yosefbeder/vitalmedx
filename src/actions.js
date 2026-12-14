@@ -79,6 +79,9 @@ async function createLecture(u, body, files = {}) {
 }
 
 // delete a lecture: the manager any time; whoever sent it (coordinator/supervisor) only before the doctor delivers anything
+// v2.46.5 why the delete button isn't there (shown instead of nothing)
+function cancelWhy(u, l) { if (!l || canCancel(u, l)) return null; if (l.settlement_id) return 'الدكتور اتحاسب عليها خلاص، فمش بتتمسح'; if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) return null;
+  if (u.role === 'coordinator') return null; if (l.self_rev) return 'مراجعة الدكتور بعتها بنفسه واتوافق عليها'; return 'مش من دفعاتك'; }
 function canCancel(u, l) {
   if (!l || l.settlement_id) return false;
   if (u.role === 'admin') return true;
@@ -140,4 +143,4 @@ async function sendChat(from, to, { body, file } = {}) {
   return { id, delivered };
 }
 
-module.exports = { revCoordinators, doctorRevision, HttpError, fail, createLecture, canCancel, cancelLecture, parseCovers, canChat, chatContacts, sendChat, CHAT_PEERS };
+module.exports = { cancelWhy, revCoordinators, doctorRevision, HttpError, fail, createLecture, canCancel, cancelLecture, parseCovers, canChat, chatContacts, sendChat, CHAT_PEERS };

@@ -10,7 +10,10 @@ const D = require('./db');
 const L = require('./logic');
 
 const TYPES = { theory: 'نظري', practical: 'عملي', revision: 'مراجعة', collection: 'تجميعات' };
-const ST = { draft: 'لسه الليدر بيكمّل بياناته', new: 'وصل · مستني تعديل', sup: 'اتعدلت واتبعتت للمشرف', doctor: 'اتبعتت للدكتور', done: 'اتشرحت ✅', dup: 'اتبعتت قبل كده', cancel: 'ملغية', reused: 'مش متغيرة عن السنة اللي فاتت · اترفعت ✅' };
+const ST = { draft: 'لسه الليدر بيكمّل بياناته', new: 'وصل · مستني تعديل', sup: 'اتعدلت واتبعتت للمشرف', doctor: 'اتبعتت للدكتور', done: 'اتشرحت ✅', dup: 'اتبعتت قبل كده', cancel: 'ملغية', reused: 'مش متغيرة عن السنة اللي فاتت' };
+// v2.46.5 «اترفعت» only once it's really shown on Nerdio
+const nxLabel = f => { let st = null; try { st = f.nx_show ? JSON.parse(f.nx_show) : null; } catch { /* */ } return !st || st.state === 'none' ? '' : st.state === 'done' ? ' · 👁 ظاهرة على نيرديو ✅' : ' · ⏳ مستنية إظهار على نيرديو'; };
+const stLabel = f => (ST[f.status] || f.status) + (f.status === 'reused' ? nxLabel(f) : '');
 const NOTE_KINDS = { cancelled: 'المحاضرة اتلغت', not_ours: 'مش علينا نشرحها', done_before: 'اتشرحت قبل كده', other: 'ملاحظة' };
 
 D.core.exec('CREATE TABLE IF NOT EXISTS ld_bots(aid INTEGER PRIMARY KEY, token TEXT, username TEXT, secret TEXT)');
@@ -30,7 +33,7 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS leader_log(leader_id INTEGER, kind TEXT, day TEXT, PRIMARY KEY(leader_id, kind, day));`);
   for (const c of ['by_user INTEGER', 'batch_id INTEGER']) { try { D.cur().exec('ALTER TABLE leader_msgs ADD COLUMN ' + c); } catch {} }
   for (const c of ['src TEXT', 'src_leader INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} }
-  for (const c of ['mean_cmp TEXT', 'mean_at INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} } // v2.45 the compare by meaning, done by itself
+  for (const c of ['mean_cmp TEXT', 'mean_at INTEGER', 'nx_show TEXT']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} } // v2.45 the compare by meaning, done by itself
   try { D.cur().exec("ALTER TABLE leaders ADD COLUMN kind TEXT NOT NULL DEFAULT 'leader'"); } catch {} // v2.45 a student can be added to the bot too (sends files like a leader, not counted as a leader)
 }
 const one = (s, ...a) => D.one(s, ...a), all = (s, ...a) => D.all(s, ...a), run = (s, ...a) => D.run(s, ...a);
@@ -327,7 +330,7 @@ function prevStatus(ref, extra = {}) {
   if (k === 'l') return lec(id);
   if (k === 'f') { const f = one('SELECT * FROM lfiles WHERE id=?', id); if (!f) return null; const lid = f.lecture_id || f.dup_lecture; if (lid) { const x = lec(lid); if (x) return { ...x, code: `ملف ${f.id} · ${x.code}`, title: f.title || x.title }; }
     if (f.dup_of && f.dup_of !== id) { const x = prevStatus('f' + f.dup_of); if (x) return { ...x, code: `ملف ${f.id}`, title: f.title }; }
-    const st = ['dup', 'reused'].includes(f.status) ? '♻️ اتقفلت إنها اتشرحت قبل كده' : f.status === 'closed' ? '🚫 اتقفلت' : '📥 وصلت قبل كده ولسه في الدورة (مراجعة / اختيار دكتور)';
+    const st = f.status === 'reused' ? '🗃 مش متغيرة عن السنة اللي فاتت' + nxLabel(f) : ['dup'].includes(f.status) ? '♻️ اتقفلت إنها اتشرحت قبل كده' : f.status === 'closed' ? '🚫 اتقفلت' : '📥 وصلت قبل كده ولسه في الدورة (مراجعة / اختيار دكتور)';
     return { key: 'cycle', st, code: `ملف ${f.id}`, title: f.title }; }
   if (k === 'o') { let t = ''; try { const o = one('SELECT title FROM old_items WHERE id=?', id); t = o ? o.title : ''; } catch { /* */ } return { key: 'old', st: '🗃 اتشرحت السنة اللي فاتت', code: '', title: t }; }
   return null;
@@ -442,14 +445,16 @@ function act(u, f, a, x = {}) {
   else if (a === 'doctor') run("UPDATE lfiles SET status='doctor', doc_at=COALESCE(doc_at,?), doc_by=COALESCE(doc_by,?), lecture_id=COALESCE(?, lecture_id) WHERE id=?", n, u.id, x.lecture_id || null, f.id);
   else if (a === 'done') run("UPDATE lfiles SET status='done', doc_at=COALESCE(doc_at,?), done_at=COALESCE(done_at,?), done_by=COALESCE(done_by,?) WHERE id=?", n, n, u.id, f.id);
   else if (a === 'reused') { if (!['new', 'sup'].includes(f.status)) throw Object.assign(new Error('الملف ده اتقفل أو اتبعت للدكتور خلاص'), { status: 400 });
-    run("UPDATE lfiles SET status='reused', closed_at=?, closed_by=? WHERE id=?", n, u.id, f.id); }
+    run("UPDATE lfiles SET status='reused', closed_at=?, closed_by=? WHERE id=?", n, u.id, f.id);
+    if (x.nx_show) run('UPDATE lfiles SET nx_show=? WHERE id=?', JSON.stringify(x.nx_show), f.id); /* v2.46.5 already shown on Nerdio */
+    else { const aid = D.aid(); setImmediate(() => D.withAcademy(aid, () => require('./autocoord').nxShowStart(f.id, u).catch(e => console.error('nx show', e.message)))); } } // v2.46.5 the follower + the supervisor show it on Nerdio
   else if (a === 'dup') { if (!x.dup_of && !x.dup_lecture) throw Object.assign(new Error('اختار المحاضرة اللي اتبعتت قبل كده'), { status: 400 });
     run("UPDATE lfiles SET status='dup', dup_of=?, dup_lecture=?, closed_at=?, closed_by=? WHERE id=?", x.dup_of || null, x.dup_lecture || null, n, u.id, f.id);
     { const ps = prevStatus(x.dup_lecture ? 'l' + x.dup_lecture : 'f' + x.dup_of), aid = D.aid(); if (ps) setImmediate(() => D.withAcademy(aid, () => tellSender(f.id, ps).catch(() => null))); } } // v2.43 the sender hears what happened to it
   else if (a === 'cancel' || a === 'note') { const note = String(x.note || '').trim().slice(0, 1000), kind = NOTE_KINDS[x.note_kind] ? x.note_kind : 'other'; if (!note && kind === 'other') throw Object.assign(new Error('اكتب الملاحظة'), { status: 400 });
     run(`UPDATE lfiles SET note=?, note_kind=?, note_by=?, note_at=?${a === 'cancel' ? ", status='cancel', closed_at=?, closed_by=?" : ''} WHERE id=?`, note || null, kind, u.id, n, ...(a === 'cancel' ? [n, u.id] : []), f.id);
     if (f.by_user && f.by_user !== u.id) { const cs = one('SELECT tg_id FROM users WHERE id=?', f.by_user); if (cs && cs.tg_id) require('./bot').send(cs.tg_id, `📝 ملاحظة على المحاضرة اللي بعتّها «${f.title}» (دفعة ${batchOf(f.batch_id).code}):\n${NOTE_KINDS[kind]}${note ? `: ${note}` : ''}${a === 'cancel' ? '\n(اتقفلت ومش هتتشرح)' : ''}\n— ${u.name}`).catch(() => null); } }
-  else if (a === 'undo') { const back = { done: ['doctor', 'done_at=NULL, done_by=NULL'], doctor: [f.sup_at ? 'sup' : 'new', 'doc_at=NULL, doc_by=NULL, lecture_id=NULL'], sup: ['new', 'sup_at=NULL, sup_by=NULL'], dup: ['new', 'dup_of=NULL, dup_lecture=NULL, closed_at=NULL, closed_by=NULL'], cancel: ['new', 'closed_at=NULL, closed_by=NULL'], reused: ['new', 'closed_at=NULL, closed_by=NULL'] }[f.status];
+  else if (a === 'undo') { const back = { done: ['doctor', 'done_at=NULL, done_by=NULL'], doctor: [f.sup_at ? 'sup' : 'new', 'doc_at=NULL, doc_by=NULL, lecture_id=NULL'], sup: ['new', 'sup_at=NULL, sup_by=NULL'], dup: ['new', 'dup_of=NULL, dup_lecture=NULL, closed_at=NULL, closed_by=NULL'], cancel: ['new', 'closed_at=NULL, closed_by=NULL'], reused: ['new', 'closed_at=NULL, closed_by=NULL, nx_show=NULL'] }[f.status]; if (f.status === 'reused') { try { run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result='اترجعت' WHERE kind='nxshow' AND lfile_id=? AND status='pending'", n, u.id, f.id); } catch { /* */ } } // v2.46.5 nothing left to show
     if (!back) throw Object.assign(new Error('مفيش خطوة ترجعها'), { status: 400 }); run(`UPDATE lfiles SET status=?, ${back[1]} WHERE id=?`, back[0], f.id); }
   else if (a === 'edit') { // v2.41 supervisor/admin fix anything about the file: title, subject, module, type
     if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) throw Object.assign(new Error('مش مسموح'), { status: 403 }); // v2.45.1 the batch follower fixes it too (first review)
@@ -478,7 +483,9 @@ async function onTeamCb(q, u) {
   const bot = require('./bot'), [, k, id, other] = String(q.data).split(':'), f = one('SELECT * FROM lfiles WHERE id=?', Number(id));
   if (!f) return bot.answer(q, 'الملف مش موجود');
   try {
-    if (k === 'tg') { const r = await require('./autocoord').teamGo(u, f.id, other ? Number(other) : null); await bot.answer(q, '🚀'); await bot.editKeyboard(q, []).catch(() => null); return bot.send(q.message.chat.id, `✅ «${f.title}»: هتكمّل تلقائي وهتروح لـ ${require('./autocoord').dr(r.doctor)} لوحدها. لو عايز دكتور تاني أو دفعة تانية غيّرها من الداشبورد ← 📥 الملفات الواردة.`); }
+    if (k === 'tg' || k === 'ts') { const AC = require('./autocoord'); // v2.46.5 no subject on the file → it's chosen first (the doctor follows from it)
+      if (k === 'tg' && !AC.sidOf(f)) { const subs = AC.batchSubjects(f.batch_id).slice(0, 24); await bot.answer(q); return bot.send(q.message.chat.id, `📚 «${f.title}»: اختار المادة الأول، والدكتور المقترح هيتحدد منها:`, { reply_markup: { inline_keyboard: subs.reduce((rows, x, i) => { if (i % 2 === 0) rows.push([]); rows[rows.length - 1].push({ text: x.name.slice(0, 30), callback_data: `ldf:ts:${f.id}:${x.id}` }); return rows; }, []) } }); }
+      const r = await AC.teamGo(u, f.id, k === 'tg' && other ? Number(other) : null, k === 'ts' ? { subject_id: Number(other) } : {}); await bot.answer(q, '🚀'); await bot.editKeyboard(q, []).catch(() => null); return bot.send(q.message.chat.id, `✅ «${f.title}»: هتكمّل تلقائي وهتروح لـ ${require('./autocoord').dr(r.doctor)} لوحدها. لو عايز دكتور تاني أو دفعة تانية غيّرها من الداشبورد ← 📥 الملفات الواردة.`); }
     if (k === 'p') { const cand = similar(f, 0.3).slice(0, 6); if (!cand.length) return bot.answer(q, 'مش لاقي محاضرة شبهها. اختارها من الداشبورد ← الليدرز والملفات');
       await bot.answer(q); return bot.send(q.message.chat.id, `«${f.title}» اتبعتت قبل كده؟ اختار هي نفس أنهي واحدة:`, { reply_markup: { inline_keyboard: cand.map(c => [{ text: `${c.title.slice(0, 40)} · ${c.status_label} · ${Math.round(c.score * 100)}%`, callback_data: `ldf:pd:${f.id}:${c.key}` }]) } }); }
     const a = { s: 'sup', d: 'doctor', x: 'done', pd: 'dup', r: 'reused' }[k]; if (!a) return bot.answer(q);
@@ -503,7 +510,7 @@ function pool(bid) {
   const fsx = all("SELECT * FROM lfiles WHERE batch_id=? AND status<>'draft' ORDER BY id DESC LIMIT 2000", bid);
   const linked = new Set(fsx.map(f => f.lecture_id).filter(Boolean));
   let ls = []; try { ls = all('SELECT l.*, d.name doctor FROM lectures l LEFT JOIN users d ON d.id=l.doctor_id WHERE l.batch_id=? AND l.sent_at>? ORDER BY l.id DESC LIMIT 2000', bid, Date.now() - 365 * L.DAY).filter(l => !linked.has(l.id)); } catch {}
-  return [...fsx.map(f => ({ key: 'f' + f.id, kind: 'file', id: f.id, title: f.title || f.file_name, subject: subjLabel(f), type: f.type, status: f.status, status_label: ST[f.status], at: f.received_at, module_id: f.module_id, sha1: f.sha1 || (f.link ? 'L:' + f.link : null), lecture_id: f.lecture_id })),
+  return [...fsx.map(f => ({ key: 'f' + f.id, kind: 'file', id: f.id, title: f.title || f.file_name, subject: subjLabel(f), type: f.type, status: f.status, status_label: stLabel(f), at: f.received_at, module_id: f.module_id, sha1: f.sha1 || (f.link ? 'L:' + f.link : null), lecture_id: f.lecture_id })),
     ...ls.map(l => ({ key: 'l' + l.id, kind: 'lecture', id: l.id, title: l.name, subject: l.subject_id ? (one('SELECT name FROM subjects WHERE id=?', l.subject_id) || {}).name : null, type: l.type, status: l.video_at ? 'done' : 'doctor', status_label: lectureStatus(l), at: l.sent_at, doctor: l.doctor })), ...require('./oldyear').poolItems(bid)]; // v2.40 + lectures that are only on Nerdio
 }
 function similar(f, min = 0.3) {
@@ -540,8 +547,8 @@ async function manualAlert(fid) {
 function row(f, c = cfg()) { const mean = meanOf(f);
   const ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, b = batchOf(f.batch_id);
   return { id: f.id, batch_id: f.batch_id, batch: b.code, uni: b.uni, module_id: f.module_id, module: modName(f.module_id), title: f.title, subject_id: f.subject_id || null, subject: subjLabel(f), type: f.type, type_label: TYPES[f.type] || '', file_name: f.file_name, has_file: !!(f.path || f.file_id), link: f.link || null, size: f.size,
-    leader: ld && ld.name, by_cs: f.by_user ? userName(f.by_user) : null, by_staff: f.by_user ? staffWho(f) : null, src: f.src || null, src_label: srcLabel(f), status: f.status, status_label: ST[f.status], received_at: f.received_at, sup_at: f.sup_at, doc_at: f.doc_at, done_at: f.done_at, closed_at: f.closed_at,
-    sup_by: userName(f.sup_by), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? true : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, same_as: ['new', 'sup', 'doctor'].includes(f.status) && !f.dup_of && !f.dup_lecture ? sameAs(f.id) : null, mean: mean ? mean.note : null, mean_at: f.mean_at || null, ...lateOf(f, c) };
+    leader: ld && ld.name, by_cs: f.by_user ? userName(f.by_user) : null, by_staff: f.by_user ? staffWho(f) : null, src: f.src || null, src_label: srcLabel(f), status: f.status, status_label: stLabel(f), nx_show: (() => { try { return f.nx_show ? JSON.parse(f.nx_show) : null; } catch { return null; } })(), received_at: f.received_at, sup_at: f.sup_at, doc_at: f.doc_at, done_at: f.done_at, closed_at: f.closed_at,
+    sup_by: userName(f.sup_by), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? /"state":"done"/.test(f.nx_show || '') : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, same_as: ['new', 'sup', 'doctor'].includes(f.status) && !f.dup_of && !f.dup_lecture ? sameAs(f.id) : null, mean: mean ? mean.note : null, mean_at: f.mean_at || null, ...lateOf(f, c) };
 }
 function list(u, q = {}) {
   ensure(); const ids = L.batchIds(u), c = cfg(), w = [], a = [];

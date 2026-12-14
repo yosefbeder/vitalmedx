@@ -161,3 +161,14 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 ## v2.46.4 delivered
 1. «✏️ تعديل» in the incoming files never opened (the subjects list comes inside {subjects}; broken since 2.41). It opens now, shows the file's own subject and module, and sends only what was changed (a list that didn't load can't wipe the subject or the module).
 2. Browser checks: every open / edit / view button in every section, for every role, opens without a JS error.
+
+## v2.46.5 delivered
+- «كمّل تلقائي» (dashboard + leaders bot): the subject is chosen first; the doctors follow from the subject.
+- Guide review «المتابع والمشرف مع بعض» (`guide_review='both'`): both get it, the first one decides, the other is told who decided. The batch follower sees «🗳 القرارات».
+- Sending to the doctor asks «متأكد؟» (dashboard popup + bot «أيوه ابعت / لأ»). Without the guide / the original file / a big file without a guide: the reason is required and kept on the decision.
+- A lecture that can't be deleted says why (settled for the doctor / not your batch …).
+- «مش متغيرة عن السنة اللي فاتت» → «👁 ظهّر الشرح على نيرديو»: this year's course is read again, the hidden video (+ its notes) that is clearly the same is shown by itself; otherwise the follower + the supervisor get «👁 أظهر: …» buttons (bot + «🗳 القرارات»), «✅ ظهّرته بنفسي», «🆕 محتاجة شرح جديد» (hides back what was shown automatically and sends the file on). No more «اترفعت ✅» until it is really shown.
+- A file 100% the same as last year's file of the same module is closed by itself (old upload compare and content compare), then the show flow above.
+- «🔍 مقارنة الملف»: last year's result comes first («🗃 نفس ملف السنة اللي فاتت 100%»), with «📄 قارن الصفحات» (last year's file opens from its PDF copy).
+- Last year's files: «examine / examination / past…» no longer turn a lecture into «questions» (fixed once on the server), «↔️ دي محاضرة / دي أسئلة», a PDF column («PDF ✓ · 📄 صفحاته» / «❌ فشل · 🔄 حوّل تاني»); every file of last year gets its PDF copy.
+- Files closed as «مش متغيرة» in the 30 days before this version go through the same show flow (one per tick, at most 40).

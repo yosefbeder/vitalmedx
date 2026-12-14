@@ -24,7 +24,7 @@ module.exports = function register(route) {
     const used = all('SELECT DISTINCT batch_id, subject_id FROM lectures WHERE subject_id IS NOT NULL');
     const c = AC.cfg();
     return {
-      cfg: u.role === 'admin' ? c : { video_auto: c.video_auto }, ai: require('./claude').enabled(), can_decide: ['admin', 'supervisor'].includes(u.role),
+      cfg: u.role === 'admin' ? c : { video_auto: c.video_auto }, ai: require('./claude').enabled(), can_decide: ['admin', 'supervisor'].includes(u.role), can_review: u.role === 'coordinator', /* v2.46.5 the batch follower takes the decisions of his batches (القرارات) */
       batches: bs.map(b => { const hid = new Set(AC.hiddenSubjects(b.id)); return { ...b, mapping: AC.mapping(b.id), subjects: [...new Set([...modSubj, ...used].filter(x => x.batch_id === b.id && !hid.has(x.subject_id)).map(x => x.subject_id))] }; }),
       subjects: all('SELECT id, name FROM subjects WHERE active=1 ORDER BY name'),
       doctors: all("SELECT u.id, u.name FROM users u WHERE u.role='doctor' AND u.active=1 ORDER BY u.name"),
@@ -58,7 +58,7 @@ module.exports = function register(route) {
   route('POST', '/api/ac/jobs/:id', async ({ u, p: params, body }) => {
     staff(u); AC.ensure(); // v2.40 the batch follower decides the first look / review when the settings say so (decide() checks)
     const j = one('SELECT * FROM ac_jobs WHERE id=?', int(params.id)) || fail(404, 'مش موجود');
-    return wrap(() => AC.decide(u, j, String(body.action || ''), { doctor_id: int(body.doctor_id), note: body.note }));
+    return wrap(() => AC.decide(u, j, String(body.action || ''), { doctor_id: int(body.doctor_id), note: body.note, reason: typeof body.reason === 'string' ? body.reason.slice(0, 500) : undefined, i: body.i != null ? int(body.i) : undefined }));
   });
   // v2.34 the file before / after cleaning, and the supervisor's own edited copy
   route('GET', '/api/ac/jobs/:id/file', async ({ u, p, q, res }) => {

@@ -127,7 +127,7 @@ function seedAll() {
   ensure(); let n = 0;
   try { for (const f of all("SELECT id, received_at FROM lfiles WHERE (file_id IS NOT NULL OR path IS NOT NULL) AND id NOT IN (SELECT lfile_id FROM doc_index WHERE lfile_id IS NOT NULL)")) { enqueue('f' + f.id, (f.received_at || 0) > Date.now() - 3 * 864e5 ? 6 : 0); n++; } } catch { /* no lfiles */ }
   for (const l of all("SELECT id, sent_at FROM lectures WHERE (lec_file IS NOT NULL OR lec_path IS NOT NULL) AND ('l'||id) NOT IN (SELECT ref FROM doc_index)")) { enqueue('l' + l.id, (l.sent_at || 0) > Date.now() - 3 * 864e5 ? 6 : 0); n++; }
-  try { for (const o of all("SELECT id FROM old_items WHERE kind='lecture' AND path IS NOT NULL AND ('o'||id) NOT IN (SELECT ref FROM doc_index)")) { enqueue('o' + o.id); n++; } } catch { /* no old items */ }
+  try { for (const o of all("SELECT id FROM old_items WHERE path IS NOT NULL AND ('o'||id) NOT IN (SELECT ref FROM doc_index)") /* v2.46.5 every file of last year gets its PDF copy */) { enqueue('o' + o.id); n++; } } catch { /* no old items */ }
   return n;
 }
 let busy = false;

@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.4';
+const VERSION = '2.46.5';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -383,7 +383,7 @@ route('GET', '/api/lectures/:id', async ({ u, p }) => {
   const d = sanitizeLecture(l, u); d.has_lec_file = !!(l.lec_file || l.lec_path); delete d.lec_path;
   if (u.role !== 'doctor') { try { const lf = one('SELECT id, leader_id, by_user, note, note_kind FROM lfiles WHERE lecture_id=? ORDER BY id LIMIT 1', l.id); if (lf) { const ld = lf.leader_id ? one('SELECT name FROM leaders WHERE id=?', lf.leader_id) : null, bu = lf.by_user ? one('SELECT name FROM users WHERE id=?', lf.by_user) : null; d.from_file = { id: lf.id, by: ld ? `الليدر ${ld.name}` : bu ? bu.name : null, note: lf.note_kind === 'sender' ? lf.note : null }; } } catch { /* no leaders yet */ } }
   if (u.role !== 'doctor') { try { d.follow = require('./docfollow').view(l.id); } catch { /* */ } }
-  { const LX = require('./lecx'); d.prep_label = LX.prepLabel(l); d.parts_done = LX.partsDone(l); d.base_price = LX.basePrice(l); d.price_reason = l.price_reason || null; if (u.role !== 'doctor') { d.price_reqs = LX.requests(l.id); d.parts_list = LX.parts(l.id).map(x => ({ n: x.n, at: x.at })); d.quick_alert = !!l.quick_alert; } delete d.video_uid; } if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
+  { const LX = require('./lecx'); d.prep_label = LX.prepLabel(l); d.parts_done = LX.partsDone(l); d.base_price = LX.basePrice(l); d.price_reason = l.price_reason || null; if (u.role !== 'doctor') { d.price_reqs = LX.requests(l.id); d.parts_list = LX.parts(l.id).map(x => ({ n: x.n, at: x.at })); d.quick_alert = !!l.quick_alert; } delete d.video_uid; } if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); d.cancel_why = ACT_.cancelWhy(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
   if (u.role === 'cs') for (const k of ['price', 'base_price', 'price_log', 'price_reqs', 'price_reason', 'settlement_id']) delete d[k];
   return d;
 });
@@ -438,7 +438,9 @@ route('GET', '/api/lfiles', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش
 route('GET', '/api/lfiles/stats', async ({ u, q }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return LD.stats(u, Number(q.days) || 30); });
 route('GET', '/api/lfiles/search', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return LD.search(u, q); });
 route('POST', '/api/lfiles/ai-search', async ({ u, body }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return ldErr(() => LD.aiSearch(u, body)); });
-route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } const mean = LD.meanOf(f); return { file: LD.row(f), similar: sim.slice(0, 12), mean: mean ? mean.list : null, mean_note: mean ? mean.note : null }; });
+route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } const mean = LD.meanOf(f);
+  let old_same = null; try { const r = require('./docindex').result('f' + f.id); const o = r && (r.old || []).find(x => x.content >= ((r.th || {}).review || 75)); if (o) old_same = { ref: o.ref, title: o.title, content: o.content, same: o.content >= ((r.th || {}).same || 90), module: o.module || null }; } catch { /* */ } // v2.46.5 the compare with LAST YEAR's file, shown on top
+  return { file: LD.row(f), similar: sim.slice(0, 12), mean: mean ? mean.list : null, mean_note: mean ? mean.note : null, old_same }; });
 route('POST', '/api/lfiles/:id/ai-compare', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return ldErr(async () => { if (!LD.canAct(u, f) && u.role !== 'cs') fail(403, 'مش مسموح'); const r = await LD.meanRun(f.id); if (!r) return LD.aiCompare(u, f); return r.list; }); });
 route('POST', '/api/lfiles/:id/act', async ({ u, p, body }) => { LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
   return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind, title: str(body.title, 200) || null, subject_id: body.subject_id, module_id: body.module_id, type: body.type, batch_id: body.batch_id, doctor_id: body.doctor_id, reason: str(body.reason, 500) }))); });
@@ -1254,7 +1256,7 @@ route('PUT', '/api/settings', async ({ u, body }) => {
   for (const [k, lo, hi] of [['pb_base', 0, 100], ['pb_step', 1, 100], ['pb_amount', 0, 1e6]]) if (k in body && body[k] !== '') { const n = Number(body[k]); if (!(n >= lo && n <= hi)) fail(400, 'أرقام البونص غلط'); run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(n)); }
   // v2.39 the new way of working (owner switches): questions file from doctors, batch-follower scores, the lecture guide, dollar rate
   // v2.40 first look before any work, who reviews the guide before the doctor
-  if ('guide_review' in body) { if (!['follower', 'supervisor', 'none'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); run("INSERT INTO settings(key,value) VALUES('guide_review',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.guide_review); }
+  if ('guide_review' in body) { if (!['follower', 'supervisor', 'both', 'none'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); run("INSERT INTO settings(key,value) VALUES('guide_review',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.guide_review); }
   if ('guide_review_min' in body) { const n = int(body.guide_review_min); if (!(n >= 5 && n <= 1440)) fail(400, 'المهلة من 5 دقايق لـ 1440'); run("INSERT INTO settings(key,value) VALUES('guide_review_min',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   for (const k of ['q_required', 'coord_scores', 'guide_on', 'precheck_on']) if (k in body) run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, body[k] === true || body[k] === '1' || body[k] === 'on' ? '1' : '0');
   if ('usd_egp' in body) { const n = Number(body.usd_egp); if (!(n > 1 && n < 1000)) fail(400, 'سعر الدولار غلط'); run("INSERT INTO settings(key,value) VALUES('usd_egp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
@@ -1593,7 +1595,7 @@ route('GET', '/api/work-settings', async ({ u }) => { if (!require('./vis').can(
 route('PUT', '/api/work-settings', async ({ u, body }) => {
   if (!require('./vis').can(u, 'set_work')) fail(403, 'مش مسموح'); const set = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v));
   if ('precheck_on' in body) set('precheck_on', body.precheck_on ? '1' : '0');
-  if ('guide_review' in body) { if (!['follower', 'supervisor', 'none'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); set('guide_review', body.guide_review); }
+  if ('guide_review' in body) { if (!['follower', 'supervisor', 'both', 'none'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); set('guide_review', body.guide_review); }
   if ('guide_review_min' in body) { const n = int(body.guide_review_min); if (!(n >= 5 && n <= 1440)) fail(400, 'المهلة من 5 دقايق لـ 1440'); set('guide_review_min', n); }
   // v2.41 doctor confirmed at the start · matching % (name / content / last year) · questions only or summary + questions (academy > university > batch)
   if ('doctor_confirm' in body) set('doctor_confirm', body.doctor_confirm ? '1' : '0');

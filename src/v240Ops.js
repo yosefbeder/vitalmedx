@@ -87,5 +87,7 @@ module.exports = function register(route) {
   route('POST', '/api/oldyear/:mid/pull', async ({ u, p, body }) => { boss(u); const m = modOk(u, int(p.mid)); const link = str(body.link, 400) || fail(400, 'ابعت لينك كورس السنة اللي فاتت على نيرديو'); return wrap(() => OY.pullNerdio(u, m.id, link)); });
   route('POST', '/api/oldyear/:mid/compare', async ({ u, p }) => { boss(u); const m = modOk(u, int(p.mid)); return wrap(() => OY.compareModule(m.id)); });
   route('DELETE', '/api/oldyear/items/:id', async ({ u, p }) => { boss(u); const it = one('SELECT module_id FROM old_items WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); modOk(u, it.module_id); return wrap(() => OY.removeItem(int(p.id))); });
+  route('POST', '/api/oldyear/items/:id/kind', async ({ u, p, body }) => { boss(u); const it = one('SELECT module_id FROM old_items WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); modOk(u, it.module_id); return wrap(() => OY.setKind(int(p.id), String(body.kind || ''))); }); // v2.46.5
+  route('POST', '/api/oldyear/items/:id/pdf', async ({ u, p }) => { boss(u); const it = one('SELECT module_id FROM old_items WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); modOk(u, it.module_id); return wrap(() => OY.toPdfAgain(int(p.id))); });
   route('POST', '/api/oldyear/sync-nerdio', async ({ u }) => { admin(u); return { items: await wrap(() => OY.syncNerdio()) }; });
 };
