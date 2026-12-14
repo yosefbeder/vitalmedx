@@ -144,4 +144,5 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 ## v2.46.1 delivered
 1. «🧑‍⚕️ دكاترة Nerdio» is a section of its own (a separate project): its tabs in the sidebar hub, plus «🤖 البوت والتنبيهات» (its bot, the team link, the owner's alerts on its own bot instead of the Vital bot) and its own AI key/model in «⚙️ الربط والإعدادات» (falls back to the main academy's key only while it has none; this month's spend shown).
 2. Review against 2.44.2 and the unreleased 2.45.x: a follower with «إعدادات الشغل» was always bounced to خدمات الطلبة (fixed); a hidden part of «فريق المتابعة» no longer shows as a hub tab that opens another part; keys / models in the work settings and the batches tree are the owner's only (the team never sees AI words, and a supervisor saving can't wipe them); a learned doctor who left no longer breaks «كمّل تلقائي».
-3. Tests: every hub tab must open the very part it names (flows), every Nerdio tab has its place (e2e).
+3. Second review: revisions every 3 lectures kept counting after the doctor's monthly settlement (paid lectures dropped out) and ignored lectures without a module (now by subject); the cleaning shows the file's own university logos first as examples.
+4. Tests: every hub tab must open the very part it names (flows), every Nerdio tab has its place (e2e).
