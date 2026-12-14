@@ -57,6 +57,7 @@ class Client {
 const hook = upd => fetch(`http://127.0.0.1:${PORT}/tg/${SECRET}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': SECRET }, body: JSON.stringify(upd) });
 const SLOW = Number(process.env.VMX_TEST_SLOW || 4); // short waits for async bot replies: generous, so a slow machine never fails a test by timing
 const sleep = ms => new Promise(r => setTimeout(r, ms <= 500 ? ms * SLOW : ms));
+const until = async (fn, ms = 6000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (fn()) return true; await new Promise(r => setTimeout(r, 50)); } return !!fn(); }; // waits for an async bot reply instead of guessing a time
 let upd = 1;
 const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5000, from: { id: from }, chat: { id: from }, date: 0, ...extra } });
 
@@ -172,9 +173,9 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; await hook(msg(6001, { text: 'افتح #' + T.id })); await sleep(100);
       ok(tgCalls.some(c => /اتفتح تاني/.test(c.body.text || '')) && (await cs.req('GET', '/api/tickets')).find(t => t.id === T.id).stage === 'deliver', 'reopen from the bot by code');
       await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'deliver' });
-      tgCalls.length = 0; await hook(cbq(6001, 'tro:' + T.id)); await sleep(100); ok((await cs.req('GET', '/api/tickets')).find(t => t.id === T.id).stage === 'deliver', 'reopen button in the bot');
+      tgCalls.length = 0; await hook(cbq(6001, 'tro:' + T.id)); await until(() => tgCalls.some(c => /هتتضاف على السؤال/.test(c.body.text || ''))); ok((await cs.req('GET', '/api/tickets')).find(t => t.id === T.id).stage === 'deliver', 'reopen button in the bot');
       ok(tgCalls.some(c => /هتتضاف على السؤال/.test(c.body.text || '') && /cq:end/.test(JSON.stringify(c.body.reply_markup || {}))), 'v2.41 after reopening, messages go to the same question until «خلصت»');
-      await hook(cbq(6001, 'cq:end:0')); await sleep(80); ok(tgCalls.some(c => /خلصت\. الرسايل الجاية/.test(c.body.text || '')), 'v2.41 «خلصت» ends it');
+      await hook(cbq(6001, 'cq:end:0')); await until(() => tgCalls.some(c => /خلصت\. الرسايل الجاية/.test(c.body.text || ''))); ok(tgCalls.some(c => /خلصت\. الرسايل الجاية/.test(c.body.text || '')), 'v2.41 «خلصت» ends it');
       await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'deliver' }); tgCalls.length = 0;
       { const T0 = (await cs.req('GET', '/api/tickets')).find(t => t.id === T.id); for (const q of ['#' + T.id, String(T.id), 'سؤال ' + T.id]) { tgCalls.length = 0; await hook(msg(6001, { text: q })); await sleep(80);
           ok(tgCalls.some(c => (c.body.text || '').includes('#' + T.id) && (c.body.text || '').includes(T0.body.slice(0, 20)) && /tho:t/.test(JSON.stringify(c.body.reply_markup || {}))), `v2.46.2 «${q}» in the bot → the whole question from the start, with «افتح»`); }
