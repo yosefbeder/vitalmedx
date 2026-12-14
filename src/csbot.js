@@ -27,6 +27,7 @@ function ensure() {
   try { D.cur().exec('ALTER TABLE tickets ADD COLUMN cs_chat TEXT'); } catch { /* there */ }
   try { require('./modules').ensure(); require('./nerdio').ensure(); } catch { /* */ }
   try { D.cur().exec('ALTER TABLE modules ADD COLUMN share_link TEXT'); } catch { /* there */ }
+  try { if (!setting('v2462_nx')) { run("INSERT INTO settings(key,value) VALUES('csb_nx_write','1') ON CONFLICT(key) DO UPDATE SET value='1'"); run("INSERT INTO settings(key,value) VALUES('v2462_nx','1') ON CONFLICT(key) DO NOTHING"); } } catch { /* */ } // v2.46.2 the owner chose: the bot does Nerdio directly (once; he can still turn it off)
 }
 const botOf = aid => D.core.prepare('SELECT * FROM cs_bots WHERE aid=?').get(aid) || {};
 const TGAPI = () => process.env.TG_API || 'https://api.telegram.org';
