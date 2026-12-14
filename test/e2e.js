@@ -2540,8 +2540,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         const re5 = A1(() => C5.termRe([...A1(() => C5.terms()), 'Test']));
         const cl = t => t.replace(re5, '·');
         ok(cl('The testes make testosterone') === 'The testes make testosterone' && cl('More tests') === 'More tests', 'v2.45 a university called «Test» never cuts «testes» / «tests»');
-        ok(cl('KFU College') !== 'KFU College' && cl('kfu').includes('kfu') && /·/.test(cl('King Saud University')) && /·/.test(cl('Umm Al Qura University')) && /·/.test(cl('جامعة الملك فيصل')), 'v2.45 Saudi universities and their abbreviations go (abbreviations in capitals only)');
+        ok(cl('KFU College') !== 'KFU College' && !cl('kfu faculty').includes('kfu') && cl('qu ok') === 'qu ok' && /·/.test(cl('King Saud University')) && /·/.test(cl('Umm Al Qura University')) && /·/.test(cl('جامعة الملك فيصل')), 'v2.45 Saudi universities and their abbreviations go (abbreviations in capitals only)');
         ok(cl('mu opioid receptor') === 'mu opioid receptor', 'v2.45 short words inside medical text stay');
+        ok(!/wa\.me|t\.me|gmail|0501234567|@dr_x1/.test(cl('Contact https://wa.me/966500000000 or t.me/drx or dr.x@gmail.com or 0501234567 or @dr_x1')) && cl('BP 120/80, Na 135-145, 500 mg') === 'BP 120/80, Na 135-145, 500 mg', 'v2.45.1 contact links, emails, @accounts and phone numbers go; lab values stay');
+        { const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64'), fdL = new FormData(); fdL.append('file', new Blob([png], { type: 'image/png' }), 'kfu.png');
+          const bUl = A1(() => DB.one('SELECT university_id u FROM batches WHERE id=?', b11.id)).u; const lg = await admin.req('POST', `/api/universities/${bUl}/logos`, fdL); ok(lg.length === 1 && /^data:image\/png/.test(lg[0].src), 'v2.45.1 a university logo is uploaded (an example for the cleaning)');
+          const lg2 = await admin.req('DELETE', `/api/universities/${bUl}/logos/${encodeURIComponent(lg[0].name)}`); ok(lg2.length === 0, 'v2.45.1 …and removed'); }
         ok(A1(() => C5.suggestAliases('جامعة الملك فيصل')).includes('KFU') && A1(() => C5.suggestAliases('جامعة الحرس')).some(x => /KSAU/.test(x)), 'v2.45 the known names of a university are suggested');
         // a cut AI reply keeps the slides written completely
         const sv = G5.salvage('{"slides":[{"n":1,"heading":"A","text":"x"},{"n":2,"heading":"B","text":"y"},{"n":3,"heading":"C","te');
@@ -2558,7 +2562,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         const ws = await admin.req('PUT', '/api/work-settings', { guide_mode: 'questions', guide_mode_b: {}, guide_mode_u: {}, guide_model_b: {}, guide_key: 'main' }); ok(ws.ok && A1(() => G5.cfgOf(b11.id)).mode === 'questions', 'v2.45 the settings page saves the four kinds');
         await admin.req('PUT', '/api/work-settings', { guide_mode: 'nope' }).then(() => ok(false), e => ok(e.status === 400, 'v2.45 unknown kind refused'));
         // the instructions file starts with the light style
-        ok(/خفيف/.test(G5.DEF_RULES) && /خفيف/.test(G5.RULES_LIGHT + 'خفيف'), 'v2.45 «تعليمات مسؤول التلخيص» starts with the light-explanation rules (only when empty, editable)');
+        ok(/سطرين/.test(G5.DEF_RULES) && /2-3 short lines/.test(G5.RULES_LIGHT), 'v2.45 «تعليمات مسؤول التلخيص» starts with the light-explanation rules (only when empty, editable)');
         // universities: delete only an empty one, other names saved
         const un = await admin.req('POST', '/api/universities', { code: 'ZZ9', name: 'Temp Uni' }); await admin.req('PATCH', '/api/universities/' + un.id, { aliases: 'TU-X\nTemp University' });
         const unl = await admin.req('GET', '/api/universities'); ok(unl.find(x => x.id === un.id).aliases.includes('TU-X'), 'v2.45 a university keeps its other names');
@@ -2572,7 +2576,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         const md5 = A1(() => DB.one('SELECT id FROM modules WHERE batch_id=? ORDER BY id', b11.id));
         if (md5) { A1(() => { DB.run("INSERT INTO settings(key,value) VALUES('rev3_since',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(Date.now() - 3600e3)); DB.run("INSERT INTO settings(key,value) VALUES('rev3_on','0') ON CONFLICT(key) DO UPDATE SET value='0'"); DB.run("DELETE FROM ac_jobs WHERE kind='rev' AND key LIKE 'rev3:%'"); }); // the server's own tick waits while the test sets things up
           const ids5 = []; for (let i = 1; i <= 3; i++) ids5.push(Number(A1(() => DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at,video_at,module_id) VALUES(?,?,?,'theory',?,300,?,?,?)", b11.id, d.id, b11.coordinator_id, 'Rev3 lec ' + i, Date.now() - 1800e3 + i, Date.now() - 600e3 + i, md5.id).lastInsertRowid)));
-          const pl = A1(() => R5.plan(b11.id)).find(g => g.doctor_id === d.id && g.module_id === md5.id); if (!(pl && pl.due)) console.log('REV DEBUG', JSON.stringify({ since: A1(() => DB.setting('rev3_since')), ids5, rows: A1(() => DB.all('SELECT id, module_id, doctor_id, sent_at, video_at, type, settlement_id FROM lectures WHERE id IN (' + ids5.join(',') + ')')), plan: A1(() => R5.plan(b11.id)).map(g => ({ m: g.module_id, d: g.doctor_id, w: g.wait.length, dn: g.done.length })), cov: [...A1(() => R5.covered(b11.id))].slice(0, 30) })); ok(pl && pl.due && ids5.every(i => pl.wait.some(l => l.id === i)), 'v2.45 a doctor with 3 explained lectures in a module is due a revision');
+          const pl = A1(() => R5.plan(b11.id)).find(g => g.doctor_id === d.id && g.module_id === md5.id);  ok(pl && pl.due && ids5.every(i => pl.wait.some(l => l.id === i)), 'v2.45 a doctor with 3 explained lectures in a module is due a revision');
           A1(() => DB.run("DELETE FROM settings WHERE key='rev3_on'")); tgCalls.length = 0; const n5 = await A1(() => R5.tick()); ok(n5 >= 1 && tgCalls.some(c => /مسؤول المراجعات/.test(c.body.text || '')), 'v2.45 the revision is proposed to the supervisor');
           await A1(() => R5.tick()); { const cv = A1(() => DB.all("SELECT data FROM ac_jobs WHERE kind='rev' AND key LIKE 'rev3:%'")).flatMap(j => JSON.parse(j.data).covers); ok(cv.length > 0 && new Set(cv).size === cv.length, 'v2.45 never proposed twice for the same lectures'); }
           const rvp = await admin.req('GET', '/api/revisions/plan'); ok(rvp.every === 3 && rvp.batches.some(b => b.id === b11.id), 'v2.45 the revisions page, by subject');
@@ -2582,6 +2586,11 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
           const rT = await admin.req('POST', '/api/lectures', fdT); ok(rT.team === true, 'v2.45 a hand-made lecture can be prepared by the team (the default in the form)');
           let doneT = null; for (let i = 0; i < 40 && !doneT; i++) { await sleep(250); doneT = A1(() => DB.one('SELECT team_done FROM lectures WHERE id=?', rT.id)).team_done; } ok(!!doneT, 'v2.45 …and then it goes to the doctor by itself (never blocked)');
           A1(() => DB.run('DELETE FROM lectures WHERE id=?', rT.id)); }
+        // the first review can fix the file: name, module, batch and the doctor it goes to
+        { const lfE = Number(A1(() => DB.run("INSERT INTO lfiles(batch_id,title,file_name,mime,status,arrived_at,received_at) VALUES(?,?,?,?,'new',?,?)", b11.id, 'Wrong name', 'x.pdf', 'application/pdf', Date.now(), Date.now()).lastInsertRowid));
+          await walaa.req('POST', `/api/lfiles/${lfE}/act`, { act: 'edit', title: 'Right name', doctor_id: String(d.id) }); const fe = A1(() => DB.one('SELECT title, doc_ok FROM lfiles WHERE id=?', lfE));
+          ok(fe.title === 'Right name' && fe.doc_ok === d.id, 'v2.45.1 the batch follower fixes the name and the doctor in the first review');
+          A1(() => DB.run('DELETE FROM lfiles WHERE id=?', lfE)); }
         // a student added to the leaders bot is not counted as a leader
         const st5 = await admin.req('POST', '/api/leaders', { batch_id: b11.id, name: 'Student Sender', kind: 'student' });
         const lv5 = await admin.req('GET', '/api/leaders'); ok(lv5.leaders.find(l => l.id === st5.id).kind === 'student', 'v2.45 a student can be added to the bot (sends slides)');

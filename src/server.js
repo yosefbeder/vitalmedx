@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.45.0';
+const VERSION = '2.45.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -438,7 +438,7 @@ route('POST', '/api/lfiles/ai-search', async ({ u, body }) => { if (!ldSee(u)) f
 route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } const mean = LD.meanOf(f); return { file: LD.row(f), similar: sim.slice(0, 12), mean: mean ? mean.list : null, mean_note: mean ? mean.note : null }; });
 route('POST', '/api/lfiles/:id/ai-compare', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return ldErr(async () => { if (!LD.canAct(u, f) && u.role !== 'cs') fail(403, 'مش مسموح'); const r = await LD.meanRun(f.id); if (!r) return LD.aiCompare(u, f); return r.list; }); });
 route('POST', '/api/lfiles/:id/act', async ({ u, p, body }) => { LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
-  return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind, title: str(body.title, 200) || null, subject_id: body.subject_id, module_id: body.module_id, type: body.type }))); });
+  return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind, title: str(body.title, 200) || null, subject_id: body.subject_id, module_id: body.module_id, type: body.type, batch_id: body.batch_id, doctor_id: body.doctor_id }))); });
 route('GET', '/api/lfiles/:id/file', async ({ req, u, p, q, res }) => {
   if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); let f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح');
   if (!(f.path && fs.existsSync(f.path))) { const buf = await LD.fileBuf(f); if (!buf) fail(404, 'الملف مش متاح (تليجرام مارجعوش، جرّب كمان شوية)'); f = one('SELECT * FROM lfiles WHERE id=?', f.id); }

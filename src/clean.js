@@ -11,7 +11,8 @@ const run = (cmd, args, opts = {}) => new Promise((ok, no) => execFile(cmd, args
 // + the academy's universities (names and their abbreviations) + the academy's own extra words. Everything is matched as a WHOLE word only
 // (before v2.45 a university called «Test» removed «test» from «testes» and «testosterone»).
 const BASE_EXTRA = ['Kingdom of Saudi Arabia', 'Saudi Arabia', 'المملكة العربية السعودية'];
-const SHORT = t => /^[A-Z][A-Z0-9&\-]{1,9}$/.test(t) && !/[a-z]/.test(t); // KFU, KSAU-HS, KFSH&RC → capitals only
+// v2.45.1 abbreviations go in capitals AND small letters (kfu, Kfu); only the 2-letter ones (QU) stay capitals so they never hit a normal word
+const SHORT = t => /^[A-Z][A-Z0-9&\-]{1}$/.test(t);
 let alDone = 0;
 function ensureAliases() { try { if (alDone === D.aid()) return; alDone = D.aid(); if (!D.all("SELECT name FROM pragma_table_info('universities')").some(r => r.name === 'aliases')) D.cur().exec('ALTER TABLE universities ADD COLUMN aliases TEXT'); } catch { /* no table yet */ } }
 // the known names / abbreviations of a university the academy added (from saudi.js), so «KFU» goes with «جامعة الملك فيصل»
@@ -33,10 +34,13 @@ const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ar = s => s.replace(/[اأإآ]/g, '[اأإآ]').replace(/[ةه]/g, '[ةه]').replace(/[يى]/g, '[يى]');
 const ci = s => s.replace(/[A-Za-z]/g, c => `[${c.toUpperCase()}${c.toLowerCase()}]`); // case-insensitive by hand (the abbreviations stay CAPITALS only)
 const isAr = t => /[\u0600-\u06FF]/.test(t);
+const LINKS = String.raw`(?:https?:\/\/|www\.)[^\s<>"'«»]+|(?<![\p{L}\p{N}])(?:wa\.me|t\.me|telegram\.me|bit\.ly|linktr\.ee|forms\.gle|chat\.whatsapp\.com|instagram\.com|facebook\.com|fb\.me|youtube\.com|youtu\.be|tiktok\.com|snapchat\.com|x\.com|twitter\.com)\/[^\s<>"'«»]*|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?<![\p{L}\p{N}@])@[A-Za-z][A-Za-z0-9_]{3,31}(?![\p{L}\p{N}])|(?<![\p{N}])(?:\+?966|00966|\+?20|0020)?[\s\-]?0?(?:5\d|1[0125])[\s\-]?\d{3}[\s\-]?\d{4,5}(?![\p{N}])`;
 function termRe(list = terms()) {
   const parts = list.map(t => { const short = SHORT(t), body = t.split(/[\s\-]+/).filter(Boolean).map(w => { const e = ar(esc(w)); return short ? e : ci(e); }).join('[\\s\\-]*');
     if (isAr(t)) return `(?<![\\p{L}\\p{N}])(?:[وبلفك])?${body}(?![\\p{L}\\p{N}])`; // «وجامعة الملك فيصل» / «بجامعة» too
     return `(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`; });
+  // v2.45.1 links / emails / @accounts / phone numbers the doctor left for contact go too
+  parts.push(LINKS);
   // «University / College of Medicine / جامعة / كلية» glued to a removed name go with it
   return new RegExp(`(?:(?:جامعة|جامعه|كلية|كليه)\\s+)?(?:${parts.join('|')})(?:\\s+(?:[Uu]niversity|[Cc]ollege(?:\\s+of\\s+[Mm]edicine)?|[Uu]niv\\.?))?`, 'gu');
 }
@@ -69,11 +73,21 @@ const imgMime = n => (/\.png$/i.test(n) ? 'image/png' : /\.jpe?g$/i.test(n) ? 'i
 // v2.45 logos learned: the sha1 of every picture confirmed as a logo (max 500)
 function learned() { try { return new Set(JSON.parse(D.setting('logo_hashes') || '[]')); } catch { return new Set(); } }
 function learn(list) { if (!list || !list.length) return; try { const s = [...new Set([...list, ...learned()])].slice(0, 500); D.run("INSERT INTO settings(key,value) VALUES('logo_hashes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(s)); } catch { /* */ } }
+// v2.45.1 logos the academy uploaded for its universities: shown to the AI as examples, and the same picture inside a file goes at once
+const logoDir = () => path.join(D.DATA_DIR, 'logos', 'a' + D.aid());
+function uniLogos(uid) { try { const d = logoDir(); return fs.readdirSync(d).filter(f => (!uid || f.startsWith(`u${uid}-`)) && imgMime(f)).map(f => ({ name: f, file: path.join(d, f), uni: Number(f.slice(1, f.indexOf('-'))) })); } catch { return []; } }
+function addUniLogo(uid, buf, name) {
+  const ext = (/\.(png|jpe?g|webp|gif)$/i.exec(name || '') || [, buf[0] === 0x89 ? 'png' : 'jpg'])[1].toLowerCase(); if (!imgMime('x.' + ext)) throw Object.assign(new Error('ابعت صورة (PNG أو JPG)'), { status: 400 }); if (buf.length > 3e6) throw Object.assign(new Error('الصورة أكبر من 3 ميجا'), { status: 400 });
+  const h = require('node:crypto').createHash('sha1').update(buf).digest('hex'); fs.mkdirSync(logoDir(), { recursive: true }); fs.writeFileSync(path.join(logoDir(), `u${uid}-${h.slice(0, 12)}.${ext}`), buf); learn([h]); return uniLogos(uid);
+}
+function delUniLogo(uid, name) { const f = uniLogos(uid).find(x => x.name === name); if (f) fs.unlinkSync(f.file); return uniLogos(uid); }
+const refLogos = () => uniLogos().slice(0, 6).map(l => { try { return { type: 'image', source: { type: 'base64', media_type: imgMime(l.name), data: fs.readFileSync(l.file).toString('base64') } }; } catch { return null; } }).filter(Boolean);
+function withRefs(content) { const r = refLogos(); if (!r.length) return content; return [{ type: 'text', text: 'دي لوجوهات جامعات معروفة عندنا (أمثلة، شيل أي حاجة شبهها):' }, ...r, ...content]; }
 async function askLogos(images) { // [{name, buf}] → names Claude says are logos / emblems / university or Saudi marks
   const CL = require('./claude'); if (!CL.enabled() || !images.length) return null;
   const content = []; images.forEach((im, i) => { content.push({ type: 'text', text: `صورة ${i + 1}:` }, { type: 'image', source: { type: 'base64', media_type: imgMime(im.name), data: im.buf.toString('base64') } }); });
   content.push({ type: 'text', text: `أنهي صورة من دول لوجو أو شعار أو ختم أو علامة مائية أو اسم مكتوب لجامعة أو كلية أو مستشفى أو جهة سعودية (زي شعار المملكة: نخلة وسيفين، أو وزارة التعليم أو وزارة الصحة أو رؤية 2030)، حتى لو صغيرة أو باهتة أو اختصار بس (KFU، KSU…)؟ الصور الطبية أو الرسومات التوضيحية أو الجداول مش لوجو.\nأوصاف لوجوهات معروفة:\n${require('./saudi').logoText().slice(0, 3500)}\nرد JSON بس: {"logos":[أرقام الصور]}` });
-  const t = await CL.ask('إنت بتساعد في إخفاء هوية جامعة من ملفات محاضرات طب. ردك JSON بس.', [{ role: 'user', content }], 1500, { kind: 'clean', what: 'تنضيف ملف (اسم الجامعة/اللوجو)' });
+  const t = await CL.ask('إنت بتساعد في إخفاء هوية جامعة من ملفات محاضرات طب. ردك JSON بس.', [{ role: 'user', content: withRefs(content) }], 1500, { kind: 'clean', what: 'تنضيف ملف (اسم الجامعة/اللوجو)' });
   try { return (JSON.parse(/\{[\s\S]*\}/.exec(t || '')[0]).logos || []).map(n => images[Number(n) - 1]).filter(Boolean).map(x => x.name); } catch { return null; }
 }
 async function cleanOffice(buf, kind) {
@@ -81,6 +95,9 @@ async function cleanOffice(buf, kind) {
   const isPpt = kind === 'pptx', xmlParts = names.filter(n => isPpt ? /^ppt\/(slides|slideLayouts|slideMasters|notesSlides)\/[^/]+\.xml$/.test(n) : /^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(n));
   let words = 0, slidesHit = new Set();
   for (const n of xmlParts) { const r = cleanParas(files[n].toString('utf8'), isPpt ? 'a:p' : 'w:p', isPpt ? 'a:t' : 'w:t', re); if (r.hits) { files[n] = Buffer.from(r.xml, 'utf8'); words += r.hits; slidesHit.add(n); } }
+  // v2.45.1 clickable links (a contact link under a word): the link goes, the word stays
+  let links = 0; for (const n of xmlParts) { let x = files[n].toString('utf8'); const b = x; x = x.replace(/<a:hlinkClick\b[^>]*?(?:\/>|>[\s\S]*?<\/a:hlinkClick>)/g, () => (links++, '')).replace(/<w:hyperlink\b[^>]*>([\s\S]*?)<\/w:hyperlink>/g, (m, inner) => (links++, inner)); if (x !== b) files[n] = Buffer.from(x, 'utf8'); }
+  if (links) report.push(`شلت ${links} لينك من الملف`);
   // v2.45 the file's own details (author, company, title) can carry the university name
   for (const n of names.filter(n => /^docProps\/(core|app)\.xml$/.test(n))) { let x = files[n].toString('utf8'); const before = x; x = x.replace(/<(dc:creator|cp:lastModifiedBy|Company|Manager)>[^<]*<\/\1>/g, '<$1></$1>').replace(/(<(?:dc:title|dc:subject|dc:description|cp:keywords)>)([^<]*)(<)/g, (m, a, t, b) => a + resc(unesc(t).replace(re, ' ')) + b); if (x !== before) { files[n] = Buffer.from(x, 'utf8'); words++; } }
   if (words) report.push(`شلت اسم الجامعة/السعودية ${words} مرة (${[...slidesHit].filter(n => /slides\/slide|document/.test(n)).length || slidesHit.size} ${isPpt ? 'سلايد' : 'جزء'}${[...slidesHit].some(n => /Master|Layout|header|footer/i.test(n)) ? ' + القالب' : ''})`);
@@ -90,7 +107,8 @@ async function cleanOffice(buf, kind) {
   const containers = names.filter(n => isPpt ? /^ppt\/(slides|slideLayouts|slideMasters)\/[^/]+\.xml$/.test(n) : /^word\/(document|header\d*|footer\d*)\.xml$/.test(n));
   for (const n of containers) for (const m of files[n].toString('utf8').matchAll(/r:embed="([^"]+)"/g)) { const tgt = (rels[n] || {})[m[1]]; if (tgt) (useBy[tgt] ||= new Set()).add(n); }
   const media = Object.keys(useBy).filter(t => files[t] && imgMime(t));
-  const cand = media.filter(t => [...useBy[t]].some(n => /Master|Layout|header|footer/i.test(n)) || [...useBy[t]].filter(n => slides.includes(n)).length >= Math.max(2, Math.ceil(slides.length * 0.3)) || files[t].length < 60e3).sort((a, b) => useBy[b].size - useBy[a].size).slice(0, 16);
+  const edge = isPpt ? (() => { const ord = slides.slice().sort((a, b) => parseInt(a.replace(/\D+/g, '')) - parseInt(b.replace(/\D+/g, ''))); return new Set([...ord.slice(0, 2), ...ord.slice(-2)]); })() : new Set(slides); // v2.45.1 a logo only on the first or the last slide
+  const cand = media.filter(t => [...useBy[t]].some(n => /Master|Layout|header|footer/i.test(n) || edge.has(n)) || [...useBy[t]].filter(n => slides.includes(n)).length >= Math.max(2, Math.ceil(slides.length * 0.3)) || files[t].length < 60e3).sort((a, b) => useBy[b].size - useBy[a].size).slice(0, 16);
   // v2.45 a logo seen before (same picture) goes at once, no AI; the rest are asked (up to 16 candidates)
   const known = learned(), shaOf = b => require('node:crypto').createHash('sha1').update(b).digest('hex'), pre = cand.filter(n => known.has(shaOf(files[n]))), ask = cand.filter(n => !pre.includes(n));
   let logos = ask.length ? await askLogos(ask.map(n => ({ name: n, buf: files[n] }))).catch(() => null) : [];
@@ -103,7 +121,7 @@ async function cleanOffice(buf, kind) {
       const tag = isPpt ? 'p:pic' : 'w:drawing'; x = x.replace(new RegExp(`<${tag}[ >][\\s\\S]*?</${tag}>`, 'g'), el => (rid.some(id => el.includes(`r:embed="${id}"`)) ? (removed++, '') : el)); files[n] = Buffer.from(x, 'utf8'); }
     report.push(`شلت ${logos.length} لوجو (${removed} مكان)`);
   }
-  return { buf: X.zip(names.map(n => [n, files[n]])), report, unsure, changed: words > 0 || logos.length > 0 };
+  return { buf: X.zip(names.map(n => [n, files[n]])), report, unsure, changed: words > 0 || logos.length > 0 || links > 0 };
 }
 
 /* ---------- PDF / images: redraw each page as a picture with the bad parts covered ---------- */
@@ -128,7 +146,7 @@ async function askBoxes(pages) { // [{n, jpg}] small renders → [{page, x,y,w,h
   const CL = require('./claude'); if (!CL.enabled() || !pages.length) return null;
   const content = []; for (const p of pages) content.push({ type: 'text', text: `صفحة ${p.n}:` }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: p.jpg.toString('base64') } });
   content.push({ type: 'text', text: 'حدد مكان أي لوجو أو شعار أو ختم أو علامة مائية لجامعة أو كلية أو مستشفى أو جهة سعودية (حتى الصغير أو الباهت أو في الركن أو الهيدر أو الفوتر)، وأي اسم جامعة أو اختصارها (KFU، KSU…) مكتوب كصورة. متحددش رسومات طبية أو جداول أو نص علمي.\nأوصاف لوجوهات معروفة:\n' + require('./saudi').logoText().slice(0, 3000) + '\n الإحداثيات نسبة من عرض/طول الصفحة (0 لـ 1) من فوق شمال. لو العنصر بيتكرر في نفس المكان في كل الصفحات (هيدر/فوتر) خلّي every=true. رد JSON بس: {"boxes":[{"page":رقم,"x":0.1,"y":0.02,"w":0.2,"h":0.08,"what":"logo","every":true}]}' });
-  const t = await CL.ask('إنت بتحدد أماكن لوجوهات الجامعات في صفحات محاضرات طب عشان تتغطى. ردك JSON بس.', [{ role: 'user', content }], 3000, { kind: 'clean', what: 'تنضيف ملف (اسم الجامعة/اللوجو)' });
+  const t = await CL.ask('إنت بتحدد أماكن لوجوهات الجامعات في صفحات محاضرات طب عشان تتغطى. ردك JSON بس.', [{ role: 'user', content: withRefs(content) }], 3000, { kind: 'clean', what: 'تنضيف ملف (اسم الجامعة/اللوجو)' });
   try { return (JSON.parse(/\{[\s\S]*\}/.exec(t || '')[0]).boxes || []).filter(b => [b.x, b.y, b.w, b.h].every(v => typeof v === 'number' && v >= 0 && v <= 1) && b.w * b.h < 0.35); } catch { return null; }
 }
 async function cleanPdf(buf, isImage) {
@@ -179,4 +197,4 @@ async function cleanFile(buf, name, mime) {
   if (buf[0] === 0xff && buf[1] === 0xd8) return cleanPdf(buf, true);
   return { buf, report: ['⚠️ نوع الملف ده مش بنضّفه تلقائي (اتبعت زي ما هو)'], unsure: true, changed: false };
 }
-module.exports = { suggestAliases, ensureAliases, terms, termRe, cleanTitle, cleanFile, cleanOffice, cleanPdf, pdfFromJpegs, hasPoppler };
+module.exports = { uniLogos, addUniLogo, delUniLogo, suggestAliases, ensureAliases, terms, termRe, cleanTitle, cleanFile, cleanOffice, cleanPdf, pdfFromJpegs, hasPoppler };

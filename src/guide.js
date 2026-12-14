@@ -100,10 +100,12 @@ Medical content in clear English (medical terms always in English). Coaching not
 // v2.45 the owner: «شرح خفيف جنب السلايد، مش مرجع». The note beside each slide only makes the slide clear:
 //  2-3 short lines in Egyptian Arabic, an extra fact only when the student needs it to understand the slide. Nothing the doctor would feel is "more than he teaches".
 const RULES_LIGHT = `This is a LIGHT companion note beside each slide, NOT a reference book. The doctor teaches from the slide; your note only makes the slide clear for the student.
-- Write the note ("text") in simple Egyptian Arabic, like a friendly classmate explaining (medical terms stay in English inside the Arabic sentence). Max 2-3 short lines; a clear slide gets one line or nothing.
+- Write the note ("text") in clear, simple medical English: 2-3 short lines. A clear slide gets one line or nothing.
 - Explain only what is on the slide: an unclear word, an abbreviation, what an arrow / a diagram means, how two points on the slide connect.
-- Add a fact from outside the slide ONLY if the student cannot understand the slide without it (e.g. reminding a basic idea the slide builds on). Never add advanced details, extra topics, numbers or doses that are not on the slide.
-- "points": at most 3 very short English points, only when they help (key terms of the slide). No table unless the slide itself compares things.
+- Add a fact from outside the slide ONLY if the student cannot understand the slide without it. Never add advanced details, extra topics, numbers or doses that are not on the slide.
+- Egyptian Arabic ONLY where a point really needs it to be understood (one short sentence, medical terms in English) — put it in focus_ar, not in the English note.
+- A small table only when the slide compares / classifies things or lists drugs. When the slide's picture or diagram matters, add one line starting with "Figure:" saying what to look at in it.
+- "points": at most 3 very short English points, only when they help.
 - Never write any university, college, country, city or person name (no doctor names). Keep every number written on the slide exactly as written.`;
 const STYLE_LIGHT = `- No emoji, no stock phrases, no repeating the slide word for word.
 - focus_ar («ركّز هنا») only on the really important slides (most slides have none). Never repeat the same Arabic sentence twice.
@@ -128,11 +130,11 @@ const MCQ_RULES = `MCQs like a real exam: one best answer; most with 5 options, 
 const RULES_CAP = 6000;
 const rulesText = () => String(setting('sum_rules') || '').trim().slice(0, RULES_CAP);
 // v2.45 what the owner asked for, written in the instructions file once (only if it's empty) so he can change it any time from the dashboard
-const DEF_RULES = `- الشرح جنب كل سلايد خفيف: سطرين أو تلاتة بالعامية المصري، والمصطلحات الطبية بالإنجليزي زي ما هي.
-- الشرح بيوضّح السلايد بس: الكلمة الغامضة، الاختصار، الرسمة أو السهم معناه إيه. مش مرجع.
-- معلومة من بره السلايد بس لو الطالب محتاجها عشان يفهم السلايد. أي حاجة الطالب مش محتاجها ماتتكتبش، ومفيش حاجات advanced زيادة.
+const DEF_RULES = `- الشرح جنب كل سلايد بالإنجليزي الطبي البسيط: سطرين أو تلاتة بس، بيوضّح السلايد مش مرجع.
+- معلومة من بره السلايد بس لو الطالب محتاجها عشان يفهم السلايد، ومفيش حاجات advanced زيادة.
+- العامية المصري بس في النقطة اللي محتاجة توضيح فعلًا (جملة قصيرة في «ركّز هنا»).
+- جدول بس لو السلايد فيه مقارنة أو تقسيم أو أدوية، وسطر «Figure:» لو الرسمة اللي في السلايد مهمة.
 - السلايد الواضح ياخد سطر واحد أو مفيش شرح خالص.
-- «ركّز هنا» في السلايدات المهمة بس.
 - الـ High-yield من 7 لـ 10 نقط قصيرة بس.
 - الأسئلة متدرجة (سهل ثم متوسط ثم صعب) وكل سؤال معاه «ليه» قصيرة.`;
 const sysOf = base => { const r = rulesText(); return r ? `Standing instructions from the academy (always follow them):\n${r}\n\n${base}` : base; };
@@ -172,7 +174,7 @@ function notesPrompt(part, title) {
   content.push({ type: 'text', text: `Lecture: «${title}». These are slides ${part[0].n} to ${part[part.length - 1].n}. A doctor will explain the lecture from a file where each slide is on the left and YOUR short note is on the right; students study from the same file.
 ${RULES_LIGHT}
 ${STYLE_LIGHT}
-For EVERY slide above write: a short English heading, the light note ("text", Egyptian Arabic), points only if they help, and focus_ar only when it really matters.
+For EVERY slide above write: a short English heading, the light note ("text", simple English, 2-3 lines), a table / "Figure:" line only when needed, points only if they help, and focus_ar (Egyptian Arabic) only when a point really needs it.
 Return JSON only: {"slides":[{"n":${part[0].n},"heading":"...","text":"optional","points":["..."],"table":{"head":[".."],"rows":[[".."]]},"focus_ar":"optional"}]}` });
   return content;
 }
@@ -248,7 +250,7 @@ const SYS_Q = 'You are a careful medical educator who writes accurate exam quest
 // v2.45 «تنظيف + تلخيص» (no questions): only the intro, the high-yield points and the focus lines after the slides
 async function summaryOnly(title, slides, text, meter, qm) {
   const notes = slides.map(s => `#${s.n} ${s.heading || ''}: ${[s.text, ...(s.points || [])].filter(Boolean).join(' | ')}`).join('\n').slice(0, 60000);
-  const j = await ask(SYS_Q, [{ type: 'text', text: `Lecture: «${title}».\n\nNotes of the slides:\n${notes}\n\nText of the lecture file:\n${String(text || '').slice(0, 40000)}\n\n${RULES}\n${slides.length ? '' : 'There are no slide pictures: also write a light explanation as 4 to 10 short sections (Egyptian Arabic notes).\n'}${HY}\nfocus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page.\nNO questions in this file.\nReturn JSON only: {"title":"..","intro_ar":"..","high_yield":[".."],"focus_ar":[".."]${slides.length ? '' : ',"sections":[{"heading":"..","text":"..","points":[".."]}]'}}` }], 4000, meter, qm);
+  const j = await ask(SYS_Q, [{ type: 'text', text: `Lecture: «${title}».\n\nNotes of the slides:\n${notes}\n\nText of the lecture file:\n${String(text || '').slice(0, 40000)}\n\n${RULES}\n${slides.length ? '' : 'There are no slide pictures: also write a light explanation as 4 to 10 short sections (simple English, 2-3 lines each; Egyptian Arabic only where a point needs it).\n'}${HY}\nfocus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page.\nNO questions in this file.\nReturn JSON only: {"title":"..","intro_ar":"..","high_yield":[".."],"focus_ar":[".."]${slides.length ? '' : ',"sections":[{"heading":"..","text":"..","points":[".."]}]'}}` }], 4000, meter, qm);
   j.high_yield = (j.high_yield || []).slice(0, 10); j.mcqs = []; j.cases = []; j.noq = true; return j;
 }
 // v2.41 «أسئلة بس» (the default) or «تلخيص وأسئلة»: academy setting, a university can differ, a batch can differ (batch > university > academy)

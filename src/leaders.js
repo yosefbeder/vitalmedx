@@ -452,10 +452,13 @@ function act(u, f, a, x = {}) {
   else if (a === 'undo') { const back = { done: ['doctor', 'done_at=NULL, done_by=NULL'], doctor: [f.sup_at ? 'sup' : 'new', 'doc_at=NULL, doc_by=NULL, lecture_id=NULL'], sup: ['new', 'sup_at=NULL, sup_by=NULL'], dup: ['new', 'dup_of=NULL, dup_lecture=NULL, closed_at=NULL, closed_by=NULL'], cancel: ['new', 'closed_at=NULL, closed_by=NULL'], reused: ['new', 'closed_at=NULL, closed_by=NULL'] }[f.status];
     if (!back) throw Object.assign(new Error('مفيش خطوة ترجعها'), { status: 400 }); run(`UPDATE lfiles SET status=?, ${back[1]} WHERE id=?`, back[0], f.id); }
   else if (a === 'edit') { // v2.41 supervisor/admin fix anything about the file: title, subject, module, type
-    if (!['admin', 'supervisor'].includes(u.role)) throw Object.assign(new Error('التعديل للمشرف والأدمن'), { status: 403 });
+    if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) throw Object.assign(new Error('مش مسموح'), { status: 403 }); // v2.45.1 the batch follower fixes it too (first review)
+    if (x.batch_id && Number(x.batch_id) !== f.batch_id) { const nb = Number(x.batch_id), ids = L.batchIds(u); if (ids && !ids.includes(nb)) throw Object.assign(new Error('الدفعة دي مش بتاعتك'), { status: 403 }); if (!one('SELECT 1 x FROM batches WHERE id=? AND active=1', nb)) throw Object.assign(new Error('الدفعة مش موجودة'), { status: 400 });
+      run('UPDATE lfiles SET batch_id=?, module_id=NULL, doc_ok=NULL WHERE id=?', nb, f.id); try { run("UPDATE ac_jobs SET batch_id=? WHERE lfile_id=? AND status='pending'", nb, f.id); } catch { /* */ } }
+    if (x.doctor_id !== undefined && x.doctor_id !== '') { const did = Number(x.doctor_id) || null; if (did && !one("SELECT 1 x FROM users WHERE id=? AND role='doctor' AND active=1", did)) throw Object.assign(new Error('الدكتور مش موجود'), { status: 400 }); run('UPDATE lfiles SET doc_ok=? WHERE id=?', did, f.id); }
     if (x.title) run('UPDATE lfiles SET title=?, norm=? WHERE id=?', String(x.title).slice(0, 200), tokens(String(x.title)).join(' '), f.id);
     if (x.subject_id !== undefined) { const sid = Number(x.subject_id) || null; run('UPDATE lfiles SET subject_id=?, subject_name=? WHERE id=?', sid, sid ? (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name || null : null, f.id); }
-    if (x.module_id !== undefined) run('UPDATE lfiles SET module_id=? WHERE id=?', Number(x.module_id) || null, f.id);
+    if (x.module_id !== undefined && !(x.batch_id && Number(x.batch_id) !== f.batch_id && !x.module_id)) { const mid = Number(x.module_id) || null; if (mid && !one('SELECT 1 x FROM modules WHERE id=? AND batch_id=(SELECT batch_id FROM lfiles WHERE id=?)', mid, f.id)) throw Object.assign(new Error('المديول ده مش في الدفعة دي'), { status: 400 }); run('UPDATE lfiles SET module_id=? WHERE id=?', mid, f.id); }
     if (x.type && TYPES[x.type]) run('UPDATE lfiles SET type=? WHERE id=?', x.type, f.id); }
   else if (a === 'delete') { // v2.41 a file sent by mistake: gone, with its open decisions
     if (!['admin', 'supervisor'].includes(u.role)) throw Object.assign(new Error('المسح للمشرف والأدمن'), { status: 403 });
