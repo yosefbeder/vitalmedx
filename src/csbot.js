@@ -116,7 +116,8 @@ async function onUpdate(aid, upd) {
     if (step === 'add_price' && text) { const n = Number(digits(text)); if (!(n > 0)) return say(chat, 'اكتب السعر رقم بس (مثلًا 350):'); return addPrice(chat, u, d, n * 100); }
     if (step === 'add_n' && text) { const n = Number(digits(text)); if (!(n >= 2 && n <= 12)) return say(chat, 'اكتب عدد الأقساط من 2 لـ 12:'); return askStart(chat, { ...d, pay: 'inst', n }); }
     if (step === 'pp_days' && text) { const n = Number(digits(text)); if (!(n >= 1 && n <= 60)) return say(chat, 'اكتب عدد الأيام رقم من 1 لـ 60:'); return confirmAsk(chat, u, { ...d, how: 'd' + n }, 'postpone', `${howText('d' + n)} في «${d.enr_title || ''}»؟`); }
-    if (step === 'add_date' && text) { const dt = parseDay(text); if (!dt) return say(chat, 'اكتب التاريخ كده: 20-12 أو 2026-12-20'); return addSummary(chat, u, { ...d, start: dt }); }
+    if (step === 'add_start' && text) { const dt = parseDay(text); if (dt && dt >= today()) return addSummary(chat, u, { ...d, start: dt }); }
+    if (step === 'add_date' && text) { const dt = parseDay(text); if (!dt) return say(chat, 'اكتب التاريخ كده: 20-12 أو 2026-12-20'); if (dt < today()) return say(chat, 'التاريخ ده عدّى، اكتب تاريخ من النهارده أو بعده:'); return addSummary(chat, u, { ...d, start: dt }); }
     if (step === 'note' && text) { OR().addNote(u, d.nid, text); logAct(u, 'note', { id: d.nid, fullName: d.name }, text, true); setStep(chat, null); return say(chat, '📝 الملاحظة اتسجلت على الطالب ✓ وهتظهر لأي حد من الفريق يفتحه.', menu()); }
     return say(chat, 'اختار من تحت 👇', menu());
   });
