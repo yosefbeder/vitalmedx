@@ -91,9 +91,13 @@ async function sendLecture(l, files = []) {
 }
 // v2.16 every lecture file sent to a doctor also goes to the batch supervisor, who confirms he checked it (name + content)
 async function fileToSupervisor(l, by) {
-  const b = one('SELECT b.code, b.year, b.supervisor_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.id=?', l.batch_id) || {};
+  const b = one('SELECT b.code, b.year, b.supervisor_id, b.coordinator_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.id=?', l.batch_id) || {};
   run('UPDATE lectures SET fr_sent_at=? WHERE id=?', Date.now(), l.id);
-  const sup = b.supervisor_id && one('SELECT tg_id FROM users WHERE id=? AND active=1', b.supervisor_id); if (!sup || !sup.tg_id) return false;
+  const sup0 = b.supervisor_id && one('SELECT tg_id FROM users WHERE id=? AND active=1', b.supervisor_id), fol = b.coordinator_id && one("SELECT tg_id FROM users WHERE id=? AND active=1 AND role='coordinator'", b.coordinator_id);
+  const sendTo = [sup0, fol].filter(x => x && x.tg_id).filter((x, i, a) => a.findIndex(y => String(y.tg_id) === String(x.tg_id)) === i); if (!sendTo.length) return false; // v2.45 the batch follower gets it too (first one to check counts)
+  let okAny = false; for (const sup of sendTo) if (await fileToOne(l, by, b, sup)) okAny = true; return okAny;
+}
+async function fileToOne(l, by, b, sup) {
   const doc = one('SELECT name FROM users WHERE id=?', l.doctor_id) || {}, lim = L.timing('supervisor', b.supervisor_id).review;
   const cap = `📁 ملف اتبعت للدكتور — راجعه\n#${l.id} ${l.name}\nالدفعة: ${b.code} · ${b.uni || ''} ${b.year || ''}\nالدكتور: ${doc.name || '—'} · بعته: ${by && by.name || '—'}\nاتأكد إن العنوان والملف صح، ودوس «اتأكدت» خلال ${L.fmtDur(lim * 6e4)}.`;
   const kbf = { inline_keyboard: [[{ text: '✅ اتأكدت، الملف سليم', callback_data: `fr:${l.id}:ok` }], [{ text: '⚠️ فيه غلط', callback_data: `fr:${l.id}:bad` }]] };
@@ -104,7 +108,9 @@ async function fileToSupervisor(l, by) {
 async function fileReviewed(u, lid, okv, note) {
   const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l) return null;
   const b = one('SELECT coordinator_id, supervisor_id, code FROM batches WHERE id=?', l.batch_id) || {};
-  if (!(u.role === 'admin' || (u.role === 'supervisor' && b.supervisor_id === u.id))) return null;
+  const fol = u.role === 'coordinator' && (b.coordinator_id === u.id || (L.batchIds(u) || []).includes(l.batch_id)); // v2.45 the batch follower reviews too
+  if (!(u.role === 'admin' || (u.role === 'supervisor' && b.supervisor_id === u.id) || fol)) return null;
+  if (l.fr_at && l.fr_by && l.fr_by !== u.id) { const who = one('SELECT name FROM users WHERE id=?', l.fr_by) || {}; return Object.assign(l, { already: who.name || 'حد تاني' }); }
   run('UPDATE lectures SET fr_at=?, fr_by=?, fr_ok=?, fr_note=? WHERE id=?', Date.now(), u.id, okv ? 1 : 0, note || null, l.id);
   audit(u.id, 'file_review', { id: l.id, ok: okv });
   if (!okv) { const c = b.coordinator_id && one('SELECT tg_id, name FROM users WHERE id=?', b.coordinator_id); if (c && c.tg_id) await send(c.tg_id, `⚠️ المشرف لقى غلط في ملف المحاضرة #${l.id} «${l.name}» (دفعة ${b.code}):\n${note || 'راجع الملف والعنوان'}\nصلّحه وابعته للدكتور تاني.`); }
@@ -462,6 +468,7 @@ async function onCallback(q) {
   if (/^ac:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./autocoord').onTeamCb(q, u); }
   if (/^ldf:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./leaders').onTeamCb(q, u); }
   if (/^mx:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./modules').onCallback(q, u); }
+  if (/^cst:(ok|no):\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q, 'مش مسموح'); const [, a, id] = q.data.split(':'); const r = await require('./csbot').taskDecide(u, Number(id), a === 'ok').catch(e => e.message); await ans(q, '✓'); await module.exports.editKeyboard(q, []).catch(() => null); return send(from, r); } // v2.45 a payment the CS team recorded
   if (/^gx:\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); const id = Number(q.data.split(':')[1]);
     setFlow(from, 'gfx', 'note', { id }); await ans(q); return send(chat, `🧾 اكتب الغلطة اللي لقيتها في دليل المحاضرة #${id} (رقم السلايد أو السؤال وإيه الصح) في رسالة واحدة:`); }
   if (/^fr:/.test(q.data || '')) {

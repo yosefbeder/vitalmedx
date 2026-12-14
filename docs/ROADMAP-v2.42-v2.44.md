@@ -120,3 +120,15 @@
 13. Compare: among several equal files the EXPLAINED one wins; every equal file shown with its status and «هي نفس دي»; all lectures of the same module read before comparing.
 14. Drs: the 5 doctors' prices set (Ahmedsalem 500/300, Ahmed roushdy 650/650, يوسف عمرو / د حسام / د خلود 500).
 Waiting: «السمر كورس» (what is meant), Nerdio signed download URL.
+
+## v2.45 delivered
+1. Lecture guide never throws money away: 8 slides per call (was 24) with room for the model's thinking; a cut reply keeps the slides written completely; what's missing is asked again in two halves (never the same request); many missing → it stops, tells the owner, and the done slides are kept (free next time). «جرّب بموديل تاني» really rebuilds (no old guide, no saved slide notes).
+2. Light explanation beside each slide (2-3 lines, Egyptian Arabic, extra facts only when needed to understand); high-yield 7-10 short points; «تعليمات مسؤول التلخيص» filled with these rules when empty (editable any time).
+3. Four kinds of automatic work, cleaning always: clean · clean+questions · clean+explanation · clean+questions+explanation; key (main / second) and model; academy → university → batch. ChatGPT key: questions on astra; Claude key: Claude does everything; the other key takes over when credit is over.
+4. Cleaning: whole words only (a university called «Test» no longer cuts «testes»); every Saudi university / medical college / hospital / authority with names + abbreviations (src/saudi.js); other names per university (suggested); logos: 16 candidates, known logos learned, 8 pages looked at + a second look after cleaning, file details (author/company) cleaned; delete an empty university.
+5. Compare by meaning runs by itself on every arriving file; a note under the name: under 70% «ما لقيتش شبهها», else the status; the fastest first, both when the most similar is slower.
+6. Revisions: every doctor, every 3 explained lectures in a module → a revision proposal (from the install day); page «🔁 المراجعات» by subject.
+7. Batch followers do the first file review too. CS bot: installments schedule, «💵 تسجيل دفعة» (amount + receipt) → supervisor approves; add / postpone requests also go to the supervisor.
+8. «🗂 فريق المتابعة يجهّز الملف ويبعته» (default) for lectures added by hand; «🚀 الفريق يكمّلها» for leader files in any batch (dashboard + team bot).
+9. Students can be added to the leaders bot (send slides, not counted as leaders). 🔄 refresh button. Public channel set from «القنوات العامة». Login code: at most once a day (turned off on live by the owner).
+Waiting: Nerdio installments API body (to write installments / payments directly instead of the supervisor recording them).

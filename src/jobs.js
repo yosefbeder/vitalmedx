@@ -219,6 +219,8 @@ async function tickOne() {
     try { await require('./feedback').tick(); } catch (e) { console.error('fb tick', e); }
     try { await require('./modules').tick(); } catch (e) { console.error('modules tick', e); }
     try { await require('./leaders').tick(); } catch (e) { console.error('leaders tick', e); }
+    try { await require('./rev3').tick(); } catch (e) { console.error('rev3 tick', e.message); } // v2.45 a revision every 3 lectures per doctor
+    try { await require('./leaders').meanTick(); } catch (e) { console.error('mean tick', e.message); } // v2.45 compare by meaning by itself
     try { await require('./autocoord').tick(); } catch (e) { console.error('auto coordinator tick', e); }
     try { await require('./pubchan').tick(); } catch (e) { console.error('public channel tick', e); }
     try { await require('./nerdio').tick(); } catch (e) { console.error('nerdio tick', e); }

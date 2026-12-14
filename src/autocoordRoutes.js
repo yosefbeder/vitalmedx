@@ -101,7 +101,7 @@ module.exports = function register(route) {
     const n = g && g.slides ? g.slides : await slidesCount(l), key = `${D.aid()}:${l.id}`;
     return { lecture: { id: l.id, name: l.name, delivered: !!l.video_at }, working: busy.has(key), error: !busy.has(key) && g && g.status === 'error' ? g.error : null,
       guide: g && g.status === 'done' ? { id: g.id, slides: g.slides, mcq: (j.mcqs || []).length, cases: (j.cases || []).length, cost: g.cost, reused: !!g.reused_from, json: u.role === 'coordinator' ? undefined : j } : null,
-      big: g && g.status === 'big', batch: g && g.status === 'batch', can_batch: require('./claude').canBatch(), estimate: n ? G.estimate(n, G.modelFor(G.uniOfBatch(l.batch_id)), G.modeOf(l.batch_id)) : null, kind: g ? (g.kind || 'full') : G.modeOf(l.batch_id), fixes: G.openFixes(l.id) };
+      big: g && g.status === 'big', batch: g && g.status === 'batch', can_batch: require('./claude').canBatch(), estimate: n ? (cf => G.estimate(n, cf.model, cf.mode === 'clean' ? 'full' : cf.mode, cf.qmodel))(G.cfgOf(l.batch_id)) : null, kind: g ? (g.kind || 'full') : G.modeOf(l.batch_id), cfg: G.cfgOf(l.batch_id), fixes: G.openFixes(l.id) };
   });
   route('POST', '/api/ac/guides/:id/build', async ({ u, p: params, body }) => {
     const l = lecOf(u, params.id), key = `${D.aid()}:${l.id}`; if (busy.has(key)) return { started: true };

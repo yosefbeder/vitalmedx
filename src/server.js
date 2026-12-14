@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.44.2';
+const VERSION = '2.45.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -256,9 +256,14 @@ route('GET', '/api/home', async ({ u }) => {
 route('GET', '/api/uni-rank', async ({ u }) => { need(u, 'admin'); const r = L.uniRank(); return all('SELECT id, code, name FROM universities ORDER BY name').map(x => ({ ...x, rank: r[x.id] ?? null })).sort((a, b) => (a.rank ?? 1e6) - (b.rank ?? 1e6) || a.name.localeCompare(b.name)); });
 route('PUT', '/api/uni-rank', async ({ u, body }) => { need(u, 'admin'); const ids = (Array.isArray(body.order) ? body.order : []).map(int).filter(Boolean); const m = {}; ids.forEach((id, i) => { m[id] = i + 1; });
   run("INSERT INTO settings(key,value) VALUES('uni_rank',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(m)); audit(u.id, 'uni_rank', m); try { L.updateDeferrals(); } catch {} return { ok: true }; });
-route('GET', '/api/universities', async ({ u }) => { need(u, 'admin', 'supervisor', 'coordinator', 'cs'); return all('SELECT * FROM universities ORDER BY code'); });
+route('GET', '/api/universities', async ({ u }) => { need(u, 'admin', 'supervisor', 'coordinator', 'cs'); require('./clean').ensureAliases(); return all('SELECT u.*, (SELECT COUNT(*) FROM batches b WHERE b.university_id=u.id) batches FROM universities u ORDER BY code').map(x => ({ ...x, suggest: require('./clean').suggestAliases(x.name).filter(a => !String(x.aliases || '').split(/[\n,،]+/).map(s => s.trim()).includes(a)) })); });
+// v2.45 delete a university (only when no batch is under it) · its other names / abbreviations for the cleaning
+route('DELETE', '/api/universities/:id', async ({ u, p }) => { need(u, 'admin'); const id = int(p.id), x = one('SELECT * FROM universities WHERE id=?', id) || fail(404, 'الجامعة مش موجودة');
+  const n = (one('SELECT COUNT(*) n FROM batches WHERE university_id=?', id) || {}).n || 0; if (n) fail(400, `مينفعش تتمسح: تحتها ${n} دفعة. انقل الدفعات أو امسحها الأول.`);
+  run('DELETE FROM universities WHERE id=?', id); audit(u.id, 'uni_delete', { id, name: x.name }); return { ok: true }; });
 route('POST', '/api/universities', async ({ u, body }) => { need(u, 'admin'); const r = run('INSERT INTO universities(code,name) VALUES(?,?)', req1(str(body.code, 20), 'الكود'), req1(str(body.name, 100), 'الاسم')); return { id: Number(r.lastInsertRowid) }; });
-route('PATCH', '/api/universities/:id', async ({ u, body, p }) => { need(u, 'admin'); run('UPDATE universities SET code=COALESCE(?,code), name=COALESCE(?,name) WHERE id=?', str(body.code, 20), str(body.name, 100), int(p.id)); return { ok: true }; });
+route('PATCH', '/api/universities/:id', async ({ u, body, p }) => { need(u, 'admin'); require('./clean').ensureAliases(); run('UPDATE universities SET code=COALESCE(?,code), name=COALESCE(?,name) WHERE id=?', str(body.code, 20), str(body.name, 100), int(p.id));
+  if (typeof body.aliases === 'string' || Array.isArray(body.aliases)) run('UPDATE universities SET aliases=? WHERE id=?', [...new Set((Array.isArray(body.aliases) ? body.aliases : String(body.aliases).split(/[\n,،]+/)).map(s => String(s).trim()).filter(s => s.length >= 2))].join('\n').slice(0, 2000), int(p.id)); return { ok: true }; });
 route('GET', '/api/batches', async ({ u }) => { need(u, 'admin', 'supervisor', 'coordinator', 'cs'); return L.batchRows(u); });
 route('POST', '/api/batches', async ({ u, body }) => {
   need(u, 'admin');
@@ -430,8 +435,8 @@ route('GET', '/api/lfiles', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش
 route('GET', '/api/lfiles/stats', async ({ u, q }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return LD.stats(u, Number(q.days) || 30); });
 route('GET', '/api/lfiles/search', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return LD.search(u, q); });
 route('POST', '/api/lfiles/ai-search', async ({ u, body }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return ldErr(() => LD.aiSearch(u, body)); });
-route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } return { file: LD.row(f), similar: sim.slice(0, 12) }; });
-route('POST', '/api/lfiles/:id/ai-compare', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return ldErr(() => LD.aiCompare(u, f)); });
+route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } const mean = LD.meanOf(f); return { file: LD.row(f), similar: sim.slice(0, 12), mean: mean ? mean.list : null, mean_note: mean ? mean.note : null }; });
+route('POST', '/api/lfiles/:id/ai-compare', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return ldErr(async () => { if (!LD.canAct(u, f) && u.role !== 'cs') fail(403, 'مش مسموح'); const r = await LD.meanRun(f.id); if (!r) return LD.aiCompare(u, f); return r.list; }); });
 route('POST', '/api/lfiles/:id/act', async ({ u, p, body }) => { LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
   return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind, title: str(body.title, 200) || null, subject_id: body.subject_id, module_id: body.module_id, type: body.type }))); });
 route('GET', '/api/lfiles/:id/file', async ({ req, u, p, q, res }) => {
@@ -466,9 +471,10 @@ route('GET', '/api/leaders', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'م�
 const ldStaff = u => ['admin', 'supervisor', 'coordinator'].includes(u.role);
 route('POST', '/api/leaders', async ({ u, body }) => {
   if (!ldStaff(u)) fail(403, 'مش مسموح'); LD.ensure(); const bid = int(body.batch_id) || fail(400, 'اختار الدفعة'); if (!ldBatchOk(u, bid)) fail(403, 'مش مسموح');
-  one('SELECT 1 FROM batches WHERE id=?', bid) || fail(404, 'الدفعة مش موجودة'); const name = str(body.name, 80) || fail(400, 'اكتب اسم الليدر'), code = LD.newCode();
-  const id = Number(run('INSERT INTO leaders(batch_id,name,phone,module_id,code,active,created_at,created_by) VALUES(?,?,?,?,?,1,?,?)', bid, name, str(body.phone, 30) || null, int(body.module_id) || null, code, Date.now(), u.id).lastInsertRowid);
-  audit(u.id, 'leader_add', { id, bid }); return { id, code, bot: LD.botOf(D.aid()).username || null };
+  one('SELECT 1 FROM batches WHERE id=?', bid) || fail(404, 'الدفعة مش موجودة'); const name = str(body.name, 80) || fail(400, 'اكتب الاسم'), code = LD.newCode();
+  const kind = body.kind === 'student' ? 'student' : 'leader'; // v2.45 a student instead of a leader
+  const id = Number(run('INSERT INTO leaders(batch_id,name,phone,module_id,code,active,created_at,created_by,kind) VALUES(?,?,?,?,?,1,?,?,?)', bid, name, str(body.phone, 30) || null, int(body.module_id) || null, code, Date.now(), u.id, kind).lastInsertRowid);
+  audit(u.id, kind === 'student' ? 'leader_add_student' : 'leader_add', { id, bid }); return { id, code, bot: LD.botOf(D.aid()).username || null };
 });
 route('PATCH', '/api/leaders/:id', async ({ u, p, body }) => {
   if (!ldStaff(u)) fail(403, 'مش مسموح'); LD.ensure(); const l = one('SELECT * FROM leaders WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, l.batch_id)) fail(403, 'مش مسموح');
@@ -510,15 +516,15 @@ route('DELETE', '/api/batch-modules/:id', async ({ u, p }) => { try { return MOD
 route('GET', '/api/exams', async ({ u, q }) => { if (u.role === 'doctor') fail(403, 'مش مسموح'); return MOD.exams(u, { all: q.all === '1' }); });
 route('POST', '/api/exams/:id/confirm', async ({ u, p, body }) => { try { return MOD.confirm(u, int(p.id), String(body.kind || ''), str(body.note, 500)); } catch (e) { fail(e.status || 400, e.message); } });
 route('GET', '/api/files', async ({ u, q }) => {
-  need(u, 'admin', 'supervisor');
+  need(u, 'admin', 'supervisor', 'coordinator'); // v2.45 the batch followers do the first review too
   const day = /^\d{4}-\d{2}-\d{2}$/.test(q.day || '') ? q.day : L.dayStr(), t0 = L.dayStart(Date.parse(day + 'T12:00:00Z')), t1 = t0 + L.DAY;
-  const ids = u.role === 'supervisor' ? all('SELECT id FROM batches WHERE supervisor_id=?', u.id).map(r => r.id) : null;
+  const ids = u.role === 'supervisor' ? all('SELECT id FROM batches WHERE supervisor_id=?', u.id).map(r => r.id) : u.role === 'coordinator' ? [...new Set([...(L.batchIds(u) || []), ...all('SELECT id FROM batches WHERE coordinator_id=?', u.id).map(r => r.id)])] : null;
   const ls = all(`SELECT l.*, b.code batch, un.name uni, c.name coord, d.name doctor, r.name reviewer FROM lectures l JOIN batches b ON b.id=l.batch_id JOIN universities un ON un.id=b.university_id LEFT JOIN users c ON c.id=COALESCE(l.created_by, l.coordinator_id) LEFT JOIN users d ON d.id=l.doctor_id LEFT JOIN users r ON r.id=l.fr_by
     WHERE l.sent_at>=? AND l.sent_at<? AND (l.lec_path IS NOT NULL OR l.lec_file IS NOT NULL) ${ids ? `AND l.batch_id IN (${ids.map(Number).join(',') || 0})` : ''} ORDER BY l.sent_at DESC`, t0, t1);
   return { day, review_minutes: L.timing('supervisor', u.role === 'supervisor' ? u.id : null).review, list: ls.map(l => ({ id: l.id, name: l.name, batch: l.batch, uni: l.uni, coord: l.coord, doctor: l.doctor, sent_at: l.sent_at, file_name: l.lec_name, checked_at: l.fr_at, ok: l.fr_ok, note: l.fr_note, reviewer: l.reviewer, late: frLate(l) })) };
 });
 route('POST', '/api/files/:id/review', async ({ u, p, body }) => {
-  need(u, 'admin', 'supervisor'); const l = await bot.fileReviewed(u, Number(p.id), !!body.ok, str(body.note, 1000)); if (!l) fail(403, 'الملف ده مش في دفعاتك');
+  need(u, 'admin', 'supervisor', 'coordinator'); const l = await bot.fileReviewed(u, Number(p.id), !!body.ok, str(body.note, 1000)); if (!l) fail(403, 'الملف ده مش في دفعاتك');
   if (!body.ok && !str(body.note, 1000)) fail(400, 'اكتب الغلط'); return { ok: true };
 });
 route('GET', '/api/lectures/:id/file', async ({ req, u, p, q, res }) => {
@@ -1148,7 +1154,7 @@ const ACT = {
   'POST /api/bonuses': 'ضاف بونص', 'POST /api/extra': 'ضاف مستحق إضافي', 'DELETE /api/penalties/:id': 'مسح قرار', 'DELETE /api/bonuses/:id': 'مسح بونص', 'DELETE /api/extra/:id': 'مسح مستحق إضافي',
   'DELETE /api/subs/:id': 'مسح تسجيل اشتراكات', 'DELETE /api/settlements/:id': 'لغى تقفيل حساب', 'DELETE /api/users/:id': 'مسح مستخدم', 'POST /api/reset': 'مسح كل بيانات التجربة',
   'PUT /api/rankings': 'عدّل الترتيب', 'POST /api/users': 'ضاف مستخدم', 'PATCH /api/users/:id': 'عدّل بيانات مستخدم', 'PUT /api/settings': 'غيّر الإعدادات', 'POST /api/backup': 'عمل نسخة احتياطية',
-  'POST /api/universities': 'ضاف جامعة', 'PATCH /api/universities/:id': 'عدّل جامعة', 'POST /api/batches': 'ضاف دفعة', 'PATCH /api/batches/:id': 'عدّل دفعة', 'POST /api/me/password': 'غيّر كلمة المرور', 'POST /api/impersonate-stop': 'رجع لحسابه',
+  'POST /api/universities': 'ضاف جامعة', 'PATCH /api/universities/:id': 'عدّل جامعة', 'DELETE /api/universities/:id': 'مسح جامعة', 'POST /api/batches': 'ضاف دفعة', 'PATCH /api/batches/:id': 'عدّل دفعة', 'POST /api/me/password': 'غيّر كلمة المرور', 'POST /api/impersonate-stop': 'رجع لحسابه',
 };
 const EVT = { login: 'سجّل دخول', impersonate: 'دخل على حساب', tg_link: 'ربط حسابه بالبوت', deliver: 'سلّم ملف محاضرة من البوت', ticket_send_doctor: 'بعت سؤال للدكتور من البوت', ticket_return: 'رجّع رد لخدمة العملاء من البوت', ticket_deliver: 'سجّل إن الرد وصل للطالب من البوت', ticket_bot_new: 'فتح تذكرة من البوت', ticket_bot_close: 'قفل مشكلة من البوت', transfer_confirm: 'أكد استلام التحويل', transfer_problem: 'بلّغ عن مشكلة في التحويل' };
 const KEEP = ['item', 'done', 'amount', 'price', 'reason', 'kind', 'note', 'period', 'name', 'role', 'priority', 'position', 'month', 'type', 'body', 'text', 'video', 'q', 'active', 'salary', 'email'];
@@ -1577,7 +1583,9 @@ route('PUT', '/api/visibility', async ({ u, body }) => { need(u, 'admin'); audit
 route('GET', '/api/work-settings', async ({ u }) => { if (!require('./vis').can(u, 'set_work')) fail(403, 'مش مسموح'); const JS = k => { try { return JSON.parse(setting(k) || '{}') || {}; } catch { return {}; } };
   return { precheck_on: setting('precheck_on') === '1', guide_review: setting('guide_review') || 'supervisor', guide_review_min: Number(setting('guide_review_min') || 60),
     doctor_confirm: setting('doctor_confirm') !== '0', match: { ...require('./autocoord').matchTh(), content_on: setting('ac_match_content_on') !== '0' },
-    guide_mode: ['questions', 'full'].includes(setting('guide_mode')) ? setting('guide_mode') : 'questions', guide_mode_u: JS('guide_mode_u'), guide_mode_b: JS('guide_mode_b'),
+    guide_mode: require('./guide').MODES.includes(setting('guide_mode')) ? setting('guide_mode') : 'questions', guide_mode_u: JS('guide_mode_u'), guide_mode_b: JS('guide_mode_b'),
+    guide_key: setting('guide_key') || 'main', guide_key_u: JS('guide_key_u'), guide_key_b: JS('guide_key_b'), guide_model: setting('guide_model') || '', guide_model_u: { ...JS('guide_models'), ...JS('guide_model_u') }, guide_model_b: JS('guide_model_b'),
+    keys: (() => { const CL = require('./claude'), a = CL.aiCfg(), b = CL.aiCfg2 && CL.aiCfg2(); return { main: a ? { provider: a.provider, model: a.model } : null, second: b ? { provider: b.provider, model: b.model } : null, q_openai: setting('q_model_openai') || 'gpt-6.3-astra' }; })(),
     unis: all('SELECT id, name FROM universities ORDER BY name'), batches: all('SELECT b.id, b.code, b.university_id uni_id FROM batches b WHERE b.active=1 ORDER BY b.code') }; });
 route('PUT', '/api/work-settings', async ({ u, body }) => {
   if (!require('./vis').can(u, 'set_work')) fail(403, 'مش مسموح'); const set = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v));
@@ -1588,15 +1596,21 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
   if ('doctor_confirm' in body) set('doctor_confirm', body.doctor_confirm ? '1' : '0');
   if (body.match && typeof body.match === 'object') { for (const [k, key, lo, hi] of [['name', 'ac_match_name', 30, 100], ['content', 'ac_match_content', 30, 100], ['old_same', 'oy_same', 50, 100], ['old_changed', 'oy_changed', 20, 100]]) if (body.match[k] !== undefined) { const n = int(body.match[k]); if (!(n >= lo && n <= hi)) fail(400, `نسبة المطابقة لازم من ${lo} لـ ${hi}`); set(key, n); }
     if ('content_on' in body.match) set('ac_match_content_on', body.match.content_on ? '1' : '0'); }
-  const GM = ['questions', 'full'];
-  if ('guide_mode' in body) { if (!GM.includes(body.guide_mode)) fail(400, 'اختار أسئلة بس أو تلخيص وأسئلة'); set('guide_mode', body.guide_mode); }
+  const GM = require('./guide').MODES; // v2.45 clean · questions · summary · full (cleaning always), + key and model, batch > university > academy
+  if ('guide_mode' in body) { if (!GM.includes(body.guide_mode)) fail(400, 'اختار نوع الشغل'); set('guide_mode', body.guide_mode); }
   for (const k of ['guide_mode_u', 'guide_mode_b']) if (body[k] && typeof body[k] === 'object') { const o = {}; for (const [id, v] of Object.entries(body[k])) if (GM.includes(v) && Number(id) > 0) o[Number(id)] = v; set(k, JSON.stringify(o)); }
+  if ('guide_key' in body) { if (!['main', 'second'].includes(body.guide_key)) fail(400, 'اختار المفتاح'); set('guide_key', body.guide_key); }
+  for (const k of ['guide_key_u', 'guide_key_b']) if (body[k] && typeof body[k] === 'object') { const o = {}; for (const [id, v] of Object.entries(body[k])) if (['main', 'second'].includes(v) && Number(id) > 0) o[Number(id)] = v; set(k, JSON.stringify(o)); }
+  const okModel = v => typeof v === 'string' && /^[\w.\-:]{2,60}$/.test(v.trim());
+  if ('guide_model' in body) { if (body.guide_model && !okModel(body.guide_model)) fail(400, 'اسم الموديل غلط'); set('guide_model', String(body.guide_model || '').trim()); }
+  for (const k of ['guide_model_u', 'guide_model_b']) if (body[k] && typeof body[k] === 'object') { const o = {}; for (const [id, v] of Object.entries(body[k])) if (okModel(v) && Number(id) > 0) o[Number(id)] = String(v).trim(); set(k, JSON.stringify(o)); if (k === 'guide_model_u') set('guide_models', JSON.stringify(o)); }
+  if ('q_model_openai' in body) { if (!okModel(body.q_model_openai)) fail(400, 'اسم موديل الأسئلة غلط'); set('q_model_openai', String(body.q_model_openai).trim()); }
   audit(u.id, 'work_settings', body); return { ok: true };
 });
 require('./v240Routes')(route); // v2.40 guide instructions, model per university, costs
 require('./v240Ops')(route); // v2.40 Telegram account, outreach, CS bot, last-year modules
 require('./v242Routes')(route);
-require('./v243Routes')(route); require('./v244Routes')(route); require('./ncareRoutes')(route); // v2.44.1 «دكاترة Nerdio» (owner only)
+require('./v243Routes')(route); require('./v244Routes')(route); require('./v245Routes')(route); // v2.45 revisions every 3 lectures, batch automatic settings require('./ncareRoutes')(route); // v2.44.1 «دكاترة Nerdio» (owner only)
 // // v2.44 students follow-up, calls, profit, watching, readiness, morning // v2.43 public channels // v2.42 compare by content, price reasons, one settings page, AI spending, server
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;

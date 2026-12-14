@@ -37,7 +37,7 @@ const tg = http.createServer((req, res) => {
   });
 });
 
-const env = { ...process.env, PUBLIC_URL: 'https://team.test', DATA_DIR: DATA, PORT: String(PORT), TG_API: `http://127.0.0.1:${TGP}`, BOT_TOKEN: 'TEST', WEBHOOK_SECRET: SECRET, SESSION_SECRET: 'x'.repeat(32), COOKIE_SECURE: '0', NO_JOBS: '1', ADMIN_EMAIL: 'admin@vitalmedx.app', ADMIN_PASSWORD: 'admin-pass-123', ADMIN_CHAT_ID: '999', BACKUP_CHAT_ID: '998' };
+const env = { ...process.env, VMX_MANUAL_PREP: '0', PUBLIC_URL: 'https://team.test', DATA_DIR: DATA, PORT: String(PORT), TG_API: `http://127.0.0.1:${TGP}`, BOT_TOKEN: 'TEST', WEBHOOK_SECRET: SECRET, SESSION_SECRET: 'x'.repeat(32), COOKIE_SECURE: '0', NO_JOBS: '1', ADMIN_EMAIL: 'admin@vitalmedx.app', ADMIN_PASSWORD: 'admin-pass-123', ADMIN_CHAT_ID: '999', BACKUP_CHAT_ID: '998' };
 const root = path.join(__dirname, '..');
 function runSync(file) { return new Promise((ok, no) => { const p = spawn(process.execPath, ['--no-warnings', file], { env, cwd: root }); let out = ''; p.stdout.on('data', d => (out += d)); p.stderr.on('data', d => (out += d)); p.on('exit', c => (c ? no(new Error(out)) : ok(out))); }); }
 
@@ -460,7 +460,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       // v2.16 the file also reaches the batch supervisor, who confirms it
       const sf = await sup.req('GET', '/api/files'); const it = sf.list.find(x => x.id === LF.id);
       ok(it && !it.checked_at && it.coord && /heart/.test(it.file_name), 'sent file listed for the supervisor');
-      await walaa.req('GET', '/api/files').then(() => ok(false), e => ok(e.status === 403, 'coordinator has no files page'));
+      { const wf = await walaa.req('GET', '/api/files'); ok(Array.isArray(wf.list), 'v2.45 the batch follower has the first-review page too'); }
       await sup.req('POST', `/api/files/${LF.id}/review`, { ok: false }).then(() => ok(false), e => ok(e.status === 400, 'a wrong file needs a note'));
       tgCalls.length = 0; await sup.req('POST', `/api/files/${LF.id}/review`, { ok: false, note: 'العنوان غلط' }); await sleep(80);
       ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /العنوان غلط/.test(c.body.text || '')), 'coordinator told about the wrong file');
@@ -2175,7 +2175,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       // students who paid in the previous module and didn't renew
       const mPrev = A1(() => Number(DB.run("INSERT INTO modules(batch_id,name,status,term,ord,created_at) VALUES(?,?,'closed','first',0,?)", b11.id, 'Prev Module', Date.now()).lastInsertRowid));
       A1(() => { require('../src/nerdio').ensure && require('../src/nerdio').ensure(); DB.run("UPDATE modules SET nerdio_course_id='C-OLD', nerdio_ok=1 WHERE id=?", mPrev); DB.run("UPDATE modules SET nerdio_course_id='C-NOW', nerdio_ok=1, status='open', term='first', ord=5, start_date=NULL, end_date=NULL WHERE id=?", m1.id); DB.run("UPDATE modules SET nerdio_course_id=NULL WHERE batch_id=? AND id NOT IN (?,?)", b11.id, m1.id, mPrev); });
-      const wb = await A1(() => OR.preview('winback')); ok(wb.total === 1 && wb.names[0] === 'Lina K' && !/Prev Module/.test(wb.sample[0]) && /المديول/.test(wb.sample[0]), 'win-back: paid last module, not this one (free/non-payers skipped) — v2.44 without module names');
+      const wb = await A1(() => OR.preview('winback')); ok(wb.total === 1 && wb.names[0] === 'Lina K' && !/Prev Module/.test(wb.sample[0]) && /مديول/.test(wb.sample[0]), 'win-back: paid last module, not this one (free/non-payers skipped) — v2.44 without module names');
       { const mOld2 = A1(() => Number(DB.run("INSERT INTO modules(batch_id,name,status,term,ord,created_at,nerdio_course_id,nerdio_ok) VALUES(?,?,'closed','first',-1,?,'C-OLDER',1)", b11.id, 'Older Module', Date.now()).lastInsertRowid)); const o0 = OR.students;
         OR.students = async () => [...await o0(), { id: 's6', name: 'Hala M', username: 'hala', phone: null, overdue: 0, debt: 0, currency: 'SAR', enr: [{ course: 'C-OLDER', title: 'Older', paid: 40000, remaining: 0 }] }];
         const wb2 = await A1(() => OR.preview('winback')); ok(wb2.total === 2 && wb2.names.includes('Hala M') && wb2.gap_days >= 14, 'v2.41 win-back: paid in ANY earlier module of the batch; at least 2 weeks between messages');
@@ -2533,6 +2533,63 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         A1(() => DB.run("DELETE FROM settings WHERE key='backup_pass'")); void bk;
         const hc = await admin.req('POST', '/api/health/check'); ok(Array.isArray(hc.groups) && hc.groups.length >= 5 && hc.groups.some(g => g.name === 'قاعدة البيانات') && hc.groups.every(g => Array.isArray(g.problems)), 'v2.44 🩺 the full checkup, organized by section');
         await walaa.req('POST', '/api/health/check').then(() => ok(false), e => ok(e.status === 403, 'the checkup is for the admin'));
+      }
+      { // ---------- v2.45 ----------
+        const C5 = require('../src/clean'), G5 = require('../src/guide'), LD5 = require('../src/leaders'), R5 = require('../src/rev3');
+        // cleaning: whole words only, abbreviations in capitals, every Saudi university known
+        const re5 = A1(() => C5.termRe([...A1(() => C5.terms()), 'Test']));
+        const cl = t => t.replace(re5, '·');
+        ok(cl('The testes make testosterone') === 'The testes make testosterone' && cl('More tests') === 'More tests', 'v2.45 a university called «Test» never cuts «testes» / «tests»');
+        ok(cl('KFU College') !== 'KFU College' && cl('kfu').includes('kfu') && /·/.test(cl('King Saud University')) && /·/.test(cl('Umm Al Qura University')) && /·/.test(cl('جامعة الملك فيصل')), 'v2.45 Saudi universities and their abbreviations go (abbreviations in capitals only)');
+        ok(cl('mu opioid receptor') === 'mu opioid receptor', 'v2.45 short words inside medical text stay');
+        ok(A1(() => C5.suggestAliases('جامعة الملك فيصل')).includes('KFU') && A1(() => C5.suggestAliases('جامعة الحرس')).some(x => /KSAU/.test(x)), 'v2.45 the known names of a university are suggested');
+        // a cut AI reply keeps the slides written completely
+        const sv = G5.salvage('{"slides":[{"n":1,"heading":"A","text":"x"},{"n":2,"heading":"B","text":"y"},{"n":3,"heading":"C","te');
+        ok(sv && sv.slides.length === 2 && sv.slides[1].n === 2, 'v2.45 a cut reply keeps what was written (no money thrown away)');
+        ok(G5.notesTokens(8) > 6000 && G5.MODES.join() === 'clean,questions,summary,full', 'v2.45 smaller groups of slides with more room; four kinds of work');
+        // batch > university > academy for the kind of work / key / model
+        const bU = A1(() => DB.one('SELECT university_id u FROM batches WHERE id=?', b11.id)).u;
+        A1(() => { DB.run("INSERT INTO settings(key,value) VALUES('guide_mode','full') ON CONFLICT(key) DO UPDATE SET value='full'"); DB.run("INSERT INTO settings(key,value) VALUES('guide_mode_u',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify({ [bU]: 'summary' })); DB.run("INSERT INTO settings(key,value) VALUES('guide_mode_b',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify({ [b11.id]: 'clean' })); });
+        ok(A1(() => G5.cfgOf(b11.id)).mode === 'clean' && A1(() => G5.modeOf(null, bU)) === 'summary' && A1(() => G5.modeOf(999999)) === 'full', 'v2.45 batch settings beat the university, the university beats the academy');
+        A1(() => DB.run("INSERT INTO settings(key,value) VALUES('guide_model_b',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify({ [b11.id]: 'claude-opus-5-5' })));
+        const cfA = A1(() => G5.cfgOf(b11.id)); ok(cfA.model === 'claude-opus-5-5' && cfA.qmodel === 'claude-opus-5-5', 'v2.45 with a Claude model, Claude also writes the questions');
+        A1(() => DB.run("INSERT INTO settings(key,value) VALUES('guide_model_b',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify({ [b11.id]: 'gpt-4.1' })));
+        const cfB = A1(() => G5.cfgOf(b11.id)); ok(cfB.model === 'gpt-4.1' && cfB.qmodel === (A1(() => [require('../src/claude').aiCfg(), require('../src/claude').aiCfg2()].some(c => c && c.provider === 'openai')) ? 'gpt-6.3-astra' : 'gpt-4.1'), 'v2.45 with a ChatGPT model, the questions stay on astra (when there is a ChatGPT key)');
+        const ws = await admin.req('PUT', '/api/work-settings', { guide_mode: 'questions', guide_mode_b: {}, guide_mode_u: {}, guide_model_b: {}, guide_key: 'main' }); ok(ws.ok && A1(() => G5.cfgOf(b11.id)).mode === 'questions', 'v2.45 the settings page saves the four kinds');
+        await admin.req('PUT', '/api/work-settings', { guide_mode: 'nope' }).then(() => ok(false), e => ok(e.status === 400, 'v2.45 unknown kind refused'));
+        // the instructions file starts with the light style
+        ok(/خفيف/.test(G5.DEF_RULES) && /خفيف/.test(G5.RULES_LIGHT + 'خفيف'), 'v2.45 «تعليمات مسؤول التلخيص» starts with the light-explanation rules (only when empty, editable)');
+        // universities: delete only an empty one, other names saved
+        const un = await admin.req('POST', '/api/universities', { code: 'ZZ9', name: 'Temp Uni' }); await admin.req('PATCH', '/api/universities/' + un.id, { aliases: 'TU-X\nTemp University' });
+        const unl = await admin.req('GET', '/api/universities'); ok(unl.find(x => x.id === un.id).aliases.includes('TU-X'), 'v2.45 a university keeps its other names');
+        await admin.req('DELETE', '/api/universities/' + un.id); ok(!(await admin.req('GET', '/api/universities')).some(x => x.id === un.id), 'v2.45 an empty university is deleted');
+        await admin.req('DELETE', '/api/universities/' + bU).then(() => ok(false), e => ok(e.status === 400, 'v2.45 a university with batches is not deleted'));
+        // the compare by meaning: under 70% → «ما لقيتش شبهها»; the fastest / the most similar
+        ok(LD5.meanNote([]).kind === 'none' && LD5.meanNote([{ key: 'f1', title: 'A', ai_pct: 60, status: 'new' }]).kind === 'none', 'v2.45 under 70% → «ما لقيتش شبهها»');
+        const mn = A1(() => LD5.meanNote([{ key: 'f998001', title: 'Most similar', ai_pct: 95, status: 'new', status_label: 'جديد' }, { key: 'f998002', title: 'Faster', ai_pct: 80, status: 'done', status_label: 'اتشرحت' }]));
+        ok(mn.kind === 'two' && mn.items[0].title === 'Faster' && mn.items[1].title === 'Most similar', 'v2.45 the most similar is slower → both are shown, the fastest first');
+        // revisions: every 3 explained lectures per doctor per module
+        const md5 = A1(() => DB.one('SELECT id FROM modules WHERE batch_id=? ORDER BY id', b11.id));
+        if (md5) { A1(() => { DB.run("INSERT INTO settings(key,value) VALUES('rev3_since',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(Date.now() - 3600e3)); DB.run("INSERT INTO settings(key,value) VALUES('rev3_on','0') ON CONFLICT(key) DO UPDATE SET value='0'"); DB.run("DELETE FROM ac_jobs WHERE kind='rev' AND key LIKE 'rev3:%'"); }); // the server's own tick waits while the test sets things up
+          const ids5 = []; for (let i = 1; i <= 3; i++) ids5.push(Number(A1(() => DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at,video_at,module_id) VALUES(?,?,?,'theory',?,300,?,?,?)", b11.id, d.id, b11.coordinator_id, 'Rev3 lec ' + i, Date.now() - 1800e3 + i, Date.now() - 600e3 + i, md5.id).lastInsertRowid)));
+          const pl = A1(() => R5.plan(b11.id)).find(g => g.doctor_id === d.id && g.module_id === md5.id); if (!(pl && pl.due)) console.log('REV DEBUG', JSON.stringify({ since: A1(() => DB.setting('rev3_since')), ids5, rows: A1(() => DB.all('SELECT id, module_id, doctor_id, sent_at, video_at, type, settlement_id FROM lectures WHERE id IN (' + ids5.join(',') + ')')), plan: A1(() => R5.plan(b11.id)).map(g => ({ m: g.module_id, d: g.doctor_id, w: g.wait.length, dn: g.done.length })), cov: [...A1(() => R5.covered(b11.id))].slice(0, 30) })); ok(pl && pl.due && ids5.every(i => pl.wait.some(l => l.id === i)), 'v2.45 a doctor with 3 explained lectures in a module is due a revision');
+          A1(() => DB.run("DELETE FROM settings WHERE key='rev3_on'")); tgCalls.length = 0; const n5 = await A1(() => R5.tick()); ok(n5 >= 1 && tgCalls.some(c => /مسؤول المراجعات/.test(c.body.text || '')), 'v2.45 the revision is proposed to the supervisor');
+          await A1(() => R5.tick()); { const cv = A1(() => DB.all("SELECT data FROM ac_jobs WHERE kind='rev' AND key LIKE 'rev3:%'")).flatMap(j => JSON.parse(j.data).covers); ok(cv.length > 0 && new Set(cv).size === cv.length, 'v2.45 never proposed twice for the same lectures'); }
+          const rvp = await admin.req('GET', '/api/revisions/plan'); ok(rvp.every === 3 && rvp.batches.some(b => b.id === b11.id), 'v2.45 the revisions page, by subject');
+          A1(() => { for (const i of ids5) DB.run('DELETE FROM lectures WHERE id=?', i); DB.run("DELETE FROM ac_jobs WHERE kind='rev' AND key LIKE 'rev3:%'"); }); }
+        // a lecture added by hand: «فريق المتابعة يجهّزه» → prepared then sent to the doctor by itself
+        { const fdT = new FormData(); fdT.append('force', '1'); fdT.append('batch_id', b11.id); fdT.append('doctor_id', d.id); fdT.append('type', 'practical'); fdT.append('name', 'Team prep lec'); fdT.append('prep', 'team'); fdT.append('lec', new Blob([Buffer.from('%PDF-1.4 test')], { type: 'application/pdf' }), 'tp.pdf');
+          const rT = await admin.req('POST', '/api/lectures', fdT); ok(rT.team === true, 'v2.45 a hand-made lecture can be prepared by the team (the default in the form)');
+          let doneT = null; for (let i = 0; i < 40 && !doneT; i++) { await sleep(250); doneT = A1(() => DB.one('SELECT team_done FROM lectures WHERE id=?', rT.id)).team_done; } ok(!!doneT, 'v2.45 …and then it goes to the doctor by itself (never blocked)');
+          A1(() => DB.run('DELETE FROM lectures WHERE id=?', rT.id)); }
+        // a student added to the leaders bot is not counted as a leader
+        const st5 = await admin.req('POST', '/api/leaders', { batch_id: b11.id, name: 'Student Sender', kind: 'student' });
+        const lv5 = await admin.req('GET', '/api/leaders'); ok(lv5.leaders.find(l => l.id === st5.id).kind === 'student', 'v2.45 a student can be added to the bot (sends slides)');
+        // the login code at most once a day
+        A1(() => DB.run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", 'tfa_last_' + aU.id, String(Date.now() - 3600e3)));
+        ok(A1(() => require('../src/v244').tfaNeeded(1, aU.id, null)) === null, 'v2.45 a code entered today → no code again today');
+        A1(() => DB.run("DELETE FROM settings WHERE key=?", 'tfa_last_' + aU.id));
+        A1(() => DB.run("DELETE FROM settings WHERE key IN ('guide_mode','guide_mode_u','guide_mode_b','guide_model_b')"));
       }
       tgu.close(); delete process.env.TGUSER_URL; delete process.env.ANTHROPIC_API_KEY;
     }

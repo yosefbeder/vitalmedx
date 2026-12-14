@@ -115,6 +115,10 @@ async function onUpdate(aid, upd) {
     if (step === 'add_code' && text) return addCode(chat, u, d, text);
     if (step === 'add_price' && text) { const n = Number(digits(text)); if (!(n > 0)) return say(chat, 'اكتب السعر رقم بس (مثلًا 350):'); return addPrice(chat, u, d, n * 100); }
     if (step === 'add_n' && text) { const n = Number(digits(text)); if (!(n >= 2 && n <= 12)) return say(chat, 'اكتب عدد الأقساط من 2 لـ 12:'); return addSummary(chat, u, { ...d, pay: 'inst', n }); }
+    if (step === 'py_amt_x' && text) { const n = Number(digits(text)); if (!(n > 0)) return say(chat, 'اكتب المبلغ رقم بس:'); return payAmount(chat, u, d, n * 100); }
+    if (step === 'py_rc' && m.photo) return payDone(chat, u, d, m.photo[m.photo.length - 1].file_id);
+    if (step === 'py_rc' && m.document) return payDone(chat, u, d, null);
+    if (step === 'py_rc' && text) return payDone(chat, u, d, null);
     if (step === 'note' && text) { OR().addNote(u, d.nid, text); logAct(u, 'note', { id: d.nid, fullName: d.name }, text, true); setStep(chat, null); return say(chat, '📝 الملاحظة اتسجلت على الطالب ✓ وهتظهر لأي حد من الفريق يفتحه.', menu()); }
     return say(chat, 'اختار من تحت 👇', menu());
   });
@@ -138,6 +142,9 @@ async function onCb(q) {
     case 'ay': if (v === 'cash') return addSummary(chat, u, { ...d, pay: 'cash', n: 1 }); setStep(chat, 'add_n', d); return say(chat, 'كام قسط؟', ik([[2, 3, 4].map(n => ({ text: String(n), callback_data: `cs:an:${n}` })), [{ text: 'عدد تاني', callback_data: 'cs:an:x' }]]));
     case 'an': if (v === 'x') { setStep(chat, 'add_n', d); return say(chat, 'اكتب عدد الأقساط:'); } return addSummary(chat, u, { ...d, pay: 'inst', n: Number(v) });
     case 'pp': return postponeStart(chat, u, d);
+    case 'py': return payStart(chat, u, d);
+    case 'pyx': return payEnr(chat, u, d, v);
+    case 'pya': if (v === 'x') { setStep(chat, 'py_amt_x', d); return say(chat, 'اكتب المبلغ (رقم بس):'); } return payAmount(chat, u, d, v === 'next' ? d.next_amt : Number(v));
     case 'pe': return postponeHow(chat, u, d, v);
     case 'ph': return confirmAsk(chat, u, { ...d, how: v }, 'postpone', `⏩ ${v === 'all' ? 'ترحيل كل الأقساط شهر' : 'تأجيل القسط ده بس للشهر الجاي'} في «${d.enr_title || ''}»؟`);
     case 'ok': return doAction(chat, u, d, v);
@@ -211,9 +218,48 @@ async function showStudent(chat, u, id, nu0) {
   setStep(chat, 'stu', { nid: nu.id, name: nu.fullName, allowed: x.allowed });
   const enr = x.enr.filter(e => !e.expired).slice(0, 8).map(e => `• ${e.title}${e.free ? ' (مجاني)' : ` · دفع ${money(e.paid, x.currency)} من ${money(e.total, x.currency)}`}${e.remaining > 0 ? ` · باقي ${money(e.remaining, x.currency)}` : ''}${e.overdue ? ' ⚠️ متأخر' : ''}`);
   const txt = `👤 ${nu.fullName || ''}\n📞 ${nu.mobileNumber || '—'}\n💳 ${x.debt > 0 ? `عليه ${money(x.debt, x.currency)}${x.overdue ? ` (${x.overdue} قسط متأخر)` : ''}` : 'مفيش عليه فلوس'} · التقسيط: ${x.allowed ? 'مسموح' : 'ممنوع'}\n📱 أجهزة: ${(nu.sessions || []).length}\n\n📚 المديولات:\n${enr.join('\n') || '—'}${riskText(rs, nu.id)}`;
-  const boss = ['admin', 'supervisor'].includes(u.role);
-  return say(chat, txt, ik([[{ text: '📱 ريست الجهاز', callback_data: 'cs:dv' }, { text: '🔑 باسورد جديد', callback_data: 'cs:pw' }], [{ text: '➕ إضافة لمديول', callback_data: 'cs:add' }, { text: '⏩ تأجيل أقساط', callback_data: 'cs:pp' }],
+  const boss = ['admin', 'supervisor'].includes(u.role), inst = instText(nu);
+  return say(chat, txt + inst, ik([[{ text: '📱 ريست الجهاز', callback_data: 'cs:dv' }, { text: '🔑 باسورد جديد', callback_data: 'cs:pw' }], [{ text: '➕ إضافة لمديول', callback_data: 'cs:add' }, { text: '⏩ تأجيل أقساط', callback_data: 'cs:pp' }], [{ text: '💵 تسجيل دفعة دفعها', callback_data: 'cs:py' }],
     [...(boss ? [{ text: x.allowed ? '🚫 منع التقسيط' : '✅ رجّع التقسيط', callback_data: 'cs:ib' }] : []), { text: '📝 ملاحظة', callback_data: 'cs:nt' }]]));
+}
+// v2.45 the installments of each course as Nerdio has them: number · amount · due date · paid or late
+function instText(nu) {
+  const T = Date.now(), lines = [];
+  for (const e of (nu.enrollments || []).filter(x => !x.isExpired && (x.installments || []).length)) {
+    const cur = e.currency, rows = [...e.installments].sort((a, b) => (a.number || 0) - (b.number || 0)).map(i => { const due = Date.parse(i.dueDate || ''), paid = !!(i.payment && /^(SUCCE|ACCEPT|APPROV|PAID|COMPLETE|CONFIRM)/i.test(String(i.payment.status || 'PAID'))), late = !paid && due && due < T;
+      return `   ${paid ? '✅' : late ? '⚠️' : '⏳'} قسط ${i.number || '?'}: ${money(i.amountCent, cur)} · ${due ? new Date(due).toISOString().slice(0, 10) : '—'}${paid ? ' (اتدفع)' : late ? ' (متأخر)' : ''}`; });
+    lines.push(`• ${(e.course || {}).title || ''}:\n${rows.join('\n')}`); }
+  return lines.length ? `\n\n🧾 الأقساط:\n${lines.slice(0, 5).join('\n')}` : '';
+}
+// v2.45 «💵 تسجيل دفعة»: which course → the amount → the receipt (photo) → a request to the team (approve = done on Nerdio)
+async function payStart(chat, u, d) {
+  let nu; try { nu = await userById(d.nid); } catch (e) { return say(chat, '⚠️ ' + e.message, menu()); }
+  const es = (nu && nu.enrollments || []).filter(e => !e.isExpired && !e.isFree && (e.remainingAmountCent || 0) > 0); if (!es.length) return say(chat, 'مفيش فلوس باقية على الطالب ده.', menu());
+  setStep(chat, 'py', d); return say(chat, 'الدفعة دي لأنهي مديول؟', ik(es.slice(0, 8).map(e => [{ text: `${(e.course || {}).title || ''} · باقي ${money(e.remainingAmountCent, e.currency)}`.slice(0, 55), callback_data: `cs:pyx:${e.id}` }])));
+}
+async function payEnr(chat, u, d, eid) {
+  let e = null; try { const nu = await userById(d.nid); e = (nu.enrollments || []).find(x => x.id === eid); } catch { /* */ } if (!e) return say(chat, 'مش لاقيه.', menu());
+  const next = (e.installments || []).filter(i => !i.payment).sort((a, b) => (a.number || 0) - (b.number || 0))[0];
+  setStep(chat, 'py_amt', { ...d, enr_id: e.id, enr_title: (e.course || {}).title || '', currency: e.currency, next_amt: next ? next.amountCent : null });
+  return say(chat, `«${(e.course || {}).title || ''}» · باقي ${money(e.remainingAmountCent, e.currency)}\nالطالب دفع كام؟`, ik([...(next ? [[{ text: `القسط الجاي ${money(next.amountCent, e.currency)}`, callback_data: 'cs:pya:next' }]] : []), [{ text: `الباقي كله ${money(e.remainingAmountCent, e.currency)}`, callback_data: `cs:pya:${e.remainingAmountCent}` }], [{ text: 'مبلغ تاني', callback_data: 'cs:pya:x' }]]));
+}
+function payAmount(chat, u, d, cents) { setStep(chat, 'py_rc', { ...d, amt: cents }); return say(chat, `💵 ${money(cents, d.currency)}\nابعت صورة الإيصال/التحويل (أو اكتب «مفيش»):`); }
+async function payDone(chat, u, d, fileId) {
+  ensure(); setStep(chat, null); const detail = `دفعة ${money(d.amt, d.currency)} · ${d.enr_title}`;
+  const tid = Number(run('INSERT INTO cs_tasks(kind,nerdio_id,student,data,by,at) VALUES(?,?,?,?,?,?)', 'pay', d.nid, d.name, JSON.stringify({ detail, enr_id: d.enr_id, amount: d.amt, currency: d.currency, receipt: fileId || null }), u.id, Date.now()).lastInsertRowid);
+  logAct(u, 'pay_request', { id: d.nid, fullName: d.name }, detail, true);
+  // the supervisors / admins approve on the team bot; the one who approves records it on Nerdio
+  try { const B = require('./bot'), to = all("SELECT tg_id FROM users WHERE role IN ('admin','supervisor') AND active=1 AND tg_id IS NOT NULL"), kb = { inline_keyboard: [[{ text: '✅ موافق واتسجلت على نيرديو', callback_data: `cst:ok:${tid}` }], [{ text: '❌ مرفوضة', callback_data: `cst:no:${tid}` }]] };
+    for (const a of to) { if (fileId) await B.call('sendPhoto', { chat_id: a.tg_id, photo: fileId, caption: `💵 طلب تسجيل دفعة #${tid} من ${u.name}\n👤 ${d.name}\n${detail}`.slice(0, 1000), reply_markup: kb }).catch(() => B.send(a.tg_id, `💵 طلب تسجيل دفعة #${tid} من ${u.name}\n👤 ${d.name}\n${detail}`, { reply_markup: kb })); else await B.send(a.tg_id, `💵 طلب تسجيل دفعة #${tid} من ${u.name}\n👤 ${d.name}\n${detail}\n(من غير إيصال)`, { reply_markup: kb }).catch(() => null); } } catch (e) { console.error('cs pay notify', e.message); }
+  return say(chat, `📝 طلب الدفعة #${tid} اتبعت للمشرف للموافقة.\n👤 ${d.name}\n${detail}\nهيوصلك أول ما يتسجل.`, menu());
+}
+// the supervisor decided on the team bot
+async function taskDecide(u, tid, ok) {
+  ensure(); const t = one('SELECT * FROM cs_tasks WHERE id=?', tid); if (!t || t.status !== 'open') return 'الطلب ده اتقفل خلاص.'; if (!['admin', 'supervisor'].includes(u.role)) return 'للمشرف والأدمن بس';
+  run("UPDATE cs_tasks SET status=?, done_by=?, done_at=? WHERE id=?", ok ? 'done' : 'rejected', u.id, Date.now(), tid);
+  const by = one('SELECT tg_id FROM users WHERE id=?', t.by); let det = ''; try { det = JSON.parse(t.data || '{}').detail || ''; } catch { /* */ }
+  if (by && by.tg_id) await say(by.tg_id, ok ? `✅ الطلب #${tid} اتسجل على نيرديو\n👤 ${t.student}\n${det}` : `❌ الطلب #${tid} اترفض من ${u.name}\n👤 ${t.student}\n${det}`).catch(() => null);
+  return ok ? `✓ اتسجل (#${tid})` : `✓ اترفض (#${tid})`;
 }
 function confirmAsk(chat, u, d, act, text) {
   if (!d.nid) return say(chat, 'ابدأ من «✏️ تعديل مستخدم» تاني.', menu());
@@ -281,6 +327,7 @@ async function doAction(chat, u, d, act) {
       if (r.ok) { logAct(u, act, who, detail + (r.check ? ` · ⚠️ ${r.check}` : ''), true, d.risk); return say(chat, `✅ اتعمل على نيرديو\n👤 ${d.name}\n${detail}${r.check ? `\n⚠️ راجع: ${r.check}` : ''}`, menu()); }
       ensure(); const tid = Number(run('INSERT INTO cs_tasks(kind,nerdio_id,student,data,by,at) VALUES(?,?,?,?,?,?)', act, d.nid, d.name, JSON.stringify({ detail, module_id: d.module_id || null, course_id: d.course_id || null, price: d.price || null, pay: d.pay || null, n: d.n || null, enr_id: d.enr_id || null, how: d.how || null, risk: d.risk || null }), u.id, Date.now()).lastInsertRowid);
       logAct(u, act + '_request', who, detail, true, d.risk);
+      try { const B = require('./bot'); for (const a of all("SELECT tg_id FROM users WHERE role IN ('admin','supervisor') AND active=1 AND tg_id IS NOT NULL")) await B.send(a.tg_id, `${act === 'add' ? '➕ طلب إضافة لمديول' : '⏩ طلب ترحيل أقساط'} #${tid} من ${u.name}\n👤 ${d.name}\n${detail}${d.risk ? `\n⚠️ ${d.risk}` : ''}`, { reply_markup: { inline_keyboard: [[{ text: '✅ موافق واتعمل على نيرديو', callback_data: `cst:ok:${tid}` }], [{ text: '❌ مرفوض', callback_data: `cst:no:${tid}` }]] } }).catch(() => null); } catch { /* */ } // v2.45 the supervisor approves too
       return say(chat, `📝 اتسجل طلب #${tid}${r.error ? ` (نيرديو رفض: ${r.error})` : ''}\n👤 ${d.name}\n${detail}\n\nاعمله على داشبورد نيرديو، ولما تخلص دوس الزرار:`, ik([[{ text: '✅ اتعمل على نيرديو', callback_data: `cs:td:${tid}` }]]));
     }
   } catch (e) { logAct(u, act, who, 'فشل: ' + e.message, false); return say(chat, `⚠️ نيرديو رفض: ${e.message}`, menu()); }
@@ -352,4 +399,4 @@ function reportText(r0, r1) { try { ensure(); const n = all('SELECT action, COUN
   return `[بوت خدمة العملاء] ${n.map(x => `${AL[x.action] || x.action} ${x.n}`).join(' · ')} · طلبات نيرديو مستنية ${one("SELECT COUNT(*) n FROM cs_tasks WHERE status='open'").n}`; } catch { return ''; } }
 // kept for older callers
 const convs = () => []; const answer = async () => { throw err('البوت بقى لفريق خدمة العملاء بس'); }; const close = () => ({ ok: true }); const onAccountDM = async () => false;
-module.exports = { ensure, botOf, onUpdate, setBot, view, tick, reportText, M, findAll, userById, matchModules, fixedList, saveFixed, log, logOf, tasks, taskDone, links, setLink, convs, answer, close, onAccountDM, staffOf };
+module.exports = { taskDecide, instText, ensure, botOf, onUpdate, setBot, view, tick, reportText, M, findAll, userById, matchModules, fixedList, saveFixed, log, logOf, tasks, taskDone, links, setLink, convs, answer, close, onAccountDM, staffOf };

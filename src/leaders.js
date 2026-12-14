@@ -30,6 +30,8 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS leader_log(leader_id INTEGER, kind TEXT, day TEXT, PRIMARY KEY(leader_id, kind, day));`);
   for (const c of ['by_user INTEGER', 'batch_id INTEGER']) { try { D.cur().exec('ALTER TABLE leader_msgs ADD COLUMN ' + c); } catch {} }
   for (const c of ['src TEXT', 'src_leader INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} }
+  for (const c of ['mean_cmp TEXT', 'mean_at INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} } // v2.45 the compare by meaning, done by itself
+  try { D.cur().exec("ALTER TABLE leaders ADD COLUMN kind TEXT NOT NULL DEFAULT 'leader'"); } catch {} // v2.45 a student can be added to the bot too (sends files like a leader, not counted as a leader)
 }
 const one = (s, ...a) => D.one(s, ...a), all = (s, ...a) => D.all(s, ...a), run = (s, ...a) => D.run(s, ...a);
 const J = s => { try { return JSON.parse(s || '{}'); } catch { return {}; } };
@@ -155,7 +157,7 @@ async function onUpdate(aid, u) {
       if (!hit) return say(chat, /^\/start/.test(text) ? 'أهلًا بيك 👋\nاكتب الكود اللي وصلك من الأكاديمية عشان نربط حسابك.' : 'الكود ده مش صح. اكتب الكود اللي وصلك (6 أرقام)، ولو مش معاك كلّم مسؤول دفعتك.');
       run('UPDATE leaders SET tg_id=NULL WHERE tg_id=?', chat); run('UPDATE leaders SET tg_id=?, linked_at=? WHERE id=?', chat, Date.now(), hit.id); ld = one('SELECT * FROM leaders WHERE id=?', hit.id);
       const mn = modName(curModule(ld));
-      return say(chat, `أهلًا يا ${ld.name} 👋 حسابك اتربط ✅\n${mn ? `هنستقبل منك محاضرات مديول «${mn}».\n` : ''}\n${HOWTO}\n\nوتقدر من تحت تبعت رسالة للإدارة أو فيدباك في أي وقت.`, menuKb());
+      return say(chat, `أهلًا يا ${ld.name} 👋 حسابك اتربط ✅${ld.kind === 'student' ? '\nشكرًا إنك بتساعدنا 🤍 أي محاضرة توصلك ابعتهالنا هنا.' : ''}\n${mn ? `هنستقبل منك محاضرات مديول «${mn}».\n` : ''}\n${HOWTO}\n\nوتقدر من تحت تبعت رسالة للإدارة أو فيدباك في أي وقت.`, menuKb());
     }
     run('UPDATE leaders SET last_at=? WHERE id=?', Date.now(), ld.id);
     if (/^\/start/.test(text)) { setState(chat, 'idle'); const mn = modName(curModule(ld)); return say(chat, `أهلًا يا ${ld.name} 👋${mn ? `\nمديول «${mn}».` : ''}\n\n${HOWTO}`, menuKb()); }
@@ -405,7 +407,7 @@ async function onCb(q) {
 }
 
 /* ---------------- notifications on the team bot ---------------- */
-const teamBtns = f => ({ inline_keyboard: [[{ text: '✏️ اتعدلت واتبعتت للمشرف', callback_data: `ldf:s:${f.id}` }], [{ text: '♻️ قارنتها: مش متغيرة عن السنة اللي فاتت (اترفعت)', callback_data: `ldf:r:${f.id}` }], [{ text: '👨‍⚕️ اتبعتت للدكتور', callback_data: `ldf:d:${f.id}` }, { text: '✅ اتشرحت', callback_data: `ldf:x:${f.id}` }], [{ text: '🔁 اتبعتت قبل كده', callback_data: `ldf:p:${f.id}` }]] });
+const teamBtns = f => ({ inline_keyboard: [...(f.file_id || f.path ? [[{ text: '🚀 الفريق يكمّلها (يتجهّز ويروح للدكتور المقترح)', callback_data: `ldf:tg:${f.id}` }]] : []), [{ text: '✏️ اتعدلت واتبعتت للمشرف', callback_data: `ldf:s:${f.id}` }], [{ text: '♻️ قارنتها: مش متغيرة عن السنة اللي فاتت (اترفعت)', callback_data: `ldf:r:${f.id}` }], [{ text: '👨‍⚕️ اتبعتت للدكتور', callback_data: `ldf:d:${f.id}` }, { text: '✅ اتشرحت', callback_data: `ldf:x:${f.id}` }], [{ text: '🔁 اتبعتت قبل كده', callback_data: `ldf:p:${f.id}` }]] });
 function hints(f) {
   const out = [], same = (f.sha1 && one("SELECT * FROM lfiles WHERE sha1=? AND id<>? AND batch_id=? AND status NOT IN ('draft','cancel') ORDER BY id LIMIT 1", f.sha1, f.id, f.batch_id)) || (f.link && one("SELECT * FROM lfiles WHERE link=? AND id<>? AND batch_id=? AND status NOT IN ('draft','cancel') ORDER BY id LIMIT 1", f.link, f.id, f.batch_id));
   if (same) out.push(`⚠️ نفس الملف ده بالظبط وصل قبل كده: #${same.id} «${same.title}» (${ST[same.status]})`);
@@ -470,6 +472,7 @@ async function onTeamCb(q, u) {
   const bot = require('./bot'), [, k, id, other] = String(q.data).split(':'), f = one('SELECT * FROM lfiles WHERE id=?', Number(id));
   if (!f) return bot.answer(q, 'الملف مش موجود');
   try {
+    if (k === 'tg') { const r = await require('./autocoord').teamGo(u, f.id, other ? Number(other) : null); await bot.answer(q, '🚀'); await bot.editKeyboard(q, []).catch(() => null); return bot.send(q.message.chat.id, `🚀 «${f.title}»: فريق المتابعة هيكمّلها (تنضيف + تجهيز + مراجعة) وهتروح لـ ${require('./autocoord').dr(r.doctor)} لوحدها.`); }
     if (k === 'p') { const cand = similar(f, 0.3).slice(0, 6); if (!cand.length) return bot.answer(q, 'مش لاقي محاضرة شبهها. اختارها من الداشبورد ← الليدرز والملفات');
       await bot.answer(q); return bot.send(q.message.chat.id, `«${f.title}» اتبعتت قبل كده؟ اختار هي نفس أنهي واحدة:`, { reply_markup: { inline_keyboard: cand.map(c => [{ text: `${c.title.slice(0, 40)} · ${c.status_label} · ${Math.round(c.score * 100)}%`, callback_data: `ldf:pd:${f.id}:${c.key}` }]) } }); }
     const a = { s: 'sup', d: 'doctor', x: 'done', pd: 'dup', r: 'reused' }[k]; if (!a) return bot.answer(q);
@@ -528,11 +531,11 @@ async function manualAlert(fid) {
   const rows = m.ref ? [btn(m, 'نفس'), ...(m.others || []).filter(o => o.ref).slice(0, 3).map(o => btn(o, 'ولا'))] : [[{ text: '♻️ موجودة على نيرديو (ماتتشرحش)', callback_data: `ldf:r:${f.id}` }]];
   const bot = require('./bot'); for (const u of to) await bot.send(u.tg_id, text, { reply_markup: { inline_keyboard: rows } }).catch(() => null);
   return to.length > 0; }
-function row(f, c = cfg()) {
+function row(f, c = cfg()) { const mean = meanOf(f);
   const ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, b = batchOf(f.batch_id);
   return { id: f.id, batch_id: f.batch_id, batch: b.code, uni: b.uni, module_id: f.module_id, module: modName(f.module_id), title: f.title, subject: subjLabel(f), type: f.type, type_label: TYPES[f.type] || '', file_name: f.file_name, has_file: !!(f.path || f.file_id), link: f.link || null, size: f.size,
     leader: ld && ld.name, by_cs: f.by_user ? userName(f.by_user) : null, by_staff: f.by_user ? staffWho(f) : null, src: f.src || null, src_label: srcLabel(f), status: f.status, status_label: ST[f.status], received_at: f.received_at, sup_at: f.sup_at, doc_at: f.doc_at, done_at: f.done_at, closed_at: f.closed_at,
-    sup_by: userName(f.sup_by), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? true : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, same_as: ['new', 'sup', 'doctor'].includes(f.status) && !f.dup_of && !f.dup_lecture ? sameAs(f.id) : null, ...lateOf(f, c) };
+    sup_by: userName(f.sup_by), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? true : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, same_as: ['new', 'sup', 'doctor'].includes(f.status) && !f.dup_of && !f.dup_lecture ? sameAs(f.id) : null, mean: mean ? mean.note : null, mean_at: f.mean_at || null, ...lateOf(f, c) };
 }
 function list(u, q = {}) {
   ensure(); const ids = L.batchIds(u), c = cfg(), w = [], a = [];
@@ -557,12 +560,35 @@ async function aiMatch(title, extra, cands) {
   const C = require('./claude'); if (!C.enabled || !C.enabled()) throw Object.assign(new Error('مفتاح الـ AI مش متفعّل على السيرفر'), { status: 400 });
   const lines = cands.map(c => `${c.key} | ${c.title} | ${c.subject || '—'} | ${TYPES[c.type] || c.type || '—'} | ${c.status_label}`).join('\n');
   const sys = 'إنت مساعد بيطابق أسماء محاضرات طب. الليدرز بيكتبوا اسم نفس المحاضرة بطرق مختلفة (اختصارات، عربي/إنجليزي، ترقيم مختلف). رقم المحاضرة لو مختلف يبقى محاضرة تانية. ردّك JSON بس.';
-  const msg = `المحاضرة: «${title}»${extra ? ` (${extra})` : ''}\nالمرشحين (key | الاسم | المادة | النوع | الحالة):\n${lines}\n\nرجّع JSON بالشكل ده بس: {"matches":[{"key":"f12","sure":true,"why":"سبب قصير"}]} — حط بس اللي غالبًا هي نفس المحاضرة (sure=true لو متأكد). لو مفيش رجّع {"matches":[]}`;
-  const t = await C.ask(sys, [{ role: 'user', content: msg }], 800); if (!t) throw Object.assign(new Error('كلود مردّش، جرّب تاني'), { status: 502 });
+  const msg = `المحاضرة: «${title}»${extra ? ` (${extra})` : ''}\nالمرشحين (key | الاسم | المادة | النوع | الحالة):\n${lines}\n\nرجّع JSON بالشكل ده بس: {"matches":[{"key":"f12","pct":85,"sure":true,"why":"سبب قصير"}]} — pct = نسبة إنها نفس المحاضرة بالمعنى (0-100). حط بس اللي نسبتها 40 أو أكتر. لو مفيش رجّع {"matches":[]}`;
+  const t = await C.ask(sys, [{ role: 'user', content: msg }], 1500, { kind: 'other', what: 'مقارنة بالمعنى' }); if (!t) throw Object.assign(new Error('مسؤول المطابقة مردّش، جرّب تاني'), { status: 502 });
   let j = {}; try { j = JSON.parse((/\{[\s\S]*\}/.exec(t) || ['{}'])[0]); } catch {}
   const by = Object.fromEntries(cands.map(c => [c.key, c]));
-  return (j.matches || []).filter(m => by[m.key]).map(m => ({ ...by[m.key], ai_sure: !!m.sure, ai_why: String(m.why || '').slice(0, 200) }));
+  return (j.matches || []).filter(m => by[m.key]).map(m => ({ ...by[m.key], ai_sure: !!m.sure, ai_pct: Math.max(0, Math.min(100, Math.round(Number(m.pct ?? (m.sure ? 90 : 60)) || 0))), ai_why: String(m.why || '').slice(0, 200) })).sort((a, b) => b.ai_pct - a.ai_pct);
 }
+// v2.45 «المقارنة بالمعنى» runs by itself on every file that arrives (no one has to press it); its result is a note under the file's name:
+//  under 70% → «ما لقيتش شبهها» · 70%+ → the status of the similar one; several → the fastest status (explained > Nerdio > last year > at the doctor > in the cycle);
+//  if the most similar one is slower than another one, both are shown so the follower picks
+const MEAN_TH = () => Number(setting('mean_th') || 70);
+const FAST = { done: 5, nerdio: 4, reused: 4, old: 3, doctor: 2, moved: 2, sup: 1, new: 1, cycle: 1 };
+const speedOf = c => { const ps = prevStatus(c.key); return ps ? RANK[ps.key] || 0 : FAST[c.status] || 0; };
+function meanNote(list) {
+  const th = MEAN_TH(), ok = (list || []).filter(x => x.ai_pct >= th);
+  if (!ok.length) return { kind: 'none', text: 'ما لقيتش شبهها' };
+  const best = ok[0], fast = [...ok].sort((a, b) => speedOf(b) - speedOf(a) || b.ai_pct - a.ai_pct)[0];
+  const lab = x => { const ps = prevStatus(x.key); return { key: x.key, title: x.title, pct: x.ai_pct, st: ps ? ps.st : x.status_label, code: ps ? ps.code : '', why: x.ai_why }; };
+  if (best.key === fast.key) return { kind: 'one', items: [lab(best)] };
+  return { kind: 'two', items: [lab(fast), lab(best)] }; // fastest first, then the most similar
+}
+async function meanRun(fid) {
+  ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f || !f.title) return null; const C = require('./claude'); if (!C.enabled() || (C.blocked && C.blocked())) return null;
+  const p = similar(f, 0.05).slice(0, 50); let list = [];
+  if (p.length) { try { list = await aiMatch(f.title, `${subjLabel(f) || ''} ${TYPES[f.type] || ''}`.trim(), p); } catch (e) { console.error('mean cmp', e.message); return null; } }
+  const note = meanNote(list); run('UPDATE lfiles SET mean_cmp=?, mean_at=? WHERE id=?', JSON.stringify({ list: list.slice(0, 8), note }), Date.now(), f.id); return { list, note };
+}
+function meanOf(f) { if (!f || !f.mean_cmp) return null; try { return JSON.parse(f.mean_cmp); } catch { return null; } }
+// a few each minute: the files that arrived in the last 3 days and weren't compared yet
+async function meanTick() { ensure(); for (const f of all("SELECT id FROM lfiles WHERE mean_at IS NULL AND title IS NOT NULL AND status NOT IN ('draft') AND COALESCE(received_at, arrived_at)>? ORDER BY id DESC LIMIT 4", Date.now() - 3 * L.DAY)) await meanRun(f.id).catch(e => console.error('mean tick', e.message)); }
 async function aiSearch(u, { batch_id, module_id, q }) {
   const bid = Number(batch_id); if (!bid || !q) throw Object.assign(new Error('اختار الدفعة واكتب اسم المحاضرة'), { status: 400 });
   const ids = L.batchIds(u); if (ids && !ids.includes(bid)) throw Object.assign(new Error('مش مسموح'), { status: 403 });
@@ -648,11 +674,11 @@ function leadersView(u, bid) {
   const bs = all('SELECT b.id, b.code, b.active, un.name uni FROM batches b LEFT JOIN universities un ON un.id=b.university_id WHERE b.active=1 ORDER BY un.name, b.code').filter(b => !ids || ids.includes(b.id));
   const lds = all('SELECT * FROM leaders ORDER BY active DESC, name').filter(l => bs.some(b => b.id === l.batch_id) && (!bid || l.batch_id === Number(bid)));
   const m30 = Date.now() - 30 * L.DAY;
-  return { bot: botOf(D.aid()).username || null, min: 2, batches: bs.map(b => { const n = lds.filter(l => l.batch_id === b.id && l.active).length; let mods = []; try { require('./modules').ensure(); mods = all('SELECT id, name, status FROM modules WHERE batch_id=? ORDER BY term, ord', b.id); } catch {} const a = A[b.id]; return { ...b, leaders: n, short: n < 2, modules: mods, ...(a ? { health: { needs: a.needs, reasons: a.reasons, coverage: a.coverage, lecs: a.lecs, from_leaders: a.from_leaders, from_cs: a.from_cs, working: a.working } } : {}) }; }),
-    leaders: lds.map(l => ({ id: l.id, batch_id: l.batch_id, name: l.name, phone: l.phone, module_id: l.module_id, module: modName(l.module_id), cur_module: modName(curModule(l)), code: l.code, linked: !!l.tg_id, linked_at: l.linked_at, last_at: l.last_at, active: !!l.active,
+  return { bot: botOf(D.aid()).username || null, min: 2, batches: bs.map(b => { const n = lds.filter(l => l.batch_id === b.id && l.active && (l.kind || 'leader') === 'leader').length; let mods = []; try { require('./modules').ensure(); mods = all('SELECT id, name, status FROM modules WHERE batch_id=? ORDER BY term, ord', b.id); } catch {} const a = A[b.id]; return { ...b, leaders: n, short: n < 2, modules: mods, ...(a ? { health: { needs: a.needs, reasons: a.reasons, coverage: a.coverage, lecs: a.lecs, from_leaders: a.from_leaders, from_cs: a.from_cs, working: a.working } } : {}) }; }),
+    leaders: lds.map(l => ({ id: l.id, kind: l.kind || 'leader', batch_id: l.batch_id, name: l.name, phone: l.phone, module_id: l.module_id, module: modName(l.module_id), cur_module: modName(curModule(l)), code: l.code, linked: !!l.tg_id, linked_at: l.linked_at, last_at: l.last_at, active: !!l.active,
       files30: one('SELECT COUNT(*) n FROM lfiles WHERE leader_id=? AND received_at>?', l.id, m30).n, ...(() => { const a = (A[l.batch_id] || { leaders: [] }).leaders.find(x => x.id === l.id); return a ? { rating: { k: a.k, label: a.label, tone: a.tone, why: a.why, days: a.days, firsts: a.firsts, replace: a.replace } } : {}; })(), last_file: (one('SELECT MAX(received_at) t FROM lfiles WHERE leader_id=?', l.id) || {}).t || null })) };
 }
-function shortBatches() { ensure(); if (!botOf(D.aid()).token) return []; return all('SELECT b.id, b.code, b.supervisor_id, (SELECT COUNT(*) FROM leaders l WHERE l.batch_id=b.id AND l.active=1) n FROM batches b WHERE b.active=1').filter(b => b.n < 2); }
+function shortBatches() { ensure(); if (!botOf(D.aid()).token) return []; return all(`SELECT b.id, b.code, b.supervisor_id, (SELECT COUNT(*) FROM leaders l WHERE l.batch_id=b.id AND l.active=1 AND COALESCE(l.kind,'leader')='leader') n FROM batches b WHERE b.active=1`).filter(b => b.n < 2); }
 function stats(u, days = 30) {
   ensure(); const ids = L.batchIds(u), c = cfg(), out = {};
   for (const f of all("SELECT * FROM lfiles WHERE status NOT IN ('draft') AND received_at>?", Date.now() - days * L.DAY)) {
@@ -691,4 +717,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };

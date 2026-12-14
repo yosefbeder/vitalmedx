@@ -51,6 +51,11 @@ async function createLecture(u, body, files = {}) {
     fs.mkdirSync(dir, { recursive: true }); const fp = path.join(dir, `lec-${l.id}-${String(files.lec.name || 'file').replace(/[^\w.\-]+/g, '_').slice(-60)}`);
     fs.writeFileSync(fp, files.lec.buf); run('UPDATE lectures SET lec_path=?, lec_name=?, lec_mime=? WHERE id=?', fp, files.lec.name || 'file', files.lec.mime || 'application/octet-stream', l.id);
   }
+  // v2.45 «فريق المتابعة يجهّزه» (the default): the file is cleaned and prepared (questions / explanation as the batch is set) and then sent to the doctor
+  const teamOn = files.lec && !u.ac && body.prep !== 'self' && body.prep !== undefined ? true : files.lec && !u.ac && body.prep === undefined && process.env.VMX_MANUAL_PREP !== '0' && require('./db').setting('manual_prep') !== '0';
+  if (teamOn) { require('./autocoord').ensure(); run('UPDATE lectures SET team_at=? WHERE id=?', Date.now(), l.id); const aid = require('./db').aid();
+    setImmediate(() => require('./db').withAcademy(aid, () => require('./autocoord').prepManual(l.id, files, u.id)).catch(e => console.error('prep manual', e.message)));
+    return { id: l.id, team: true, doctor: doc.name, jumped: 0, delivered_to_bot: null }; }
   const fl = [];
   if (files.lec) fl.push({ ...files.lec, field: 'lec_file', label: 'ملف المحاضرة' });
   if (files.qsrc) fl.push({ ...files.qsrc, field: 'src_q_file', label: 'مرجع ملف الأسئلة' });
