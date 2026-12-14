@@ -157,3 +157,7 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 ## v2.46.3 delivered (merge)
 1. Brings together the other chat's 2.44.3 → 2.44.6 («دكاترة Nerdio»: teachers' chats, customer-service tasks, ترشيحات, waiting list, repeated problems, reset/password log, its bot inside its page) and 2.45.0 → 2.46.2 (everything else).
 2. «دكاترة Nerdio» = exactly the other chat's 2.44.6 page and server code; it keeps its own place in the sidebar (🧑‍⚕️ section) with its whole page. The 2.46.1 Nerdio-only changes (own AI key, owner alerts on its bot) were dropped: 2.44.6 rebuilt that part.
+
+## v2.46.4 delivered
+1. «✏️ تعديل» in the incoming files never opened (the subjects list comes inside {subjects}; broken since 2.41). It opens now, shows the file's own subject and module, and sends only what was changed (a list that didn't load can't wipe the subject or the module).
+2. Browser checks: every open / edit / view button in every section, for every role, opens without a JS error.
