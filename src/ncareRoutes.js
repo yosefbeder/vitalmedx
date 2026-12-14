@@ -22,6 +22,20 @@ module.exports = function register(route) {
   route('POST', '/api/ncare/teachers/:id/suspend', async ({ u, p }) => { own(u); return wrap(() => NC.suspend(p.id, u.name)); });
   route('POST', '/api/ncare/teachers/:id/restore', async ({ u, p }) => { own(u); return wrap(() => NC.restore(p.id)); });
 
+  route('GET', '/api/ncare/chats', async ({ u }) => { own(u); return NC.chats(); });
+  route('POST', '/api/ncare/chats/:cid/link', async ({ u, p, body }) => { own(u); return wrap(() => NC.linkChat(Number(p.cid), String(body.teacher_id || ''))); });
+  route('POST', '/api/ncare/folder/sync', async ({ u }) => { own(u); await NC.syncFolder(); return NC.status(); });
+  route('POST', '/api/ncare/teachers/:id/send', async ({ u, p, body }) => { own(u); return wrap(() => NC.sendToTeacher(p.id, body.text)); });
+  route('GET', '/api/ncare/teachers/:id/draft', async ({ u, p, q }) => { own(u); return wrap(() => ({ text: NC.draftFor(p.id, q.kind === 'checkin' ? 'checkin' : 'statement') })); });
+  route('POST', '/api/ncare/teachers/:id/task', async ({ u, p, body }) => { own(u); return wrap(() => NC.ownerTask(p.id, { kind: body.kind, text: body.text })); });
+  route('POST', '/api/ncare/tasks/statements', async ({ u }) => { own(u); return wrap(() => NC.allStatements()); });
+  route('GET', '/api/ncare/tasks', async ({ u }) => { own(u); return NC.tasksList(); });
+  route('POST', '/api/ncare/tasks/:id/done', async ({ u, p }) => { own(u); await NC.closeTask(Number(p.id), u.name); return { ok: true }; });
+  route('GET', '/api/ncare/reminders', async ({ u }) => { own(u); return NC.remindersList(); });
+  route('POST', '/api/ncare/reminders', async ({ u, body }) => { own(u); return wrap(() => NC.addReminder(String(body.teacher_id || ''), body.due_day, body.note)); });
+  route('POST', '/api/ncare/reminders/:id/done', async ({ u, p }) => { own(u); return NC.doneReminder(Number(p.id)); });
+  route('GET', '/api/ncare/problems', async ({ u }) => { own(u); return NC.problems(); });
+  route('POST', '/api/ncare/problems/run', async ({ u }) => { own(u); return wrap(() => NC.runProblems()); });
   route('GET', '/api/ncare/recs', async ({ u }) => { own(u); return NC.recs(); });
   route('POST', '/api/ncare/recs/done', async ({ u, body }) => { own(u); return wrap(() => NC.recDone(String(body.id || ''), String(body.kind || ''))); });
   route('GET', '/api/ncare/leads', async ({ u }) => { own(u); return NC.leads(); });
