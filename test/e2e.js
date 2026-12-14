@@ -55,7 +55,7 @@ class Client {
   login(email, pass) { return this.req('POST', '/api/login', { email, pass }); }
 }
 const hook = upd => fetch(`http://127.0.0.1:${PORT}/tg/${SECRET}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': SECRET }, body: JSON.stringify(upd) });
-const SLOW = Number(process.env.VMX_TEST_SLOW || 4); // short waits for async bot replies: generous, so a slow machine never fails a test by timing
+const SLOW = Number(process.env.VMX_TEST_SLOW || 8); // short waits for async bot replies: generous, so a slow machine never fails a test by timing
 const sleep = ms => new Promise(r => setTimeout(r, ms <= 500 ? ms * SLOW : ms));
 const until = async (fn, ms = 6000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (fn()) return true; await new Promise(r => setTimeout(r, 50)); } return !!fn(); }; // waits for an async bot reply instead of guessing a time
 let upd = 1;
