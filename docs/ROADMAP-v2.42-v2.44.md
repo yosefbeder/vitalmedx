@@ -151,4 +151,5 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 1. Customer-service bot does Nerdio itself (no one opens Nerdio): «⏳ مهلة / ترحيل أقساط» — 3 days / a week / 10 days / any number of days on the next unpaid installment (from today when it's already late; the later ones kept in order), or every unpaid installment a month later; «➕ إضافة لمديول» — cash (one payment) or installments (how many, first one today / first of next month / any date, then monthly); nothing is marked paid, the student pays in the app. Request shapes taken from Nerdio's own dashboard and checked on the «test» course.
 2. «💵 تسجيل دفعة» removed from the bot (manual payments are rare and are made on Nerdio itself).
 3. «🧾 سجل عمليات نيرديو» (الطلبة): every bot action on Nerdio by day / person / student, worked or not, Excel export — admin, supervisor, customer service.
-4. Tests: short waits scale on a slow machine (they were failing by timing only).
+4. Search by code in the team bot and the customer-service bot: «#200», «200» or «سؤال 200» → the whole question / problem from the start (who sent it, the batch, every added part, where it is now, the reply) with «📂 افتح»; only what the person may see.
+5. Tests: short waits scale on a slow machine (they were failing by timing only).

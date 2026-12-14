@@ -176,6 +176,10 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       ok(tgCalls.some(c => /هتتضاف على السؤال/.test(c.body.text || '') && /cq:end/.test(JSON.stringify(c.body.reply_markup || {}))), 'v2.41 after reopening, messages go to the same question until «خلصت»');
       await hook(cbq(6001, 'cq:end:0')); await sleep(80); ok(tgCalls.some(c => /خلصت\. الرسايل الجاية/.test(c.body.text || '')), 'v2.41 «خلصت» ends it');
       await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'deliver' }); tgCalls.length = 0;
+      { const T0 = (await cs.req('GET', '/api/tickets')).find(t => t.id === T.id); for (const q of ['#' + T.id, String(T.id), 'سؤال ' + T.id]) { tgCalls.length = 0; await hook(msg(6001, { text: q })); await sleep(80);
+          ok(tgCalls.some(c => (c.body.text || '').includes('#' + T.id) && (c.body.text || '').includes(T0.body.slice(0, 20)) && /tho:t/.test(JSON.stringify(c.body.reply_markup || {}))), `v2.46.2 «${q}» in the bot → the whole question from the start, with «افتح»`); }
+        tgCalls.length = 0; await hook(msg(6001, { text: '#99999' })); await sleep(80); ok(!tgCalls.some(c => /#99999/.test(c.body.text || '') && /مش من شغلك/.test(c.body.text || '')), 'v2.46.2 a code that does not exist is not a card'); }
+      await cs.req('PATCH', '/api/tickets/' + T.id, { action: 'deliver' }); tgCalls.length = 0;
     }
     tgCalls.length = 0;
     const btn = (k, pre) => k.body.reply_markup.inline_keyboard.flat().find(x => x.callback_data.startsWith(pre)).callback_data;

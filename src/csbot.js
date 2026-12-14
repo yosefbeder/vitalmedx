@@ -107,6 +107,7 @@ async function onUpdate(aid, upd) {
     if (text === M.link) { setStep(chat, 'link'); return say(chat, 'اكتب كود المديول أو اسمه (مثلًا 2.2.3 أو 223 أو circulatory):'); }
     if (text === M.fixed) return fixedMenu(chat);
     const body = text || m.caption || '';
+    if (!step || step === 'confirm') { const B = require('./bot'), tc = B.codeOf(text); if (tc) { const r = B.ticketCard(u, tc); if (r) return say(chat, r.text); } } // v2.46.2 «#200» → that question / problem from the start
     if (step === 'phone' && text) return phoneIn(chat, u, text);
     if (step === 'lec' && (m.document || m.photo)) return lectureByFile(chat, u, d, m); // v2.44 the file itself
     if (step === 'lec' && text) return lectureAnswer(chat, u, d, text);

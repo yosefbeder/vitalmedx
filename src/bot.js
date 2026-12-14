@@ -357,6 +357,7 @@ async function handleUpdate(u) {
     if (text === TH().NEW) return newThing(chat, user, from);
     if (text === TH().MENU) return showMenu(chat, user);
     if (text === TH().MORE) return allOpen(chat, user);
+    { const tc = codeOf(text), fl0 = tc && one('SELECT kind FROM bot_flows WHERE tg_id=? AND at>?', from, Date.now() - 20 * 60e3); if (tc && (!fl0 || fl0.kind === 'th')) { const r = ticketCard(user, tc); if (r) return send(chat, r.text, r.kb); } } // v2.46.2 «#200» / «200» / «سؤال 200» → that question or problem from the start
     if (/^(🔴 |✅ )?(#\d+|💬 )/.test(text) && !one("SELECT 1 FROM bot_flows WHERE tg_id=? AND kind IN ('chat','th','tkq','addto')", from)) return TH().refresh(user, { text: 'الحاجة دي اتقفلت أو اتغيرت. دي الحاجات المفتوحة عندك دلوقتي 👇' });
   }
   // problem with a transfer (after pressing "فيه مشكلة")
@@ -633,6 +634,19 @@ function resumeTicket(t, user) {
     returned_at=CASE WHEN returned_at IS NOT NULL AND delivered_at IS NULL THEN returned_at+? ELSE returned_at END, cs_reminded_at=NULL WHERE id=?`, dur, dur, dur, dur, t.id);
   audit(user.id, 'ticket_resume', { id: t.id, minutes: Math.round(dur / 60e3) });
   return { ok: true, msg: `▶️ #${t.id} اتكمّل (كان واقف ${L.fmtDur(dur)}).` };
+}
+// v2.46.2 search by code: the whole question / problem (what was sent first, who, where it is now, the reply), with a button to open it
+const codeOf = t => { const m = /^\s*(?:(?:سؤال|السؤال|مشكلة|المشكلة|مشكله|كود|رقم|تذكرة)\s*)?#?\s*([0-9٠-٩]{1,6})\s*$/.exec(String(t || '')); return m ? Number(L.toEn(m[1])) : null; };
+function ticketCard(user, id) {
+  const t = one('SELECT * FROM tickets WHERE id=?', id); if (!t) return null;
+  const ids = L.batchIds(user), ok = (user.role !== 'doctor' && (!ids || ids.includes(t.batch_id)) && !(t.to_sup && user.role === 'coordinator')) || (user.role === 'doctor' && t.doctor_id === user.id && !!t.sent_doctor_at);
+  if (!ok) return user.role === 'doctor' ? null : { text: `#${id} مش من شغلك.` };
+  const by = one('SELECT name FROM users WHERE id=?', t.created_by) || {}, dc = t.doctor_id ? one('SELECT name FROM users WHERE id=?', t.doctor_id) || {} : {}, f = x => x ? new Date(x).toLocaleString('en-GB', { timeZone: 'Africa/Cairo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  const st = t.closed_at ? '✅ اتقفلت' : t.delivered_at ? '✅ الرد وصل للطالب' : t.returned_at || t.reply_at ? '📨 الرد جاهز، مستني يتبعت للطالب' : t.sent_doctor_at ? `⏳ عند ${user.role === 'doctor' ? 'حضرتك' : dc.name || 'الدكتور'} مستني الرد` : '⏳ لسه ماتبعتش';
+  let parts = []; try { parts = all('SELECT body FROM ticket_parts WHERE ticket_id=? AND body IS NOT NULL ORDER BY id', t.id).map(x => x.body).filter(Boolean); } catch { /* no parts table */ }
+  const body = [t.body, ...parts].join('\n➕ ').slice(0, 2500);
+  const head = user.role === 'doctor' ? `${t.kind === 'problem' ? 'مشكلة' : 'سؤال'} #${t.id}` : `${t.kind === 'problem' ? '🛠 مشكلة' : '❓ سؤال'} #${t.id}\n${tkHead(t)}\nبعته: ${by.name || '—'} · ${f(t.created_at)}`;
+  return { text: `${head}\n\n${body}\n\n${st}${t.reply ? `\n\nالرد: ${String(t.reply).slice(0, 1500)}` : ''}`, kb: user.role === 'doctor' ? {} : kb([[{ text: `📂 افتح #${t.id}`, callback_data: `tho:t${t.id}` }]]) };
 }
 async function openThread(chat, user, tg, key) {
   TH().markSeen(user.id, key);
@@ -1298,4 +1312,4 @@ async function menuAction(a, user, chat, tg) {
 
 async function askMissed(tg, jid) { setFlow(tg, 'lmiss', 'note', { id: jid }); return send(tg, '🧽 اكتب رقم السلايد ووصف اللي فات في رسالة واحدة.\nمثلًا:\n3 لوجو أخضر فوق شمال\n5 مكتوب KFU تحت\n(ولو اسم أو اختصار حطه بين « » أو اكتبه كابيتال)'); }
 async function askWhy(tg, changeId, text) { setFlow(tg, 'cwhy', 'note', { id: changeId }); return send(tg, text); }
-module.exports = { askMissed, askWhy, pauseTicket, resumeTicket, tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { codeOf, ticketCard, askMissed, askWhy, pauseTicket, resumeTicket, tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
