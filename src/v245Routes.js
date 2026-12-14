@@ -12,6 +12,13 @@ module.exports = function register(route) {
   route('POST', '/api/lfiles/:id/team', async ({ u, p, body }) => { const AC = require('./autocoord'); try { return await AC.teamGo(u, int(p.id), int(body.doctor_id), { batch_id: int(body.batch_id), reason: body.reason }); } catch (e) { fail(e.status || 400, e.message); } });
   route('POST', '/api/ac/jobs/:id/missed', async ({ u, p, body }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); const slide = int(body.slide), hint = String(body.hint || '').trim().slice(0, 300); if (!(slide >= 1)) fail(400, 'اكتب رقم السلايد'); if (hint.length < 2) fail(400, 'اكتب وصف اللي فات');
     const j = D.one('SELECT batch_id FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); const ids = require('./logic').batchIds(u); if (ids && !ids.includes(j.batch_id)) fail(403, 'مش مسموح'); try { return await require('./autocoord').fixMissed(u, int(p.id), slide, hint); } catch (e) { fail(e.status || 400, e.message); } });
+  // v2.46.1 «🧾 سجل عمليات نيرديو»: everything done on Nerdio from the customer-service bot (and its requests), by day / person / student
+  route('GET', '/api/nerdio-log', async ({ u, q }) => { if (!['admin', 'supervisor', 'cs'].includes(u.role)) fail(403, 'مش مسموح'); const CSB = require('./csbot'); CSB.ensure();
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(q.day || '') ? q.day : null, from = day ? Date.parse(day + 'T00:00:00+02:00') : Date.now() - 30 * 864e5, to = day ? from + 864e5 : Date.now() + 1;
+    const rows = D.all(`SELECT a.id, a.action, a.nerdio_id, a.student, a.detail, a.ok, a.risk, a.at, a.user_id, us.name by_name FROM cs_actions a LEFT JOIN users us ON us.id=a.user_id WHERE a.at>=? AND a.at<?${int(q.user) ? ' AND a.user_id=?' : ''} ORDER BY a.id DESC LIMIT 1000`, from, to, ...(int(q.user) ? [int(q.user)] : []));
+    const s = String(q.q || '').trim().toLowerCase(); const list = s ? rows.filter(r => `${r.student || ''} ${r.detail || ''} ${r.nerdio_id || ''}`.toLowerCase().includes(s)) : rows;
+    const who = D.all("SELECT DISTINCT us.id, us.name FROM cs_actions a JOIN users us ON us.id=a.user_id WHERE a.at>=? ORDER BY us.name", Date.now() - 90 * 864e5);
+    return { list, who, day, failed: list.filter(r => !r.ok).length }; });
   route('GET', '/api/lfiles-changes', async ({ u }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return require('./autocoord').changesView(u); });
   // v2.45.1 a university's logos (examples for the cleaning)
   const C = () => require('./clean'), adm = u => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); };

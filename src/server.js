@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.1';
+const VERSION = '2.46.2';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -41,7 +41,7 @@ function sanitizeLecture(l, u) {
   const d = L.decorate(l);
   if (l.module_id) { const m = one('SELECT name, code FROM modules WHERE id=?', l.module_id); if (m && (u.role !== 'doctor' || l.show_module)) d.module_name = m.name; }
   if (u.role === 'doctor') { delete d.module_id; delete d.show_module; d.follower = L.followerName(l); }
-  if (u.role === 'cs') for (const k of ['price', 'base_price', 'price_log', 'price_reqs', 'price_reason', 'settlement_id', 'paid', 'penalty', 'deduction']) delete d[k]; // v2.46.1 customer service sees every lecture and where it is, not the money
+  if (u.role === 'cs') for (const k of ['price', 'base_price', 'price_log', 'price_reqs', 'price_reason', 'settlement_id', 'paid', 'penalty', 'deduction']) delete d[k]; // v2.46.2 customer service sees every lecture and where it is, not the money
   if (u.role === 'doctor') { delete d.batch_code; delete d.batch_year; delete d.university; delete d.coordinator; delete d.batch_id; delete d.coordinator_id; delete d.lec_file; delete d.src_q_file; delete d.video_file; delete d.q_file; delete d.priority; delete d.excuse_note; delete d.ok_by_name; delete d.uploaded_by_name; }
   return d;
 }
@@ -1599,7 +1599,7 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
   if ('doctor_confirm' in body) set('doctor_confirm', body.doctor_confirm ? '1' : '0');
   if (body.match && typeof body.match === 'object') { for (const [k, key, lo, hi] of [['name', 'ac_match_name', 30, 100], ['content', 'ac_match_content', 30, 100], ['old_same', 'oy_same', 50, 100], ['old_changed', 'oy_changed', 20, 100]]) if (body.match[k] !== undefined) { const n = int(body.match[k]); if (!(n >= lo && n <= hi)) fail(400, `نسبة المطابقة لازم من ${lo} لـ ${hi}`); set(key, n); }
     if ('content_on' in body.match) set('ac_match_content_on', body.match.content_on ? '1' : '0'); }
-  if (!u.owner_id) for (const k of ['guide_key', 'guide_key_u', 'guide_key_b', 'guide_model', 'guide_model_u', 'guide_model_b', 'q_model_openai']) delete body[k]; // v2.46.1 keys / models: the owner only
+  if (!u.owner_id) for (const k of ['guide_key', 'guide_key_u', 'guide_key_b', 'guide_model', 'guide_model_u', 'guide_model_b', 'q_model_openai']) delete body[k]; // v2.46.2 keys / models: the owner only
   const GM = require('./guide').MODES; // v2.45 clean · questions · summary · full (cleaning always), + key and model, batch > university > academy
   if ('guide_mode' in body) { if (!GM.includes(body.guide_mode)) fail(400, 'اختار نوع الشغل'); set('guide_mode', body.guide_mode); }
   for (const k of ['guide_mode_u', 'guide_mode_b']) if (body[k] && typeof body[k] === 'object') { const o = {}; for (const [id, v] of Object.entries(body[k])) if (GM.includes(v) && Number(id) > 0) o[Number(id)] = v; set(k, JSON.stringify(o)); }

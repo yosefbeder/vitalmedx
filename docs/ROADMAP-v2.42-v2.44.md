@@ -146,3 +146,9 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 2. Review against 2.44.2 and the unreleased 2.45.x: a follower with «إعدادات الشغل» was always bounced to خدمات الطلبة (fixed); a hidden part of «فريق المتابعة» no longer shows as a hub tab that opens another part; keys / models in the work settings and the batches tree are the owner's only (the team never sees AI words, and a supervisor saving can't wipe them); a learned doctor who left no longer breaks «كمّل تلقائي».
 3. Second review: revisions every 3 lectures kept counting after the doctor's monthly settlement (paid lectures dropped out) and ignored lectures without a module (now by subject); the cleaning shows the file's own university logos first as examples.
 4. Tests: every hub tab must open the very part it names (flows), every Nerdio tab has its place (e2e).
+
+## v2.46.2 delivered
+1. Customer-service bot does Nerdio itself (no one opens Nerdio): «⏳ مهلة / ترحيل أقساط» — 3 days / a week / 10 days / any number of days on the next unpaid installment (from today when it's already late; the later ones kept in order), or every unpaid installment a month later; «➕ إضافة لمديول» — cash (one payment) or installments (how many, first one today / first of next month / any date, then monthly); nothing is marked paid, the student pays in the app. Request shapes taken from Nerdio's own dashboard and checked on the «test» course.
+2. «💵 تسجيل دفعة» removed from the bot (manual payments are rare and are made on Nerdio itself).
+3. «🧾 سجل عمليات نيرديو» (الطلبة): every bot action on Nerdio by day / person / student, worked or not, Excel export — admin, supervisor, customer service.
+4. Tests: short waits scale on a slow machine (they were failing by timing only).

@@ -114,11 +114,9 @@ async function onUpdate(aid, upd) {
     if (step === 'fxm' && text) return fixedForModule(chat, u, text);
     if (step === 'add_code' && text) return addCode(chat, u, d, text);
     if (step === 'add_price' && text) { const n = Number(digits(text)); if (!(n > 0)) return say(chat, 'اكتب السعر رقم بس (مثلًا 350):'); return addPrice(chat, u, d, n * 100); }
-    if (step === 'add_n' && text) { const n = Number(digits(text)); if (!(n >= 2 && n <= 12)) return say(chat, 'اكتب عدد الأقساط من 2 لـ 12:'); return addSummary(chat, u, { ...d, pay: 'inst', n }); }
-    if (step === 'py_amt_x' && text) { const n = Number(digits(text)); if (!(n > 0)) return say(chat, 'اكتب المبلغ رقم بس:'); return payAmount(chat, u, d, n * 100); }
-    if (step === 'py_rc' && m.photo) return payDone(chat, u, d, m.photo[m.photo.length - 1].file_id);
-    if (step === 'py_rc' && m.document) return payDone(chat, u, d, null);
-    if (step === 'py_rc' && text) return payDone(chat, u, d, null);
+    if (step === 'add_n' && text) { const n = Number(digits(text)); if (!(n >= 2 && n <= 12)) return say(chat, 'اكتب عدد الأقساط من 2 لـ 12:'); return askStart(chat, { ...d, pay: 'inst', n }); }
+    if (step === 'pp_days' && text) { const n = Number(digits(text)); if (!(n >= 1 && n <= 60)) return say(chat, 'اكتب عدد الأيام رقم من 1 لـ 60:'); return confirmAsk(chat, u, { ...d, how: 'd' + n }, 'postpone', `${howText('d' + n)} في «${d.enr_title || ''}»؟`); }
+    if (step === 'add_date' && text) { const dt = parseDay(text); if (!dt) return say(chat, 'اكتب التاريخ كده: 20-12 أو 2026-12-20'); return addSummary(chat, u, { ...d, start: dt }); }
     if (step === 'note' && text) { OR().addNote(u, d.nid, text); logAct(u, 'note', { id: d.nid, fullName: d.name }, text, true); setStep(chat, null); return say(chat, '📝 الملاحظة اتسجلت على الطالب ✓ وهتظهر لأي حد من الفريق يفتحه.', menu()); }
     return say(chat, 'اختار من تحت 👇', menu());
   });
@@ -139,14 +137,12 @@ async function onCb(q) {
     case 'add': setStep(chat, 'add_code', d); return say(chat, '➕ اكتب كود المديول اللي هيتضاف فيه (أو اسمه):');
     case 'am': return addModule(chat, u, d, Number(v));
     case 'ap': return v === 'def' ? addPrice(chat, u, d, d.def_price) : (setStep(chat, 'add_price', d), say(chat, 'اكتب السعر (رقم بس):'));
-    case 'ay': if (v === 'cash') return addSummary(chat, u, { ...d, pay: 'cash', n: 1 }); setStep(chat, 'add_n', d); return say(chat, 'كام قسط؟', ik([[2, 3, 4].map(n => ({ text: String(n), callback_data: `cs:an:${n}` })), [{ text: 'عدد تاني', callback_data: 'cs:an:x' }]]));
-    case 'an': if (v === 'x') { setStep(chat, 'add_n', d); return say(chat, 'اكتب عدد الأقساط:'); } return addSummary(chat, u, { ...d, pay: 'inst', n: Number(v) });
+    case 'ay': if (v === 'cash') return askStart(chat, { ...d, pay: 'cash', n: 1 }); setStep(chat, 'add_n', d); return say(chat, 'كام قسط؟', ik([[2, 3, 4].map(n => ({ text: String(n), callback_data: `cs:an:${n}` })), [{ text: 'عدد تاني', callback_data: 'cs:an:x' }]]));
+    case 'an': if (v === 'x') { setStep(chat, 'add_n', d); return say(chat, 'اكتب عدد الأقساط:'); } return askStart(chat, { ...d, pay: 'inst', n: Number(v) });
+    case 'as': if (v === 'x') { setStep(chat, 'add_date', d); return say(chat, 'اكتب تاريخ أول دفعة (مثلًا 20-12):'); } return addSummary(chat, u, { ...d, start: v === 'm' ? firstNextMonth() : today() });
     case 'pp': return postponeStart(chat, u, d);
-    case 'py': return payStart(chat, u, d);
-    case 'pyx': return payEnr(chat, u, d, v);
-    case 'pya': if (v === 'x') { setStep(chat, 'py_amt_x', d); return say(chat, 'اكتب المبلغ (رقم بس):'); } return payAmount(chat, u, d, v === 'next' ? d.next_amt : Number(v));
     case 'pe': return postponeHow(chat, u, d, v);
-    case 'ph': return confirmAsk(chat, u, { ...d, how: v }, 'postpone', `⏩ ${v === 'all' ? 'ترحيل كل الأقساط شهر' : 'تأجيل القسط ده بس للشهر الجاي'} في «${d.enr_title || ''}»؟`);
+    case 'ph': if (v === 'dx') { setStep(chat, 'pp_days', d); return say(chat, 'اكتب عدد أيام المهلة (من 1 لـ 60):'); } return confirmAsk(chat, u, { ...d, how: v }, 'postpone', `${howText(v)} في «${d.enr_title || ''}»؟`);
     case 'ok': return doAction(chat, u, d, v);
     case 'no': setStep(chat, null); return say(chat, 'اتلغى ✓', menu());
     case 'fx': return fixedSend(chat, u, v, d.fx_module);
@@ -219,7 +215,7 @@ async function showStudent(chat, u, id, nu0) {
   const enr = x.enr.filter(e => !e.expired).slice(0, 8).map(e => `• ${e.title}${e.free ? ' (مجاني)' : ` · دفع ${money(e.paid, x.currency)} من ${money(e.total, x.currency)}`}${e.remaining > 0 ? ` · باقي ${money(e.remaining, x.currency)}` : ''}${e.overdue ? ' ⚠️ متأخر' : ''}`);
   const txt = `👤 ${nu.fullName || ''}\n📞 ${nu.mobileNumber || '—'}\n💳 ${x.debt > 0 ? `عليه ${money(x.debt, x.currency)}${x.overdue ? ` (${x.overdue} قسط متأخر)` : ''}` : 'مفيش عليه فلوس'} · التقسيط: ${x.allowed ? 'مسموح' : 'ممنوع'}\n📱 أجهزة: ${(nu.sessions || []).length}\n\n📚 المديولات:\n${enr.join('\n') || '—'}${riskText(rs, nu.id)}`;
   const boss = ['admin', 'supervisor'].includes(u.role), inst = instText(nu);
-  return say(chat, txt + inst, ik([[{ text: '📱 ريست الجهاز', callback_data: 'cs:dv' }, { text: '🔑 باسورد جديد', callback_data: 'cs:pw' }], [{ text: '➕ إضافة لمديول', callback_data: 'cs:add' }, { text: '⏩ تأجيل أقساط', callback_data: 'cs:pp' }], [{ text: '💵 تسجيل دفعة دفعها', callback_data: 'cs:py' }],
+  return say(chat, txt + inst, ik([[{ text: '📱 ريست الجهاز', callback_data: 'cs:dv' }, { text: '🔑 باسورد جديد', callback_data: 'cs:pw' }], [{ text: '➕ إضافة لمديول', callback_data: 'cs:add' }, { text: '⏳ مهلة / ترحيل أقساط', callback_data: 'cs:pp' }],
     [...(boss ? [{ text: x.allowed ? '🚫 منع التقسيط' : '✅ رجّع التقسيط', callback_data: 'cs:ib' }] : []), { text: '📝 ملاحظة', callback_data: 'cs:nt' }]]));
 }
 // v2.45 the installments of each course as Nerdio has them: number · amount · due date · paid or late
@@ -231,28 +227,7 @@ function instText(nu) {
     lines.push(`• ${(e.course || {}).title || ''}:\n${rows.join('\n')}`); }
   return lines.length ? `\n\n🧾 الأقساط:\n${lines.slice(0, 5).join('\n')}` : '';
 }
-// v2.45 «💵 تسجيل دفعة»: which course → the amount → the receipt (photo) → a request to the team (approve = done on Nerdio)
-async function payStart(chat, u, d) {
-  let nu; try { nu = await userById(d.nid); } catch (e) { return say(chat, '⚠️ ' + e.message, menu()); }
-  const es = (nu && nu.enrollments || []).filter(e => !e.isExpired && !e.isFree && (e.remainingAmountCent || 0) > 0); if (!es.length) return say(chat, 'مفيش فلوس باقية على الطالب ده.', menu());
-  setStep(chat, 'py', d); return say(chat, 'الدفعة دي لأنهي مديول؟', ik(es.slice(0, 8).map(e => [{ text: `${(e.course || {}).title || ''} · باقي ${money(e.remainingAmountCent, e.currency)}`.slice(0, 55), callback_data: `cs:pyx:${e.id}` }])));
-}
-async function payEnr(chat, u, d, eid) {
-  let e = null; try { const nu = await userById(d.nid); e = (nu.enrollments || []).find(x => x.id === eid); } catch { /* */ } if (!e) return say(chat, 'مش لاقيه.', menu());
-  const next = (e.installments || []).filter(i => !i.payment).sort((a, b) => (a.number || 0) - (b.number || 0))[0];
-  setStep(chat, 'py_amt', { ...d, enr_id: e.id, enr_title: (e.course || {}).title || '', currency: e.currency, next_amt: next ? next.amountCent : null });
-  return say(chat, `«${(e.course || {}).title || ''}» · باقي ${money(e.remainingAmountCent, e.currency)}\nالطالب دفع كام؟`, ik([...(next ? [[{ text: `القسط الجاي ${money(next.amountCent, e.currency)}`, callback_data: 'cs:pya:next' }]] : []), [{ text: `الباقي كله ${money(e.remainingAmountCent, e.currency)}`, callback_data: `cs:pya:${e.remainingAmountCent}` }], [{ text: 'مبلغ تاني', callback_data: 'cs:pya:x' }]]));
-}
-function payAmount(chat, u, d, cents) { setStep(chat, 'py_rc', { ...d, amt: cents }); return say(chat, `💵 ${money(cents, d.currency)}\nابعت صورة الإيصال/التحويل (أو اكتب «مفيش»):`); }
-async function payDone(chat, u, d, fileId) {
-  ensure(); setStep(chat, null); const detail = `دفعة ${money(d.amt, d.currency)} · ${d.enr_title}`;
-  const tid = Number(run('INSERT INTO cs_tasks(kind,nerdio_id,student,data,by,at) VALUES(?,?,?,?,?,?)', 'pay', d.nid, d.name, JSON.stringify({ detail, enr_id: d.enr_id, amount: d.amt, currency: d.currency, receipt: fileId || null }), u.id, Date.now()).lastInsertRowid);
-  logAct(u, 'pay_request', { id: d.nid, fullName: d.name }, detail, true);
-  // the supervisors / admins approve on the team bot; the one who approves records it on Nerdio
-  try { const B = require('./bot'), to = all("SELECT tg_id FROM users WHERE role IN ('admin','supervisor') AND active=1 AND tg_id IS NOT NULL"), kb = { inline_keyboard: [[{ text: '✅ موافق واتسجلت على نيرديو', callback_data: `cst:ok:${tid}` }], [{ text: '❌ مرفوضة', callback_data: `cst:no:${tid}` }]] };
-    for (const a of to) { if (fileId) await B.call('sendPhoto', { chat_id: a.tg_id, photo: fileId, caption: `💵 طلب تسجيل دفعة #${tid} من ${u.name}\n👤 ${d.name}\n${detail}`.slice(0, 1000), reply_markup: kb }).catch(() => B.send(a.tg_id, `💵 طلب تسجيل دفعة #${tid} من ${u.name}\n👤 ${d.name}\n${detail}`, { reply_markup: kb })); else await B.send(a.tg_id, `💵 طلب تسجيل دفعة #${tid} من ${u.name}\n👤 ${d.name}\n${detail}\n(من غير إيصال)`, { reply_markup: kb }).catch(() => null); } } catch (e) { console.error('cs pay notify', e.message); }
-  return say(chat, `📝 طلب الدفعة #${tid} اتبعت للمشرف للموافقة.\n👤 ${d.name}\n${detail}\nهيوصلك أول ما يتسجل.`, menu());
-}
+// v2.46.1 no «تسجيل دفعة» in the bot: the rare manual payment is made on Nerdio itself
 // the supervisor decided on the team bot
 async function taskDecide(u, tid, ok) {
   ensure(); const t = one('SELECT * FROM cs_tasks WHERE id=?', tid); if (!t || t.status !== 'open') return 'الطلب ده اتقفل خلاص.'; if (!['admin', 'supervisor'].includes(u.role)) return 'للمشرف والأدمن بس';
@@ -279,13 +254,13 @@ async function addModule(chat, u, d, mid) {
 }
 async function addPrice(chat, u, d, cents) {
   const nd = { ...d, price: cents }; setStep(chat, 'add_pay', nd);
-  if (d.allowed === false || one('SELECT 1 FROM stu_block WHERE nerdio_id=? AND blocked=1', d.nid)) return addSummary(chat, u, { ...nd, pay: 'cash', n: 1, cash_only: 1 });
+  if (d.allowed === false || one('SELECT 1 FROM stu_block WHERE nerdio_id=? AND blocked=1', d.nid)) return askStart(chat, { ...nd, pay: 'cash', n: 1, cash_only: 1 });
   return say(chat, 'الدفع إزاي؟', ik([[{ text: '💵 كاش', callback_data: 'cs:ay:cash' }, { text: '💳 تقسيط', callback_data: 'cs:ay:inst' }]]));
 }
 async function addSummary(chat, u, d) {
   let rs = []; try { const nu = await userById(d.nid); if (nu) rs = OR().risk(nu); } catch { /* */ }
   setStep(chat, 'confirm', { ...d, act: 'add', risk: rs.map(r => r.text).join(' | ') || null });
-  const sum = `➕ إضافة لمديول\n👤 ${d.name || ''}\n📚 ${d.module}\n💰 ${money(d.price, d.currency)} · ${d.pay === 'cash' ? 'كاش' : `تقسيط على ${d.n} أقساط`}${d.cash_only ? ' (الطالب ممنوع من التقسيط)' : ''}`;
+  const sum = `➕ إضافة لمديول\n👤 ${d.name || ''}\n📚 ${d.module}\n💰 ${money(d.price, d.currency)} · ${payText(d)}${d.cash_only ? ' (الطالب ممنوع من التقسيط)' : ''}\n🔒 المديول مش بيتفتح غير لما يدفع${d.pay === 'cash' ? '' : ' القسط الأول'} من التطبيق.`;
   if (rs.length) return say(chat, `${sum}${riskText(rs, d.nid)}\n\nتكمّل؟`, ik([[{ text: '✅ كمّل برضه', callback_data: 'cs:ok:add' }, { text: '❌ إلغاء', callback_data: 'cs:no' }]]));
   return say(chat, `${sum}\n\nتأكيد؟`, ik([[{ text: '✅ تأكيد', callback_data: 'cs:ok:add' }, { text: '❌ إلغاء', callback_data: 'cs:no' }]]));
 }
@@ -299,15 +274,52 @@ async function postponeStart(chat, u, d) {
 async function postponeHow(chat, u, d, eid, e0) {
   let e = e0; if (!e) { try { const nu = await userById(d.nid); e = (nu.enrollments || []).find(x => x.id === eid); } catch { /* */ } } if (!e) return say(chat, 'مش لاقيه.', menu());
   setStep(chat, 'pp', { ...d, enr_id: e.id, enr_title: (e.course || {}).title || '', course_id: e.courseId });
-  return say(chat, `«${(e.course || {}).title || ''}» · باقي ${money(e.remainingAmountCent, e.currency)}\nتأجيل إزاي؟`, ik([[{ text: '⏩ ترحيل كل الأقساط شهر', callback_data: 'cs:ph:all' }], [{ text: '⏭ القسط ده بس للشهر الجاي', callback_data: 'cs:ph:one' }]]));
+  const nx = nextUnpaid(e); // v2.46.1 a grace period (days) on the next installment, or every installment a month later
+  return say(chat, `«${(e.course || {}).title || ''}» · باقي ${money(e.remainingAmountCent, e.currency)}${nx ? `\nالقسط الجاي: ${money(nx.amountCent, e.currency)} · ${ymd(nx.dueDate)}` : ''}\nمهلة قد إيه؟`, ik([[{ text: '⏳ 3 أيام', callback_data: 'cs:ph:d3' }, { text: '⏳ أسبوع', callback_data: 'cs:ph:d7' }, { text: '⏳ 10 أيام', callback_data: 'cs:ph:d10' }], [{ text: '✍️ عدد أيام تاني', callback_data: 'cs:ph:dx' }], [{ text: '⏩ ترحيل كل الأقساط شهر', callback_data: 'cs:ph:all' }]]));
 }
 // Nerdio's API does reset device, new password and block/allow installments. Adding to a module and postponing installments
 // become a request for the team to do on Nerdio (one tap «✅ اتعمل» after), unless the Nerdio write is switched on in settings.
+// v2.46.1 the real Nerdio requests (as its own dashboard sends them): add = POST courses/{id}/enrollments {phoneNumber, mode, amountPaid, totalAmount, installmentsCount}
+//  (always INSTALLMENTS with nothing paid: the module opens only when the student pays in the app; cash = one payment), then the due dates from the chosen start;
+//  grace / move = PATCH enrollments/{id} {mode, installmentDueDates:[{number, dueDate:'YYYY-MM-DD'}]} for the unpaid ones, kept in order
+const DAY = 864e5, ymd = t => new Date(t).toISOString().slice(0, 10);
+const today = () => ymd(Date.now()), firstNextMonth = () => { const n = new Date(); return ymd(Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1)); };
+const addMonths = (s, k) => { const x = new Date(s + 'T00:00:00Z'), y = x.getUTCFullYear(), m = x.getUTCMonth() + k, dd = x.getUTCDate(), last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return ymd(Date.UTC(y, m, Math.min(dd, last))); };
+function parseDay(t) { const x = L.toEn(String(t)).trim(); let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(x); if (m) return valid(+m[1], +m[2], +m[3]); m = /^(\d{1,2})[-/.](\d{1,2})(?:[-/.](\d{2,4}))?$/.exec(x); if (!m) return null; const n = new Date(); let y = m[3] ? +m[3] : n.getUTCFullYear(); if (y < 100) y += 2000; let r = valid(y, +m[2], +m[1]); if (r && !m[3] && r < today()) r = valid(y + 1, +m[2], +m[1]); return r;
+  function valid(y, mo, d) { const z = new Date(Date.UTC(y, mo - 1, d)); return z.getUTCMonth() === mo - 1 && z.getUTCDate() === d ? ymd(z) : null; } }
+const paid = i => !!(i.payment && /^(CONFIRMED|SUCCE|PAID|APPROV|COMPLETE)/i.test(String(i.payment.status || 'CONFIRMED')));
+const unpaidOf = e => [...(e.installments || [])].filter(i => !paid(i)).sort((a, b) => (a.number || 0) - (b.number || 0));
+const nextUnpaid = e => unpaidOf(e)[0] || null;
+const payText = d => d.pay === 'cash' ? `كاش (دفعة واحدة)${d.start ? ` يوم ${d.start}` : ''}` : `تقسيط ${d.n} أقساط${d.start ? ` من ${d.start} كل شهر` : ''}`;
+const howText = h => h === 'all' ? '⏩ ترحيل كل الأقساط شهر' : /^d\d+$/.test(h || '') ? `⏳ مهلة ${h.slice(1)} يوم على القسط الجاي` : '⏳ مهلة';
+function askStart(chat, d) { setStep(chat, 'add_start', d); return say(chat, (d.cash_only ? '🚫 الطالب ممنوع من التقسيط، فهيتضاف كاش (دفعة واحدة).\n' : '') + (d.pay === 'cash' ? 'يدفع إمتى؟' : 'أول قسط إمتى؟ (والباقي كل شهر)'), ik([[{ text: 'النهارده', callback_data: 'cs:as:t' }, { text: 'أول الشهر الجاي', callback_data: 'cs:as:m' }], [{ text: '✍️ تاريخ تاني', callback_data: 'cs:as:x' }]])); }
+// the new due dates for a grace period / a month later (unpaid installments only, always in order)
+function moved(e, how) {
+  const un = unpaidOf(e); if (!un.length) throw err('مفيش أقساط باقية على المديول ده');
+  const dd = un.map(i => ymd(Date.parse(i.dueDate)));
+  if (how === 'all') return un.map((i, k) => ({ number: i.number, dueDate: addMonths(dd[k], 1) }));
+  const n = Number(String(how).slice(1)); if (!(n >= 1 && n <= 60)) throw err('عدد أيام غلط');
+  const out = []; let prev = null; un.forEach((i, k) => { let v = k === 0 ? ymd(Math.max(Date.parse(dd[0] + 'T00:00:00Z'), Date.parse(today() + 'T00:00:00Z')) + n * DAY) : dd[k]; /* a late installment: the days count from today */ if (prev && v <= prev) v = ymd(Date.parse(prev + 'T00:00:00Z') + DAY); out.push({ number: i.number, dueDate: v }); prev = v; });
+  return out;
+}
 async function nerdioWrite(kind, d) {
-  if (setting('csb_nx_write') !== '1') return { manual: true };
-  if (kind === 'add') { await NX().change('post:courses/[courseId]/enrollments', { courseId: d.course_id }, { userId: d.nid, totalAmountCent: d.price, paymentType: d.pay === 'cash' ? 'CASH' : 'INSTALLMENTS', installmentsCount: d.n });
-    const nu = await userById(d.nid), e = nu && (nu.enrollments || []).find(x => x.courseId === d.course_id); if (!e) throw err('نيرديو قبل الطلب بس الطالب مش ظاهر في المديول'); return { ok: true, check: e.totalAmountCent === d.price ? null : `السعر على نيرديو ${money(e.totalAmountCent, e.currency)} مش ${money(d.price, d.currency)}` }; }
-  if (kind === 'postpone') { await NX().change('patch:enrollments/[id]', { id: d.enr_id }, { postponeInstallments: d.how === 'all' ? 'ALL_ONE_MONTH' : 'NEXT_ONE_MONTH' }); return { ok: true }; }
+  if (setting('csb_nx_write') === '0') return { manual: true };
+  if (kind === 'add') {
+    const nu0 = await userById(d.nid); if (!nu0) throw err('الطالب مش لاقيه على نيرديو'); const phone = nu0.mobileNumber || nu0.phoneNumber || nu0.phone; if (!phone) throw err('مفيش رقم للطالب على نيرديو');
+    if ((nu0.enrollments || []).some(x => x.courseId === d.course_id && !x.isExpired)) throw err('الطالب مشترك في المديول ده خلاص');
+    if (!(Number(d.price) > 0) || !d.course_id) throw err('السعر أو المديول مش واضح، ابدأ الإضافة تاني');
+    const n = d.pay === 'cash' ? 1 : Math.max(1, Math.min(12, Number(d.n) || 1)), total = Math.round(d.price) / 100;
+    await NX().change('post:courses/[courseId]/enrollments', { courseId: d.course_id }, { phoneNumber: phone, mode: 'INSTALLMENTS', amountPaid: 0, totalAmount: total, installmentsCount: n });
+    const nu = await userById(d.nid), e = nu && (nu.enrollments || []).find(x => x.courseId === d.course_id && !x.isExpired); if (!e) throw err('نيرديو قبل الطلب بس الطالب مش ظاهر في المديول');
+    let check = e.totalAmountCent === d.price ? null : `السعر على نيرديو ${money(e.totalAmountCent, e.currency)} مش ${money(d.price, d.currency)}`;
+    if (d.start) { const un = unpaidOf(e); try { await NX().change('patch:enrollments/[id]', { id: e.id }, { mode: 'INSTALLMENTS', installmentDueDates: un.map((i, k) => ({ number: i.number, dueDate: addMonths(d.start, k) })) }); } catch (x) { check = [check, `اتضاف بس مواعيد الأقساط فضلت زي نيرديو (${x.message})`].filter(Boolean).join(' · '); } }
+    return { ok: true, check, enr_id: e.id };
+  }
+  if (kind === 'postpone') {
+    const nu = await userById(d.nid), e = nu && (nu.enrollments || []).find(x => x.id === d.enr_id); if (!e) throw err('الاشتراك مش لاقيه على نيرديو');
+    const dates = moved(e, d.how); await NX().change('patch:enrollments/[id]', { id: e.id }, { mode: 'INSTALLMENTS', installmentDueDates: dates });
+    return { ok: true, dates };
+  }
   return { manual: true };
 }
 async function doAction(chat, u, d, act) {
@@ -322,11 +334,11 @@ async function doAction(chat, u, d, act) {
       const r = await OR().setInstallments(u, [d.nid], act === 'allow'); const ok = r.done === 1; logAct(u, act === 'allow' ? 'installments_allow' : 'installments_block', who, null, ok, null);
       return say(chat, ok ? (act === 'allow' ? '✅ التقسيط رجع للطالب.' : '🚫 الطالب ممنوع من التقسيط (كاش بس).') : `⚠️ نيرديو رفض: ${(r.failed[0] || {}).error || ''}`, menu()); }
     if (act === 'add' || act === 'postpone') {
-      const detail = act === 'add' ? `${d.module} · ${money(d.price, d.currency)} · ${d.pay === 'cash' ? 'كاش' : `${d.n} أقساط`}` : `${d.enr_title} · ${d.how === 'all' ? 'كل الأقساط شهر' : 'القسط ده بس للشهر الجاي'}`;
+      const detail = act === 'add' ? `${d.module} · ${money(d.price, d.currency)} · ${payText(d)}` : `${d.enr_title} · ${howText(d.how)}`;
       let r; try { r = await nerdioWrite(act, d); } catch (e) { r = { manual: true, error: e.message }; }
-      if (r.ok) { logAct(u, act, who, detail + (r.check ? ` · ⚠️ ${r.check}` : ''), true, d.risk); return say(chat, `✅ اتعمل على نيرديو\n👤 ${d.name}\n${detail}${r.check ? `\n⚠️ راجع: ${r.check}` : ''}`, menu()); }
+      if (r.ok) { const dl = r.dates ? r.dates.map(x => `القسط ${x.number}: ${x.dueDate}`).join(' · ') : ''; logAct(u, act, who, detail + (dl ? ` · ${dl}` : '') + (r.check ? ` · ⚠️ ${r.check}` : ''), true, d.risk); return say(chat, `✅ اتعمل على نيرديو\n👤 ${d.name}\n${detail}${dl ? `\n📅 ${dl.replace(/ · /g, '\n📅 ')}` : ''}${r.check ? `\n⚠️ راجع: ${r.check}` : ''}`, menu()); }
       ensure(); const tid = Number(run('INSERT INTO cs_tasks(kind,nerdio_id,student,data,by,at) VALUES(?,?,?,?,?,?)', act, d.nid, d.name, JSON.stringify({ detail, module_id: d.module_id || null, course_id: d.course_id || null, price: d.price || null, pay: d.pay || null, n: d.n || null, enr_id: d.enr_id || null, how: d.how || null, risk: d.risk || null }), u.id, Date.now()).lastInsertRowid);
-      logAct(u, act + '_request', who, detail, true, d.risk);
+      logAct(u, act + '_request', who, detail + (r.error ? ` · نيرديو رفض: ${r.error}` : ''), !r.error, d.risk);
       try { const B = require('./bot'); for (const a of all("SELECT tg_id FROM users WHERE role IN ('admin','supervisor') AND active=1 AND tg_id IS NOT NULL")) await B.send(a.tg_id, `${act === 'add' ? '➕ طلب إضافة لمديول' : '⏩ طلب ترحيل أقساط'} #${tid} من ${u.name}\n👤 ${d.name}\n${detail}${d.risk ? `\n⚠️ ${d.risk}` : ''}`, { reply_markup: { inline_keyboard: [[{ text: '✅ موافق واتعمل على نيرديو', callback_data: `cst:ok:${tid}` }], [{ text: '❌ مرفوض', callback_data: `cst:no:${tid}` }]] } }).catch(() => null); } catch { /* */ } // v2.45 the supervisor approves too
       return say(chat, `📝 اتسجل طلب #${tid}${r.error ? ` (نيرديو رفض: ${r.error})` : ''}\n👤 ${d.name}\n${detail}\n\nاعمله على داشبورد نيرديو، ولما تخلص دوس الزرار:`, ik([[{ text: '✅ اتعمل على نيرديو', callback_data: `cs:td:${tid}` }]]));
     }
@@ -392,7 +404,7 @@ async function setBot(aid, token) {
   D.core.prepare('INSERT INTO cs_bots(aid,token,username,secret) VALUES(?,?,?,?) ON CONFLICT(aid) DO UPDATE SET token=excluded.token, username=excluded.username, secret=excluded.secret').run(aid, token, me.result.username, secret);
   return { ok: true, username: me.result.username };
 }
-function view() { ensure(); const b = botOf(D.aid()); return { bot: b.username || null, staff: all(`SELECT COUNT(*) n FROM users WHERE active=1 AND tg_id IS NOT NULL AND role IN ('cs','admin','supervisor')`)[0].n, open_tasks: one("SELECT COUNT(*) n FROM cs_tasks WHERE status='open'").n, nx_write: setting('csb_nx_write') === '1', fixed: fixedList() }; }
+function view() { ensure(); const b = botOf(D.aid()); return { bot: b.username || null, staff: all(`SELECT COUNT(*) n FROM users WHERE active=1 AND tg_id IS NOT NULL AND role IN ('cs','admin','supervisor')`)[0].n, open_tasks: one("SELECT COUNT(*) n FROM cs_tasks WHERE status='open'").n, nx_write: setting('csb_nx_write') !== '0', fixed: fixedList() }; }
 async function tick() { /* v2.41 nothing periodic: answers come back on the team bot */ }
 function reportText(r0, r1) { try { ensure(); const n = all('SELECT action, COUNT(*) n FROM cs_actions WHERE at>=? AND at<? GROUP BY action', r0, r1); if (!n.length) return '';
   const AL = { reset_device: 'ريست جهاز', password: 'باسورد', add_request: 'طلب إضافة لمديول', add: 'إضافة لمديول', postpone_request: 'طلب تأجيل أقساط', postpone: 'تأجيل أقساط', installments_block: 'منع تقسيط', installments_allow: 'رجوع تقسيط', note: 'ملاحظة', link: 'لينك مديول', fixed: 'رسالة ثابتة', question: 'سؤال للدكتور', task_done: 'طلب اتنفّذ' };
