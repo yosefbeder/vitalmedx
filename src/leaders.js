@@ -407,7 +407,7 @@ async function onCb(q) {
 }
 
 /* ---------------- notifications on the team bot ---------------- */
-const teamBtns = f => ({ inline_keyboard: [...(f.file_id || f.path ? [[{ text: '🚀 الفريق يكمّلها (يتجهّز ويروح للدكتور المقترح)', callback_data: `ldf:tg:${f.id}` }]] : []), [{ text: '✏️ اتعدلت واتبعتت للمشرف', callback_data: `ldf:s:${f.id}` }], [{ text: '♻️ قارنتها: مش متغيرة عن السنة اللي فاتت (اترفعت)', callback_data: `ldf:r:${f.id}` }], [{ text: '👨‍⚕️ اتبعتت للدكتور', callback_data: `ldf:d:${f.id}` }, { text: '✅ اتشرحت', callback_data: `ldf:x:${f.id}` }], [{ text: '🔁 اتبعتت قبل كده', callback_data: `ldf:p:${f.id}` }]] });
+const teamBtns = f => ({ inline_keyboard: [...(f.file_id || f.path ? [[{ text: '✅ كمّل تلقائي (الدكتور المقترح)', callback_data: `ldf:tg:${f.id}` }]] : []), [{ text: '✏️ اتعدلت واتبعتت للمشرف', callback_data: `ldf:s:${f.id}` }], [{ text: '♻️ قارنتها: مش متغيرة عن السنة اللي فاتت (اترفعت)', callback_data: `ldf:r:${f.id}` }], [{ text: '👨‍⚕️ اتبعتت للدكتور', callback_data: `ldf:d:${f.id}` }, { text: '✅ اتشرحت', callback_data: `ldf:x:${f.id}` }], [{ text: '🔁 اتبعتت قبل كده', callback_data: `ldf:p:${f.id}` }]] });
 function hints(f) {
   const out = [], same = (f.sha1 && one("SELECT * FROM lfiles WHERE sha1=? AND id<>? AND batch_id=? AND status NOT IN ('draft','cancel') ORDER BY id LIMIT 1", f.sha1, f.id, f.batch_id)) || (f.link && one("SELECT * FROM lfiles WHERE link=? AND id<>? AND batch_id=? AND status NOT IN ('draft','cancel') ORDER BY id LIMIT 1", f.link, f.id, f.batch_id));
   if (same) out.push(`⚠️ نفس الملف ده بالظبط وصل قبل كده: #${same.id} «${same.title}» (${ST[same.status]})`);
@@ -453,6 +453,9 @@ function act(u, f, a, x = {}) {
     if (!back) throw Object.assign(new Error('مفيش خطوة ترجعها'), { status: 400 }); run(`UPDATE lfiles SET status=?, ${back[1]} WHERE id=?`, back[0], f.id); }
   else if (a === 'edit') { // v2.41 supervisor/admin fix anything about the file: title, subject, module, type
     if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) throw Object.assign(new Error('مش مسموح'), { status: 403 }); // v2.45.1 the batch follower fixes it too (first review)
+    const AC = require('./autocoord'), why = String(x.reason || '').trim(), chB = x.batch_id && Number(x.batch_id) !== f.batch_id, chD = x.doctor_id !== undefined && x.doctor_id !== '' && Number(x.doctor_id) !== f.doc_ok; // v2.46 a change needs its reason
+    if ((chB || chD) && why.length < 3) throw Object.assign(new Error('اكتب سبب تغيير الدفعة أو الدكتور'), { status: 400 });
+    if (chB) AC.logChange(u, f, 'batch', f.batch_id, Number(x.batch_id), why); if (chD) AC.logChange(u, f, 'doctor', f.doc_ok || ((AC.teamDoctors(f).find(d => d.main) || {}).id) || null, Number(x.doctor_id), why);
     if (x.batch_id && Number(x.batch_id) !== f.batch_id) { const nb = Number(x.batch_id), ids = L.batchIds(u); if (ids && !ids.includes(nb)) throw Object.assign(new Error('الدفعة دي مش بتاعتك'), { status: 403 }); if (!one('SELECT 1 x FROM batches WHERE id=? AND active=1', nb)) throw Object.assign(new Error('الدفعة مش موجودة'), { status: 400 });
       run('UPDATE lfiles SET batch_id=?, module_id=NULL, doc_ok=NULL WHERE id=?', nb, f.id); try { run("UPDATE ac_jobs SET batch_id=? WHERE lfile_id=? AND status='pending'", nb, f.id); } catch { /* */ } }
     if (x.doctor_id !== undefined && x.doctor_id !== '') { const did = Number(x.doctor_id) || null; if (did && !one("SELECT 1 x FROM users WHERE id=? AND role='doctor' AND active=1", did)) throw Object.assign(new Error('الدكتور مش موجود'), { status: 400 }); run('UPDATE lfiles SET doc_ok=? WHERE id=?', did, f.id); }
@@ -475,7 +478,7 @@ async function onTeamCb(q, u) {
   const bot = require('./bot'), [, k, id, other] = String(q.data).split(':'), f = one('SELECT * FROM lfiles WHERE id=?', Number(id));
   if (!f) return bot.answer(q, 'الملف مش موجود');
   try {
-    if (k === 'tg') { const r = await require('./autocoord').teamGo(u, f.id, other ? Number(other) : null); await bot.answer(q, '🚀'); await bot.editKeyboard(q, []).catch(() => null); return bot.send(q.message.chat.id, `🚀 «${f.title}»: فريق المتابعة هيكمّلها (تنضيف + تجهيز + مراجعة) وهتروح لـ ${require('./autocoord').dr(r.doctor)} لوحدها.`); }
+    if (k === 'tg') { const r = await require('./autocoord').teamGo(u, f.id, other ? Number(other) : null); await bot.answer(q, '🚀'); await bot.editKeyboard(q, []).catch(() => null); return bot.send(q.message.chat.id, `✅ «${f.title}»: هتكمّل تلقائي وهتروح لـ ${require('./autocoord').dr(r.doctor)} لوحدها. لو عايز دكتور تاني أو دفعة تانية غيّرها من الداشبورد ← 📥 الملفات الواردة.`); }
     if (k === 'p') { const cand = similar(f, 0.3).slice(0, 6); if (!cand.length) return bot.answer(q, 'مش لاقي محاضرة شبهها. اختارها من الداشبورد ← الليدرز والملفات');
       await bot.answer(q); return bot.send(q.message.chat.id, `«${f.title}» اتبعتت قبل كده؟ اختار هي نفس أنهي واحدة:`, { reply_markup: { inline_keyboard: cand.map(c => [{ text: `${c.title.slice(0, 40)} · ${c.status_label} · ${Math.round(c.score * 100)}%`, callback_data: `ldf:pd:${f.id}:${c.key}` }]) } }); }
     const a = { s: 'sup', d: 'doctor', x: 'done', pd: 'dup', r: 'reused' }[k]; if (!a) return bot.answer(q);

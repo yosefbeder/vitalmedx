@@ -132,3 +132,11 @@ Waiting: «السمر كورس» (what is meant), Nerdio signed download URL.
 8. «🗂 فريق المتابعة يجهّز الملف ويبعته» (default) for lectures added by hand; «🚀 الفريق يكمّلها» for leader files in any batch (dashboard + team bot).
 9. Students can be added to the leaders bot (send slides, not counted as leaders). 🔄 refresh button. Public channel set from «القنوات العامة». Login code: at most once a day (turned off on live by the owner).
 Waiting: Nerdio installments API body (to write installments / payments directly instead of the supervisor recording them).
+
+## v2.46 delivered
+1. The sidebar by sections (الرئيسية · الملفات الواردة · المحاضرات · الجامعات والدفعات · الدكاترة · الطلبة · الفلوس والتقارير · الفريق · الإعدادات · المنصة); every old page / inner tab is a tab in its section (test: nothing lost); old addresses open the page where it is now (docs/WHERE-IS-IT-v2.46.md).
+2. «🌳 الجامعات والدفعات»: university → its settings → its batches (oldest year first) → everything of the batch one tap away.
+3. «✅ كمّل تلقائي» on every incoming file (dashboard + team bot): confirm batch + doctor, the rest is automatic. Another batch / not the suggested doctor needs the reason → «📒 التغييرات وأسبابها»; a doctor chosen 2+ times for a subject in a batch becomes the suggestion. Sending a lecture by hand: the admin only.
+4. Logos: every removed logo saved in the university's library; a picture repeated in 3+ files of a university → the supervisor is asked (logo / not) once; «🧽 فيه لوجو أو اختصار فاتك» in the review (bot + dashboard): slide + description → cleaned again, learned, guide pictures made again.
+5. Search in lectures by any word (name, number, doctor, subject, batch); the comparison: one clear answer on top, the new file and the closest side by side, the rest folded.
+6. Fix: «دكاترة Nerdio» routes were cut by a comment in 2.45.x.

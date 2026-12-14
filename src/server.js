@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.45.1';
+const VERSION = '2.46.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -372,7 +372,8 @@ route('GET', '/api/lectures', async ({ u, q }) => {
   if (u.role === 'doctor' || q.sort === 'queue') { const open = L.queueSort(ls.filter(l => !L.delivered(l))), done = ls.filter(l => L.delivered(l)).sort((a, b) => b.sent_at - a.sent_at); ls = [...open, ...done]; }
   let out = ls.map(l => sanitizeLecture(l, u));
   if (q.state) out = out.filter(l => l.state === q.state);
-  if (q.q) { const s = String(q.q).toLowerCase(); out = out.filter(l => `${l.id} ${l.name} ${l.batch_code || ''} ${l.doctor}`.toLowerCase().includes(s)); }
+  if (q.q) { const nz = x => String(x || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي'), s = nz(q.q).replace(/^#/, '').trim(), words = s.split(/\s+/).filter(Boolean); // v2.46 every word: name, number, doctor, subject, batch, university
+    out = out.filter(l => { const hay = nz(`#${l.id} ${l.id} ${l.name} ${l.batch_code || ''} ${l.doctor || ''} ${l.university || ''} ${l.type_label || ''} ${(one('SELECT name FROM subjects WHERE id=?', l.subject_id || 0) || {}).name || ''}`); return words.every(w => hay.includes(w)); }); }
   return out.slice(0, int(q.limit) || 300);
 });
 route('GET', '/api/lectures/:id', async ({ u, p }) => {
@@ -438,7 +439,7 @@ route('POST', '/api/lfiles/ai-search', async ({ u, body }) => { if (!ldSee(u)) f
 route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } const mean = LD.meanOf(f); return { file: LD.row(f), similar: sim.slice(0, 12), mean: mean ? mean.list : null, mean_note: mean ? mean.note : null }; });
 route('POST', '/api/lfiles/:id/ai-compare', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return ldErr(async () => { if (!LD.canAct(u, f) && u.role !== 'cs') fail(403, 'مش مسموح'); const r = await LD.meanRun(f.id); if (!r) return LD.aiCompare(u, f); return r.list; }); });
 route('POST', '/api/lfiles/:id/act', async ({ u, p, body }) => { LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
-  return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind, title: str(body.title, 200) || null, subject_id: body.subject_id, module_id: body.module_id, type: body.type, batch_id: body.batch_id, doctor_id: body.doctor_id }))); });
+  return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind, title: str(body.title, 200) || null, subject_id: body.subject_id, module_id: body.module_id, type: body.type, batch_id: body.batch_id, doctor_id: body.doctor_id, reason: str(body.reason, 500) }))); });
 route('GET', '/api/lfiles/:id/file', async ({ req, u, p, q, res }) => {
   if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); let f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح');
   if (!(f.path && fs.existsSync(f.path))) { const buf = await LD.fileBuf(f); if (!buf) fail(404, 'الملف مش متاح (تليجرام مارجعوش، جرّب كمان شوية)'); f = one('SELECT * FROM lfiles WHERE id=?', f.id); }
@@ -1610,7 +1611,8 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
 require('./v240Routes')(route); // v2.40 guide instructions, model per university, costs
 require('./v240Ops')(route); // v2.40 Telegram account, outreach, CS bot, last-year modules
 require('./v242Routes')(route);
-require('./v243Routes')(route); require('./v244Routes')(route); require('./v245Routes')(route); // v2.45 revisions every 3 lectures, batch automatic settings require('./ncareRoutes')(route); // v2.44.1 «دكاترة Nerdio» (owner only)
+require('./v243Routes')(route); require('./v244Routes')(route); require('./v245Routes')(route); // v2.45 revisions every 3 lectures, batch automatic settings
+require('./ncareRoutes')(route); // v2.44.1 «دكاترة Nerdio» (owner only)
 // // v2.44 students follow-up, calls, profit, watching, readiness, morning // v2.43 public channels // v2.42 compare by content, price reasons, one settings page, AI spending, server
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;

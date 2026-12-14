@@ -2588,8 +2588,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
           A1(() => DB.run('DELETE FROM lectures WHERE id=?', rT.id)); }
         // the first review can fix the file: name, module, batch and the doctor it goes to
         { const lfE = Number(A1(() => DB.run("INSERT INTO lfiles(batch_id,title,file_name,mime,status,arrived_at,received_at) VALUES(?,?,?,?,'new',?,?)", b11.id, 'Wrong name', 'x.pdf', 'application/pdf', Date.now(), Date.now()).lastInsertRowid));
-          await walaa.req('POST', `/api/lfiles/${lfE}/act`, { act: 'edit', title: 'Right name', doctor_id: String(d.id) }); const fe = A1(() => DB.one('SELECT title, doc_ok FROM lfiles WHERE id=?', lfE));
+          await walaa.req('POST', `/api/lfiles/${lfE}/act`, { act: 'edit', title: 'X', doctor_id: String(d.id) }).then(() => ok(false), e => ok(e.status === 400, 'v2.46 changing the doctor needs the reason'));
+          await walaa.req('POST', `/api/lfiles/${lfE}/act`, { act: 'edit', title: 'Right name', doctor_id: String(d.id), reason: 'الدكتور الأساسي مسافر' }); const fe = A1(() => DB.one('SELECT title, doc_ok FROM lfiles WHERE id=?', lfE));
           ok(fe.title === 'Right name' && fe.doc_ok === d.id, 'v2.45.1 the batch follower fixes the name and the doctor in the first review');
+          const chg = await walaa.req('GET', '/api/lfiles-changes'); ok(chg.list.some(c => c.lfile_id === lfE && c.kind === 'doctor' && /مسافر/.test(c.reason)), 'v2.46 the change and its reason are kept (📒 التغييرات وأسبابها)');
+          const AC6 = require('../src/autocoord'); A1(() => { AC6.ensure(); const lfx = DB.one('SELECT * FROM lfiles WHERE id=?', lfE), u0 = DB.one("SELECT * FROM users WHERE role='admin' ORDER BY id"), sid = lfx.subject_id || null; for (let i = 0; i < 2; i++) DB.run('INSERT INTO ld_changes(lfile_id,kind,from_id,to_id,reason,by_id,at,batch_id,subject_id) VALUES(?,?,?,?,?,?,?,?,?)', lfE, 'doctor', null, d.id, 'test', u0.id, Date.now(), lfx.batch_id, sid); });
+          const tdx = await walaa.req('GET', `/api/lfiles/${lfE}/team`); ok(tdx.doctors[0].id === d.id && tdx.doctors[0].main && tdx.doctors[0].learned >= 2, 'v2.46 a doctor the team keeps choosing becomes the suggestion');
           A1(() => DB.run('DELETE FROM lfiles WHERE id=?', lfE)); }
         // a student added to the leaders bot is not counted as a leader
         const st5 = await admin.req('POST', '/api/leaders', { batch_id: b11.id, name: 'Student Sender', kind: 'student' });
@@ -2604,6 +2608,18 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');
+    { const rs = await fetch(`http://127.0.0.1:${PORT}/api/ncare/status`, { headers: { cookie: admin.cookie, 'x-requested-with': 'vm' } }); ok(rs.status !== 404, 'v2.46 «دكاترة Nerdio» routes are registered (were cut by a comment in 2.45)'); }
+    // v2.46 the new sections: every page and every inner tab that existed is still reachable (nothing removed)
+    { const src = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8'), vm = require('node:vm');
+      const navTxt = src.slice(src.indexOf('const NAV = {'), src.indexOf('};', src.indexOf('const NAV = {')) + 2), NAVX = vm.runInNewContext(navTxt.replace('const NAV =', 'NAV =') + ';NAV', {});
+      const secTxt = src.slice(src.indexOf('const SECTIONS = ['), src.indexOf('];', src.indexOf('const SECTIONS = [')) + 2), ctx = { ACT: null, LDS: {}, ST: null, WH_PART: null, BOSS: ['admin', 'supervisor'] };
+      const SEC = vm.runInNewContext(secTxt.replace('const SECTIONS =', 'SECTIONS =') + ';SECTIONS', ctx), views = new Set(SEC.flatMap(x => x[3].map(t => t[1])));
+      const pages = [...new Set(Object.entries(NAVX).filter(([r]) => r !== 'doctor').flatMap(([, l]) => l.map(x => x[0])).concat(['overseer', 'ncare', 'claude', 'unibank', 'academies', 'bank', 'fb']))];
+      const lost = pages.filter(k => !views.has(k)); ok(!lost.length, 'v2.46 every page of every role has its place in the new sections' + (lost.length ? ' → missing: ' + lost.join(', ') : ''));
+      const parts = { auto: new Set(), settings: new Set(), leaders: new Set(), workhub: new Set() }; for (const x of SEC) for (const t of x[3]) if (t[3]) { ctx.ACT = ctx.ST = ctx.WH_PART = null; ctx.LDS = {}; t[3](); if (t[1] === 'auto') parts.auto.add(ctx.ACT); if (t[1] === 'settings') parts.settings.add(ctx.ST); if (t[1] === 'leaders') parts.leaders.add(ctx.LDS.tab); if (t[1] === 'workhub') parts.workhub.add(ctx.WH_PART); }
+      const want = { auto: ['decide', 'setup', 'revs', 'services', 'pub', 'nerdio', 'subs', 'rules', 'wset'], settings: ['users', 'batches', 'general', 'work', 'guide', 'bots', 'ai', 'system'], leaders: ['files', 'search', 'leaders', 'msgs', 'bc', 'set'], workhub: ['cmp', 'prices', 'settings'] };
+      const miss = Object.entries(want).flatMap(([v, ks]) => ks.filter(k => !parts[v].has(k)).map(k => v + ':' + k)); ok(!miss.length, 'v2.46 every inner tab (فريق المتابعة، الإعدادات، الليدرز، إعدادات الشغل) has its place' + (miss.length ? ' → missing: ' + miss.join(', ') : ''));
+      for (const k of ['ACT', 'ST', 'LDS.tab']) void k; }
     // v2.37 no Telegram message or caption, to anyone, says Claude / AI / المنسق الذكي
     const leak = allTg.filter(t => /Claude|كلود|🤖|المنسق الذكي|الذكاء الاصطناعي/.test(t)); ok(!leak.length, 'bots never mention AI to staff' + (leak.length ? ' → ' + leak[0].slice(0, 160) : ''));
     const appjs = await fetch(`http://127.0.0.1:${PORT}/app.js`).then(r => r.text()); ok(/function hideAI/.test(appjs) && /if \(!ME\.owner\) hideAI\(\)/.test(appjs), 'dashboard hides AI words from everyone but the main owner');
