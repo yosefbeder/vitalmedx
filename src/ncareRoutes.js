@@ -40,6 +40,7 @@ module.exports = function register(route) {
   route('GET', '/api/ncare/settings', async ({ u }) => { own(u); return NC.settingsGet(); });
   route('PUT', '/api/ncare/settings', async ({ u, body }) => { own(u); return NC.settingsSet(body); }, { noAudit: true });
   route('POST', '/api/ncare/video', async ({ u, files }) => { own(u); return wrap(() => NC.saveVideo(files.video || files.file)); });
+  route('POST', '/api/ncare/bot/unlink', async ({ u, body }) => { own(u); if (body.who === 'owner') NC.unlinkOwner(); else if (body.who === 'staff') NC.unlinkStaff(); else fail(400, 'مين؟'); return { ok: true }; });
   route('GET', '/api/ncare/replies', async ({ u }) => { own(u); return NC.replies(); });
   route('POST', '/api/ncare/replies', async ({ u, body }) => { own(u); return wrap(() => NC.saveReply(body)); });
   route('DELETE', '/api/ncare/replies/:id', async ({ u, p }) => { own(u); NC.delReply(Number(p.id)); return { ok: true }; });

@@ -2255,6 +2255,10 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       ok((await sup.req('GET', `/api/ac/guides/${lecG.id}`)).lecture, 'the supervisor still has it');
       await sup.req('PUT', '/api/work-settings', { guide_review: 'follower', precheck_on: false }); ok(A1(() => DB.setting('guide_review')) === 'follower', 'a supervisor the owner allowed changes the review settings from his page');
       await walaa.req('PUT', '/api/work-settings', { guide_review: 'none' }).then(() => ok(false), e => ok(e.status === 403, 'others cannot'));
+      { A1(() => DB.run("INSERT INTO settings(key,value) VALUES('guide_key_u','{\"1\":\"second\"}') ON CONFLICT(key) DO UPDATE SET value=excluded.value"));
+        const ws = await sup.req('GET', '/api/work-settings'); ok(!ws.keys.main && !ws.keys.q_openai, 'v2.46.1 the keys / models are not sent to a supervisor (no AI words)');
+        await sup.req('PUT', '/api/work-settings', { guide_key_u: {}, guide_model: 'gpt-x' }); ok(A1(() => DB.setting('guide_key_u')) === '{"1":"second"}' && !A1(() => DB.setting('guide_model')), 'v2.46.1 a supervisor saving the work settings cannot change or wipe the keys / models');
+        A1(() => DB.run("DELETE FROM settings WHERE key='guide_key_u'")); }
       await admin.req('PUT', '/api/visibility', { hidden: {}, grants: {} }); await admin.req('PUT', '/api/settings', { guide_review: 'supervisor' });
       const bl = await admin.req('GET', '/api/bots'); ok(['team', 'leaders', 'cs', 'feedback'].every(k => bl.bots.some(b => b.kind === k)) && bl.bots.find(b => b.kind === 'leaders').bot && bl.bots.find(b => b.kind === 'cs').bot && 'authorized' in bl.account, 'all bots listed in one place with their state');
       await walaa.req('GET', '/api/bots').then(() => ok(false), e => ok(e.status === 403, 'bots page: admin only'));
@@ -2608,17 +2612,29 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');
+    { // v2.46.1 customer service reaches every lecture: search, where it is now, its card, without the money
+      const cl = await cs.req('GET', '/api/lectures?q=' + encodeURIComponent('#1')); const all_ = await cs.req('GET', '/api/lectures');
+      ok(all_.length > 0 && all_.every(l => !('price' in l) && l.state), 'v2.46.1 CS sees all the lectures with their state, without prices');
+      const one_ = await cs.req('GET', '/api/lectures/' + all_[0].id); ok(one_.id && one_.state && !('price' in one_) && !('base_price' in one_) && !('price_log' in one_), 'v2.46.1 CS opens a lecture card (no prices)');
+      void cl; }
     { const rs = await fetch(`http://127.0.0.1:${PORT}/api/ncare/status`, { headers: { cookie: admin.cookie, 'x-requested-with': 'vm' } }); ok(rs.status !== 404, 'v2.46 «دكاترة Nerdio» routes are registered (were cut by a comment in 2.45)'); }
+    { // v2.46.1 «دكاترة Nerdio» stands alone: its own AI key (never sent back), its own alerts, its own bot links
+      await admin.req('PUT', '/api/ncare/settings', { ai_key: 'sk-ant-test-own', ai_model: 'claude-x', alerts_to: 'bogus' });
+      const S = await admin.req('GET', '/api/ncare/settings'); ok(S.ai_key_set && !('ai_key' in S) && S.ai_model === 'claude-x' && S.alerts_to === 'own' && !('owner_code' in S) && !('owner_chats' in S), 'v2.46.1 Nerdio has its own AI key (hidden), a bad alerts choice is ignored, the link codes stay hidden');
+      const st = await admin.req('GET', '/api/ncare/status'); ok(st.ai === 'own' && 'owner_count' in st && st.alerts_to === 'own', 'v2.46.1 Nerdio runs on its own key and shows where the owner alerts go');
+      await admin.req('PUT', '/api/ncare/settings', { ai_key: '' }); ok((await admin.req('GET', '/api/ncare/settings')).ai_key_set, 'v2.46.1 an empty key box keeps the key');
+      await admin.req('PUT', '/api/ncare/settings', { ai_key_clear: '1', ai_model: '' }); ok(!(await admin.req('GET', '/api/ncare/settings')).ai_key_set, 'v2.46.1 the key can be removed');
+      await admin.req('POST', '/api/ncare/bot/unlink', { who: 'owner' }); await walaa.req('GET', '/api/ncare/settings').then(() => ok(false), e => ok(e.status === 403, 'v2.46.1 Nerdio: the platform owner only')); }
     // v2.46 the new sections: every page and every inner tab that existed is still reachable (nothing removed)
     { const src = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8'), vm = require('node:vm');
       const navTxt = src.slice(src.indexOf('const NAV = {'), src.indexOf('};', src.indexOf('const NAV = {')) + 2), NAVX = vm.runInNewContext(navTxt.replace('const NAV =', 'NAV =') + ';NAV', {});
-      const secTxt = src.slice(src.indexOf('const SECTIONS = ['), src.indexOf('];', src.indexOf('const SECTIONS = [')) + 2), ctx = { ACT: null, LDS: {}, ST: null, WH_PART: null, BOSS: ['admin', 'supervisor'] };
+      const secTxt = src.slice(src.indexOf('const SECTIONS = ['), src.indexOf('];', src.indexOf('const SECTIONS = [')) + 2), ctx = { ACT: null, LDS: {}, ST: null, WH_PART: null, NCS: {}, BOSS: ['admin', 'supervisor'] };
       const SEC = vm.runInNewContext(secTxt.replace('const SECTIONS =', 'SECTIONS =') + ';SECTIONS', ctx), views = new Set(SEC.flatMap(x => x[3].map(t => t[1])));
       const pages = [...new Set(Object.entries(NAVX).filter(([r]) => r !== 'doctor').flatMap(([, l]) => l.map(x => x[0])).concat(['overseer', 'ncare', 'claude', 'unibank', 'academies', 'bank', 'fb']))];
       const lost = pages.filter(k => !views.has(k)); ok(!lost.length, 'v2.46 every page of every role has its place in the new sections' + (lost.length ? ' → missing: ' + lost.join(', ') : ''));
-      const parts = { auto: new Set(), settings: new Set(), leaders: new Set(), workhub: new Set() }; for (const x of SEC) for (const t of x[3]) if (t[3]) { ctx.ACT = ctx.ST = ctx.WH_PART = null; ctx.LDS = {}; t[3](); if (t[1] === 'auto') parts.auto.add(ctx.ACT); if (t[1] === 'settings') parts.settings.add(ctx.ST); if (t[1] === 'leaders') parts.leaders.add(ctx.LDS.tab); if (t[1] === 'workhub') parts.workhub.add(ctx.WH_PART); }
-      const want = { auto: ['decide', 'setup', 'revs', 'services', 'pub', 'nerdio', 'subs', 'rules', 'wset'], settings: ['users', 'batches', 'general', 'work', 'guide', 'bots', 'ai', 'system'], leaders: ['files', 'search', 'leaders', 'msgs', 'bc', 'set'], workhub: ['cmp', 'prices', 'settings'] };
-      const miss = Object.entries(want).flatMap(([v, ks]) => ks.filter(k => !parts[v].has(k)).map(k => v + ':' + k)); ok(!miss.length, 'v2.46 every inner tab (فريق المتابعة، الإعدادات، الليدرز، إعدادات الشغل) has its place' + (miss.length ? ' → missing: ' + miss.join(', ') : ''));
+      const parts = { auto: new Set(), settings: new Set(), leaders: new Set(), workhub: new Set(), ncare: new Set() }; for (const x of SEC) for (const t of x[3]) if (t[3]) { ctx.ACT = ctx.ST = ctx.WH_PART = null; ctx.LDS = {}; ctx.NCS = {}; t[3](); if (t[1] === 'ncare') parts.ncare.add(ctx.NCS.tab); if (t[1] === 'auto') parts.auto.add(ctx.ACT); if (t[1] === 'settings') parts.settings.add(ctx.ST); if (t[1] === 'leaders') parts.leaders.add(ctx.LDS.tab); if (t[1] === 'workhub') parts.workhub.add(ctx.WH_PART); }
+      const want = { auto: ['decide', 'setup', 'revs', 'services', 'pub', 'nerdio', 'subs', 'rules', 'wset'], settings: ['users', 'batches', 'general', 'work', 'guide', 'bots', 'ai', 'system'], leaders: ['files', 'search', 'leaders', 'msgs', 'bc', 'set'], workhub: ['cmp', 'prices', 'settings'], ncare: vm.runInNewContext(src.slice(src.indexOf('const NC_TABS = '), src.indexOf(';', src.indexOf('const NC_TABS = '))).replace('const NC_TABS =', ''), {}).map(x => x[0]) };
+      const miss = Object.entries(want).flatMap(([v, ks]) => ks.filter(k => !parts[v].has(k)).map(k => v + ':' + k)); ok(!miss.length, 'v2.46 every inner tab (فريق المتابعة، الإعدادات، الليدرز، إعدادات الشغل، دكاترة Nerdio) has its place' + (miss.length ? ' → missing: ' + miss.join(', ') : ''));
       for (const k of ['ACT', 'ST', 'LDS.tab']) void k; }
     // v2.37 no Telegram message or caption, to anyone, says Claude / AI / المنسق الذكي
     const leak = allTg.filter(t => /Claude|كلود|🤖|المنسق الذكي|الذكاء الاصطناعي/.test(t)); ok(!leak.length, 'bots never mention AI to staff' + (leak.length ? ' → ' + leak[0].slice(0, 160) : ''));

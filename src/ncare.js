@@ -78,9 +78,10 @@ const DEF = {
   fb_day: '10', fb_on: '1', fb_store: '1', report_day: '1',
   dev_limit: '2', dev_days: '30', approve_hours: '24',
   ai_on: '1',
-  bot_token: '', bot_username: '', bot_code: '', staff_chats: '[]', bot_offset: '0', inbox_after: '0',
+  bot_token: '', bot_username: '', bot_code: '', owner_code: '', owner_chats: '[]', alerts_to: 'own', ai_key: '', ai_model: '', ai_spent: '{}', staff_chats: '[]', bot_offset: '0', inbox_after: '0',
 };
-const SECRET = ['bot_token'];
+const SECRET = ['bot_token', 'ai_key'];
+const HIDDEN = ['bot_offset', 'inbox_after', 'staff_chats', 'bot_code', 'owner_code', 'owner_chats', 'ai_spent'];
 const getS = k => { const r = one('SELECT value FROM kv WHERE key=?', k); return r ? r.value : (DEF[k] ?? ''); };
 const setS = (k, v) => run('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v ?? ''));
 const num = k => Number(getS(k)) || 0;
@@ -190,6 +191,15 @@ async function tgb(method, params) {
   const j = r ? await r.json().catch(() => null) : null; if (!j || !j.ok) { if (j && method !== 'getUpdates') console.error('ncare bot', method, j.description); return null; } return j.result;
 }
 const staffChats = () => J(getS('staff_chats'), []);
+const ownerChats = () => J(getS('owner_chats'), []);
+// v2.46.1 «دكاترة Nerdio» stands alone: its own AI key (falls back to the main academy's key only if it has none)
+const ownAi = () => { const k = String(getS('ai_key') || '').trim(); return k ? { key: k, model: String(getS('ai_model') || '').trim() } : null; };
+function aiReady() { if (ownAi()) return 'own'; try { return D.withAcademy(1, () => require('./claude').aiCfg()) ? 'academy' : null; } catch { return null; } }
+async function ncAsk(sys, msgs, max, kind) {
+  const C = require('./claude'), own = ownAi();
+  if (own) { const meter = {}, t = await C.askWith(own, sys, msgs, max, { meter }); const m = new Date().toISOString().slice(0, 7), sp = J(getS('ai_spent'), {}); sp[m] = Math.round(((sp[m] || 0) + (meter.cost || 0)) * 1e4) / 1e4; setS('ai_spent', JSON.stringify(sp)); return t; }
+  return D.withAcademy(1, () => C.ask(sys, msgs, max, { kind }));
+}
 const kb = rows => ({ reply_markup: { inline_keyboard: rows } });
 const escH = s => String(s ?? '').replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
 async function toStaff(text, rows) { for (const ch of staffChats()) await tgb('sendMessage', { chat_id: ch, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(rows ? kb(rows) : {}) }); }
@@ -202,6 +212,8 @@ function ticketRows(t, c) {
 }
 // the owner's own alerts come on the team bot (he is already linked there)
 async function toOwner(text) {
+  const oc = ownerChats(); // v2.46.1 on Nerdio's own bot once the owner opened its link
+  if (getS('alerts_to') !== 'vital' && getS('bot_token') && oc.length) { for (const ch of oc) await tgb('sendMessage', { chat_id: ch, text, disable_web_page_preview: true }); return; }
   const owners = D.core.prepare('SELECT tg_id FROM owners WHERE active=1 AND tg_id IS NOT NULL').all();
   for (const o of owners) { try { await D.withAcademy(1, () => require('./bot').send(o.tg_id, text)); } catch (e) { console.error('ncare owner alert', e.message); } }
 }
@@ -218,7 +230,9 @@ async function onBotUpdate(u) {
     const chat = String(u.message.chat.id), t = String(u.message.text || '');
     const m = /^\/start\s+staff_(\w+)/.exec(t);
     if (m && m[1] === getS('bot_code')) { const l = staffChats(); if (!l.includes(chat)) setS('staff_chats', JSON.stringify([...l, chat])); return tgb('sendMessage', { chat_id: chat, text: 'تمام ✅ الحساب ده هيوصله كل مشكلة جديدة بالأزرار.' }); }
-    if (/^\/start/.test(t)) return tgb('sendMessage', { chat_id: chat, text: staffChats().includes(chat) ? 'البوت شغال ✅' : 'البوت ده خاص بفريق Nerdio.' });
+    const mo = /^\/start\s+owner_(\w+)/.exec(t);
+    if (mo && mo[1] === getS('owner_code')) { const l = ownerChats(); if (!l.includes(chat)) setS('owner_chats', JSON.stringify([...l, chat])); return tgb('sendMessage', { chat_id: chat, text: 'تمام ✅ تنبيهات «دكاترة Nerdio» بتاعتك (رسايل متأخرة، دكاترة جداد، تقييمات ضعيفة، التقرير الشهري، تقفيل الحسابات) هتوصلك هنا.' }); }
+    if (/^\/start/.test(t)) return tgb('sendMessage', { chat_id: chat, text: staffChats().includes(chat) || ownerChats().includes(chat) ? 'البوت شغال ✅' : 'البوت ده خاص بفريق Nerdio.' });
     return;
   }
   const q = u.callback_query; if (!q) return;
@@ -480,13 +494,13 @@ async function aiTurn(c, t, first) {
   }
   if (getS('ai_on') !== '1' || t.handoff || (t.ai_count || 0) >= 12) return;
   if (!(c.kind === 'student' || c.kind === 'teacher')) return;
-  const C = require('./claude'); if (!D.withAcademy(1, () => C.aiCfg())) return;
+  if (!aiReady()) return;
   const hist = all('SELECT dir, text FROM msgs WHERE contact_id=? AND at>? ORDER BY id DESC LIMIT 14', c.id, now() - 864e5).reverse();
   const u = c._user; let ctxt = `الشخص: ${c.kind === 'teacher' ? 'دكتور مشترك على Nerdio' : 'طالب'} اسمه ${c.name || c.tg_name || ''}.`;
   if (c.kind === 'student') { const ns = J(c.teacher_ids, []).map(id => (one('SELECT name FROM teachers WHERE id=?', id) || {}).name).filter(Boolean); if (ns.length) ctxt += ` مشترك عند: ${ns.join('، ')}.`; if (u && u.enrollments) ctxt += ` كورساته: ${u.enrollments.slice(0, 8).map(e => `${e.course && e.course.title}${e.isExpired ? ' (منتهي)' : ''}${e.remainingAmountCent ? ' (عليه باقي)' : ''}`).join('، ')}.`; }
   const sys = `${AI_SYS}\n\nمعلومات Nerdio:\n${getS('kb')}\n\n${ctxt}`;
   const conv = hist.map(h => `${h.dir === 'in' ? 'العميل' : 'إحنا'}: ${h.text}`).join('\n');
-  const raw = await D.withAcademy(1, () => C.ask(sys, [{ role: 'user', content: `المحادثة:\n${conv}\n\nاكتب الرد الجاي (JSON بس).` }], 500, { kind: 'ncare' })).catch(() => null);
+  const raw = await ncAsk(sys, [{ role: 'user', content: `المحادثة:\n${conv}\n\nاكتب الرد الجاي (JSON بس).` }], 500, 'ncare').catch(() => null);
   if (!raw) return;
   let r = null; try { r = JSON.parse(String(raw).replace(/^```(?:json)?|```$/g, '').trim()); } catch { const m = /\{[\s\S]*\}/.exec(String(raw)); try { r = m && JSON.parse(m[0]); } catch { r = null; } }
   if (!r || !r.action) return;
@@ -638,13 +652,13 @@ function monthText(d) {
 function reports() { return all('SELECT month, data, ai, at FROM monthly ORDER BY month DESC LIMIT 24').map(r => ({ ...r, data: J(r.data, {}) })); }
 function buildMonth(m) { const d = monthData(m); run('INSERT INTO monthly(month,data,at) VALUES(?,?,?) ON CONFLICT(month) DO UPDATE SET data=excluded.data, at=excluded.at', m, JSON.stringify(d), now()); return d; }
 async function analyze(m) {
-  const C = require('./claude'); if (!D.withAcademy(1, () => C.aiCfg())) throw err('مفيش مفتاح ذكاء اصطناعي متسجل في الإعدادات');
+  if (!aiReady()) throw err('مفيش مفتاح ذكاء اصطناعي: حطه في «دكاترة Nerdio» ← الربط والإعدادات');
   const d = (one('SELECT data FROM monthly WHERE month=?', m) && J(one('SELECT data FROM monthly WHERE month=?', m).data)) || buildMonth(m);
   const ts = teachers().map(t => ({ name: t.name, courses: t.courses_count, paid: t.paid, free: t.free, low: t.low, net: Math.round(t.net), owed: Math.round(t.owed), commission: t.commission }));
   const fb = all('SELECT who, rating, text FROM feedback ORDER BY at DESC LIMIT 60'), tk = all('SELECT first_text FROM tickets ORDER BY id DESC LIMIT 80').map(x => x.first_text);
   const sys = 'انت مستشار بيزنس لمنصة Nerdio (منصة كورسات أونلاين للدكاترة، دخلها من عمولة على اشتراكات الطلاب). اكتب بالعامية المصرية، مباشر وعملي، بعناوين قصيرة ونقط. اعتمد على الأرقام اللي قدامك بس ومتخترعش أرقام.';
   const prompt = `حلل الشهر ده وقولي: ١) الصورة العامة في ٣ سطور ٢) مين من الدكاترة يستاهل اهتمام أكتر ومين معرض يمشي ولماذا ٣) المشاكل المتكررة اللي محتاجة تتحل في المنصة نفسها ٤) فلوس متأخرة وإزاي أحصلها ٥) ٥ اقتراحات عملية أزود بيها الدكاترة والطلاب الدافعين الشهر الجاي.\n\nأرقام الشهر:\n${JSON.stringify(d)}\n\nالدكاترة:\n${JSON.stringify(ts)}\n\nآراء:\n${JSON.stringify(fb)}\n\nأول رسالة في آخر المشاكل:\n${JSON.stringify(tk)}`;
-  const text = await D.withAcademy(1, () => C.ask(sys, [{ role: 'user', content: prompt }], 3000, { kind: 'ncare_report' }));
+  const text = await ncAsk(sys, [{ role: 'user', content: prompt }], 3000, 'ncare_report');
   if (!text) throw err('الذكاء الاصطناعي مردش، جرّب تاني');
   run('UPDATE monthly SET ai=? WHERE month=?', text, m); return { ai: text };
 }
@@ -705,9 +719,10 @@ function start() {
 }
 
 /* ---------------- settings for the page ---------------- */
-function settingsGet() { const o = {}; for (const k of Object.keys(DEF)) if (!SECRET.includes(k) && !['bot_offset', 'inbox_after', 'staff_chats', 'bot_code'].includes(k)) o[k] = getS(k); o.bot_token_set = !!getS('bot_token'); return o; }
+function settingsGet() { const o = {}; for (const k of Object.keys(DEF)) if (!SECRET.includes(k) && !HIDDEN.includes(k)) o[k] = getS(k); o.bot_token_set = !!getS('bot_token'); o.ai_key_set = !!getS('ai_key'); return o; }
 function settingsSet(b) {
-  for (const [k, v] of Object.entries(b || {})) { if (!(k in DEF) || ['bot_offset', 'inbox_after', 'staff_chats', 'bot_code', 'steps_video', 'steps_video_name', 'bot_username'].includes(k)) continue; if (k === 'bot_token' && !v) continue; setS(k, typeof v === 'string' ? v.trim() : v); }
+  for (const [k, v] of Object.entries(b || {})) { if (!(k in DEF) || HIDDEN.includes(k) || ['steps_video', 'steps_video_name', 'bot_username'].includes(k)) continue; if ((k === 'bot_token' || k === 'ai_key') && !v) continue; if (k === 'alerts_to' && !['own', 'vital'].includes(v)) continue; setS(k, typeof v === 'string' ? v.trim() : v); }
+  if (b && b.ai_key_clear) setS('ai_key', ''); // v2.46.1 remove its own key (back to the main academy's)
   if (b && b.bot_token) { setS('bot_offset', 0); tgb('deleteWebhook', {}).then(() => tgb('getMe')).then(m => m && setS('bot_username', m.username)); }
   return { ok: true };
 }
@@ -717,9 +732,10 @@ function saveVideo(file) {
 }
 async function status() {
   let code = getS('bot_code'); if (!code) { code = crypto.randomBytes(6).toString('hex'); setS('bot_code', code); }
+  let oc = getS('owner_code'); if (!oc) { oc = crypto.randomBytes(6).toString('hex'); setS('owner_code', oc); }
   const u = getS('bot_username');
   return { nerdio: { connected: NX.connected(), account: NX.account(), mcp_url: NX.mcpUrl() }, telegram: await TU.status(), bot: u || null, bot_set: !!getS('bot_token'), staff_link: u ? `https://t.me/${u}?start=staff_${code}` : null,
-    staff_count: staffChats().length, last_sync: Number(getS('last_sync')) || null, sync_error: getS('sync_error') || null, ai: (() => { try { return !!D.withAcademy(1, () => require('./claude').aiCfg()); } catch { return false; } })() };
+    staff_count: staffChats().length, owner_link: u ? `https://t.me/${u}?start=owner_${oc}` : null, owner_count: ownerChats().length, alerts_to: getS('alerts_to') || 'own', ai_spent: J(getS('ai_spent'), {})[new Date().toISOString().slice(0, 7)] || 0, last_sync: Number(getS('last_sync')) || null, sync_error: getS('sync_error') || null, ai: aiReady() };
 }
 const tickets = st => all(`SELECT t.*, c.name cname, c.tg_name, c.tg_username, c.kind, c.teacher_ids, c.id cid FROM tickets t JOIN contacts c ON c.id=t.contact_id WHERE t.status=? ORDER BY ${st === 'open' ? 't.opened_at' : 't.closed_at DESC'} LIMIT 200`, st === 'closed' ? 'closed' : 'open')
   .map(x => ({ ...x, teacher_names: J(x.teacher_ids, []).map(id => (one('SELECT name FROM teachers WHERE id=?', id) || {}).name).filter(Boolean) }));
@@ -730,4 +746,4 @@ function setKind(id, kind) { if (!['student', 'teacher', 'lead', 'unknown'].incl
 module.exports = { start, sync, status, summary, teachers, teacher, addPayment, delPayment: id => run('DELETE FROM payments WHERE id=?', id), settle, askOne, leads, sendSteps, leadReminder, setKind,
   tickets, ticketMsgs, closeTicket, feedbackList, campaign, requests, decideRequest, reports, buildMonth, analyze, prevMonth, settingsGet, settingsSet, saveVideo,
   replies: () => all('SELECT * FROM replies ORDER BY ord,id'), saveReply: b => { if (!b.title || !b.text) throw err('اكتب العنوان والرد'); if (b.id) run('UPDATE replies SET title=?, text=? WHERE id=?', b.title, b.text, b.id); else run('INSERT INTO replies(title,text) VALUES(?,?)', b.title, b.text); return { ok: true }; },
-  delReply: id => run('DELETE FROM replies WHERE id=?', id), TU, NX, _run: { readInbox, flushQueue, slowTick, db }, _t: { normPhone, findPhone, parseRating, menuChoice, pick, variants, samePhone } };
+  delReply: id => run('DELETE FROM replies WHERE id=?', id), unlinkOwner: () => setS('owner_chats', '[]'), unlinkStaff: () => setS('staff_chats', '[]'), aiReady, TU, NX, _run: { readInbox, flushQueue, slowTick, db }, _t: { normPhone, findPhone, parseRating, menuChoice, pick, variants, samePhone } };

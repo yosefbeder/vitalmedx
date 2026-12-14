@@ -336,4 +336,11 @@ async function dailyBrief(force, useAI = false) {
   return text;
 }
 async function tick() { const hm = L.localHM ? L.localHM() : ''; const at = (D.core.prepare("SELECT value FROM platform_settings WHERE key='brief_time'").get() || {}).value; const t = at ? JSON.parse(at) : '23:00'; if (t && hm >= t) await dailyBrief(false); }
-module.exports = { aiCfg2, cfgFor, modelProv, limits, kindBlocked, spendDaily, listModels, canBatch, batchSubmit, batchPoll, knownPrice, customPrices, logUsage, logCall, actor, callLog, priceOf, provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };
+// v2.46.1 a call on a key that is not an academy's (دكاترة Nerdio has its own): no academy limits, no academy log
+async function askWith(cfg, system, messages, maxTokens = 3000, opts = {}) {
+  if (!cfg || !cfg.key) return null; const c = { ...cfg, provider: cfg.provider || provOf(cfg.key) }; if (!c.model) c.model = c.provider === 'openai' ? process.env.OPENAI_MODEL || 'gpt-4.1' : process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
+  const r = await (c.provider === 'openai' ? askOpenAI(c, system, messages, maxTokens, opts.timeout) : askAnthropic(c, system, messages, maxTokens, opts.timeout)).catch(e => ({ err: 'net', msg: e.message }));
+  if (r.err) { console.error('ai(own)', c.provider, r.err, r.msg); return null; }
+  const pr = priceOf(c.model); r.cost = pr ? (r.tin * pr[0] + r.tout * pr[1]) / 1e6 : 0; if (opts.meter) { opts.meter.cost = (opts.meter.cost || 0) + r.cost; } return r.text;
+}
+module.exports = { askWith, provOf, aiCfg2, cfgFor, modelProv, limits, kindBlocked, spendDaily, listModels, canBatch, batchSubmit, batchPoll, knownPrice, customPrices, logUsage, logCall, actor, callLog, priceOf, provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };

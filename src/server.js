@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.0';
+const VERSION = '2.46.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -41,6 +41,7 @@ function sanitizeLecture(l, u) {
   const d = L.decorate(l);
   if (l.module_id) { const m = one('SELECT name, code FROM modules WHERE id=?', l.module_id); if (m && (u.role !== 'doctor' || l.show_module)) d.module_name = m.name; }
   if (u.role === 'doctor') { delete d.module_id; delete d.show_module; d.follower = L.followerName(l); }
+  if (u.role === 'cs') for (const k of ['price', 'base_price', 'price_log', 'price_reqs', 'price_reason', 'settlement_id', 'paid', 'penalty', 'deduction']) delete d[k]; // v2.46.1 customer service sees every lecture and where it is, not the money
   if (u.role === 'doctor') { delete d.batch_code; delete d.batch_year; delete d.university; delete d.coordinator; delete d.batch_id; delete d.coordinator_id; delete d.lec_file; delete d.src_q_file; delete d.video_file; delete d.q_file; delete d.priority; delete d.excuse_note; delete d.ok_by_name; delete d.uploaded_by_name; }
   return d;
 }
@@ -383,6 +384,7 @@ route('GET', '/api/lectures/:id', async ({ u, p }) => {
   if (u.role !== 'doctor') { try { const lf = one('SELECT id, leader_id, by_user, note, note_kind FROM lfiles WHERE lecture_id=? ORDER BY id LIMIT 1', l.id); if (lf) { const ld = lf.leader_id ? one('SELECT name FROM leaders WHERE id=?', lf.leader_id) : null, bu = lf.by_user ? one('SELECT name FROM users WHERE id=?', lf.by_user) : null; d.from_file = { id: lf.id, by: ld ? `الليدر ${ld.name}` : bu ? bu.name : null, note: lf.note_kind === 'sender' ? lf.note : null }; } } catch { /* no leaders yet */ } }
   if (u.role !== 'doctor') { try { d.follow = require('./docfollow').view(l.id); } catch { /* */ } }
   { const LX = require('./lecx'); d.prep_label = LX.prepLabel(l); d.parts_done = LX.partsDone(l); d.base_price = LX.basePrice(l); d.price_reason = l.price_reason || null; if (u.role !== 'doctor') { d.price_reqs = LX.requests(l.id); d.parts_list = LX.parts(l.id).map(x => ({ n: x.n, at: x.at })); d.quick_alert = !!l.quick_alert; } delete d.video_uid; } if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
+  if (u.role === 'cs') for (const k of ['price', 'base_price', 'price_log', 'price_reqs', 'price_reason', 'settlement_id']) delete d[k];
   return d;
 });
 route('POST', '/api/lectures', async ({ u, body, files }) => ACT_.createLecture(u, body, files));
@@ -1586,7 +1588,7 @@ route('GET', '/api/work-settings', async ({ u }) => { if (!require('./vis').can(
     doctor_confirm: setting('doctor_confirm') !== '0', match: { ...require('./autocoord').matchTh(), content_on: setting('ac_match_content_on') !== '0' },
     guide_mode: require('./guide').MODES.includes(setting('guide_mode')) ? setting('guide_mode') : 'questions', guide_mode_u: JS('guide_mode_u'), guide_mode_b: JS('guide_mode_b'),
     guide_key: setting('guide_key') || 'main', guide_key_u: JS('guide_key_u'), guide_key_b: JS('guide_key_b'), guide_model: setting('guide_model') || '', guide_model_u: { ...JS('guide_models'), ...JS('guide_model_u') }, guide_model_b: JS('guide_model_b'),
-    keys: (() => { const CL = require('./claude'), a = CL.aiCfg(), b = CL.aiCfg2 && CL.aiCfg2(); return { main: a ? { provider: a.provider, model: a.model } : null, second: b ? { provider: b.provider, model: b.model } : null, q_openai: setting('q_model_openai') || 'gpt-6.3-astra' }; })(),
+    keys: !u.owner_id ? {} : (() => { const CL = require('./claude'), a = CL.aiCfg(), b = CL.aiCfg2 && CL.aiCfg2(); return { main: a ? { provider: a.provider, model: a.model } : null, second: b ? { provider: b.provider, model: b.model } : null, q_openai: setting('q_model_openai') || 'gpt-6.3-astra' }; })(),
     unis: all('SELECT id, name FROM universities ORDER BY name'), batches: all('SELECT b.id, b.code, b.university_id uni_id FROM batches b WHERE b.active=1 ORDER BY b.code') }; });
 route('PUT', '/api/work-settings', async ({ u, body }) => {
   if (!require('./vis').can(u, 'set_work')) fail(403, 'مش مسموح'); const set = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v));
@@ -1597,6 +1599,7 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
   if ('doctor_confirm' in body) set('doctor_confirm', body.doctor_confirm ? '1' : '0');
   if (body.match && typeof body.match === 'object') { for (const [k, key, lo, hi] of [['name', 'ac_match_name', 30, 100], ['content', 'ac_match_content', 30, 100], ['old_same', 'oy_same', 50, 100], ['old_changed', 'oy_changed', 20, 100]]) if (body.match[k] !== undefined) { const n = int(body.match[k]); if (!(n >= lo && n <= hi)) fail(400, `نسبة المطابقة لازم من ${lo} لـ ${hi}`); set(key, n); }
     if ('content_on' in body.match) set('ac_match_content_on', body.match.content_on ? '1' : '0'); }
+  if (!u.owner_id) for (const k of ['guide_key', 'guide_key_u', 'guide_key_b', 'guide_model', 'guide_model_u', 'guide_model_b', 'q_model_openai']) delete body[k]; // v2.46.1 keys / models: the owner only
   const GM = require('./guide').MODES; // v2.45 clean · questions · summary · full (cleaning always), + key and model, batch > university > academy
   if ('guide_mode' in body) { if (!GM.includes(body.guide_mode)) fail(400, 'اختار نوع الشغل'); set('guide_mode', body.guide_mode); }
   for (const k of ['guide_mode_u', 'guide_mode_b']) if (body[k] && typeof body[k] === 'object') { const o = {}; for (const [id, v] of Object.entries(body[k])) if (GM.includes(v) && Number(id) > 0) o[Number(id)] = v; set(k, JSON.stringify(o)); }
