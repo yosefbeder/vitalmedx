@@ -47,7 +47,7 @@ async function publish(u, id) {
   const b = batch(p.batch_id); if (!b.pub_chan_id) throw Object.assign(new Error('اكتب رقم القناة العامة للدفعة الأول'), { status: 400 });
   let r; if (p.image_path && fs.existsSync(p.image_path)) r = await bot().sendFile('sendPhoto', 'photo', b.pub_chan_id, fs.readFileSync(p.image_path), 'post.jpg', p.text.slice(0, 1024), p.image_mime || 'image/jpeg');
   else r = await bot().send(b.pub_chan_id, p.text);
-  if (!r) throw Object.assign(new Error('مقدرتش أنشر. اتأكد إن بوت الفريق أدمن في القناة العامة'), { status: 400 });
+  if (!r) throw Object.assign(new Error(`مقدرتش أنشر. اتأكد إن بوت الفريق${(() => { try { const b = require('./db').academy(require('./db').aid()).bot_username || process.env.BOT_USERNAME; return b ? ` (@${b})` : ''; } catch { return ''; } })()} أدمن في القناة العامة`), { status: 400 });
   if (p.image_path && p.text.length > 1024) await bot().send(b.pub_chan_id, p.text.slice(1024));
   run("UPDATE pub_posts SET status='posted', decided_by=?, decided_at=?, posted_at=?, msg_id=? WHERE id=?", u.id, Date.now(), Date.now(), r.message_id || null, p.id); D.audit(u.id, 'pub_post', { post: p.id, batch: p.batch_id }); return { ok: true };
 }

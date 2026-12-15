@@ -101,6 +101,46 @@ async function warnTick() {
   const now = Date.now(), ak = D.aid(); if (now - (lastWarn.get(ak) || 0) < 5 * 60e3) return; lastWarn.set(ak, now); for (const c of all("SELECT id, tg_id FROM users WHERE role='coordinator' AND active=1 AND tg_id IS NOT NULL")) {
     const t = today(c.id), soon = t.tasks.filter(x => x.open && x.left_min != null && x.left_min > 0 && x.left_min <= 60); for (const x of soon) { const key = `${D.aid()}:${c.id}:${x.key}:${x.oldest}`; if (warned.has(key)) continue; warned.set(key, now);
       await require('./bot').send(c.tg_id, `⏳ فاضل ${x.left_min} دقيقة على «${x.label}»${x.items[0] ? `: ${x.items[0].title}` : ''}${x.open > 1 ? ` (و${x.open - 1} كمان)` : ''}.`).catch(() => null); } }
+  for (const c of all("SELECT id, tg_id FROM users WHERE role='supervisor' AND active=1 AND tg_id IS NOT NULL")) { // v2.46.8 the supervisor too
+    const t = supToday(c.id), soon = t.tasks.filter(x => x.open && x.left_min != null && x.left_min > 0 && x.left_min <= 30); for (const x of soon) { const key = `${D.aid()}:s${c.id}:${x.key}:${x.oldest}`; if (warned.has(key)) continue; warned.set(key, now);
+      await require('./bot').send(c.tg_id, `⏳ فاضل ${x.left_min} دقيقة على «${x.label}»${x.items[0] ? `: ${x.items[0].title}` : ''}${x.open > 1 ? ` (و${x.open - 1} كمان)` : ''}.`).catch(() => null); } }
   for (const [k, t] of warned) if (now - t > 3 * 864e5) warned.delete(k);
 }
-module.exports = { TASKS, REVIEWS_NOTE, events, pts, tasksFrac, accuracyFrac, complaintsFrac, today, warnTick };
+/* ---------- v2.46.8 the supervisor: the same system (things that reach him, done fast in his work hours) ---------- */
+const ST_ = (k, label, min) => ({ k, label, min });
+const SUP_TASKS = [
+  ST_('esc', 'ملفات الليدرز اللي اتصعّدتلك (المتابع اتأخر فيها)', 30),
+  ST_('decide', 'القرارات اللي عليك (المراجعة، الدليل، الأسئلة، الطلبات من غير ملف…)', 120),
+  ST_('fr', 'تأكيد الملفات المرسلة', 120),
+  ST_('nxchk', 'المحاضرات على نيرديو اللي اتصعّدتلك', 30),
+  ST_('exam', 'الموافقة على المراجعات قبل الامتحانات', 1440),
+  ST_('pub', 'بوستات القناة العامة المستنية موافقتك', 240)
+];
+function supEvents(bids, from, to) {
+  const B = inL(bids), out = {}, push = (k, t0, t1, by, title) => (out[k] ||= []).push({ t0, t1: t1 || null, sup: !!by && role(by) === 'admin', title });
+  safe(() => { const LD = require('./leaders'); LD.ensure(); const c = LD.cfg();
+    for (const f of all(`SELECT * FROM lfiles WHERE batch_id IN (${B}) AND status NOT IN ('draft','cancel') AND COALESCE(received_at,0)>=? AND COALESCE(received_at,0)<?`, from - 864e5, to)) {
+      const lt = LD.lateOf(f, c); if (!lt.doc_late) continue; const t1 = [f.team_go_at, f.doc_at, f.closed_at].filter(Boolean).sort((a, b) => a - b)[0] || null, t0 = f.received_at + c.sla_doc * 60e3;
+      if (t1 && t1 <= t0) continue; if (t0 >= from && t0 < to) push('esc', t0, t1, f.team_go_by || f.doc_by || f.closed_by, f.title); } });
+  safe(() => { require('./autocoord').ensure(); for (const j of all(`SELECT * FROM ac_jobs WHERE batch_id IN (${B}) AND kind IN ('clean','gbig','qreview','assign','match','oldsame','nofile') AND created_at>=? AND created_at<?`, from, to)) {
+    let d = {}; try { d = JSON.parse(j.data || '{}'); } catch { /* */ } if (j.kind === 'clean' && d.to === 'follower' && !d.esc) continue; push('decide', j.kind === 'clean' && d.esc ? d.esc : j.created_at, j.status === 'pending' ? null : j.decided_at, j.decided_by, j.kind); } });
+  safe(() => { for (const l of all(`SELECT * FROM lectures WHERE batch_id IN (${B}) AND fr_sent_at>=? AND fr_sent_at<?`, from, to)) push('fr', l.fr_sent_at, l.fr_at, null, l.name); });
+  safe(() => { require('./nxverify').ensure(); for (const j of all(`SELECT j.*, l.name FROM nerdio_jobs j JOIN lectures l ON l.id=j.lecture_id WHERE l.batch_id IN (${B}) AND j.chk_esc>=? AND j.chk_esc<?`, Math.max(from, require('./nxverify').since()), to)) push('nxchk', j.chk_esc, j.chk_at, j.chk_by, j.name); });
+  safe(() => { require('./modules').ensure(); for (const e of all(`SELECT e.*, m.name FROM module_exams e JOIN modules m ON m.id=e.module_id WHERE m.batch_id IN (${B}) AND e.coord_done_at>=? AND e.coord_done_at<?`, from, to)) push('exam', e.coord_done_at, e.sup_ok_at, e.sup_by, e.name); });
+  safe(() => { try { require('./pubchan').ensure(); } catch { /* */ } for (const p of all(`SELECT * FROM pub_posts WHERE batch_id IN (${B}) AND created_at>=? AND created_at<?`, from, to)) push('pub', p.created_at, p.decided_at || (p.status !== 'pending' ? p.posted_at || p.created_at : null), p.decided_by, p.kind); });
+  return out;
+}
+function supTasksFrac(bids, w) {
+  const now = Date.now(), ev = supEvents(bids, w.from, Math.min(w.to, now)), days = {};
+  for (const t of SUP_TASKS) for (const e of ev[t.k] || []) { if (!e.t1 && L.bizMs('supervisor', e.t0, now) / 6e4 < t.min) continue; (days[L.dayStr(e.t0)] ||= []).push(ptsAs('supervisor', e, t.min, now)); }
+  const ds = Object.values(days).map(a => Math.max(DAY_FLOOR, a.reduce((x, y) => x + y, 0) / a.length));
+  return ds.length ? ds.reduce((a, b) => a + b, 0) / ds.length : 0.6;
+}
+function ptsAs(role_, e, min, now = Date.now()) { const used = L.bizMs(role_, e.t0, e.t1 || now) / 6e4, r = used / min;
+  let p = r <= 0.1 ? 1 : r <= 0.5 ? 1 - 0.2 * (r - 0.1) / 0.4 : r <= 1 ? 0.8 - 0.2 * (r - 0.5) / 0.5 : r <= 2 ? 0.6 * (2 - r) : -Math.min(1, (r - 2) * 0.5); if (e.sup && r > 1) p -= 0.5; return Math.max(-1.5, p); }
+function supToday(sid, day = L.dayStr()) {
+  const bids = all('SELECT id FROM batches WHERE supervisor_id=?', sid).map(r => r.id), now = Date.now(), ev = supEvents(bids, now - 30 * 864e5, now), ds = L.dayStart(Date.parse(day + 'T12:00:00Z'));
+  return { day, tasks: SUP_TASKS.map(t => { const es = ev[t.k] || [], open = es.filter(e => !e.t1), late = open.filter(e => L.bizMs('supervisor', e.t0, now) / 6e4 > t.min), oldest = open.length ? Math.min(...open.map(e => e.t0)) : null;
+    return { key: t.k, label: t.label, min: t.min, open: open.length, late: late.length, done_today: es.filter(e => e.t1 && e.t1 >= ds).length, oldest, left_min: oldest ? Math.round(t.min - L.bizMs('supervisor', oldest, now) / 6e4) : null, done: !open.length, items: open.slice(0, 8).map(e => ({ title: String(e.title || '').slice(0, 80), t0: e.t0 })) }; }) };
+}
+module.exports = { SUP_TASKS, supEvents, supTasksFrac, supToday, TASKS, REVIEWS_NOTE, events, pts, tasksFrac, accuracyFrac, complaintsFrac, today, warnTick };

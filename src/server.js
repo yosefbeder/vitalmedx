@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.7';
+const VERSION = '2.46.8';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -263,7 +263,7 @@ route('DELETE', '/api/universities/:id', async ({ u, p }) => { need(u, 'admin');
   const n = (one('SELECT COUNT(*) n FROM batches WHERE university_id=?', id) || {}).n || 0; if (n) fail(400, `مينفعش تتمسح: تحتها ${n} دفعة. انقل الدفعات أو امسحها الأول.`);
   run('DELETE FROM universities WHERE id=?', id); audit(u.id, 'uni_delete', { id, name: x.name }); return { ok: true }; });
 route('POST', '/api/universities', async ({ u, body }) => { need(u, 'admin'); const r = run('INSERT INTO universities(code,name) VALUES(?,?)', req1(str(body.code, 20), 'الكود'), req1(str(body.name, 100), 'الاسم')); return { id: Number(r.lastInsertRowid) }; });
-route('PATCH', '/api/universities/:id', async ({ u, body, p }) => { need(u, 'admin'); require('./clean').ensureAliases(); run('UPDATE universities SET code=COALESCE(?,code), name=COALESCE(?,name) WHERE id=?', str(body.code, 20), str(body.name, 100), int(p.id));
+route('PATCH', '/api/universities/:id', async ({ u, body, p }) => { need(u, 'admin'); require('./clean').ensureAliases(); if (str(body.code, 20) && one('SELECT 1 FROM universities WHERE code=? AND id<>?', str(body.code, 20), int(p.id))) fail(400, 'الكود ده مستخدم لجامعة تانية'); run('UPDATE universities SET code=COALESCE(?,code), name=COALESCE(?,name) WHERE id=?', str(body.code, 20), str(body.name, 100), int(p.id));
   if (typeof body.aliases === 'string' || Array.isArray(body.aliases)) run('UPDATE universities SET aliases=? WHERE id=?', [...new Set((Array.isArray(body.aliases) ? body.aliases : String(body.aliases).split(/[\n,،]+/)).map(s => String(s).trim()).filter(s => s.length >= 2))].join('\n').slice(0, 2000), int(p.id)); return { ok: true }; });
 route('GET', '/api/batches', async ({ u }) => { need(u, 'admin', 'supervisor', 'coordinator', 'cs'); return L.batchRows(u); });
 route('POST', '/api/batches', async ({ u, body }) => {
@@ -796,7 +796,7 @@ route('GET', '/api/my-tasks', async ({ u, q }) => {
 route('PUT', '/api/my-tasks', async ({ u, body }) => { if (!TK.has(u.role)) fail(400, 'مفيش مهام مكتوبة لدورك'); try { return TK.mark(u, body || {}); } catch (e) { fail(e.status || 400, e.message); } });
 /* checklist & reports */
 route('GET', '/api/checklist', async ({ u, q }) => {
-  if (u.role === 'supervisor' && !q.user) return L.supervisorChecklist(u.id, str(q.day, 10) || L.dayStr());
+  if (u.role === 'supervisor' && !q.user) { const r = L.supervisorChecklist(u.id, str(q.day, 10) || L.dayStr()); try { r.auto = require('./coordtasks').supToday(u.id, r.day); } catch (e) { console.error('sup tasks', e.message); } return r; } // v2.46.8 his tasks measured by themselves too
   const id = u.role === 'coordinator' ? u.id : int(q.user) || fail(400, 'المستخدم مطلوب');
   if (u.role === 'supervisor' && !all('SELECT 1 FROM batches WHERE supervisor_id=? AND coordinator_id=?', u.id, id).length) fail(403, 'مش مسموح');
   if (!['coordinator', 'supervisor', 'admin'].includes(u.role)) fail(403, 'مش مسموح');
@@ -953,9 +953,9 @@ const ptsRole = id => (one("SELECT role FROM users WHERE id=? AND role IN ('coor
 route('GET', '/api/coord-points/:id', async ({ u, p, q }) => {
   const cid = Number(p.id), c = one("SELECT * FROM users WHERE id=? AND role IN ('coordinator','supervisor')", cid) || fail(404, 'مش موجود'), isSup = c.role === 'supervisor';
   if (u.id !== cid && !canPoints(u, cid)) fail(403, 'مش مسموح');
-  const month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), st = isSup ? L.supervisorStats(cid, L.monthWin(month)) : L.coordinatorStats(cid, L.monthWin(month)), s = st.score, W = !isSup && s.v1 ? L.V1_W : L.weights(c.role);
+  const month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), st = isSup ? L.supervisorStats(cid, L.monthWin(month)) : L.coordinatorStats(cid, L.monthWin(month)), s = st.score, W = s.v1 ? (isSup ? L.SUP_V1_W : L.V1_W) : L.weights(c.role);
   const reasons = Object.fromEntries(all('SELECT item, reason, delta, at, by FROM score_items WHERE user_id=? AND month=?', cid, month).map(r => [r.item, r]));
-  const items = Object.entries(isSup ? L.SUP_ITEMS : s.v1 ? L.COORD_ITEMS_V1 : L.COORD_ITEMS).map(([k, label]) => ({ key: k, label, max: W[k], auto: Math.round(((k === 'meet' ? s.meet_auto : (s.auto || {})[k]) ?? 0) * 10) / 10, adj: (reasons[k] || {}).delta || 0, reason: (reasons[k] || {}).reason || '', final: Math.round((s[k] ?? 0) * 10) / 10, given: L.GIVEN.includes(k) }));
+  const items = Object.entries(isSup ? (s.v1 ? L.SUP_ITEMS_V1 : L.SUP_ITEMS) : s.v1 ? L.COORD_ITEMS_V1 : L.COORD_ITEMS).map(([k, label]) => ({ key: k, label, max: W[k], auto: Math.round(((k === 'meet' ? s.meet_auto : (s.auto || {})[k]) ?? 0) * 10) / 10, adj: (reasons[k] || {}).delta || 0, reason: (reasons[k] || {}).reason || '', final: Math.round((s[k] ?? 0) * 10) / 10, given: L.GIVEN.includes(k) }));
   const c_ = MON().bonusPreview(cid, month);
   return { name: c.name, role: c.role, month, items, total: s.total, salary: c.salary, bonus: c_ ? c_.amount : null, stats: isSup ? { team_avg: st.team_avg, filesLate: st.filesLate, dashDays: st.dashDays, openProblems: st.openProblems } : { replyLate: st.replyLate, uploadLate: st.uploadLate, unrated: st.unrated, wrongFiles: st.wrongFiles }, can_edit: (isSup ? u.role === 'admin' : canPoints(u, cid)) && u.id !== cid };
 });
@@ -967,9 +967,9 @@ route('POST', '/api/sup-check', async ({ u, body }) => {
 });
 route('PUT', '/api/coord-points/:id', async ({ u, p, body }) => {
   const cid = Number(p.id), role = ptsRole(cid); if (!role || (role === 'supervisor' ? u.role !== 'admin' : !canPoints(u, cid)) || u.id === cid) fail(403, 'مش مسموح');
-  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : L.dayStr().slice(0, 7), item = String(body.item || ''), old = role !== 'supervisor' && L.coordV1(L.monthWin(month));
-  const ITEMS = role === 'supervisor' ? L.SUP_ITEMS : old ? L.COORD_ITEMS_V1 : L.COORD_ITEMS; if (!ITEMS[item]) fail(400, 'البند غلط');
-  const W = old ? L.V1_W : L.weights(role), d = Number(L.toEn(body.delta ?? 0)); if (!Number.isFinite(d) || Math.abs(d) > W[item]) fail(400, `من −${W[item]} لـ +${W[item]}`);
+  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : L.dayStr().slice(0, 7), item = String(body.item || ''), old = L.coordV1(L.monthWin(month));
+  const ITEMS = role === 'supervisor' ? (old ? L.SUP_ITEMS_V1 : L.SUP_ITEMS) : old ? L.COORD_ITEMS_V1 : L.COORD_ITEMS; if (!ITEMS[item]) fail(400, 'البند غلط');
+  const W = old ? (role === 'supervisor' ? L.SUP_V1_W : L.V1_W) : L.weights(role), d = Number(L.toEn(body.delta ?? 0)); if (!Number.isFinite(d) || Math.abs(d) > W[item]) fail(400, `من −${W[item]} لـ +${W[item]}`);
   const reason = str(body.reason, 500); if (d && !reason) fail(400, 'اكتب السبب');
   if (!d) run('DELETE FROM score_items WHERE user_id=? AND month=? AND item=?', cid, month, item);
   else run('INSERT INTO score_items(user_id,month,item,delta,reason,by,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,month,item) DO UPDATE SET delta=excluded.delta, reason=excluded.reason, by=excluded.by, at=excluded.at', cid, month, item, d, reason, u.id, Date.now());
@@ -1376,6 +1376,15 @@ route('POST', '/api/my-subjects', async ({ u, body }) => {
   run("INSERT INTO doctor_subjects(doctor_id,subject_id,level,status,created_at) VALUES(?,?,?,'pending',?) ON CONFLICT(doctor_id,subject_id) DO UPDATE SET level=excluded.level, by_staff=0, status='pending', rank=NULL", u.id, sid, lvl, Date.now());
   return { ok: true, pending: true };
 });
+// v2.46.8 a subject that isn't on the list: the doctor asks for it, the supervisor / admin approves (it's added and he's on it)
+route('GET', '/api/my-rate', async ({ u }) => { need(u, 'doctor'); return require('./ratereq').mine(u); }); // v2.46.8 «طلب تعديل الريت»
+route('POST', '/api/my-rate', async ({ u, body }) => { need(u, 'doctor'); try { return await require('./ratereq').create(u, body.cap, body.reason); } catch (e) { fail(e.status || 400, e.message); } });
+route('GET', '/api/rate-requests', async ({ u }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); return require('./ratereq').pending(); });
+route('POST', '/api/rate-requests/:id', async ({ u, p, body }) => { try { return await require('./ratereq').decide(u, int(p.id), body.ok === true || body.ok === '1'); } catch (e) { fail(e.status || 400, e.message); } });
+route('POST', '/api/my-subjects/new', async ({ u, body }) => { need(u, 'doctor'); try { return await require('./subjreq').create(u, body.name, LV(body.level || 'good')); } catch (e) { fail(e.status || 400, e.message); } });
+route('GET', '/api/my-subjects/requests', async ({ u }) => { need(u, 'doctor'); return require('./subjreq').mine(u); });
+route('POST', '/api/subject-requests/:id', async ({ u, p, body }) => { try { return await require('./subjreq').decide(u, int(p.id), body.ok === true || body.ok === '1'); } catch (e) { fail(e.status || 400, e.message); } });
+route('GET', '/api/subject-requests', async ({ u }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); return require('./subjreq').pending(); });
 route('DELETE', '/api/my-subjects/:sid', async ({ u, p }) => { need(u, 'doctor'); run('DELETE FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', u.id, int(p.sid)); return { ok: true }; });
 // who should take a lecture of this subject: ranked + availability
 route('GET', '/api/subjects/:id/candidates', async ({ u, p }) => {

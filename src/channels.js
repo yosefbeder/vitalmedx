@@ -187,7 +187,7 @@ async function publish(u, id) {
   if (poll) { if (p.text) await bot().send(b.pub_chan_id, p.text); r = await bot().call('sendPoll', { chat_id: b.pub_chan_id, question: poll.q, options: poll.options.map(t => ({ text: t })), type: 'quiz', correct_option_id: poll.correct, explanation: poll.explain || undefined, is_anonymous: true }); }
   else if (p.image_path && fs.existsSync(p.image_path)) { r = await bot().sendFile('sendPhoto', 'photo', b.pub_chan_id, fs.readFileSync(p.image_path), 'post.png', p.text.slice(0, 1024), p.image_mime || 'image/png'); if (p.text.length > 1024) await bot().send(b.pub_chan_id, p.text.slice(1024)); }
   else r = await bot().send(b.pub_chan_id, p.text);
-  if (!r) throw Object.assign(new Error('مقدرتش أنشر. اتأكد إن بوت الفريق أدمن في القناة العامة'), { status: 400 });
+  if (!r) throw Object.assign(new Error(`مقدرتش أنشر. اتأكد إن بوت الفريق${(() => { try { const b = require('./db').academy(require('./db').aid()).bot_username || process.env.BOT_USERNAME; return b ? ` (@${b})` : ''; } catch { return ''; } })()} أدمن في القناة العامة`), { status: 400 });
   const T = Date.now(); run("UPDATE pub_posts SET status='posted', decided_by=COALESCE(decided_by,?), decided_at=COALESCE(decided_at,?), posted_at=?, msg_id=?, hour=? WHERE id=?", u ? u.id : null, T, T, r.message_id || null, Number(ksaHM(T).slice(0, 2)), p.id);
   D.audit(u ? u.id : null, 'pub_post', { post: p.id, batch: p.batch_id }); return { ok: true };
 }

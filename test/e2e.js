@@ -538,7 +538,9 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       // reminder after 3h, closes by itself after 24h
       const rq2 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال تاني', to: 'coord' });
       DB.run('UPDATE tickets SET reply=?, reply_at=?, returned_at=? WHERE id=?', 'رد', Date.now() - 4 * 3600e3, Date.now() - 4 * 3600e3, rq2.id);
-      tgCalls.length = 0; await DB.withAcademy(1, () => THm.tick()); ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && new RegExp(`#${rq2.id}.*جاهز من 3 ساعات`).test(c.body.text || '')), 'reminder after 3 hours');
+      tgCalls.length = 0; await DB.withAcademy(1, () => THm.tick()); ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && new RegExp(`#${rq2.id}.*جاهز من 4س`).test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes('tc:' + rq2.id)), 'v2.46.8 reminder listing the ready replies');
+      tgCalls.length = 0; await DB.withAcademy(1, () => THm.tick()); ok(!tgCalls.some(c => new RegExp(`#${rq2.id}`).test(c.body.text || '')), 'v2.46.8 not again before 10 minutes');
+      DB.run('UPDATE tickets SET cs_reminded_at=? WHERE id=?', Date.now() - 11 * 60e3, rq2.id); tgCalls.length = 0; await DB.withAcademy(1, () => THm.tick()); ok(tgCalls.some(c => new RegExp(`#${rq2.id}`).test(c.body.text || '')), 'v2.46.8 again after 10 minutes');
       DB.run('UPDATE tickets SET returned_at=? WHERE id=?', Date.now() - 25 * 3600e3, rq2.id); await DB.withAcademy(1, () => THm.tick());
       tk = DB.one('SELECT * FROM tickets WHERE id=?', rq2.id); ok(tk.closed_at && tk.auto_closed === 1, 'closed by itself after 24 hours'); }
     // v2.12 shown rank: pushed down N places with a bigger field; the real ranking stays for the manager
@@ -743,6 +745,8 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     // CS adds more later by replying on the confirmation
     const confId = DB.one('SELECT cs_msg_id FROM tickets WHERE id=?', mt.id).cs_msg_id; ok(confId, 'confirmation id saved');
     tgCalls.length = 0; await hook(msg(6001, { text: 'الطالب بيقول كمان كذا', reply_to_message: { message_id: confId } })); await sleep(120);
+    ok(tgCalls.some(c => /عايز تعمل إيه/.test(c.body.text || '') && /qe:e:/.test(JSON.stringify(c.body.reply_markup || {})) && /qe:d:/.test(JSON.stringify(c.body.reply_markup || {}))), 'v2.46.8 Reply on a question asks: edit / add / close / delete');
+    tgCalls.length = 0; await cbq(6001, 'qe:a:' + mt.id); await sleep(120);
     ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /إضافة على السؤال/.test(c.body.text || '')) && tgCalls.some(c => String(c.body.chat_id) === '6001' && /اتضافت على السؤال/.test(c.body.text || '')), 'late addition reaches doctor');
     // doctor replies on a part message
     const partMsg = DB.one('SELECT tg_msg_id FROM ticket_parts WHERE ticket_id=? ORDER BY id DESC', mt.id).tg_msg_id;
@@ -1510,7 +1514,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         const cs1 = await DB.withAcademy(1, () => Lg.coordinatorStats(wid)); ok(cs1.leaderFiles >= 2 && cs1.leaderFilesLate >= 1, 'leader-file speed is part of the coordinator points');
         DB.run('UPDATE lfiles SET received_at=?, alert_doc=NULL, alert_esc=NULL WHERE id=?', Date.now() - 3 * 3600e3, LTF.id); const lt2 = (await walaa.req('GET', '/api/lfiles')).rows.find(r => r.id === LTF.id);
         ok(lt2.doc_late && lt2.esc_late, 'past the coordinator and the supervisor time'); const sid = DB.one('SELECT supervisor_id s FROM batches WHERE id=?', b11.id).s;
-        const ss = await DB.withAcademy(1, () => Lg.supervisorStats(sid)); ok(ss.score && typeof ss.score.files === 'number', 'supervisor files item includes late leader files');
+        const ss = await DB.withAcademy(1, () => Lg.supervisorStats(sid)); ok(ss.score && typeof ss.score.tasks === 'number' && ss.v2, 'v2.46.8 the supervisor is scored like the follower (tasks by speed)');
         ok(Lg.COORD_ITEMS_V1.org.includes('ملفات الليدرز') && Lg.COORD_ITEMS.tasks.includes('سرعة'), 'item label says so');
       }
     }
@@ -2234,6 +2238,41 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         // the archive caption
         if (anyF) ok(/📥 ملف \d+/.test(A1(() => LDm.archCaption(anyF))) && /🎓 دفعة/.test(A1(() => LDm.archCaption(anyF))) && /#/.test(A1(() => LDm.archCaption(anyF))), 'v2.46.7 the archive caption says what the file is, with hashtags');
       }
+      { // v2.46.8: customer service (lecture status: where / when / urge; edit · close · delete a question), the doctor's subject + rate requests, the university code, the supervisor's tasks
+        const LI = require('../src/lecinfo'), dX = A1(() => DB.one("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY id")), bb = A1(() => DB.one('SELECT * FROM batches WHERE id=?', b11.id));
+        const rf = Number(A1(() => DB.run("INSERT INTO lfiles(batch_id,title,status,received_at,nx_show) VALUES(?,?,'reused',?,?)", b11.id, 'Reused Lec X', Date.now(), JSON.stringify({ state: 'wait' })).lastInsertRowid));
+        const dsc = A1(() => LI.describe({ kind: 'file', id: rf })); ok(dsc && /السنة اللي فاتت/.test(dsc.text) && /مستنية إظهار/.test(dsc.text) && dsc.urge === rf, 'v2.46.8 last year\'s lecture waiting to be shown → says so, with «استعجل»');
+        tgCalls.length = 0; const ug = await A1(() => LI.urge({ id: 1, name: 'CS' }, rf)); await until(() => tgCalls.some(c => /الطلبة بيسألوا/.test(c.body.text || ''))); { const okU = /للمشرف/.test(ug.msg) && tgCalls.some(c => /الطلبة بيسألوا على/.test(c.body.text || '') && /Reused Lec X/.test(c.body.text || '')); ok(okU, 'v2.46.8 «⏰ استعجل الإظهار» reaches the supervisor and the follower'); }
+        ok(/النهارده خلاص/.test((await A1(() => LI.urge({ id: 1, name: 'CS' }, rf))).msg), 'v2.46.8 once a day');
+        A1(() => DB.run('UPDATE lfiles SET nx_show=? WHERE id=?', JSON.stringify({ state: 'done', title: 'Old video' }), rf)); ok(/اتظهرت على نيرديو/.test(A1(() => LI.describe({ kind: 'file', id: rf })).text), 'v2.46.8 shown → says it\'s on Nerdio');
+        A1(() => DB.run('DELETE FROM lfiles WHERE id=?', rf));
+        const ld_ = Number(A1(() => DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at) VALUES(?,?,?,'theory','ETA Lec',0,?)", b11.id, dX.id, bb.coordinator_id || wTg.id, Date.now()).lastInsertRowid));
+        ok(/عند الدكتور/.test(A1(() => LI.describe({ kind: 'lecture', id: ld_ })).text) && /متوقع تنزل|متأخرة/.test(A1(() => LI.describe({ kind: 'lecture', id: ld_ })).text), 'v2.46.8 at the doctor → when it\'s expected');
+        A1(() => DB.run('UPDATE lectures SET video_at=? WHERE id=?', Date.now(), ld_)); ok(/اتشرحت/.test(A1(() => LI.describe({ kind: 'lecture', id: ld_ })).text), 'v2.46.8 explained → says so (+ where on Nerdio when linked)');
+        A1(() => DB.run('DELETE FROM lectures WHERE id=?', ld_));
+        // edit / close / delete a question from a Reply
+        const q1 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, body: 'سؤال غلط', to: 'coord' }), q2 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, body: 'سؤال هيتمسح', to: 'coord' });
+        tgCalls.length = 0; await hook(msg(6001, { text: 'السؤال الصح', reply_to_message: { message_id: 987654, text: `السؤال اتسجل #${q1.id}` } })); await sleep(120);
+        ok(tgCalls.some(c => /عايز تعمل إيه/.test(c.body.text || '')), 'v2.46.8 a Reply on a question → the choices'); await cbq(6001, 'qe:e:' + q1.id); await sleep(100);
+        ok(A1(() => DB.one('SELECT body FROM tickets WHERE id=?', q1.id)).body === 'السؤال الصح', 'v2.46.8 ✏️ the question is edited');
+        await hook(msg(6001, { text: 'خلاص', reply_to_message: { message_id: 987655, text: `#${q1.id}` } })); await sleep(80); await cbq(6001, 'qe:c:' + q1.id); await sleep(80); ok(A1(() => DB.one('SELECT closed_at FROM tickets WHERE id=?', q1.id)).closed_at, 'v2.46.8 ✅ closed');
+        await hook(msg(6001, { text: 'امسح', reply_to_message: { message_id: 987656, text: `#${q2.id}` } })); await sleep(80); tgCalls.length = 0; await cbq(6001, 'qe:d:' + q2.id); await sleep(80); ok(tgCalls.some(c => /qe:dy:/.test(JSON.stringify(c.body.reply_markup || {}))), 'v2.46.8 🗑 asks before deleting');
+        await cbq(6001, 'qe:dy:' + q2.id); await sleep(80); ok(!A1(() => DB.one('SELECT 1 FROM tickets WHERE id=?', q2.id)), 'v2.46.8 🗑 deleted');
+        // the doctor: a subject not on the list + his daily rate, approved by the supervisor / admin
+        const sr = await doc.req('POST', '/api/my-subjects/new', { name: 'Embryology Z', level: 'good' }); ok(sr.pending, 'v2.46.8 the doctor asks for a subject not on the list');
+        const srl = await admin.req('GET', '/api/subject-requests'); const sr1 = srl.find(x => x.name === 'Embryology Z'); ok(sr1, 'v2.46.8 the request is listed');
+        await admin.req('POST', '/api/subject-requests/' + sr1.id, { ok: true }); const dm = await doc.req('GET', '/api/me'); ok(A1(() => DB.one("SELECT ds.status FROM doctor_subjects ds JOIN subjects s ON s.id=ds.subject_id WHERE s.name='Embryology Z' AND ds.doctor_id=?", dm.id)).status === 'approved', 'v2.46.8 approved → the subject is added and he teaches it');
+        const cap0 = A1(() => DB.one('SELECT capacity FROM doctors WHERE user_id=?', dm.id)).capacity || 3, nc = cap0 === 5 ? 6 : 5;
+        await doc.req('POST', '/api/my-rate', { cap: nc }).then(() => ok(false, 'reason'), e => ok(e.status === 400, 'v2.46.8 the rate request needs a reason'));
+        await doc.req('POST', '/api/my-rate', { cap: nc, reason: 'وقت أكتر' }); const rrq = (await admin.req('GET', '/api/rate-requests')).find(x => x.doctor_id === dm.id); ok(rrq && rrq.to_cap === nc, 'v2.46.8 «طلب تعديل الريت» waits for the supervisor');
+        await admin.req('POST', '/api/rate-requests/' + rrq.id, { ok: true }); ok(A1(() => DB.one('SELECT capacity FROM doctors WHERE user_id=?', dm.id)).capacity === nc, 'v2.46.8 approved → his rate changed');
+        A1(() => DB.run('UPDATE doctors SET capacity=? WHERE user_id=?', cap0, dm.id));
+        // the university code; blocking installments is customer service's; the supervisor's tasks
+        const un = A1(() => DB.all('SELECT * FROM universities ORDER BY id')); if (un.length >= 2) await admin.req('PATCH', '/api/universities/' + un[1].id, { code: un[0].code }).then(() => ok(false, 'dup'), e => ok(e.status === 400 && /مستخدم/.test(e.message), 'v2.46.8 a university code can\'t be taken twice'));
+        await admin.req('PATCH', '/api/universities/' + un[0].id, { code: un[0].code + 'Z' }); ok(A1(() => DB.one('SELECT code FROM universities WHERE id=?', un[0].id)).code === un[0].code + 'Z', 'v2.46.8 the admin edits a university code'); await admin.req('PATCH', '/api/universities/' + un[0].id, { code: un[0].code });
+        const st_ = await sup.req('GET', '/api/checklist'); ok(st_.auto && st_.auto.tasks.length === 6, 'v2.46.8 the supervisor\'s tasks measured by themselves');
+        const pp = await admin.req('GET', '/api/coord-points/' + A1(() => DB.one("SELECT id FROM users WHERE email='mohamed.saleh@vitalmedx.app'")).id); ok(pp.items.map(i => i.key).join() === 'tasks,team,problems,reports,meet', 'v2.46.8 the supervisor\'s new score items');
+      }
       await admin.req('PUT', '/api/settings', { guide_review: 'bad' }).then(() => ok(false), e => ok(e.status === 400, 'review option validated')); await admin.req('PUT', '/api/settings', { guide_review: 'supervisor' });
       // --- guide: human rules, balanced answers, slide library, text-only slides, cost split, instructions learned from fixes
       const bal = G.balance([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(i => ({ q: 'q' + i, options: ['a', 'b', 'c', 'd', 'e'], answer: 'A' })), 'seed'), letters = new Set(bal.map(x => x.answer));
@@ -2374,7 +2413,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         nxAdded['+966511111111'] = []; }
       tgCalls.length = 0; await cc('cs:u:NU1'); ok(!tgCalls.some(c => JSON.stringify(c.body).includes('cs:py')), 'v2.46.1 no «تسجيل دفعة» in the bot (made on Nerdio itself)');
       // block installments: supervisor/admin only; blocked → cash only
-      await cc('cs:u:NU1'); tgCalls.length = 0; await cc('cs:ib'); await cc('cs:ok:block'); ok(said(/للمشرف والأدمن/), 'v2.41 customer service cannot block installments');
+      await cc('cs:u:NU1'); tgCalls.length = 0; await cc('cs:ib'); await cc('cs:ok:block'); ok(!said(/للمشرف والأدمن/), 'v2.46.8 customer service blocks installments (Nerdio things are theirs)');
       const supU = A1(() => DB.one("SELECT * FROM users WHERE email='mohamed.saleh@vitalmedx.app'")); const blk = await A1(() => require('../src/outreach').setInstallments(supU, ['NU3'], false)); ok(blk.done === 1 && nxCalls.some(x => x[0] === 'patch:users/[id]/installments' && x[2].installmentsAllowed === false), 'v2.41 supervisor blocks installments on Nerdio');
       await cc('cs:u:NU3'); await cc('cs:add'); await cm({ text: '2.2.3' }); tgCalls.length = 0; await cc('cs:ap:def'); ok(said(/ممنوع من التقسيط/) && said(/كاش/), 'v2.41 a blocked student can only be added cash');
       // module link + fixed messages
@@ -2383,15 +2422,17 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; await cm({ text: '📋 الرسائل الثابتة' }); const fx = A1(() => CSB.fixedList()); ok(tgCalls.some(c => JSON.stringify(c.body).includes('cs:fx:' + fx[0].id)) && tgCalls.some(c => JSON.stringify(c.body).includes('cs:fm')), 'v2.41 fixed messages from settings (general + per module)');
       tgCalls.length = 0; await cc('cs:fx:' + fx[0].id); ok(said(/الدفع كاش أو تقسيط/), 'fixed message sent ready to forward');
       // lecture status + question for the doctor
-      A1(() => DB.run('UPDATE lfiles SET module_id=? WHERE id=?', m1.id, sf.id)); tgCalls.length = 0; await cm({ text: '📚 حالة محاضرة' }); const bkb = tgCalls.find(c => JSON.stringify(c.body).includes(`cs:b:${b11.id}`)); if (bkb) await cc(`cs:b:${b11.id}`); await cc('cs:m:' + m1.id); await cm({ text: 'staff upload test lec 9' }); ok(said(/Lec 9 Staff upload test/), 'lecture status by meaning');
-      tgCalls.length = 0; await cm({ text: '❓ سؤال للدكتور' }); if (tgCalls.some(c => JSON.stringify(c.body).includes(`cs:b:${b11.id}`))) await cc(`cs:b:${b11.id}`); await cc('cs:m:0'); await cm({ text: 'ليه الـ GFR بيقل مع الـ dehydration؟' });
-      const tk = A1(() => DB.one("SELECT * FROM tickets WHERE body LIKE '%GFR بيقل%' ORDER BY id DESC")); ok(tk && tk.batch_id === b11.id && tk.created_by === csU.id && said(/السؤال اتسجل/), 'question for the doctor goes into the normal questions flow');
+      A1(() => DB.run('UPDATE lfiles SET module_id=? WHERE id=?', m1.id, sf.id)); tgCalls.length = 0; await cm({ text: '📚 حالة محاضرة' }); ok(said(/بقت على بوت الفريق/), 'v2.46.8 the support bot is for Nerdio things: «حالة محاضرة» moved to the team bot');
+      tgCalls.length = 0; await cm({ text: '❓ سؤال للدكتور' }); ok(said(/بقت على بوت الفريق/), 'v2.46.8 «سؤال للدكتور» moved to the team bot');
+      ok(!tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes('📚 حالة محاضرة')), 'v2.46.8 not on the support bot menu');
+      tgCalls.length = 0; await cbq(6001, 'mn:lst'); ok(tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes(`ls:b:${b11.id}`)), 'v2.46.8 «📚 حالة محاضرة» on the team bot for customer service');
+      await cbq(6001, `ls:b:${b11.id}`); await cbq(6001, 'ls:m:' + m1.id); tgCalls.length = 0; await hook(msg(6001, { text: 'staff upload test lec 9' })); await sleep(150); ok(tgCalls.some(c => /Lec 9 Staff upload test/.test(c.body.text || '')), 'v2.46.8 lecture status from the team bot');
       // the student page + the late/no-reply sheet
       const ORm = require('../src/outreach'), nu1 = await A1(() => CSB.userById('NU1')); ok(nu1 && A1(() => ORm.risk(nu1)).length >= 2 && A1(() => ORm.notes('NU1')).length === 1 && A1(() => CSB.logOf('NU1')).length >= 3, 'v2.41 student page: Nerdio + warnings + notes + what the bot did');
       await walaa.req('GET', '/api/students/NU1').then(() => ok(false), e => ok(e.status === 403, 'batch followers cannot open student pages'));
       A1(() => { DB.run("INSERT OR REPLACE INTO stu_late(nerdio_id,name,phone,first_at,since,amount,currency,paid,courses,last_seen) VALUES('s1','Nouf Badr','+966500000001',?,?,30000,'SAR',25000,'[\"CVS\"]',?)", Date.now() - 20 * 864e5, Date.now() - 20 * 864e5, Date.now()); DB.run("UPDATE out_msgs SET sent_at=?, reply_at=NULL WHERE student='s1'", Date.now() - 5 * 864e5); DB.run("DELETE FROM tg_inbox"); });
       const nr = await cs.req('GET', '/api/outreach-noreply'); ok(nr.rows.some(r => r.name === 'Nouf Badr' && /300 ريال/.test(r.late) && r.sent >= 1), 'v2.41 sheet of late students who don\'t answer (late, since when, paid before, messages)');
-      await cs.req('POST', '/api/students/installments', { all: true, allowed: false }).then(() => ok(false), e => ok(e.status === 403, 'blocking installments is for the supervisor/admin'));
+      await sup.req('POST', '/api/students/installments', { all: true, allowed: false }).then(() => ok(false), e => ok(e.status === 403, 'v2.46.8 blocking installments is customer service\'s (not the supervisor)'));
       const ba = await A1(() => ORm.setInstallments(aU, ORm.noReply().rows.map(r => r.id), false)); ok(ba.done >= 1 && (await cs.req('GET', '/api/outreach-noreply')).rows.find(r => r.id === 's1').blocked, 'v2.41 block installments for all of them at once');
       NXM.read = oRead; NXM.change = oChange; NXM.connected = oConn; NXM.course = oCourse;
       // --- last year's module: same file → no new explanation, changed → the differences; Nerdio-only lectures are known

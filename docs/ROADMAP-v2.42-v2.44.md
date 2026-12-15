@@ -190,3 +190,13 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 - «🔎 اتأكد على نيرديو»: every Nerdio upload is checked by the follower within an hour of work time, then the supervisor (half an hour); problems (not found / elsewhere + where) go to the supervisor and the admin.
 - The follower's daily tasks are measured by themselves (12 tasks, work hours only, a warning an hour before); the new score: tasks 40 · decisions' accuracy 20 · reviews 10 · meeting 10 · subscriptions 10 · ideas 5 (the supervisor rates) · complaints 5. Months before the update keep the old score.
 - «مين يقرر في المقارنة» defaults to both; periodic revisions go to the follower and the supervisor (either sends).
+
+## v2.46.8 delivered
+- Customer service: «📋 انسخ الإجابة» copies the answer only (a long answer comes alone in its own message); ready replies not sent to the student → a reminder every 10 minutes listing them (with «✅ اتبعت للطالب»).
+- «📚 حالة محاضرة» moved to the team bot (the support bot is for Nerdio things only): the lectures of now only (open modules), explained → where it is on Nerdio (course ← part ← kind ← subject), at the doctor → when it's expected (his answer or the deadline), last year's → shown on Nerdio or waiting + «⏰ استعجل الإظهار» (to the supervisor and the follower, once a day).
+- Blocking installments on Nerdio is customer service's (bot + dashboard), not the supervisor's.
+- A Reply on a question → ✏️ edit it · ➕ add to it · ✅ close it · 🗑 delete it (asked first; answered ones aren't deleted); the doctor / follower are told.
+- The supervisor: the public channels name the team bot (@…); his score is the follower's system (tasks by speed in work hours 40 · team 25 · problems 15 · daily report 10 · meeting 10), his tasks page shows them, a warning half an hour before.
+- The doctor: «➕ اطلب المادة» for a subject not on the list and «📈 طلب تعديل الريت» (bot + dashboard), approved by the supervisor / admin.
+- The admin edits a university's code and name (a code can't be taken twice).
+- Guides: no version on the cover, a credits block at the end.

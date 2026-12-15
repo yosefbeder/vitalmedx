@@ -57,7 +57,7 @@ module.exports = function register(route) {
   // v2.41 late students who don't answer: the sheet + block/allow installments on Nerdio (all or chosen)
   route('GET', '/api/outreach-noreply', async ({ u }) => { csOk(u); return OR.noReply(); });
   route('POST', '/api/outreach-noreply/sync', async ({ u }) => { csOk(u); return { late: await wrap(() => OR.syncLate(true)) }; });
-  route('POST', '/api/students/installments', async ({ u, body }) => { boss(u);
+  route('POST', '/api/students/installments', async ({ u, body }) => { if (!['admin', 'cs'].includes(u.role)) fail(403, 'لخدمة العملاء والأدمن بس'); // v2.46.8 Nerdio things are customer service's
     const ids = body.all ? OR.noReply().rows.map(r => r.id) : (Array.isArray(body.ids) ? body.ids.map(x => str(x, 80)).filter(Boolean) : []); if (!ids.length) fail(400, 'اختار طلبة');
     return wrap(() => OR.setInstallments(u, ids, !!body.allowed)); });
   // v2.41 one student: what Nerdio knows + warnings + notes + our messages + what the CS bot did (opened from the CS bot warning)

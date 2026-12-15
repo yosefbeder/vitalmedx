@@ -132,15 +132,16 @@ async function tick(t = Date.now()) {
     const to = all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL"); const list = to.length ? to : all('SELECT tg_id FROM users WHERE id=? AND tg_id IS NOT NULL', tk.paused_by || 0);
     for (const c of list) await bot.send(c.tg_id, `⏸ ${tk.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${tk.id}${tk.student ? ` (${tk.student})` : ''} واقف من ${L.fmtDur(t - tk.paused_at)} مستني الطالب. الطالب رد؟`, { reply_markup: { inline_keyboard: [[{ text: '▶️ الطالب رد، كمّل', callback_data: `tpb:${tk.id}` }], [{ text: '✅ اقفله', callback_data: `tc:${tk.id}` }]] } });
   }
-  for (const tk of all('SELECT * FROM tickets WHERE closed_at IS NULL AND paused_at IS NULL AND returned_at IS NOT NULL AND returned_at<?', t - remindH * L.H)) {
-    if (tk.returned_at < t - autoH * L.H) {
-      run("UPDATE tickets SET closed_at=?, auto_closed=1, resolution=COALESCE(resolution,'اتقفل تلقائي (محدش دوس «اتبعت للطالب»)') WHERE id=?", t, tk.id);
-      await touchTicket(tk); continue;
-    }
-    if (tk.cs_reminded_at) continue;
-    run('UPDATE tickets SET cs_reminded_at=? WHERE id=?', t, tk.id);
-    for (const c of all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL")) await bot.send(c.tg_id, `⏰ ${tk.kind === 'problem' ? 'المشكلة' : 'الرد على السؤال'} #${tk.id}${tk.student ? ` (${tk.student})` : ''} جاهز من ${remindH} ساعات. اتبعت للطالب؟\nلو محدش قفله، هيتقفل لوحده بعد ${autoH} ساعة.`, { reply_markup: { inline_keyboard: [[{ text: '✅ اتبعت للطالب', callback_data: `tc:${tk.id}` }]] } });
-  }
+  // v2.46.8 a reply that reached customer service and wasn't sent to the student yet: one reminder every 10 minutes listing all of them (so the half hour never runs out)
+  const every = (Number(D.setting('cs_remind_min') || 10) || 10) * 60e3, wait = [];
+  for (const tk of all('SELECT * FROM tickets WHERE closed_at IS NULL AND paused_at IS NULL AND returned_at IS NOT NULL AND delivered_at IS NULL AND returned_at<? ORDER BY returned_at', t - every)) {
+    if (tk.returned_at < t - autoH * L.H) { run("UPDATE tickets SET closed_at=?, auto_closed=1, resolution=COALESCE(resolution,'اتقفل تلقائي (محدش دوس «اتبعت للطالب»)') WHERE id=?", t, tk.id); await touchTicket(tk); continue; }
+    if (tk.cs_reminded_at && tk.cs_reminded_at > t - every + 30e3) continue; wait.push(tk); }
+  if (wait.length) { for (const tk of wait) run('UPDATE tickets SET cs_reminded_at=? WHERE id=?', t, tk.id);
+    const txt = `⏰ ردود جاهزة لسه ما اتبعتتش للطالب (${wait.length}):\n${wait.slice(0, 15).map(tk => `• #${tk.id}${tk.student ? ` (${tk.student})` : ''} · جاهز من ${L.fmtDur(t - tk.returned_at)}`).join('\n')}\n\nابعت الرد للطالب ودوس «✅ اتبعت» (أو اقفله لو خلص).`;
+    const kb = { inline_keyboard: wait.slice(0, 10).map(tk => [{ text: `✅ #${tk.id} اتبعت للطالب`, callback_data: `tc:${tk.id}` }]) };
+    for (const c of all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL")) await bot.send(c.tg_id, txt, { reply_markup: kb }).catch(() => null); }
+  void remindH;
   await sync();
 }
 

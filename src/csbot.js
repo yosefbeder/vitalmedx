@@ -38,7 +38,7 @@ async function tg(method, body) {
 const say = (chat, text, extra = {}) => tg('sendMessage', { chat_id: chat, text: L.toEn(String(text)).slice(0, 4000), ...extra });
 const ik = rows => ({ reply_markup: { inline_keyboard: rows } });
 const M = { lec: '📚 حالة محاضرة', stu: '✏️ تعديل مستخدم', link: '🔗 لينك مديول', fixed: '📋 الرسائل الثابتة', q: '❓ سؤال للدكتور', x: '✖️ إلغاء' };
-const menu = () => ({ reply_markup: { keyboard: [[{ text: M.stu }, { text: M.lec }], [{ text: M.link }, { text: M.fixed }], [{ text: M.q }, { text: M.x }]], resize_keyboard: true, is_persistent: true } });
+const menu = () => ({ reply_markup: { keyboard: [[{ text: M.stu }, { text: M.link }], [{ text: M.fixed }, { text: M.x }]], resize_keyboard: true, is_persistent: true } }); // v2.46.8 Nerdio things only; «حالة محاضرة» and «سؤال للدكتور» are on the team bot
 const ROLES = ['cs', 'admin', 'supervisor'];
 const staffOf = chat => one(`SELECT * FROM users WHERE tg_id=? AND active=1 AND role IN (${ROLES.map(() => '?').join(',')})`, String(chat), ...ROLES);
 const st = chat => one('SELECT * FROM cs_staff WHERE tg_id=?', String(chat));
@@ -101,8 +101,7 @@ async function onUpdate(aid, upd) {
     run('UPDATE cs_staff SET user_id=? WHERE tg_id=?', u.id, chat);
     if (/^\/start/.test(text) || text === M.x || text === '/cancel') { setStep(chat, null); return say(chat, `أهلًا ${u.name.split(' ')[0]} 👋 اختار اللي محتاجه:`, menu()); }
     const s = st(chat) || {}, d = J(s.data), step = s.step;
-    if (text === M.lec) return pickBatch(chat, u, 'lec');
-    if (text === M.q) return pickBatch(chat, u, 'q');
+    if (text === M.lec || text === M.q) { setStep(chat, null); return say(chat, `${text === M.lec ? '📚 «حالة محاضرة»' : '❓ «سؤال للدكتور»'} بقت على بوت الفريق (VitalMedX): افتحه ودوس /menu ← ${text === M.lec ? '«📚 حالة محاضرة»' : '«➕ سؤال جديد»'}.\nالبوت ده بقى لحاجات نيرديو بس.`, menu()); }
     if (text === M.stu) { setStep(chat, 'phone'); return say(chat, 'اكتب رقم الطالب (أي شكل: 05… أو +966… أو 01…):'); }
     if (text === M.link) { setStep(chat, 'link'); return say(chat, 'اكتب كود المديول أو اسمه (مثلًا 2.2.3 أو 223 أو circulatory):'); }
     if (text === M.fixed) return fixedMenu(chat);
@@ -217,7 +216,7 @@ async function showStudent(chat, u, id, nu0) {
   setStep(chat, 'stu', { nid: nu.id, name: nu.fullName, allowed: x.allowed });
   const enr = x.enr.filter(e => !e.expired).slice(0, 8).map(e => `• ${e.title}${e.free ? ' (مجاني)' : ` · دفع ${money(e.paid, x.currency)} من ${money(e.total, x.currency)}`}${e.remaining > 0 ? ` · باقي ${money(e.remaining, x.currency)}` : ''}${e.overdue ? ' ⚠️ متأخر' : ''}`);
   const txt = `👤 ${nu.fullName || ''}\n📞 ${nu.mobileNumber || '—'}\n💳 ${x.debt > 0 ? `عليه ${money(x.debt, x.currency)}${x.overdue ? ` (${x.overdue} قسط متأخر)` : ''}` : 'مفيش عليه فلوس'} · التقسيط: ${x.allowed ? 'مسموح' : 'ممنوع'}\n📱 أجهزة: ${(nu.sessions || []).length}\n\n📚 المديولات:\n${enr.join('\n') || '—'}${riskText(rs, nu.id)}`;
-  const boss = ['admin', 'supervisor'].includes(u.role), inst = instText(nu);
+  const boss = ['admin', 'cs'].includes(u.role), inst = instText(nu); // v2.46.8 Nerdio things (block installments…) are customer service's
   return say(chat, txt + inst, ik([[{ text: '📱 ريست الجهاز', callback_data: 'cs:dv' }, { text: '🔑 باسورد جديد', callback_data: 'cs:pw' }], [{ text: '➕ إضافة لمديول', callback_data: 'cs:add' }, { text: '⏳ مهلة / ترحيل أقساط', callback_data: 'cs:pp' }],
     [...(boss ? [{ text: x.allowed ? '🚫 منع التقسيط' : '✅ رجّع التقسيط', callback_data: 'cs:ib' }] : []), { text: '📝 ملاحظة', callback_data: 'cs:nt' }]]));
 }
@@ -333,7 +332,7 @@ async function doAction(chat, u, d, act) {
     if (act === 'pw') { const pw = crypto.randomBytes(9).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 8) + String(crypto.randomInt(10, 99));
       await NX().change('patch:users/[id]/password', { id: d.nid }, { newPassword: pw, confirmNewPassword: pw }); logAct(u, 'password', who, null, true);
       return say(chat, `🔑 الباسورد الجديد لـ ${d.name}:`, { ...ik([[{ text: '📋 انسخ الباسورد', copy_text: { text: pw } }]]) }).then(() => say(chat, pw, menu())); }
-    if (act === 'block' || act === 'allow') { if (!['admin', 'supervisor'].includes(u.role)) return say(chat, 'منع التقسيط للمشرف والأدمن بس.', menu());
+    if (act === 'block' || act === 'allow') { if (!['admin', 'cs'].includes(u.role)) return say(chat, 'منع التقسيط لخدمة العملاء والأدمن.', menu());
       const r = await OR().setInstallments(u, [d.nid], act === 'allow'); const ok = r.done === 1; logAct(u, act === 'allow' ? 'installments_allow' : 'installments_block', who, null, ok, null);
       return say(chat, ok ? (act === 'allow' ? '✅ التقسيط رجع للطالب.' : '🚫 الطالب ممنوع من التقسيط (كاش بس).') : `⚠️ نيرديو رفض: ${(r.failed[0] || {}).error || ''}`, menu()); }
     if (act === 'add' || act === 'postpone') {

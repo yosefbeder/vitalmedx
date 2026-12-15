@@ -661,7 +661,7 @@ function bank(bid, mid) {
 }
 async function sendBank(u, bid, mid, what, to) {
   const b = batch(bid), chat = to === 'chan' ? b.chan_id : (one('SELECT tg_id FROM users WHERE id=?', u.id) || {}).tg_id;
-  if (!chat) throw Object.assign(new Error(to === 'chan' ? 'اكتب رقم القناة الخاصة للدفعة الأول (والبوت يبقى أدمن فيها)' : 'اربط حسابك بالبوت الأول من «حسابي»'), { status: 400 });
+  if (!chat) throw Object.assign(new Error(to === 'chan' ? `اكتب رقم القناة الخاصة للدفعة الأول (وبوت الفريق${(() => { try { const b = D.academy(D.aid()).bot_username || process.env.BOT_USERNAME; return b ? ` @${b}` : ''; } catch { return ''; } })()} يبقى أدمن فيها)` : 'اربط حسابك بالبوت الأول من «حسابي»'), { status: 400 });
   const ls = modLectures(bid, mid).filter(l => what === 'all' ? l.video_file : l.q_file && !l.no_q); let n = 0;
   const mod = mid ? (one('SELECT name FROM modules WHERE id=?', mid) || {}).name : 'كل الموديولات';
   await bot().send(chat, `${what === 'all' ? '📚 تجميعة' : '📝 بنك أسئلة'} ${mod} · ${ls.length} محاضرة`);
