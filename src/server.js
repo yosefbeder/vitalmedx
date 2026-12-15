@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.8';
+const VERSION = '2.46.9';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -453,7 +453,7 @@ route('GET', '/api/lfiles/:id/file', async ({ req, u, p, q, res }) => {
   return require('./fileview').send(req, res, f.path, f.mime, f.file_name || 'file', q.dl !== '1'); // v2.41 from disk, with Range (iPad)
 });
 // v2.41 the pages of a file as small pictures (compare side by side on any device)
-const pagesOf = async (file, kind, id) => { const r = await require('./fileview').pages(file); return { ...r, urls: r.key ? Array.from({ length: Math.min(r.pages, r.limit || 80) }, (_, i) => `/api/pages/${r.key}/${i + 1}`) : [], kind, id }; };
+const pagesOf = async (file, kind, id) => { let fp = file; if (!(fp && require('./fileview').isPdf(fp) && fs.existsSync(fp))) { try { const X = require('./docindex'), ref = (kind === 'file' ? 'f' : 'l') + id; fp = X.pdfOf(ref); if (!fp) { await Promise.race([X.indexNow(ref).catch(() => null), new Promise(r => setTimeout(r, 25e3))]); fp = X.pdfOf(ref); } fp = fp || file; } catch { /* */ } } /* v2.46.9 a PowerPoint / Word file: its PDF copy */ const r = await require('./fileview').pages(fp); return { ...r, urls: r.key ? Array.from({ length: Math.min(r.pages, r.limit || 80) }, (_, i) => `/api/pages/${r.key}/${i + 1}`) : [], kind, id }; };
 route('GET', '/api/lfiles/:id/pages', async ({ u, p }) => {
   if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); let f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح');
   if (!(f.path && fs.existsSync(f.path))) { await LD.fileBuf(f); f = one('SELECT * FROM lfiles WHERE id=?', f.id); } return pagesOf(f.path, 'file', f.id); });

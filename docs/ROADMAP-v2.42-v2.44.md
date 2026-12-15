@@ -191,6 +191,13 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 - The follower's daily tasks are measured by themselves (12 tasks, work hours only, a warning an hour before); the new score: tasks 40 · decisions' accuracy 20 · reviews 10 · meeting 10 · subscriptions 10 · ideas 5 (the supervisor rates) · complaints 5. Months before the update keep the old score.
 - «مين يقرر في المقارنة» defaults to both; periodic revisions go to the follower and the supervisor (either sends).
 
+## v2.46.9 delivered
+- The exact same file sent twice: the newer one shows «🔁 مكرر: نفس ملف X بالظبط» with when X was sent and its state (list + compare + the bot message), with a button to file it as a duplicate; the first one lists the copies sent after it. If the first is cancelled, the copy isn't «مكرر» any more.
+- «📄 قارن الصفحات» opens a PowerPoint / Word file from its PDF copy (it used to say no pages).
+- Last year's file with different slides on the same topic: «الموضوع شبهها X%» under it; every match shows when it was sent / uploaded.
+- «ابعت الأصلي» removed (dashboard + bot; old buttons and the API refuse it): the original file never goes to a doctor.
+- The daily post is asked for from when the new system started (no old backlog). A post put in the channel by hand counts when he ticks «بوست في القناة العامة».
+
 ## v2.46.8 delivered
 - Customer service: «📋 انسخ الإجابة» copies the answer only (a long answer comes alone in its own message); ready replies not sent to the student → a reminder every 10 minutes listing them (with «✅ اتبعت للطالب»).
 - «📚 حالة محاضرة» moved to the team bot (the support bot is for Nerdio things only): the lectures of now only (open modules), explained → where it is on Nerdio (course ← part ← kind ← subject), at the doctor → when it's expected (his answer or the deadline), last year's → shown on Nerdio or waiting + «⏰ استعجل الإظهار» (to the supervisor and the follower, once a day).

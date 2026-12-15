@@ -555,24 +555,30 @@ function cmpRows(r) { const T = r.th || { same: 90, review: 75 }, bc = x => x &&
   const where = x => x.kind === 'old' ? ['ملفات السنة اللي فاتت', bc(x) && 'دفعة ' + bc(x), x.module && 'مديول ' + x.module].filter(Boolean).join(' › ')
     : x.kind === 'lecture' ? [`محاضرة #${x.lecture_id}`, x.doctor && 'د. ' + x.doctor, bc(x) && 'دفعة ' + bc(x), x.module && 'مديول ' + x.module].filter(Boolean).join(' › ')
       : [`ملف ${x.file_id}`, bc(x) && 'دفعة ' + bc(x), x.module && 'مديول ' + x.module, x.status && (ST[x.status] || x.status)].filter(Boolean).join(' › ');
-  const it = x => ({ ref: x.ref, src: x.kind, title: x.title || '—', pct: x.same_file ? 100 : x.content || 0, how: x.same_file ? 'نفس الملف بالظبط' : 'بالمحتوى', where: where(x), lecture_id: x.lecture_id || null, file_id: x.kind === 'file' ? x.file_id : null, state: x.kind === 'lecture' ? (x.video ? 'اتشرحت' : 'لسه عند الدكتور') : null });
+  const it = x => ({ ref: x.ref, src: x.kind, title: x.title || '—', pct: x.same_file ? 100 : x.content || 0, how: x.same_file ? 'نفس الملف بالظبط' : 'بالمحتوى', where: where(x), at: x.at || null, same_file: !!x.same_file, topic: x.topic != null ? x.topic : null, lecture_id: x.lecture_id || null, file_id: x.kind === 'file' ? x.file_id : null, state: x.kind === 'lecture' ? (x.video ? 'اتشرحت' : 'لسه عند الدكتور') : null });
   const items = [...(r.old || []).map(it), ...(r.current || []).map(it)];
   const nx = (r.nerdio || []).map(v => ({ ref: null, src: 'nerdio', title: v.title || '—', pct: v.content != null ? v.content : v.name, how: v.content != null ? 'بكلام الفيديو' : 'بالاسم بس', by_name: v.content == null, where: ['نيرديو', v.module && 'كورس ' + v.module, v.hidden ? 'مخفي' : 'ظاهر'].filter(Boolean).join(' › '), link: v.link || null, hidden: !!v.hidden }));
   return { T, items, nx }; }
 function cmpColor(r) { const { T, items, nx } = cmpRows(r), strong = [...items, ...nx.filter(v => !v.by_name)].sort((a, b) => b.pct - a.pct), top = strong[0] || null;
   const level = top && top.pct >= T.same ? 'red' : top && top.pct >= T.review ? 'orange' : r.unread ? 'orange' : 'green';
   return { level, T, items, nx, top: top && top.pct >= T.review ? top : null, more: strong.slice(1, 3).filter(x => x.pct >= T.review) }; }
+// v2.46.9 the exact same file sent twice: the newer one is «مكرر» of the first one sent (with when each was sent), even if the first one isn't explained yet
+const fileAt = id => { const x = one('SELECT id, title, status, received_at, arrived_at FROM lfiles WHERE id=?', id); return x ? { file_id: x.id, title: x.title, status: x.status, status_label: ST[x.status] || x.status, at: x.received_at || x.arrived_at || null } : null; };
+const sameFiles = (f, r) => (r.current || []).filter(x => x.same_file && x.kind === 'file' && x.file_id && x.file_id !== f.id && !x.cancelled).map(x => fileAt(x.file_id)).filter(x => x && !['cancel', 'draft'].includes(x.status));
+function dupInfo(f, r) { const me = f.received_at || f.arrived_at || 0, older = sameFiles(f, r).filter(x => (x.at || 0) < me || ((x.at || 0) === me && x.file_id < f.id)).sort((a, b) => (a.at || 0) - (b.at || 0)); return older[0] || null; }
+function twinsOf(f, r) { const me = f.received_at || f.arrived_at || 0; return sameFiles(f, r).filter(x => (x.at || 0) > me || ((x.at || 0) === me && x.file_id > f.id)).sort((a, b) => (a.at || 0) - (b.at || 0)); }
 const CMP_CACHE = new Map();
 function cmpOf(f, full) {
   if (!f.file_id && !f.path) return full ? { level: 'nofile', label: 'مفيش ملف يتقارن', groups: [] } : { level: 'nofile', label: 'مفيش ملف' };
   const ck = `${D.aid()}:f${f.id}`; let atCol = null; if (!full) { try { const a = one('SELECT at FROM cmp_results WHERE ref=?', 'f' + f.id); atCol = a ? a.at : null; if (a && CMP_CACHE.has(ck) && CMP_CACHE.get(ck).at === a.at) return CMP_CACHE.get(ck).v; } catch { /* */ } } // the list: one small read per file, the big result only when it changed
   let r = null; try { r = require('./docindex').result('f' + f.id); } catch { /* */ }
   if (!r) return full ? { level: 'wait', label: 'لسه بيتقارن', groups: [] } : { level: 'wait', label: 'لسه بيتقارن' };
-  const { level, T, items, nx, top } = cmpColor(r);
-  const label = top ? `${CMP_SRC[top.src].replace(/^\S+ /, '')} ${top.pct}%` : r.unread ? 'صفحات ما اتقرتش، بص بنفسك' : 'مفيش شبيه';
-  if (!full) { const v = { level, label, top: top ? { title: top.title, pct: top.pct, src: top.src } : null }; if (CMP_CACHE.size > 5000) CMP_CACHE.clear(); if (atCol != null) CMP_CACHE.set(ck, { at: atCol, v }); return v; }
+  let { level, T, items, nx, top } = cmpColor(r);
+  let label = top ? `${CMP_SRC[top.src].replace(/^\S+ /, '')} ${top.pct}%` : r.unread ? 'صفحات ما اتقرتش، بص بنفسك' : 'مفيش شبيه';
+  const dup = dupInfo(f, r); if (dup) { level = 'dup'; label = `🔁 مكرر: نفس ملف ${dup.file_id} بالظبط`; }
+  if (!full) { const v = { level, label, dup, top: top ? { title: top.title, pct: top.pct, src: top.src } : null }; if (CMP_CACHE.size > 5000) CMP_CACHE.clear(); if (atCol != null && !dup) CMP_CACHE.set(ck, { at: atCol, v }); return v; }
   const groups = ['old', 'file', 'lecture', 'nerdio'].map(k => { const list = (k === 'nerdio' ? nx : items.filter(x => x.src === k)).sort((a, b) => b.pct - a.pct).slice(0, 5); return { key: k, label: CMP_SRC[k], items: list, best: list.length ? list[0].pct : -1 }; }).sort((a, b) => b.best - a.best);
-  return { level, label, th: T, unread: !!r.unread, at: r.at || null, top: top ? { title: top.title, pct: top.pct, src: top.src, where: top.where } : null, groups };
+  return { level, label, dup, twins: twinsOf(f, r), th: T, unread: !!r.unread, at: r.at || null, top: top ? { title: top.title, pct: top.pct, src: top.src, where: top.where } : null, groups };
 }
 function row(f, c = cfg()) { const mean = meanOf(f);
   const ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, b = batchOf(f.batch_id);
@@ -781,4 +787,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };

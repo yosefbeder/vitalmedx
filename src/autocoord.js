@@ -189,7 +189,9 @@ async function cmpStep(f, opts = {}) {
     const LD = require('./leaders'); dupOf(actor(f.batch_id), f, best.ref[0] === 'o' ? 'n' : best.ref); X.decide('f' + f.id, best.ref, 'same', null, { step: 'compare-auto' });
     const j = job('cmp', f.batch_id, { level: r.level, best: best.ref, auto: true }, { lfile_id: f.id, key: `cmp:${f.id}:auto` });
     const ps = LD.prevStatus(best.ref); if (ps) await LD.tellSender(f.id, ps);
-    const text = `♻️ مسؤول تنظيم الملفات · دفعة ${b.code} · الملف ${f.id}${whoSent(f) ? ` · 📤 ${whoSent(f)}` : ''}\n«${title}» اتشرحت قبل كده (تطابق المحتوى ${best.content}%)، فمش هتروح لدكتور.${ps ? `\n📌 القديمة: «${ps.title}»${ps.code ? ' · ' + ps.code : ''}${(() => { const sa = LD.sameAs(f.id); return sa && sa.place ? '\n' + sa.place : ''; })()}\nحالتها: ${ps.st}\nالملف الجديد واخد نفس الحالة.` : ''}\n\n${X.summaryText(r)}`;
+    const dp = (() => { try { return LD.dupInfo(f, r); } catch { return null; } })(); // v2.46.9 the exact same file sent before (maybe not explained yet): «مكرر», with when it was sent
+    const dpW = dp ? `${dp.at ? `${L.dayStr(dp.at)} ${L.localHM(dp.at)}` : 'قبله'}` : '', dpMain = dp && best.ref === 'f' + dp.file_id;
+    const text = dpMain ? `🔁 مسؤول تنظيم الملفات · دفعة ${b.code} · الملف ${f.id}${whoSent(f) ? ` · 📤 ${whoSent(f)}` : ''}\n«${title}» مكرر: نفس ملف ${dp.file_id} بالظبط، اللي اتبعت ${dpW} (حالته: ${dp.status_label}).\nاتسجل مكرر ومش هيروح لدكتور.` : `♻️ مسؤول تنظيم الملفات · دفعة ${b.code} · الملف ${f.id}${whoSent(f) ? ` · 📤 ${whoSent(f)}` : ''}\n«${title}» اتشرحت قبل كده (تطابق المحتوى ${best.content}%)، فمش هتروح لدكتور.${dp ? `\n🔁 ونفس الملف ده بالظبط اتبعت قبل كده: ملف ${dp.file_id} (${dpW}).` : ''}${ps ? `\n📌 القديمة: «${ps.title}»${ps.code ? ' · ' + ps.code : ''}${(() => { const sa = LD.sameAs(f.id); return sa && sa.place ? '\n' + sa.place : ''; })()}\nحالتها: ${ps.st}\nالملف الجديد واخد نفس الحالة.` : ''}\n\n${X.summaryText(r)}`;
     for (const u of cmpWho(f.batch_id)) await bot().send(u.tg_id, text.slice(0, 3900), j ? { reply_markup: { inline_keyboard: [[{ text: '🆕 لأ، تتشرح برضو', callback_data: `ac:cf:${j.id}` }]] } } : {}).catch(() => null);
     return; }
   if (r.level === 'move' && lv === 'auto' && !r.unread && best && best.section === 'old' && best.ref[0] === 'o' && f.module_id && best.module_id === f.module_id && best.content >= ((r.th || {}).same || 90) && !(r.where && r.where.nerdio)) { // v2.46.5 last year's file of this module, unchanged
@@ -284,7 +286,7 @@ async function reviewSend(f, j, g, title, report, who, as) {
     if (g && fs.existsSync(g.doc_path)) await bot().sendFile('sendDocument', 'document', u.tg_id, fs.readFileSync(g.doc_path), gname, `${require('./guide').fileAr(g)} (نسخة الدكتور، نضيفة): «${title}»`, 'application/pdf').catch(() => null);
     else { const send = await cleanBuf(f); if (send) await bot().sendFile('sendDocument', 'document', u.tg_id, send, (f.clean_path && f.clean_name) || f.file_name || 'file', `🧽 ${f.clean_path ? 'النسخة النضيفة' : 'الملف (مكانش فيه حاجة تتشال)'}: «${title}»`, (f.clean_path && f.clean_mime) || f.mime).catch(() => null); else if (f.link) await bot().send(u.tg_id, `🔗 «${title}»\n${f.link}`).catch(() => null); }
   }
-  const msg = `${as ? `👀 مراجعة ${as} قبل الدكتور\n` : ''}🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, kb = { inline_keyboard: [[{ text: `✅ تمام، ابعت${g ? ' الدليل' : 'ها'} للدكتور`, callback_data: `ac:cl:${j.id}` }], [{ text: '🧽 فيه لوجو أو اختصار فاتك', callback_data: `ac:lm:${j.id}` }], ...(g ? [[{ text: '📄 ابعت الملف النضيف من غير دليل', callback_data: `ac:cg:${j.id}` }]] : f.clean_path ? [[{ text: '📄 ابعت الملف الأصلي بدلها', callback_data: `ac:co:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] };
+  const msg = `${as ? `👀 مراجعة ${as} قبل الدكتور\n` : ''}🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, kb = { inline_keyboard: [[{ text: `✅ تمام، ابعت${g ? ' الدليل' : 'ها'} للدكتور`, callback_data: `ac:cl:${j.id}` }], [{ text: '🧽 فيه لوجو أو اختصار فاتك', callback_data: `ac:lm:${j.id}` }], ...(g ? [[{ text: '📄 ابعت الملف النضيف من غير دليل', callback_data: `ac:cg:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] };
   for (const u of who) await bot().send(u.tg_id, msg, { reply_markup: kb }).catch(() => null);
 }
 async function sendCompare(f, x) {
@@ -354,7 +356,7 @@ function canDecide(u, j) { // v2.46.5 one place: who may take a decision (the da
   return !!(folOk || u.role === 'admin' || (u.role === 'supervisor' && (L.batchIds(u) || []).includes(j.batch_id)));
 }
 // v2.46.5 sending to the doctor without the guide / the original file / a big file without a guide: the reason is required
-const NEEDS_WHY = { clean: ['noguide', 'orig'], gbig: ['skip'] };
+const NEEDS_WHY = { clean: ['noguide'], gbig: ['skip'] };
 async function decide(u, j, a, x = {}) {
   ensure(); if (j && j.kind === 'nxshow' && a === 'again' && j.status === 'done' && canDecide(u, j)) { const f0 = one('SELECT * FROM lfiles WHERE id=?', j.lfile_id); if (f0 && f0.status === 'reused') { run("UPDATE ac_jobs SET status='pending' WHERE id=?", j.id); return nxDecide(u, { ...j, status: 'pending' }, 'again', x, f0, JSON.parse(j.data || '{}')); } }
   if (!j || j.status !== 'pending') { const by = j && j.decided_by ? (one('SELECT name FROM users WHERE id=?', j.decided_by) || {}).name : null; throw Object.assign(new Error(`القرار ده اتاخد قبل كده${by ? ` (${by})` : ''}`), { status: 400 }); }
@@ -393,7 +395,7 @@ async function decide(u, j, a, x = {}) {
   if (j.kind === 'clean') {
     if (a === 'ok') { learnStep('clean', 'ok', 'ok', u, f); close(j, 'done', u.id, 'اتوافق على النسخة النضيفة'); await assign(f); return { ok: true, msg: 'تمام، اتبعتت للتوزيع على الدكتور' }; }
     if (a === 'noguide') { learnStep('clean', 'ok', 'noguide', u, f); run('UPDATE lfiles SET guide_id=NULL WHERE id=?', f.id); close(j, 'done', u.id, 'الملف النضيف من غير دليل' + (why ? ` · السبب: ${why.slice(0, 300)}` : '')); await assign(one('SELECT * FROM lfiles WHERE id=?', f.id)); return { ok: true, msg: 'الملف النضيف اتبعت للتوزيع من غير دليل' }; }
-    if (a === 'orig') { learnStep('clean', 'ok', 'orig', u, f); run('UPDATE lfiles SET clean_path=NULL, guide_id=NULL WHERE id=?', f.id); close(j, 'done', u.id, 'الملف الأصلي' + (why ? ` · السبب: ${why.slice(0, 300)}` : '')); await assign(f); return { ok: true, msg: 'الملف الأصلي اتبعت للتوزيع (بالعنوان النضيف)' }; }
+    if (a === 'orig') throw Object.assign(new Error('الملف الأصلي مابيتبعتش للدكتور خالص'), { status: 400 }); // v2.46.9 the original never goes to a doctor
     if (a === 'skip') { close(j, 'skipped', u.id, 'المشرف هيتعامل'); return { ok: true, msg: 'تمام، سيبتهالك' }; }
   }
   if (j.kind === 'gbig') {
@@ -438,7 +440,8 @@ async function onTeamCb(q, u) {
   const [, k, id, did, force] = String(q.data).split(':'), j = one('SELECT * FROM ac_jobs WHERE id=?', Number(id));
   if (k === 'lm') { const j0 = one('SELECT * FROM ac_jobs WHERE id=?', Number(id)); if (!j0 || j0.status !== 'pending') return bot().answer(q, 'الملف ده اتبعت خلاص'); await bot().answer(q); return bot().askMissed(q.message.chat.id, j0.id); } // v2.46
   // v2.46.5 sending to the doctor asks «متأكد؟» first; without the guide (or the original / a big file without a guide) the reason comes first
-  const SEND = { cl: 'بالدليل', gb: 'عمل الدليل', cg: 'من غير دليل', co: 'الملف الأصلي', gn: 'من غير دليل', fo: 'للدكتور' }, WHY = ['cg', 'co', 'gn'];
+  const SEND = { cl: 'بالدليل', gb: 'عمل الدليل', cg: 'من غير دليل', gn: 'من غير دليل', fo: 'للدكتور' }, WHY = ['cg', 'gn'];
+  if (k === 'co') { await bot().answer(q, 'الملف الأصلي مابيتبعتش للدكتور خالص'); return bot().editKeyboard(q, []).catch(() => null); } // v2.46.9 the original file never goes to a doctor (old buttons)
   if (k === 'ak' || k === 'ap') { try { const r = k === 'ak' ? autoCheck(u, Number(id)) : await autoProblem(u, Number(id), ''); await bot().answer(q, r.msg); await bot().editKeyboard(q, []).catch(() => null); } catch (e) { await bot().answer(q, e.message); } return; } // v2.46.6
   if (k === 'n') { await bot().answer(q, 'تمام'); await bot().editKeyboard(q, []).catch(() => null); return bot().send(q.message.chat.id, '↩️ تمام، ماتبعتش حاجة. القرار لسه مستنيك.'); }
   if (SEND[k] && !q.confirmed) { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q);

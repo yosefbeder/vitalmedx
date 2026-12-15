@@ -2272,6 +2272,39 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         await admin.req('PATCH', '/api/universities/' + un[0].id, { code: un[0].code + 'Z' }); ok(A1(() => DB.one('SELECT code FROM universities WHERE id=?', un[0].id)).code === un[0].code + 'Z', 'v2.46.8 the admin edits a university code'); await admin.req('PATCH', '/api/universities/' + un[0].id, { code: un[0].code });
         const st_ = await sup.req('GET', '/api/checklist'); ok(st_.auto && st_.auto.tasks.length === 6, 'v2.46.8 the supervisor\'s tasks measured by themselves');
         const pp = await admin.req('GET', '/api/coord-points/' + A1(() => DB.one("SELECT id FROM users WHERE email='mohamed.saleh@vitalmedx.app'")).id); ok(pp.items.map(i => i.key).join() === 'tasks,team,problems,reports,meet', 'v2.46.8 the supervisor\'s new score items');
+        { // v2.46.9 the exact same file sent twice: «مكرر» with when the first one was sent; the pages of a PowerPoint from its PDF copy; the follower's day from v2 only; a post ticked by hand counts
+          const LDm = require(path.join(root, 'src/leaders')), CTm = require(path.join(root, 'src/coordtasks'));
+          const mk = (t, at) => Number(A1(() => DB.run("INSERT INTO lfiles(batch_id,title,file_name,path,status,received_at,arrived_at) VALUES(?,?,?,?,'new',?,?)", b11.id, t, 'a.pptx', '/nonexistent/a.pptx', at, at).lastInsertRowid));
+          const fa = mk('Dup Lec A', Date.now() - 3 * 36e5), fb = mk('Dup Lec A', Date.now() - 36e5), row = id => A1(() => DB.one('SELECT * FROM lfiles WHERE id=?', id));
+          const rB = { th: { same: 90, review: 75 }, current: [{ ref: 'f' + fa, kind: 'file', file_id: fa, same_file: true, content: 100, title: 'Dup Lec A' }], old: [{ ref: 'o1', kind: 'old', title: 'Old A', content: 0, topic: 70 }], nerdio: [] };
+          const rA = { th: { same: 90, review: 75 }, current: [{ ref: 'f' + fb, kind: 'file', file_id: fb, same_file: true, content: 100, title: 'Dup Lec A' }], old: [], nerdio: [] };
+          A1(() => { DB.run('INSERT INTO cmp_results(ref,data,at) VALUES(?,?,?)', 'f' + fb, JSON.stringify(rB), Date.now()); DB.run('INSERT INTO cmp_results(ref,data,at) VALUES(?,?,?)', 'f' + fa, JSON.stringify(rA), Date.now()); });
+          const cB = A1(() => LDm.cmpOf(row(fb), true)), cA = A1(() => LDm.cmpOf(row(fa), true));
+          ok(cB.level === 'dup' && cB.dup.file_id === fa && cB.dup.at && /مكرر: نفس ملف/.test(cB.label), 'v2.46.9 the newer copy of the same file is «مكرر» of the first one, with when it was sent');
+          ok(cA.level !== 'dup' && cA.twins.length === 1 && cA.twins[0].file_id === fb, 'v2.46.9 the first one is not «مكرر», it lists the copy sent after it');
+          ok(A1(() => LDm.cmpOf(row(fb))).level === 'dup', 'v2.46.9 the list shows «مكرر» too');
+          const oldIt = cB.groups.find(g => g.key === 'old').items[0]; ok(oldIt && oldIt.topic === 70, 'v2.46.9 last year\'s file carries how close the topic is');
+          const fl = await admin.req('GET', '/api/lfiles'); ok((fl.rows || fl).find(x => x.id === fb).cmp.level === 'dup', 'v2.46.9 /api/lfiles says «مكرر»');
+          A1(() => DB.run("UPDATE lfiles SET status='cancel' WHERE id=?", fa)); ok(A1(() => LDm.cmpOf(row(fb))).level !== 'dup', 'v2.46.9 the first one cancelled → not «مكرر» any more');
+          const X = require(path.join(root, 'src/docindex')), pdf = path.join(root, 'data', 'pg-test.pdf'); fs.mkdirSync(path.dirname(pdf), { recursive: true });
+          fs.writeFileSync(pdf, '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
+          A1(() => { X.ensure(); DB.run("INSERT INTO doc_index(ref,kind,status,pdf,created_at) VALUES(?,?,?,?,?) ON CONFLICT(ref) DO UPDATE SET pdf=excluded.pdf, status=excluded.status", 'f' + fb, 'file', 'done', pdf, Date.now()); });
+          const pg = await admin.req('GET', `/api/lfiles/${fb}/pages`); ok(pg.pdf === true && pg.key, 'v2.46.9 «📄 قارن الصفحات» opens a PowerPoint from its PDF copy (no «مفيش صفحات»)');
+          const coordU = A1(() => DB.one('SELECT coordinator_id c FROM batches WHERE id=?', b11.id)).c;
+          if (coordU) { A1(() => DB.run("UPDATE batches SET pub_chan_id=COALESCE(pub_chan_id,'-100777') WHERE id=?", b11.id)); const vf = A1(() => DB.one("SELECT value FROM settings WHERE key='coord_v2_from'"));
+            A1(() => DB.run("INSERT INTO settings(key,value) VALUES('coord_v2_from',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(Date.now() - 864e5)));
+            const t1 = A1(() => CTm.today(coordU)).tasks.find(t => t.key === 'post'); const evAll = A1(() => CTm.events([b11.id], Date.now() - 20 * 864e5, Date.now() + 864e5)).post || []; ok(t1 && evAll.length > 0 && evAll.every(e => e.t0 >= Date.now() - 2 * 864e5) && t1.items.every(e => e.t0 >= Date.now() - 2 * 864e5), 'v2.46.9 the follower\'s day starts with the new system (no old backlog)');
+            const day = A1(() => require(path.join(root, 'src/logic')).dayStr()); A1(() => DB.run("INSERT INTO checklist(user_id,period,item,done,note,done_at) VALUES(?,?,'post',1,NULL,?) ON CONFLICT(user_id,period,item) DO UPDATE SET done=1, done_at=excluded.done_at", coordU, day, Date.now()));
+            const ev = A1(() => CTm.events([b11.id], Date.now() - 864e5, Date.now() + 864e5)).post || []; ok(ev.filter(e => e.title === day).length > 0 && ev.filter(e => e.title === day).every(e => e.t1), 'v2.46.9 a post ticked by hand («بوست في القناة العامة») counts as done');
+            A1(() => DB.run("INSERT INTO settings(key,value) VALUES('coord_v2_from',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", vf ? vf.value : String(Date.now()))); }
+          { // v2.46.9 «ابعت الأصلي» is gone: the original file never goes to a doctor (dashboard, bot, old buttons)
+            const ACm = require(path.join(root, 'src/autocoord')); A1(() => ACm.ensure());
+            const cj = Number(A1(() => DB.run("INSERT INTO ac_jobs(kind,batch_id,lfile_id,status,data,key,created_at) VALUES('clean',?,?,'pending',?,?,?)", b11.id, fb, JSON.stringify({ changed: true, to: 'supervisor' }), 'clean:t' + fb, Date.now()).lastInsertRowid));
+            await admin.req('POST', '/api/ac/jobs/' + cj, { action: 'orig', reason: 'تجربة السبب' }).then(() => ok(false, 'orig'), e => ok(e.status === 400 && /مابيتبعتش للدكتور/.test(e.message || JSON.stringify(e.body || {})), 'v2.46.9 «ابعت الأصلي» refused: the original never goes to a doctor'));
+            ok(A1(() => DB.one('SELECT status FROM ac_jobs WHERE id=?', cj)).status === 'pending', 'v2.46.9 the decision is still waiting');
+            const srcA = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8'), srcC = fs.readFileSync(path.join(root, 'src/autocoord.js'), 'utf8');
+            ok(!/data-a="orig"/.test(srcA) && !/ac:co:\$\{/.test(srcC), 'v2.46.9 no «ابعت الأصلي» button on the dashboard or the bot'); }
+        }
       }
       await admin.req('PUT', '/api/settings', { guide_review: 'bad' }).then(() => ok(false), e => ok(e.status === 400, 'review option validated')); await admin.req('PUT', '/api/settings', { guide_review: 'supervisor' });
       // --- guide: human rules, balanced answers, slide library, text-only slides, cost split, instructions learned from fixes
@@ -2445,7 +2478,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const chF = mkF('Cardiac cycle 2026'); const cpth = path.join(DATA, 'changed.pdf'); fs.writeFileSync(cpth, await pdfOf(['Systole lasts 0.3 seconds', 'Diastole lasts 0.5 seconds', 'Isovolumetric contraction closes the AV valves', 'New: the dicrotic notch marks aortic valve closure'])); A1(() => DB.run('UPDATE lfiles SET path=? WHERE id=?', cpth, chF.id));
       const r2 = await A1(() => OY.compareOne(m1.id, 'f' + chF.id, 'Cardiac cycle 2026')); ok(r2.verdict === 'changed' && r2.diff.added.some(l => /dicrotic notch/.test(l)), 'changed → exactly what was added');
       tgCalls.length = 0; const of3 = mkF('Cardiac cycle'); const p3 = path.join(DATA, 'same3.pdf'); fs.writeFileSync(p3, oldBuf); A1(() => DB.run('UPDATE lfiles SET path=? WHERE id=?', p3, of3.id)); await A1(() => AC.onFile(A1(() => DB.one('SELECT * FROM lfiles WHERE id=?', of3.id))));
-      const osj = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='cmp' AND lfile_id=?", of3.id)); ok(osj && said(/اتشرحت قبل كده/), 'v2.42 a new file equal to last year\'s is closed by content before any work (with «تتشرح برضه»)');
+      const osj = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='cmp' AND lfile_id=?", of3.id)); ok(osj && said(new RegExp(`اتشرحت قبل كده|مكرر: نفس ملف ${sameF.id} بالظبط`)), 'v2.42 a new file equal to last year\'s is closed by content before any work (with «تتشرح برضه»)'); ok(said(new RegExp(`(مكرر: نفس ملف|اتبعت قبل كده: ملف) ${sameF.id}`)), 'v2.46.9 the bot says it is the same file as the one sent before it, with when');
       ok(['reused', 'dup'].includes(A1(() => DB.one('SELECT status FROM lfiles WHERE id=?', of3.id)).status) || /"level":"move"/.test(osj.data || ''), 'v2.43 equal to last year\'s → not explained again (closed, or «انقلها للمديول» since it is not in this module)');
       ok(!A1(() => DB.one('SELECT 1 x FROM ac_jobs WHERE kind IN (\'docpick\',\'pre\') AND lfile_id=?', of3.id)), 'and it never went toward a doctor');
       const rep = await walaa.req('GET', `/api/oldyear/${m1.id}`); ok(rep.counts.same >= 1 && rep.counts.changed >= 1 && rep.rows.some(r => r.diff), 'per-module report: same / changed / new');

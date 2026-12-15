@@ -48,9 +48,11 @@ function events(bids, from, to) {
   safe(() => { require('./modules').ensure(); for (const m of all(`SELECT * FROM modules WHERE batch_id IN (${B}) AND status='open'`)) { const t0 = m.start_date ? Date.parse(m.start_date + 'T08:00:00Z') : m.created_at; if (!t0 || t0 < from || t0 >= to) continue;
     const e = one('SELECT MIN(created_at) t FROM module_exams WHERE module_id=?', m.id); push('exams', t0, e && e.t, null, m.name); } });
   safe(() => { try { require('./pubchan').ensure(); } catch { /* */ } const tz = L.tzOffset(Date.now());
-    for (let d = L.dayStart(from); d < Math.min(to, Date.now()); d += 864e5) { const day = L.dayStr(d + 12 * 36e5), t0 = Date.parse(`${day}T10:00:00${tz}`); if (t0 >= to) continue;
-      for (const bid of bids) { if (!(one('SELECT pub_chan_id FROM batches WHERE id=?', bid) || {}).pub_chan_id) continue; const p = one("SELECT MIN(posted_at) t FROM pub_posts WHERE batch_id=? AND posted_at>=? AND posted_at<?", bid, L.dayStart(d + 12 * 36e5), L.dayStart(d + 12 * 36e5) + 864e5);
-        push('post', t0, p && p.t, null, day); } } });
+    for (let d = L.dayStart(Math.max(from, L.v2From())); d < Math.min(to, Date.now()); d += 864e5) { /* v2.46.9 the daily post is asked for from the day the new system started (no old backlog) */ const day = L.dayStr(d + 12 * 36e5), t0 = Date.parse(`${day}T10:00:00${tz}`); if (t0 >= to) continue;
+      const ck = new Map(); // v2.46.9 a post put in the channel by hand counts when he ticks «بوست في القناة العامة» that day
+      for (const bid of bids) { const bb = one('SELECT pub_chan_id, coordinator_id FROM batches WHERE id=?', bid) || {}; if (!bb.pub_chan_id) continue; const p = one("SELECT MIN(posted_at) t FROM pub_posts WHERE batch_id=? AND posted_at>=? AND posted_at<?", bid, L.dayStart(d + 12 * 36e5), L.dayStart(d + 12 * 36e5) + 864e5);
+        if (bb.coordinator_id && !ck.has(bb.coordinator_id)) ck.set(bb.coordinator_id, (() => { try { const c = one("SELECT done_at FROM checklist WHERE user_id=? AND period=? AND item='post' AND done=1", bb.coordinator_id, day); return c && c.done_at ? c.done_at : null; } catch { return null; } })());
+        const t1 = [p && p.t, bb.coordinator_id ? ck.get(bb.coordinator_id) : null].filter(Boolean).sort((a, b) => a - b)[0] || null; push('post', t0, t1, null, day); } } });
   return out;
 }
 // one thing → its points: 1 … 0.8 … 0.6 (on time) … 0 (late as long again) … −1 (much later); the supervisor did it after the time ran out → −0.5 more
