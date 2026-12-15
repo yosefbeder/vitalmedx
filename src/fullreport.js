@@ -162,6 +162,8 @@ function sections(a, w, P, hooks = {}) {
     /* ---------- الاشتراكات ---------- */
     if (P.subs) {
       out.push('[الاشتراكات] الدفعة | الجامعة | المتوقع | أول قراءة في الفترة | آخر قراءة | الفرق | آخر تحديث');
+      try { const nx = all("SELECT b.code, m.name, s.subs, s.paid, s.free, s.new_y, s.overdue, s.error, s.at FROM module_subs s JOIN modules m ON m.id=s.module_id JOIN batches b ON b.id=m.batch_id WHERE b.active=1 AND m.nerdio_ok=1 AND s.course_id=m.nerdio_course_id ORDER BY b.code, m.ord"); // v2.46.12 from Nerdio, every day
+        if (nx.length) { out.push('[مشتركين نيرديو لكل موديول، بيتحدث كل يوم] الدفعة | الموديول | مشتركين | مدفوع | مجاني | جداد امبارح | قسط متأخر'); for (const x of nx) out.push(x.error ? `${x.code} | ${x.name} | ⚠️ ${x.error}` : `${x.code} | ${x.name} | ${x.subs} | ${x.paid} | ${x.free} | ${x.new_y} | ${x.overdue}${!x.subs ? ' ⚠️ ولا طالب: راجع ربط الكورس' : ''}`); } } catch { /* */ }
       for (const b of Object.values(batches).filter(b => b.active)) {
         const r = all('SELECT * FROM subs WHERE batch_id=? AND day BETWEEN ? AND ? ORDER BY day, id', b.id, L.dayStr(w.from), L.dayStr(w.to - 1)), lastAll = one('SELECT * FROM subs WHERE batch_id=? ORDER BY day DESC, id DESC', b.id);
         out.push(`${b.code} | ${b.uni} ${b.year} | ${b.expected_subs || '—'} | ${r[0] ? r[0].count + ' (' + r[0].day + ')' : '—'} | ${r.length ? r[r.length - 1].count + ' (' + r[r.length - 1].day + ')' : lastAll ? lastAll.count + ' (' + lastAll.day + ')' : '—'} | ${r.length > 1 ? r[r.length - 1].count - r[0].count : '—'} | ${lastAll ? lastAll.day + ' ' + nm(lastAll.by) : 'عمره ما اتسجل'}`);

@@ -9,8 +9,8 @@ function ensure() {
   if (done_.has(D.aid())) return; done_.add(D.aid());
   D.cur().exec(`CREATE TABLE IF NOT EXISTS modules(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, name TEXT NOT NULL, code TEXT, track TEXT, term TEXT, ord INTEGER, parallel INTEGER NOT NULL DEFAULT 0,
       start_date TEXT, end_date TEXT, status TEXT NOT NULL DEFAULT 'open', done_at INTEGER, created_by INTEGER, created_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS module_log(id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL, action TEXT NOT NULL, reason TEXT, by_id INTEGER, at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS module_exams(id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL, date TEXT NOT NULL, title TEXT, coord_done_at INTEGER, coord_by INTEGER, sup_ok_at INTEGER, sup_by INTEGER, sup_note TEXT, notified_at INTEGER, created_at INTEGER NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS module_log(id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL, action TEXT NOT NULL, reason TEXT, by_id INTEGER, at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS mod_batch ON modules(batch_id);
+    CREATE TABLE IF NOT EXISTS module_exams(id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL, date TEXT NOT NULL, title TEXT, coord_done_at INTEGER, coord_by INTEGER, sup_ok_at INTEGER, sup_by INTEGER, sup_note TEXT, notified_at INTEGER, created_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS mex_mod ON module_exams(module_id, date);`);
   for (const [c, d] of [['module_id', 'INTEGER'], ['show_module', 'INTEGER NOT NULL DEFAULT 0']]) { try { D.cur().exec(`ALTER TABLE lectures ADD COLUMN ${c} ${d}`); } catch {} }
   try { D.cur().exec('ALTER TABLE modules ADD COLUMN done_ok INTEGER'); } catch { /* */ } // v2.46.11 «انتهى» by hand before its end date: confirmed
   D.cur().exec('CREATE TABLE IF NOT EXISTS module_subjects(module_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, PRIMARY KEY(module_id, subject_id))'); try { D.cur().exec('DELETE FROM module_subjects WHERE module_id NOT IN (SELECT id FROM modules)'); } catch { /* first run */ } // v2.29 the subjects of each module (leaders pick from them)
@@ -30,7 +30,7 @@ const daysTo = d => Math.round((Date.parse(d + 'T12:00:00Z') - Date.parse(L.dayS
 
 function list(u, bid) {
   ensure(); if (!canSee(u, bid)) fail(403, 'مش مسموح'); let subs = {}; try { subs = require('./nerdio').subsList(); } catch { /* */ }
-  return all('SELECT * FROM modules WHERE batch_id=? ORDER BY term, ord, id', bid).map(m => ({ ...m, subscribers: subs[m.id] && !subs[m.id].error ? subs[m.id] : null, state: modState(m), track_label: TRACK[m.track] || '', term_label: TERM[m.term] || '', exams: all('SELECT * FROM module_exams WHERE module_id=? ORDER BY date', m.id), subjects: modSubjects(m.id), lectures: (one('SELECT COUNT(*) n FROM lectures WHERE module_id=?', m.id) || {}).n }));
+  return all('SELECT * FROM modules WHERE batch_id=? ORDER BY term, ord, id', bid).map(m => ({ ...m, subscribers: m.nerdio_ok && m.nerdio_course_id && subs[m.id] && subs[m.id].course_id === m.nerdio_course_id ? subs[m.id] : null, state: modState(m), track_label: TRACK[m.track] || '', term_label: TERM[m.term] || '', exams: all('SELECT * FROM module_exams WHERE module_id=? ORDER BY date', m.id), subjects: modSubjects(m.id), lectures: (one('SELECT COUNT(*) n FROM lectures WHERE module_id=?', m.id) || {}).n }));
 }
 function save(u, b) {
   ensure(); const bid = Number(b.batch_id), id = Number(b.id) || null; if (!batchOf(bid)) fail(400, 'الدفعة مش موجودة'); if (!canManage(u, bid)) fail(403, 'المشرف بتاع الدفعة أو الأدمن بس');
@@ -44,7 +44,8 @@ function save(u, b) {
   if (same.length && (!parallel || same.some(m => !m.parallel))) fail(400, `الترتيب ${ord} واخده «${same[0].name}»${parallel ? ' وهو مش بالتوازي' : ''}. ${parallel ? 'خلي الموديولين «بالتوازي»' : 'اختار ترتيب تاني أو علّم «بيمشي بالتوازي»'}.`);
   if (code && one('SELECT 1 FROM modules WHERE batch_id=? AND lower(code)=lower(?) AND id<>?', bid, code, id || 0)) fail(400, 'الكود ده مستخدم لموديول تاني في نفس الدفعة');
   let mid = id;
-  if (id) { const m = one('SELECT * FROM modules WHERE id=? AND batch_id=?', id, bid) || fail(404, 'مش موجود'); run('UPDATE modules SET name=?, code=?, track=?, term=?, ord=?, parallel=?, start_date=?, end_date=? WHERE id=?', name, code, track, term, ord, parallel, sd, ed, m.id); }
+  if (id) { const m = one('SELECT * FROM modules WHERE id=? AND batch_id=?', id, bid) || fail(404, 'مش موجود'); run('UPDATE modules SET name=?, code=?, track=?, term=?, ord=?, parallel=?, start_date=?, end_date=? WHERE id=?', name, code, track, term, ord, parallel, sd, ed, m.id);
+    if ((m.start_date || null) !== (sd || null) || (m.end_date || null) !== (ed || null)) { const t = (a, b2) => `${a || '—'} ← ${b2 || '—'}`; run('INSERT INTO module_log(module_id,action,reason,by_id,at) VALUES(?,?,?,?,?)', m.id, 'dates', `البداية ${t(m.start_date, sd)} · النهاية ${t(m.end_date, ed)}`, (typeof u === 'object' && u && u.id) || null, Date.now()); } } // v2.46.12 who changed the dates, when, from what
   else mid = Number(run('INSERT INTO modules(batch_id,name,code,track,term,ord,parallel,start_date,end_date,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', bid, name, code, track, term, ord, parallel, sd, ed, u.id, Date.now()).lastInsertRowid);
   // exams: the list sent replaces the old one (confirmations kept for unchanged dates)
   if (Array.isArray(b.exams)) {
@@ -58,9 +59,10 @@ function save(u, b) {
 }
 // v2.42 a module that ended is «خلص»; opening it again (a summer course…) needs a reason, and every close/open is kept
 // v2.46.11 the state of a module from its dates: لسه ما بدأش · شغال · في آخره (last 7 days) · انتهى. «انتهى» by hand before its end only when confirmed
-const ST_L = { soon: 'لسه ما بدأش', running: 'شغال', ending: 'في آخره', done: 'انتهى', nodates: 'من غير تواريخ' };
+const ST_L = { soon: 'لسه ما بدأش', running: 'شغال', ending: 'في آخره', done: 'انتهى', nodates: 'من غير تواريخ', noend: 'ناقص تاريخ النهاية' };
 function modState(m, day = L.dayStr()) { let k;
-  if (m.status === 'done' && (m.done_ok || !m.end_date || m.end_date < day)) k = 'done';
+  if (m.status === 'done' && (m.done_ok || (m.end_date && m.end_date < day))) k = 'done';
+  else if (m.status === 'done' && !m.end_date) k = m.start_date ? 'noend' : 'nodates'; // v2.46.12 marked «انتهى» with no end date: not trusted, the dates are asked for
   else if (!m.start_date && !m.end_date) k = 'nodates';
   else if (m.start_date && day < m.start_date) k = 'soon';
   else if (m.end_date && day > m.end_date) k = 'done';
@@ -70,6 +72,7 @@ function modState(m, day = L.dayStr()) { let k;
 function setStatus(u, id, done, reason, confirmEarly = false) {
   ensure(); const m = one('SELECT * FROM modules WHERE id=?', id) || fail(404, 'مش موجود'); if (!canManage(u, m.batch_id)) fail(403, 'مش مسموح');
   if (done && m.end_date && m.end_date >= L.dayStr() && !confirmEarly) { const e = new Error(`الموديول ده تواريخه لسه شغالة (لحد ${m.end_date}). متأكد إنه انتهى؟`); e.status = 409; e.need_confirm = true; throw e; }
+  if (done && !m.end_date && !confirmEarly) { const e = new Error('الموديول ده مالوش تاريخ نهاية. الأحسن تحط تاريخ النهاية وهو هيقفل لوحده. متأكد إنه انتهى؟'); e.status = 409; e.need_confirm = true; throw e; } // v2.46.12
   const why = String(reason || '').trim().slice(0, 300); if (!done && m.status === 'done' && !why) fail(400, 'اكتب سبب إعادة فتح الموديول');
   run('UPDATE modules SET status=?, done_at=?, done_ok=? WHERE id=?', done ? 'done' : 'open', done ? Date.now() : null, done && confirmEarly ? 1 : null, id);
   run('INSERT INTO module_log(module_id,action,reason,by_id,at) VALUES(?,?,?,?,?)', id, done ? 'done' : 'reopen', why || null, u.id, Date.now());
@@ -116,10 +119,12 @@ function examEdit(u, x) {
   const okU = u.role === 'admin' || (u.role === 'supervisor' && m.supervisor_id === u.id) || (u.role === 'coordinator' && m.coordinator_id === u.id); if (!okU) throw Object.assign(new Error('مش مسموح'), { status: 403 });
   const why = String(x.reason || '').trim().slice(0, 300); if (byId && u.role === 'coordinator' && why.length < 3) throw Object.assign(new Error('اكتب سبب التعديل أو المسح'), { status: 400, need_reason: true });
   const d = x.del ? null : day(x.date); if (!x.del && !d) throw Object.assign(new Error('اكتب تاريخ الامتحان'), { status: 400 }); const t = x.del ? null : String(x.title || '').trim().slice(0, 100) || null;
+  const toM = byId && x.move_to && Number(x.move_to) !== mid ? one('SELECT * FROM modules WHERE id=? AND batch_id=?', Number(x.move_to), m.batch_id) : null; if (byId && x.move_to && Number(x.move_to) !== mid && !toM) throw Object.assign(new Error('الموديول ده مش في نفس الدفعة'), { status: 400 }); // v2.46.12 move an exam to another module of the batch
+  if (toM && one('SELECT 1 FROM module_exams WHERE module_id=? AND date=?', toM.id, d)) throw Object.assign(new Error(`الميعاد ده متسجل لموديول ${toM.name} قبل كده`), { status: 400 });
   if (d && one('SELECT 1 FROM module_exams WHERE module_id=? AND date=? AND id<>?', mid, d, byId ? byId.id : 0)) throw Object.assign(new Error('الميعاد ده متسجل للمديول ده قبل كده'), { status: 400 });
   let id = byId && byId.id, what;
   if (x.del) { run('DELETE FROM module_exams WHERE id=?', id); what = `اتمسح ميعاد امتحان ${byId.date}${byId.title ? ` (${byId.title})` : ''}`; }
-  else if (byId) { run('UPDATE module_exams SET date=?, title=?, notified_at=CASE WHEN date<>? THEN NULL ELSE notified_at END WHERE id=?', d, t, d, id); what = `ميعاد الامتحان اتغير: ${byId.date} ← ${d}${t ? ` (${t})` : ''}`; }
+  else if (byId) { run('UPDATE module_exams SET date=?, title=?, module_id=?, notified_at=CASE WHEN date<>? THEN NULL ELSE notified_at END WHERE id=?', d, t, toM ? toM.id : mid, d, id); what = toM ? `امتحان ${d}${t ? ` (${t})` : ''} اتنقل من ${m.name} لـ ${toM.name}` : `ميعاد الامتحان اتغير: ${byId.date} ← ${d}${t ? ` (${t})` : ''}`; }
   else { id = Number(run('INSERT INTO module_exams(module_id,date,title,created_at) VALUES(?,?,?,?)', mid, d, t, Date.now()).lastInsertRowid); what = `ميعاد امتحان جديد: ${d}${t ? ` (${t})` : ''}`; }
   try { require('./autocoord').ensure(); run('INSERT INTO ld_changes(lfile_id,kind,from_id,to_id,reason,by_id,at,batch_id,subject_id) VALUES(?,?,?,?,?,?,?,?,?)', null, 'exam', null, null, `${m.name}: ${what}${why ? ` · السبب: ${why}` : ''}`, u.id, Date.now(), m.batch_id, null); } catch { /* */ }
   D.audit(u.id, 'exam_edit', { module: mid, id, del: !!x.del, date: d, reason: why || null });
@@ -169,11 +174,17 @@ async function tick() {
   // v2.46.11 a module whose end date passed is closed by itself; one marked «انتهى» by hand before its dates (not confirmed) opens again once
   for (const m of all("SELECT * FROM modules WHERE status='open' AND end_date IS NOT NULL AND end_date<>'' AND end_date<?", today)) { run("UPDATE modules SET status='done', done_at=? WHERE id=?", Date.now(), m.id); run('INSERT INTO module_log(module_id,action,reason,by_id,at) VALUES(?,?,?,?,?)', m.id, 'done', 'خلص بتاريخه (لوحده)', null, Date.now()); }
   if (!D.setting('v24611_subtask')) { try { run("UPDATE task_defs SET active=0 WHERE role='cs' AND title LIKE '%أرقام الاشتراكات%'"); } catch { /* */ } run("INSERT INTO settings(key,value) VALUES('v24611_subtask','1') ON CONFLICT(key) DO NOTHING"); } // v2.46.11 the numbers come from Nerdio every day now
+  for (const m of all("SELECT * FROM modules WHERE status='done' AND COALESCE(done_ok,0)=0 AND (end_date IS NULL OR end_date='' OR end_date>=?) AND id IN (SELECT module_id FROM module_exams WHERE date>=?)", today, today)) { // v2.46.12 «انتهى» but an exam is still ahead → open again
+    run("UPDATE modules SET status='open', done_at=NULL WHERE id=?", m.id); run('INSERT INTO module_log(module_id,action,reason,by_id,at) VALUES(?,?,?,?,?)', m.id, 'reopen', 'اتعلّم انتهى وعليه امتحان لسه جاي: رجع شغال لوحده', null, Date.now()); }
+  if (!D.setting('v24612_exams')) { try { const SD = require('./subjdict'); for (const e of all('SELECT e.*, m.batch_id, m.name mname, m.nerdio_module mnx FROM module_exams e JOIN modules m ON m.id=e.module_id WHERE e.title IS NOT NULL')) { // v2.46.12 «امتحان كيسز باطنة» put under Movement → Internal Medicine
+      if (Math.max(SD.fit(e.title, e.mname), SD.fit(e.title, e.mnx || '')) > 0) continue; const f = all('SELECT * FROM modules WHERE batch_id=? AND id<>?', e.batch_id, e.module_id).filter(m => Math.max(SD.fit(e.title, m.name), SD.fit(e.title, m.nerdio_module || '')) === 2);
+      if (f.length === 1 && !one('SELECT 1 x FROM module_exams WHERE module_id=? AND date=?', f[0].id, e.date)) run('UPDATE module_exams SET module_id=? WHERE id=?', f[0].id, e.id); } } catch (er) { console.error('v24612 exams', er.message); }
+    run("INSERT INTO settings(key,value) VALUES('v24612_exams','1') ON CONFLICT(key) DO NOTHING"); }
   if (!D.setting('v24611_exams')) { mergeExams(); run("INSERT INTO settings(key,value) VALUES('v24611_exams','1') ON CONFLICT(key) DO NOTHING"); } // v2.46.11 one source of exams
   else if (one('SELECT 1 x FROM exams LIMIT 1')) mergeExams();
   if (!D.setting('v24611_mod')) { for (const m of all("SELECT * FROM modules WHERE status='done' AND COALESCE(done_ok,0)=0 AND end_date IS NOT NULL AND end_date>=?", today)) { run("UPDATE modules SET status='open', done_at=NULL WHERE id=?", m.id); run('INSERT INTO module_log(module_id,action,reason,by_id,at) VALUES(?,?,?,?,?)', m.id, 'reopen', 'اتعلّم انتهى قبل تاريخه: رجع شغال حسب تواريخه', null, Date.now()); } run("INSERT INTO settings(key,value) VALUES('v24611_mod','1') ON CONFLICT(key) DO NOTHING"); }
   { const k = 'mnd:' + today; if (!one('SELECT 1 FROM alert_log WHERE key=?', k)) { run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', k, Date.now()); const by = {};
-    for (const m of all("SELECT m.*, b.code, b.supervisor_id FROM modules m JOIN batches b ON b.id=m.batch_id WHERE m.status='open' AND b.active=1 AND (m.start_date IS NULL OR m.start_date='' OR m.end_date IS NULL OR m.end_date='')")) (by[m.supervisor_id] ||= []).push(m);
+    for (const m of all("SELECT m.*, b.code, b.supervisor_id FROM modules m JOIN batches b ON b.id=m.batch_id WHERE (m.status='open' OR COALESCE(m.done_ok,0)=0) AND b.active=1 AND (m.start_date IS NULL OR m.start_date='' OR m.end_date IS NULL OR m.end_date='')")) (by[m.supervisor_id] ||= []).push(m);
     for (const [sid, ms] of Object.entries(by)) notify([Number(sid)], `📚 فيه ${ms.length} موديول مفتوح من غير تواريخ (بداية ونهاية):\n${ms.slice(0, 15).map(m => `• ${m.code} · ${m.name}`).join('\n')}\nحط التواريخ من «📚 الموديولات» عشان حالتها تتحسب صح.`); } }
   if (Date.now() - (lastLink[D.aid()] || 0) > 30 * 60e3) { lastLink[D.aid()] = Date.now(); try { linkLectures(); } catch (e) { console.error('link lectures', e.message); } }
   for (const e of all('SELECT * FROM module_exams WHERE date>=? AND date<=?', today, L.dayStr(Date.now() + 7 * 864e5))) {
@@ -211,6 +222,8 @@ function allModules(u) { ensure(); const ids = L.batchIds(u), inB = ids ? ` AND 
 // v2.46.11 one source of exams: the module. An old batch exam goes to its module (the one running around its date, or by its name); the same exam twice is kept once
 function examModule(bid, date, name) { ensure(); const ms = all('SELECT * FROM modules WHERE batch_id=? ORDER BY term, ord, id', bid); if (!ms.length) return null; if (ms.length === 1) return ms[0].id;
   const nm = String(name || '').toLowerCase(), byName = ms.filter(m => nm && (nm.includes(String(m.name).toLowerCase()) || (m.code && nm.includes(String(m.code).toLowerCase())))); if (byName.length === 1) return byName[0].id;
+  { const SD = require('./subjdict'), t = Date.parse(date), live = m => !m.start_date || Date.parse(m.start_date) - 30 * 864e5 <= t; // v2.46.12 the subject in the exam's title («باطنة» → Internal Medicine), by the dictionary
+    for (const lvl of [2, 1]) { const f = ms.filter(m => live(m) && (SD.fit(name || '', m.name) >= lvl || SD.fit(name || '', m.nerdio_module || '') >= lvl)); if (f.length === 1) return f[0].id; } }
   const t = Date.parse(date), near = ms.filter(m => m.start_date && Date.parse(m.start_date) <= t && (!m.end_date || Date.parse(m.end_date) + 21 * 864e5 >= t)).sort((a, b) => Math.abs(Date.parse(a.end_date || date) - t) - Math.abs(Date.parse(b.end_date || date) - t));
   if (near.length) return near[0].id; const open = ms.filter(m => m.status === 'open'); return open.length === 1 ? open[0].id : null; }
 function addExam(bid, date, title, uid, mid = null) { ensure();

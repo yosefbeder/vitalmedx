@@ -422,7 +422,8 @@ function batchRows(u) {
       const ls = all('SELECT * FROM lectures WHERE batch_id=?', b.id), sb = latestSubs(b.id);
       const days = b.exam_date ? Math.ceil((Date.parse(b.exam_date + 'T00:00:00Z') - Date.parse(dayStr() + 'T00:00:00Z')) / DAY) : null;
       const revisions = ls.filter(l => l.type === 'revision' && delivered(l)).length;
-      return { ...b, subs: sb[0]?.count ?? null, subs_prev: sb[1]?.count ?? null, subs_day: sb[0]?.day ?? null, lectures: ls.filter(l => delivered(l) && l.type !== 'revision').length,
+      const nxs = (() => { try { return one("SELECT SUM(s.subs) n, MAX(s.at) at FROM module_subs s JOIN modules m ON m.id=s.module_id WHERE m.batch_id=? AND m.status='open' AND m.nerdio_ok=1 AND s.course_id=m.nerdio_course_id AND s.error IS NULL", b.id); } catch { return null; } })(); // v2.46.12 from Nerdio every day (the running modules)
+      return { ...b, subs: nxs && nxs.n != null ? nxs.n : sb[0]?.count ?? null, subs_src: nxs && nxs.n != null ? 'nerdio' : 'hand', subs_prev: nxs && nxs.n != null ? null : sb[1]?.count ?? null, subs_day: nxs && nxs.n != null ? dayStr(nxs.at) : sb[0]?.day ?? null, lectures: ls.filter(l => delivered(l) && l.type !== 'revision').length,
         revisions, qfiles: ls.filter(l => l.q_at && !l.no_q).length, lateNow: ls.filter(l => lectureState(l) === 'late').length,
         problems: (one("SELECT COUNT(*) n FROM tickets WHERE kind='problem' AND batch_id=? AND closed_at IS NULL", b.id) || {}).n,
         exam_days: days, exam_alert: days != null && days >= 0 && days <= num('exam_alert_days') && revisions === 0 };
@@ -520,7 +521,7 @@ function dailyReport(u, t = now()) {
       team.push({ id: s.id, name: s.name, role: 'supervisor', missing: has ? [] : ['التقرير اليومي'], total: 1, done: has ? 1 : 0 });
     }
     const stale = all('SELECT b.code, (SELECT MAX(day) FROM subs s WHERE s.batch_id=b.id) last FROM batches b WHERE b.active=1').filter(b => !b.last || (Date.parse(day + 'T00:00:00Z') - Date.parse(b.last + 'T00:00:00Z')) / DAY > 7);
-    team.push({ id: 0, name: 'خدمة العملاء', role: 'cs', missing: stale.length ? [`تسجيل اشتراكات ${stale.length} دفعة عدّى عليها أكتر من 7 أيام${stale.length <= 6 ? ` (${stale.map(b => b.code).join('، ')})` : ''}`] : [], total: 1, done: stale.length ? 0 : 1 });
+    if (setting('subs_by_hand') === '1') team.push({ id: 0, name: 'خدمة العملاء', role: 'cs', missing: stale.length ? [`تسجيل اشتراكات ${stale.length} دفعة عدّى عليها أكتر من 7 أيام${stale.length <= 6 ? ` (${stale.map(b => b.code).join('، ')})` : ''}`] : [], total: 1, done: stale.length ? 0 : 1 });
   }
   // delivered today
   const dl = all(`SELECT * FROM lectures WHERE ${bw} AND video_at IS NOT NULL AND q_at IS NOT NULL AND MAX(video_at,q_at)>=? AND MAX(video_at,q_at)<?`, t0, t1)

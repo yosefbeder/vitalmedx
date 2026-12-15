@@ -218,6 +218,7 @@ async function tickOne() {
     try { await doctorQDigest(); } catch (e) { console.error('doctor question digest', e); }
     try { await require('./feedback').tick(); } catch (e) { console.error('fb tick', e); }
     try { await require('./modules').tick(); } catch (e) { console.error('modules tick', e); }
+    try { const c = require('./cleanup').tick(); if (c) console.log('cleanup', JSON.stringify(c)); } catch (e) { console.error('cleanup', e.message); } // v2.46.12 nightly
     try { await require('./leaders').tick(); } catch (e) { console.error('leaders tick', e); }
     try { await require('./nxverify').tellNew(); } catch (e) { console.error('nerdio check', e.message); } // v2.46.7
     try { await require('./coordtasks').warnTick(); } catch (e) { console.error('coord warn', e.message); }

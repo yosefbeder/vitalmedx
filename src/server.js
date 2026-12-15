@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.11';
+const VERSION = '2.46.12';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -448,7 +448,8 @@ route('GET', '/api/lfiles', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش
 route('GET', '/api/lfiles/stats', async ({ u, q }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return LD.stats(u, Number(q.days) || 30); });
 route('GET', '/api/lfiles/search', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return LD.search(u, q); });
 route('POST', '/api/lfiles/ai-search', async ({ u, body }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return ldErr(() => LD.aiSearch(u, body)); });
-route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } const mean = LD.meanOf(f);
+const SIM_C = new Map();
+route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; const sk = `${D.aid()}|${f.id}|${f.title}|${f.batch_id}`, sc = SIM_C.get(sk); if (sc && Date.now() - sc.at < 120e3) sim = sc.sim; else { try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } if (SIM_C.size > 500) SIM_C.clear(); SIM_C.set(sk, { at: Date.now(), sim }); } /* v2.46.12 kept 2 min */ const mean = LD.meanOf(f);
   let old_same = null; try { const r = require('./docindex').result('f' + f.id); const o = r && (r.old || []).find(x => x.content >= ((r.th || {}).review || 75)); if (o) old_same = { ref: o.ref, title: o.title, content: o.content, same: o.content >= ((r.th || {}).same || 90), module: o.module || null }; } catch { /* */ } // v2.46.5 the compare with LAST YEAR's file, shown on top
   return { file: LD.row(f), similar: sim.slice(0, 12), mean: mean ? mean.list : null, mean_note: mean ? mean.note : null, old_same, cmp: LD.cmpOf(f, true) }; });
 route('POST', '/api/lfiles/:id/ai-compare', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return ldErr(async () => { if (!LD.canAct(u, f) && u.role !== 'cs') fail(403, 'مش مسموح'); const r = await LD.meanRun(f.id); if (!r) return LD.aiCompare(u, f); return r.list; }); });
@@ -532,7 +533,7 @@ route('GET', '/api/modules-unplaced', async ({ u }) => { if (!['admin', 'supervi
 route('POST', '/api/lectures/:id/module', async ({ u, p, body }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); try { return MOD.placeLecture(u, int(p.id), int(body.module_id)); } catch (e) { fail(e.status || 400, e.message); } });
 route('DELETE', '/api/batch-modules/:id', async ({ u, p }) => { try { return MOD.remove(u, int(p.id)); } catch (e) { fail(e.status || 400, e.message); } });
 route('POST', '/api/module-exams', async ({ u, body }) => { try { return MOD.examEdit(u, { module_id: int(body.module_id), date: body.date, title: body.title }); } catch (e) { fail(e.status || 400, e.message); } }); // v2.46.7 the follower too
-route('PATCH', '/api/module-exams/:id', async ({ u, p, body }) => { try { return MOD.examEdit(u, { id: int(p.id), date: body.date, title: body.title, reason: body.reason }); } catch (e) { fail(e.status || 400, e.message); } });
+route('PATCH', '/api/module-exams/:id', async ({ u, p, body }) => { try { return MOD.examEdit(u, { id: int(p.id), date: body.date, title: body.title, reason: body.reason, move_to: int(body.move_to) || null }); } catch (e) { fail(e.status || 400, e.message); } });
 route('DELETE', '/api/module-exams/:id', async ({ u, p, q }) => { try { return MOD.examEdit(u, { id: int(p.id), del: true, reason: q.reason }); } catch (e) { fail(e.status || 400, e.message); } });
 route('GET', '/api/exams', async ({ u, q }) => { if (u.role === 'doctor') fail(403, 'مش مسموح'); return MOD.exams(u, { all: q.all === '1' }); });
 route('POST', '/api/exams/:id/confirm', async ({ u, p, body }) => { try { return MOD.confirm(u, int(p.id), String(body.kind || ''), str(body.note, 500)); } catch (e) { fail(e.status || 400, e.message); } });
@@ -1716,7 +1717,9 @@ const server = http.createServer(async (req, res) => {
 // v2.46.10 speed: switching between the dashboard and the decisions doesn't redo the heavy work every time (15 s, per person; any change in the academy clears it). Slow pages are noted for the checkup
 const FAST_MS = Number(process.env.VMX_FAST_MS ?? 15000), FAST = new Map(), FAST_ROUTES = new Set(['/api/home', '/api/ac/overview', '/api/checklist', '/api/lfiles', '/api/lfiles/stats', '/api/alerts']), SLOW = [];
 const fastKey = (u, url) => { try { return `${D.aid()}|${u.id}|${url.pathname}${url.search}`; } catch { return null; } };
-function fastClear() { try { const a = D.aid() + '|'; for (const k of FAST.keys()) if (k.startsWith(a)) FAST.delete(k); } catch { FAST.clear(); } }
+// v2.46.12 a change empties the changer's own pages; everybody else's are marked old: the home / decisions pages then open at once with the last copy (≤ 2 min) and refresh behind it
+const SWR = new Set(['/api/home', '/api/ac/overview']), SWR_MS = 120e3;
+function fastClear(u) { try { const a = D.aid() + '|', me = u ? `${a}${u.id}|` : null; for (const [k, v] of FAST) { if (!k.startsWith(a)) continue; if (me && k.startsWith(me)) FAST.delete(k); else v.stale = true; } } catch { FAST.clear(); } }
 async function handle(req, res, r, url, pathname) {
   const t0 = Date.now();
   try {
@@ -1724,10 +1727,12 @@ async function handle(req, res, r, url, pathname) {
     if (u && require('./vis').guard(u, pathname)) fail(403, 'الجزء ده مقفول لدورك'); // v2.40 the owner chose what this role sees
     const { body, files } = req.method === 'GET' ? { body: {}, files: {} } : await parse(req);
     const p = r.re.exec(pathname).groups || {};
-    if (req.method !== 'GET') fastClear();
+    if (req.method !== 'GET') fastClear(u);
     const fk = FAST_MS > 0 && req.method === 'GET' && u && FAST_ROUTES.has(r.pattern) && !url.searchParams.has('fresh') && req.headers['x-fresh'] !== '1' ? fastKey(u, url) : null, hit = fk && FAST.get(fk);
-    if (hit && Date.now() - hit.at < FAST_MS) return send(res, 200, hit.out);
-    const out = await require('./claude').actor.run(u ? { id: u.id, name: u.name } : null, () => r.fn({ req, res, u, body, files, q: Object.fromEntries([...url.searchParams].map(([k, v]) => [k, L.toEn(v)])), p }));
+    if (hit && !hit.stale && Date.now() - hit.at < FAST_MS) return send(res, 200, hit.out);
+    const runFn = () => require('./claude').actor.run(u ? { id: u.id, name: u.name } : null, () => r.fn({ req, res, u, body, files, q: Object.fromEntries([...url.searchParams].map(([k, v]) => [k, L.toEn(v)])), p }));
+    if (hit && SWR.has(r.pattern) && Date.now() - hit.at < SWR_MS) { send(res, 200, hit.out); if (!hit.busy) { hit.busy = true; setImmediate(async () => { try { const o2 = await runFn(); if (o2) FAST.set(fk, { at: Date.now(), out: o2 }); } catch { FAST.delete(fk); } }); } return; }
+    const out = await runFn();
     if (req.method !== 'GET' && u && !r.noAudit) try { logAction(req, u, r, pathname, p, body); } catch (e) { console.error('audit', e.message); }
     if (fk && out && !res.headersSent) { if (FAST.size > 2000) FAST.clear(); FAST.set(fk, { at: Date.now(), out }); }
     if (!res.headersSent) send(res, 200, out ?? { ok: true });

@@ -181,17 +181,15 @@ async function lectureByFile(chat, u, d, m) {
   if (!r || !r.ok) return say(chat, 'الملف ده ماتقراش كويس. اكتب اسم المحاضرة بدل الملف.', menu());
   const T = r.th || require('./docindex').th(), x = [...(r.current || []), ...(r.old || [])].find(y => y.same_file || y.content >= T.review), v = !x && (r.nerdio || []).find(y => y.content != null && y.content >= T.review);
   if (!x && !v) return say(chat, `📚 الملف ده مش شبه أي محاضرة عندنا في الدفعة دي، يعني لسه ما وصلتناش.`, menu());
-  const LD = require('./leaders'), ps = x ? LD.prevStatus(x.ref || (x.lecture_id ? 'l' + x.lecture_id : null)) : null;
-  const st = ps ? ({ done: 'اتشرحت ونزلت ✅', doctor: 'عند الدكتور، بتتشرح ⏳', cycle: 'وصلتنا وبتتجهز ⏳', old: 'اتشرحت السنة اللي فاتت ✅ (موجودة على المنصة)', nerdio: 'على نيرديو ✅', moved: 'اتشرحت قبل كده ✅' })[ps.key] || ps.st : 'على نيرديو ✅';
+  const LD = require('./leaders'), lf = x ? LD.lifeOf(x.ref || (x.lecture_id ? 'l' + x.lecture_id : null)) : null; // v2.46.12 the lecture's life
+  const st = lf ? lf.st : '✅ موجودة على المنصة';
   return say(chat, `📚 «${x ? x.title : v.title}» (تطابق ${x ? (x.same_file ? 100 : x.content) : v.content}%)\nالحالة: ${st}`, menu());
 }
-async function lectureAnswer(chat, u, d, text) {
-  setStep(chat, null); const LD = require('./leaders');
-  const hits = LD.search({ role: 'admin' }, { batch_id: d.batch_id, module_id: d.module_id || undefined, q: text }).slice(0, 4);
+async function lectureAnswer(chat, u, d, text) { // v2.46.12 the lecture's life (explained? when?), found from the leaders' files too
+  setStep(chat, null); const LD = require('./leaders'), hits = LD.csFind(d.batch_id, d.module_id || null, text);
   const nx = d.module_id ? (() => { try { return require('./oldyear').nerdioOnly(d.module_id, text).slice(0, 2); } catch { return []; } })() : [];
-  if (!hits.length && !nx.length) return say(chat, `مش لاقي محاضرة قريبة من «${text}» في الدفعة دي. جرّب اسم تاني.`, menu());
-  const lab = x => x.status === 'done' ? 'اتشرحت ونزلت ✅' : x.status === 'doctor' ? 'عند الدكتور، بتتشرح ⏳' : ['new', 'sup'].includes(x.status) ? 'وصلتنا وبتتجهز ⏳' : x.status === 'dup' ? 'اتشرحت قبل كده ✅' : x.status === 'cancel' ? 'اتلغت' : x.status === 'reused' ? 'نزلت ✅' : x.status_label || '';
-  return say(chat, `📚 ${[...hits.map(x => `«${x.title}»: ${lab(x)}`), ...nx.map(x => `«${x.title}»: على نيرديو ✅`)].join('\n')}`, menu());
+  if (!hits.length && !nx.length) return say(chat, `مش لاقي محاضرة قريبة من «${text}» في الدفعة دي. جرّب اسم تاني، أو ابعت الملف نفسه.`, menu());
+  return say(chat, `📚 ${[...hits.map(x => `«${x.title}»\n   ${x.st}`), ...nx.map(x => `«${x.title}»\n   ✅ موجودة على المنصة`)].join('\n\n')}`, menu());
 }
 // the question goes into the normal flow (batch follower → doctor); the answer comes back on the team bot like any question
 async function questionSave(chat, u, d, body) {

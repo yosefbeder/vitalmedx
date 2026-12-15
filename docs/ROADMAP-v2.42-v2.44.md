@@ -191,6 +191,16 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 - The follower's daily tasks are measured by themselves (12 tasks, work hours only, a warning an hour before); the new score: tasks 40 · decisions' accuracy 20 · reviews 10 · meeting 10 · subscriptions 10 · ideas 5 (the supervisor rates) · complaints 5. Months before the update keep the old score.
 - «مين يقرر في المقارنة» defaults to both; periodic revisions go to the follower and the supervisor (either sends).
 
+## v2.46.12 delivered
+- The same file to the same batch is never stopped: a note «sent before to Dr X on day Y (state)», whoever sends chooses «كمّل»; deleted lectures don't count; the team's automatic sending only notes it.
+- A leaders' file ≥ 90% like a lecture / file of the same batch this year is closed by itself and listed in «♻️ اتقفلت لوحدها» (alert to the follower; «✅ تمام، مقفول» / «🆕 تتشرح برضو»). A file holding an older lecture whole (+ more pages) is red: «محاضرة #X كلها جوه الملف ده».
+- Customer service lecture search (bot): the leaders' files of every module + the pages' text; each answer is the lecture's life (uploaded / delivered / at the doctor until day X / just arrived); a copy shows the lecture it copies.
+- A medical subjects dictionary (English, Arabic, short forms, common typos; subject + kind + part): look-alike subjects, the warning when adding one, exams placed in their module by their title; old exams on a wrong module moved; 📦 moves an exam by hand.
+- Modules: «انتهى» with no end date → «ناقص تاريخ النهاية» (asks first); a module with an exam still ahead opens again; date changes are logged.
+- Nerdio subscribers: shown only for the linked course; «0 students» / «can't read» → «راجع الربط»; the batches page takes the number from Nerdio; the customer service «record subscriptions» item removed (setting subs_by_hand brings it back).
+- Leaders' bot: cancel sentences («وقف الملف هذا خلاص») cancel the file and are never a title; old titles fixed.
+- Faster: home / decisions open at once from the last copy (≤ 2 min) and refresh behind; indexes; similar files kept 2 min. Nightly cleanup (old bot steps, unfinished drafts, unused page pictures); never lectures, files, AI work, money, activity log.
+
 ## v2.46.11 delivered
 - Bots: «⬅️ رجوع» and «✖️ إلغاء» on every step of every flow (team, leaders, customer service), also by typing «إلغاء / رجوع». A new lecture with several running modules asks which module (buttons).
 - Leaders' bot: words like «خلصت / لا خلاص / تمام» end the sending, never become a file title; old files titled that way take their file name.

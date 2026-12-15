@@ -2,16 +2,15 @@
 // v2.46.11 the same subject written twice (Pathology / pathology / Patho / Pathology 1…): find look-alikes, warn before adding one, and merge two into one
 const D = require('./db');
 const { one, all, run } = D;
-const norm = s => String(s || '').toLowerCase().replace(/[ً-ْ]/g, '').replace(/^(ال|the\s+)/, '').replace(/[^a-z0-9؀-ۿ]+/g, '').replace(/(ies)$/, 'y').replace(/([a-z]{4,})s$/, '$1');
-function lev(a, b) { if (a === b) return 0; const m = a.length, n = b.length; if (!m || !n) return m + n; let p = Array.from({ length: n + 1 }, (_, j) => j);
-  for (let i = 1; i <= m; i++) { const c = [i]; for (let j = 1; j <= n; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = c; } return p[n]; }
-function alike(a, b) { const x = norm(a), y = norm(b); if (!x || !y) return false; if (x === y) return true; const dx = (x.match(/\d+$/) || [''])[0], dy = (y.match(/\d+$/) || [''])[0]; if (dx && dy && dx !== dy) return false; /* Anatomy 1 ≠ Anatomy 2 */ const s = x.length < y.length ? x : y, l = s === x ? y : x;
-  if (s.length >= 4 && l.startsWith(s)) return true; return Math.min(x.length, y.length) >= 5 && lev(x, y) <= (Math.max(x.length, y.length) >= 9 ? 2 : 1); }
+// v2.46.12 the medical subjects dictionary decides (subjdict.js): same subject + same kind (theory / practical / revision / OSCE) + same part (CNS / PNS)
+const SD = require('./subjdict');
+const norm = SD.norm;
+function alike(a, b) { const x = SD.parse(a), y = SD.parse(b); return x.key === y.key && (x.subjects.length > 0 || x.rest.length > 0); }
 const similar = (name, exceptId = 0) => all('SELECT id, name, active FROM subjects WHERE id<>?', exceptId).filter(s => alike(s.name, name));
-function groups() { const ss = all('SELECT id, name, active FROM subjects ORDER BY id'), seen = new Set(), out = [];
-  for (const s of ss) { if (seen.has(s.id)) continue; const g = ss.filter(t => t.id !== s.id && !seen.has(t.id) && alike(s.name, t.name)); if (!g.length) continue; [s, ...g].forEach(t => seen.add(t.id));
-    out.push([s, ...g].map(t => ({ ...t, lectures: (one('SELECT COUNT(*) n FROM lectures WHERE subject_id=?', t.id) || {}).n, doctors: (one("SELECT COUNT(*) n FROM doctor_subjects WHERE subject_id=? AND status='approved'", t.id) || {}).n }))); }
-  return out; }
+function groups() { const by = {};
+  for (const s of all('SELECT id, name, active FROM subjects ORDER BY id')) { const p = SD.parse(s.name); if (!p.subjects.length && !p.rest.length) continue; (by[p.key] ||= []).push(s); }
+  return Object.values(by).filter(g => g.length > 1).map(g => g.map(t => ({ ...t, lectures: (one('SELECT COUNT(*) n FROM lectures WHERE subject_id=?', t.id) || {}).n, doctors: (one("SELECT COUNT(*) n FROM doctor_subjects WHERE subject_id=? AND status='approved'", t.id) || {}).n }))
+    .sort((a, b) => b.lectures - a.lectures || b.doctors - a.doctors || a.id - b.id)); }
 // every table with a subject_id column moves to the kept subject; a row that would repeat (same doctor + subject…) is dropped
 function merge(u, keep, drop) { keep = Number(keep); drop = Number(drop); if (!keep || !drop || keep === drop) throw Object.assign(new Error('اختار المادتين'), { status: 400 });
   const K = one('SELECT * FROM subjects WHERE id=?', keep), X = one('SELECT * FROM subjects WHERE id=?', drop); if (!K || !X) throw Object.assign(new Error('المادة مش موجودة'), { status: 404 });

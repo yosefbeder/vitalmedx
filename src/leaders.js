@@ -38,9 +38,10 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS leader_log(leader_id INTEGER, kind TEXT, day TEXT, PRIMARY KEY(leader_id, kind, day));`);
   for (const c of ['by_user INTEGER', 'batch_id INTEGER']) { try { D.cur().exec('ALTER TABLE leader_msgs ADD COLUMN ' + c); } catch {} }
   for (const c of ['src TEXT', 'src_leader INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} }
-  for (const c of ['mean_cmp TEXT', 'mean_at INTEGER', 'nx_show TEXT', 'prio INTEGER', 'mod_pick INTEGER', 'arch_at INTEGER', 'arch_sha1 TEXT', 'arch_note TEXT', 'team_go_at INTEGER', 'team_go_by INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} } // v2.45 the compare by meaning, done by itself
+  for (const c of ['mean_cmp TEXT', 'auto_dup_at INTEGER', 'dup_pct INTEGER', 'dup_ok_at INTEGER', 'dup_ok_by INTEGER', 'mean_at INTEGER', 'nx_show TEXT', 'prio INTEGER', 'mod_pick INTEGER', 'arch_at INTEGER', 'arch_sha1 TEXT', 'arch_note TEXT', 'team_go_at INTEGER', 'team_go_by INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} } // v2.45 the compare by meaning, done by itself
   try { D.cur().exec("ALTER TABLE leaders ADD COLUMN kind TEXT NOT NULL DEFAULT 'leader'"); } catch {} // v2.45 a student can be added to the bot too (sends files like a leader, not counted as a leader)
   // v2.46.11 files named by a command typed by mistake («لا خلاص», «<<خلصت>>», «تمام»): their name comes from the file
+  if (!setting('v24612_titles')) { try { for (const f of all("SELECT id, title, file_name FROM lfiles WHERE title IS NOT NULL")) if (isJunkTitle(f.title) && f.file_name) run('UPDATE lfiles SET title=? WHERE id=?', fileTitle(f), f.id); } catch (e) { console.error('v24612 titles', e.message); } run("INSERT INTO settings(key,value) VALUES('v24612_titles','1') ON CONFLICT(key) DO NOTHING"); } // v2.46.12 the wider rule («وقف الملف هذا خلاص»)
   if (!setting('v24611_titles')) { try { for (const f of all("SELECT id, title, file_name FROM lfiles WHERE title IS NOT NULL")) if (isJunkTitle(f.title) && f.file_name) run('UPDATE lfiles SET title=? WHERE id=?', fileTitle(f), f.id); } catch (e) { console.error('v24611 titles', e.message); } run("INSERT INTO settings(key,value) VALUES('v24611_titles','1') ON CONFLICT(key) DO NOTHING"); }
 }
 const one = (s, ...a) => D.one(s, ...a), all = (s, ...a) => D.all(s, ...a), run = (s, ...a) => D.run(s, ...a);
@@ -121,7 +122,11 @@ function newCode() { for (;;) { const c = String(crypto.randomInt(100000, 999999
 // a lecture link in a message: the URL (also hidden text links), and whatever text came with it as the name
 // v2.46.11 «خلصت», «لا خلاص», «<<خلصت>>», «تمام»…: a command, never the name of a lecture
 const isDone = t => /^(لا\s+)?(خلصت|خلصنا|خلاص|خلص|تم|done|finish(ed)?|\/done|كده خلاص|بس كده)$/i.test(String(t || '').replace(/[^\p{L}\p{N}\s/]+/gu, ' ').replace(/\s+/g, ' ').trim());
-const isJunkTitle = t => isDone(t) || /^(تمام|اوك|أوك|ok|okay|شكرا|شكرًا|لا|ايوه|أيوه|اه|آه|\.|\?)$/i.test(String(t || '').replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim()) || String(t || '').replace(/[^\p{L}\p{N}]+/gu, '').length < 2;
+// v2.46.12 a sentence made only of stop / cancel / done words («وقف الملف هذا خلاص», «الغي ده», «مش عايزه») is a message, never a title
+const STOPW = new Set(['وقف', 'اوقف', 'أوقف', 'وقفه', 'الغي', 'ألغي', 'الغى', 'الغيه', 'إلغاء', 'الغاء', 'امسح', 'امسحه', 'شيل', 'شيله', 'cancel', 'stop', 'delete', 'خلاص', 'خلص', 'خلصت', 'خلصنا', 'تم', 'done', 'الملف', 'ملف', 'المحاضره', 'المحاضرة', 'محاضره', 'محاضرة', 'هذا', 'هذه', 'ده', 'دي', 'دا', 'ديه', 'دول', 'كده', 'كدا', 'بس', 'مش', 'عايز', 'عايزه', 'عاوز', 'عاوزه', 'لا', 'لأ', 'يا', 'معلش', 'غلط', 'بالغلط', 'the', 'file', 'this', 'it', 'please', 'لو', 'سمحت', 'تمام', 'اوك', 'ok']);
+const STOPV = /^(وقف|اوقف|أوقف|وقفه|الغي|ألغي|الغى|الغيه|إلغاء|الغاء|امسح|امسحه|شيل|شيله|cancel|stop|delete|غلط|بالغلط|خلاص|خلص|خلصت|تم|done)$/i;
+const stopSentence = t => { const ws = String(t || '').replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim().split(/\s+/).filter(Boolean); return ws.length > 0 && ws.length <= 8 && ws.every(w => STOPW.has(w.toLowerCase())) && ws.some(w => STOPV.test(w)); };
+const isJunkTitle = t => isDone(t) || stopSentence(t) || /^(تمام|اوك|أوك|ok|okay|شكرا|شكرًا|لا|ايوه|أيوه|اه|آه|\.|\?)$/i.test(String(t || '').replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim()) || String(t || '').replace(/[^\p{L}\p{N}]+/gu, '').length < 2;
 const fileTitle = f => String(f.file_name || 'file').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 function linkOf(m) {
   const t = L.toEn(m.text || m.caption || ''), ents = m.entities || m.caption_entities || [];
@@ -225,7 +230,7 @@ async function onUpdate(aid, u) {
     const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat);
     if (d && text && st.step === 'newsubj' && d.step === 'subject') return addSubject(chat, ld, d, text);
     if (d && text) {
-      if (d.step === 'title') { if (isJunkTitle(text)) return say(chat, `«${text.slice(0, 30)}» مش اسم محاضرة. اكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle) أو دوس «📄 استخدم اسم الملف».`).then(() => prompt(chat, d)); run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
+      if (d.step === 'title') { if (stopSentence(text) && /(^|\s)(وقف|اوقف|أوقف|الغي|ألغي|الغى|الغيه|امسح|امسحه|شيل|شيله|cancel|stop|delete)(\s|$)/i.test(text)) return draftCancel(chat, d); /* v2.46.12 «وقف الملف هذا خلاص» = cancel this file */ if (isJunkTitle(text)) return say(chat, `«${text.slice(0, 30)}» مش اسم محاضرة. اكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle) أو دوس «📄 استخدم اسم الملف».`).then(() => prompt(chat, d)); run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
       if (d.step === 'subject' && !d.mod_pick && parallelModules(d).length >= 2) return prompt(chat, d); // pick the module first
       if (d.step === 'subject') { // typed subject: match it against the academy's list
         const hits = rank(text, subjectsAll(), s => s.name, 0.3).slice(0, 5); const exact = hits.find(h => normText(h.name) === normText(text));
@@ -293,7 +298,7 @@ async function onStaff(chat, sf, m, text) {
   if (d && text) { actor.batch_id = d.batch_id;
     if (st.step === 'newsubj' && d.step === 'subject') return addSubject(chat, actor, d, text);
     if (d.step === 'batch' || d.step === 'src') return prompt(chat, d);
-    if (d.step === 'title') { if (isJunkTitle(text)) return say(chat, `«${text.slice(0, 30)}» مش اسم محاضرة. اكتب اسم المحاضرة أو دوس «📄 استخدم اسم الملف».`).then(() => prompt(chat, d)); run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
+    if (d.step === 'title') { if (stopSentence(text) && /(^|\s)(وقف|اوقف|أوقف|الغي|ألغي|الغى|الغيه|امسح|امسحه|شيل|شيله|cancel|stop|delete)(\s|$)/i.test(text)) return draftCancel(chat, d); /* v2.46.12 «وقف الملف هذا خلاص» = cancel this file */ if (isJunkTitle(text)) return say(chat, `«${text.slice(0, 30)}» مش اسم محاضرة. اكتب اسم المحاضرة أو دوس «📄 استخدم اسم الملف».`).then(() => prompt(chat, d)); run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
     if (d.step === 'subject' && !d.mod_pick && parallelModules(d).length >= 2) return prompt(chat, d);
     if (d.step === 'subject') { const hits = rank(text, subjectsAll(), s_ => s_.name, 0.3).slice(0, 5); const exact = hits.find(h => normText(h.name) === normText(text)); if (exact) return pickSubject(chat, d, exact.id);
       setState(chat, 'idle', { raw: text.slice(0, 80) }); return say(chat, hits.length ? 'تقصد أنهي مادة؟' : 'مش لاقي المادة دي في القايمة.', ik([...hits.map(h => [{ text: h.name, callback_data: `ld:s:${h.id}` }]), [{ text: `➕ ضيف «${text.slice(0, 30)}» مادة جديدة`, callback_data: 'ld:sa' }]])); }
@@ -579,15 +584,17 @@ function cmpRows(r) { const T = r.th || { same: 90, review: 75 }, bc = x => x &&
   const where = x => x.kind === 'old' ? ['ملفات السنة اللي فاتت', bc(x) && 'دفعة ' + bc(x), x.module && 'مديول ' + x.module].filter(Boolean).join(' › ')
     : x.kind === 'lecture' ? [`محاضرة #${x.lecture_id}`, x.doctor && 'د. ' + x.doctor, bc(x) && 'دفعة ' + bc(x), x.module && 'مديول ' + x.module].filter(Boolean).join(' › ')
       : [`ملف ${x.file_id}`, bc(x) && 'دفعة ' + bc(x), x.module && 'مديول ' + x.module, x.status && (ST[x.status] || x.status)].filter(Boolean).join(' › ');
-  const it = x => ({ ref: x.ref, src: x.kind, title: x.title || '—', pct: x.same_file ? 100 : x.content || 0, how: x.same_file ? 'نفس الملف بالظبط' : 'بالمحتوى', where: where(x), at: x.at || null, same_file: !!x.same_file, topic: x.topic != null ? x.topic : null, lecture_id: x.lecture_id || null, file_id: x.kind === 'file' ? x.file_id : null, state: x.kind === 'lecture' ? (x.video ? 'اتشرحت' : 'لسه عند الدكتور') : null });
+  const it = x => ({ ref: x.ref, src: x.kind, title: x.title || '—', pct: x.same_file ? 100 : x.content || 0, how: x.same_file ? 'نفس الملف بالظبط' : 'بالمحتوى', back: x.back != null ? x.back : null, where: where(x), at: x.at || null, same_file: !!x.same_file, topic: x.topic != null ? x.topic : null, lecture_id: x.lecture_id || null, file_id: x.kind === 'file' ? x.file_id : null, state: x.kind === 'lecture' ? (x.video ? 'اتشرحت' : 'لسه عند الدكتور') : null });
   const items = [...(r.old || []).map(it), ...(r.current || []).map(it)];
   const nx = (r.nerdio || []).map(v => ({ ref: null, src: 'nerdio', title: v.title || '—', pct: v.content != null ? v.content : v.name, how: v.content != null ? 'بكلام الفيديو' : 'بالاسم بس', by_name: v.content == null, where: ['نيرديو', v.module && 'كورس ' + v.module, v.hidden ? 'مخفي' : 'ظاهر'].filter(Boolean).join(' › '), link: v.link || null, hidden: !!v.hidden }));
   return { T, items, nx }; }
 // v2.46.10 two colors only: 🔴 a match of 90% or more · 🟢 below that (⚪ pages it couldn't read). A file of this year that came AFTER this one is a copy of it, not its source: left out
 function cmpColor(r, f = null) { let { T, items, nx } = cmpRows(r); if (f) { const me = f.received_at || f.arrived_at || 0; items = items.filter(x => !(x.src === 'file' && x.file_id && (() => { const o = fileAt(x.file_id); return o && ((o.at || 0) > me || ((o.at || 0) === me && o.file_id > f.id)); })())); }
   const strong = [...items, ...nx.filter(v => !v.by_name)].sort((a, b) => b.pct - a.pct), top = strong[0] || null;
-  const level = top && top.pct >= T.same ? 'red' : r.unread ? 'unread' : 'green';
-  return { level, T, items, nx, top: top && top.pct >= T.review ? top : null, more: strong.slice(1, 3).filter(x => x.pct >= T.review) }; }
+  // v2.46.12 an older file / lecture that sits WHOLE inside this one (it has it + more pages): red too, «محاضرة X كلها جوه الملف ده»
+  const inside = !(top && top.pct >= T.same) ? items.filter(x => x.src !== 'old' && x.back != null && x.back >= T.same && x.pct >= 50).sort((a, b) => b.back - a.back)[0] || null : null;
+  const level = (top && top.pct >= T.same) || inside ? 'red' : r.unread ? 'unread' : 'green';
+  return { level, T, items, nx, inside, top: top && top.pct >= T.review ? top : inside || null, more: strong.slice(1, 3).filter(x => x.pct >= T.review) }; }
 // v2.46.9 the exact same file sent twice: the newer one is «مكرر» of the first one sent (with when each was sent), even if the first one isn't explained yet
 const fileAt = id => { const x = one('SELECT id, title, status, received_at, arrived_at FROM lfiles WHERE id=?', id); return x ? { file_id: x.id, title: x.title, status: x.status, status_label: ST[x.status] || x.status, at: x.received_at || x.arrived_at || null } : null; };
 // v2.46.10 not only the exact same file: any file of this year 90% or more like it
@@ -600,8 +607,8 @@ function cmpOf(f, full) {
   const ck = `${D.aid()}:f${f.id}`; let atCol = null; if (!full) { try { const a = one('SELECT at FROM cmp_results WHERE ref=?', 'f' + f.id); atCol = a ? a.at : null; if (a && CMP_CACHE.has(ck) && CMP_CACHE.get(ck).at === a.at) return CMP_CACHE.get(ck).v; } catch { /* */ } } // the list: one small read per file, the big result only when it changed
   let r = null; try { r = require('./docindex').result('f' + f.id); } catch { /* */ }
   if (!r) return full ? { level: 'wait', label: 'لسه بيتقارن', groups: [] } : { level: 'wait', label: 'لسه بيتقارن' };
-  let { level, T, items, nx, top } = cmpColor(r, f);
-  let label = top ? `${CMP_SRC[top.src].replace(/^\S+ /, '')} ${top.pct}%` : r.unread ? 'صفحات ما اتقرتش، بص بنفسك' : 'مفيش شبيه';
+  let { level, T, items, nx, top, inside } = cmpColor(r, f);
+  let label = inside ? `📦 ${inside.lecture_id ? `محاضرة #${inside.lecture_id}` : `ملف ${inside.file_id}`} كلها جوه الملف ده (${inside.back}%) + صفحات زيادة` : top ? `${CMP_SRC[top.src].replace(/^\S+ /, '')} ${top.pct}%` : r.unread ? 'صفحات ما اتقرتش، بص بنفسك' : 'مفيش شبيه';
   const dup = dupInfo(f, r); if (dup) { level = 'dup'; label = dup.same_file ? `🔁 مكرر: نفس ملف ${dup.file_id} بالظبط` : `🔁 شبه ملف ${dup.file_id} (${dup.pct}%)`; }
   if (!full) { const v = { level, label, dup, top: top ? { title: top.title, pct: top.pct, src: top.src } : null }; if (CMP_CACHE.size > 5000) CMP_CACHE.clear(); if (atCol != null && !dup) CMP_CACHE.set(ck, { at: atCol, v }); return v; }
   const groups = ['old', 'file', 'lecture', 'nerdio'].map(k => { const list = (k === 'nerdio' ? nx : items.filter(x => x.src === k)).sort((a, b) => b.pct - a.pct).slice(0, 5); return { key: k, label: CMP_SRC[k], items: list, best: list.length ? list[0].pct : -1 }; }).sort((a, b) => b.best - a.best);
@@ -609,7 +616,7 @@ function cmpOf(f, full) {
 }
 function row(f, c = cfg()) { const mean = meanOf(f);
   const ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, b = batchOf(f.batch_id);
-  return { id: f.id, batch_id: f.batch_id, batch: b.code, uni: b.uni, module_id: f.module_id, module: modName(f.module_id), title: f.title, subject_id: f.subject_id || null, subject: subjLabel(f), type: f.type, type_label: TYPES[f.type] || '', file_name: f.file_name, has_file: !!(f.path || f.file_id), link: f.link || null, size: f.size,
+  return { auto_dup: f.auto_dup_at && !f.dup_ok_at && ['dup', 'reused'].includes(f.status) ? { at: f.auto_dup_at, pct: f.dup_pct, like: (() => { try { return lifeOf(f.dup_lecture ? 'l' + f.dup_lecture : f.dup_of ? 'f' + f.dup_of : null); } catch { return null; } })() } : null, id: f.id, batch_id: f.batch_id, batch: b.code, uni: b.uni, module_id: f.module_id, module: modName(f.module_id), title: f.title, subject_id: f.subject_id || null, subject: subjLabel(f), type: f.type, type_label: TYPES[f.type] || '', file_name: f.file_name, has_file: !!(f.path || f.file_id), link: f.link || null, size: f.size,
     leader: ld && ld.name, by_cs: f.by_user ? userName(f.by_user) : null, by_staff: f.by_user ? staffWho(f) : null, src: f.src || null, src_label: srcLabel(f), status: f.status, status_label: stLabel(f), nx_show: (() => { try { return f.nx_show ? JSON.parse(f.nx_show) : null; } catch { return null; } })(), received_at: f.received_at, sup_at: f.sup_at, doc_at: f.doc_at, done_at: f.done_at, closed_at: f.closed_at,
     sup_by: userName(f.sup_by), go: (() => { const g = goStage(f); return g ? { ...g, by: userName(f.team_go_by), at: f.team_go_at } : null; })(), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? /"state":"done"/.test(f.nx_show || '') : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, same_as: ['new', 'sup', 'doctor'].includes(f.status) && !f.dup_of && !f.dup_lecture ? sameAs(f.id) : null, mean: mean ? mean.note : null, mean_at: f.mean_at || null, cmp: cmpOf(f), ...lateOf(f, c) };
 }
@@ -619,11 +626,33 @@ function list(u, q = {}) {
   if (q.batch_id) { w.push('batch_id=?'); a.push(Number(q.batch_id)); } if (q.module_id) { w.push('module_id=?'); a.push(Number(q.module_id)); }
   const days = Number(q.days) || 60; w.push('received_at>?'); a.push(Date.now() - days * L.DAY);
   let rows = all(`SELECT * FROM lfiles WHERE ${w.join(' AND ')} ORDER BY received_at DESC LIMIT 1500`, ...a).map(f => row(f, c));
-  if (q.status === 'open') rows = rows.filter(r => ['new', 'sup', 'doctor'].includes(r.status)); else if (q.status === 'late') rows = rows.filter(r => (r.sup_open && r.sup_late) || (r.doc_open && r.doc_late)); else if (q.status && q.status !== 'all') rows = rows.filter(r => r.status === q.status);
+  if (q.status === 'autodup') rows = rows.filter(r => r.auto_dup); else if (q.status === 'open') rows = rows.filter(r => ['new', 'sup', 'doctor'].includes(r.status)); else if (q.status === 'late') rows = rows.filter(r => (r.sup_open && r.sup_late) || (r.doc_open && r.doc_late)); else if (q.status && q.status !== 'all') rows = rows.filter(r => r.status === q.status);
   if (q.q) { const sc = Object.fromEntries(rows.map(r => [r.id, Math.max(similarity(q.q, r.title), r.link ? 0 : similarity(q.q, r.file_name || ''))]).filter(([, v]) => v >= 0.25)); rows = rows.filter(r => sc[r.id]).sort((x, y) => sc[y.id] - sc[x.id]).map(r => ({ ...r, score: sc[r.id] })); }
   return rows;
 }
 // customer service: search a batch (and module) for a lecture by meaning; files + lectures, each with where it stands
+// v2.46.12 where a lecture stands, in words for customer service: a file closed as a copy shows the lecture it copies (never «مكرر»)
+function lifeOf(ref, seen = new Set()) {
+  if (!ref || seen.has(ref)) return null; seen.add(ref); const day = t => (t ? new Date(t + 3 * 3600e3).toISOString().slice(0, 10) : '');
+  const k = ref[0], id = Number(ref.slice(1));
+  if (k === 'l') { const l = one('SELECT * FROM lectures WHERE id=?', id); if (!l) return null; const due = (l.sent_at || l.created_at || 0) + (Number(setting('deadline_hours')) || 72) * 3600e3;
+    const nx = (() => { try { return one("SELECT sent_at FROM nerdio_jobs WHERE lecture_id=? AND status='sent'", l.id); } catch { return null; } })();
+    const st = l.uploaded_at || (nx && nx.sent_at) ? `✅ اتشرحت ونزلت على المنصة (${day(l.uploaded_at || nx.sent_at)})` : l.video_ok_at ? `✅ اتشرحت (${day(l.video_ok_at)}) وهتنزل على المنصة قريب` : l.video_at ? `🎥 الدكتور سلّمها (${day(l.video_at)}) وبتتراجع قبل ما تنزل`
+      : due < Date.now() ? `⏳ عند الدكتور، اتأخرت عن ميعادها (${day(due)}) والفريق بيتابع` : `⏳ عند الدكتور، المفروض تخلص يوم ${day(due)}`;
+    return { title: l.name, st, key: l.uploaded_at || l.video_ok_at ? 'done' : l.video_at ? 'review' : 'doctor', lecture_id: l.id }; }
+  if (k === 'f') { const f = one('SELECT * FROM lfiles WHERE id=?', id); if (!f) return null; const lid = f.lecture_id || f.dup_lecture;
+    const via = (lid && lifeOf('l' + lid, seen)) || (f.dup_of && lifeOf('f' + f.dup_of, seen)); if (via) return { ...via, title: f.title || via.title };
+    const st = f.status === 'reused' ? '✅ اتشرحت السنة اللي فاتت وموجودة على المنصة' : f.status === 'cancel' || f.status === 'closed' ? '🚫 اتلغت' : f.status === 'done' ? '✅ اتعملت' : `📥 وصلتنا (${day(f.received_at)}) ولسه بتتجهز عشان تتبعت لدكتور`;
+    return { title: f.title || f.file_name, st, key: 'cycle' }; }
+  if (k === 'o') { let t = ''; try { t = (one('SELECT title FROM old_items WHERE id=?', id) || {}).title || ''; } catch { /* */ } return { title: t, st: '✅ اتشرحت السنة اللي فاتت وموجودة على المنصة', key: 'old' }; }
+  return null; }
+// search for customer service: titles of the batch (all modules: a file put in the wrong module is still found) + the pages' text; each answer is the lecture's life
+function csFind(bid, mid, q) { ensure(); const p = pool(bid), byT = rank(q, p, x => x.title, 0.25), seen = new Set(), out = [];
+  const push = (ref, score) => { const lf = lifeOf(ref); if (!lf) return; const k = lf.lecture_id ? 'l' + lf.lecture_id : ref; if (seen.has(k)) return; seen.add(k); out.push({ ...lf, score }); };
+  const boost = y => y.score + (mid && y.module_id === mid ? 0.05 : 0); for (const x of byT.sort((a, b) => boost(b) - boost(a))) { push(x.key, x.score); if (out.length >= 4) break; }
+  if (out.length < 2) { try { for (const r of require('./docindex').searchContent(q, 30)) { const m = one('SELECT batch_id FROM doc_index WHERE ref=?', r.ref); if (!m || m.batch_id !== bid) continue; push(r.ref, 0.2); if (out.length >= 4) break; } } catch { /* */ } }
+  return out; }
+
 function search(u, { batch_id, module_id, q }) {
   ensure(); const bid = Number(batch_id) || 0; if (!bid) return [];
   const ids = L.batchIds(u); if (ids && !ids.includes(bid)) return [];
@@ -814,4 +843,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { lifeOf, csFind, isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
