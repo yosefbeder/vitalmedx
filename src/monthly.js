@@ -54,7 +54,7 @@ function reportData(uid, month) {
     const w = L.monthWin(month), qa = all('SELECT qa FROM lectures WHERE doctor_id=? AND sent_at>=? AND sent_at<? AND qa IS NOT NULL', uid, w.from, w.to).map(r => { try { return JSON.parse(r.qa); } catch { return {}; } });
     for (const [k, lab] of L.QA) { const v = qa.map(x => x[k]).filter(x => x != null); if (v.length) rows.push([`متوسط ${lab}`, `${(v.reduce((a, b) => a + b, 0) / v.length).toFixed(1)} / 10`]); }
   } else if (u.role === 'coordinator') rows.push(['الدفعات', s.batches], ['ردود اتأخرت', s.replyLate], ['رفع اتأخر', s.uploadLate], ['مشاكل لسه مفتوحة', s.openProblems]);
-  else if (u.role === 'supervisor') rows.push(['الدفعات', s.batches], ['حاجات اتأخرت عليك وعلى المسؤول', s.bothLate], ['مشاكل مفتوحة', s.openProblems], ['محاضرات متأخرة دلوقتي', s.lateNow]);
+  else if (u.role === 'supervisor') rows.push(['الدفعات', s.batches], ['حاجات اتأخرت عليك وعلى المسؤول', s.bothLate], ['مشاكل الطلبة المفتوحة', s.openProblems], ['محاضرات متأخرة دلوقتي', s.lateNow]);
   else if (u.role === 'cs') rows.push(['ردود اتعاملت معاها', s.handled], ['اتأخرت توصل', s.late], ['أسئلة سجلتها', s.created]);
   const parts = s.score && typeof s.score === 'object' ? Object.entries(s.score.max || {}).filter(([k, m]) => m > 0 && s.score[k] != null).map(([k, m]) => [L.W_LABELS[k] || k, Math.round(s.score[k]), m]) : [];
   const b = u.role === 'coordinator' ? bonusPreview(uid, month) : null;
@@ -135,7 +135,7 @@ function weekly(T = Date.now()) {
   const pens = all('SELECT p.*, u.name FROM penalties p JOIN users u ON u.id=p.user_id WHERE p.created_at>=? AND p.status=\'approved\'', from), bon = all('SELECT b.*, u.name FROM bonuses b JOIN users u ON u.id=b.user_id WHERE b.created_at>=?', from);
   md.push('## الفلوس', `- خصومات الأسبوع: ${pens.length} بإجمالي ${money(pens.reduce((a, p) => a + p.amount, 0))}`, ...pens.slice(0, 15).map(p => `  - ${p.name}: ${money(p.amount)} · ${p.reason}`), `- بونص الأسبوع: ${bon.length} بإجمالي ${money(bon.reduce((a, b) => a + b.amount, 0))}`, '');
   try { const O = require('./overseer'); O.ensureTables(); const open = all('SELECT * FROM ov_issues WHERE resolved_at IS NULL ORDER BY sev DESC'), sug = all('SELECT s.*, u.name FROM ov_suggestions s JOIN users u ON u.id=s.user_id WHERE s.created_at>=?', from);
-    md.push('## المشرف العام', `- مشاكل مفتوحة دلوقتي: ${open.length}`, ...open.slice(0, 20).map(x => `  - ${x.text} (من ${L.fmtDur(T - x.first_seen)})`), `- اقتراحات الأسبوع: ${sug.length} (اتخصم ${sug.filter(x => x.status === 'approved').length} · اتحذر ${sug.filter(x => x.status === 'warned').length} · اتجاهل ${sug.filter(x => x.status === 'ignored').length} · مستني ${sug.filter(x => x.status === 'pending').length})`, ''); } catch {}
+    md.push('## المشرف العام', `- تنبيهات المتابعة المفتوحة دلوقتي: ${open.length}`, ...open.slice(0, 20).map(x => `  - ${x.text} (من ${L.fmtDur(T - x.first_seen)})`), `- اقتراحات الأسبوع: ${sug.length} (اتخصم ${sug.filter(x => x.status === 'approved').length} · اتحذر ${sug.filter(x => x.status === 'warned').length} · اتجاهل ${sug.filter(x => x.status === 'ignored').length} · مستني ${sug.filter(x => x.status === 'pending').length})`, ''); } catch {}
   md.push('---', 'ابعت الملف ده لـ Claude واسأله: "الدنيا فيها إيه الأسبوع ده؟ وإيه اللي محتاج يتحسن؟"');
   return md.join('\n');
 }

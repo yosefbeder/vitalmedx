@@ -68,6 +68,7 @@ const needsReason = (l, price) => { const b = basePrice(l); return b != null && 
 async function setPrice(u, l, price, reason, opts = {}) {
   if (l.settlement_id) throw err('المحاضرة دي اتحاسبت خلاص'); const np = Number(price); if (!(np >= 0)) throw err('السعر غلط');
   const why = String(reason || '').trim().slice(0, 300); if (needsReason(l, np) && !why) throw err(`اكتب سبب السعر (سعر الدكتور ${basePrice(l)})`);
+  if (l.price != null && Number(l.price) === np) { if (why && needsReason(l, np)) run('UPDATE lectures SET price_reason=? WHERE id=?', why, l.id); return { ok: true, price: np, same: true }; } // v2.46.11 the same price → nothing changes, no log, no message
   run('INSERT INTO price_log(lecture_id,old,new,by,at,reason) VALUES(?,?,?,?,?,?)', l.id, l.price, np, u.id, Date.now(), why || null);
   run('UPDATE lectures SET price=?, price_reason=? WHERE id=?', np, needsReason(l, np) ? why : null, l.id);
   if (!opts.silent) await bot().notifyPriceChange({ ...l, price: np, price_reason: why }, l.price).catch(() => null);

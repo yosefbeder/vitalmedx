@@ -115,7 +115,7 @@ function weights(role) {
   if (role === 'doctor' && Object.keys(w).length && w.vol == null) { const k = 0.9; for (const x of Object.keys(w)) w[x] = Math.round(w[x] * k * 10) / 10; w.vol = 10; }
   const out = { ...DEF_W[role], ...w };
   // v2.39 doctors don't send a questions file any more: its points go to the video quality
-  if (role === 'doctor' && !qReq2() && out.q) { out.video = (out.video || 0) + out.q; out.q = 0; }
+  if (role === 'doctor' && !qReq2()) { if (out.q) out.video = (out.video || 0) + out.q; delete out.q; } // v2.46.11 not shown at all (was «0/0»); its weight stays with the video unless the admin moves it in the settings
   return out;
 }
 const scoreMonth = w => dayStr(w ? Math.min(w.to - 1, now()) : now()).slice(0, 7);
@@ -287,10 +287,10 @@ function coordinatorStatsOld(id, w = defWin()) {
   const W = weights('coordinator'), s = finishScore({ subs: W.subs * subsRatio(bids, dayStr(Math.min(w.to - 1, now()))), deadlines: W.deadlines * ratio(repOk.length + upOk.length, rep.length + ls.length), problems: W.problems * ratio(probsClosed.length, probs.length), checklist: W.checklist * clamp(done / items, 0, 1) }, 'coordinator', id, w);
   return { batches: bids.length, replyLate: rep.length - repOk.length, uploadLate: ls.length - upOk.length, openProblems: probs.length - probsClosed.length, score: s };
 }
-/* v2.19 تقييم المشرف بالنقط: أداء التيم 35 · مراجعة الملفات 15 · مراجعة الداشبورد 15 · المشاكل المفتوحة 15 · التقرير اليومي 10 · الميتنج 10 */
-const SUP_ITEMS = { tasks: 'المهام (سرعة الاستجابة في أوقات الشغل)', team: 'أداء التيم (متوسط تقييم المتابعين)', problems: 'المشاكل المفتوحة', reports: 'التقرير اليومي', meet: 'الالتزام بالميتنج' };
+/* v2.19 تقييم المشرف بالنقط: أداء التيم 35 · مراجعة الملفات 15 · مراجعة الداشبورد 15 · مشاكل الطلبة المفتوحة 15 · التقرير اليومي 10 · الميتنج 10 */
+const SUP_ITEMS = { tasks: 'المهام (سرعة الاستجابة في أوقات الشغل)', team: 'أداء التيم (متوسط تقييم المتابعين)', problems: 'مشاكل الطلبة المفتوحة', reports: 'التقرير اليومي', meet: 'الالتزام بالميتنج' };
 const SUP_V1_W = { team: 35, files: 15, dash: 15, problems: 15, reports: 10, meet: 10 };
-const SUP_ITEMS_V1 = { team: 'أداء التيم (متوسط نقط ماسكين الدفعات)', files: 'مراجعة الملفات المرسلة وملفات الليدرز المتأخرة', dash: 'مراجعة الداشبورد ومهام اليوم', problems: 'المشاكل المفتوحة', reports: 'التقرير اليومي', meet: 'الميتنج الأسبوعي' };
+const SUP_ITEMS_V1 = { team: 'أداء التيم (متوسط نقط ماسكين الدفعات)', files: 'مراجعة الملفات المرسلة وملفات الليدرز المتأخرة', dash: 'مراجعة الداشبورد ومهام اليوم', problems: 'مشاكل الطلبة المفتوحة', reports: 'التقرير اليومي', meet: 'الميتنج الأسبوعي' };
 function supervisorStats(id, w = defWin()) { // v2.46.8 the same system as the follower (from the day it started); older months keep the old one
   if (coordV1(w)) return supervisorStatsV1(id, w);
   const bids = all('SELECT id FROM batches WHERE supervisor_id=?', id).map(r => r.id), W = weights('supervisor'), month = scoreMonth(w), adj = itemAdj(id, month), CT = require('./coordtasks'), w2 = { from: Math.max(w.from, v2From()), to: w.to };
@@ -417,7 +417,7 @@ function batchRows(u) {
     .map(b => {
       // v2.19 module exams are the source now (old batch exams still counted if any)
       let mex = []; try { require('./modules').ensure(); mex = all("SELECT e.id, e.date, m.name || COALESCE(' · ' || e.title, '') name FROM module_exams e JOIN modules m ON m.id=e.module_id WHERE m.batch_id=? AND e.date>=? ORDER BY e.date", b.id, dayStr()); } catch {}
-      const exams = [...mex, ...all('SELECT id, date, name FROM exams WHERE batch_id=? AND date>=? ORDER BY date', b.id, dayStr())].sort((x, y) => x.date.localeCompare(y.date));
+      const exams = [...mex, ...all("SELECT id, date, name, 'b' src FROM exams WHERE batch_id=? AND date>=? ORDER BY date", b.id, dayStr())].sort((x, y) => x.date.localeCompare(y.date)); // v2.46.11 the module exams (a batch with no modules yet keeps its own until it has one)
       b.exam_date = exams[0] ? exams[0].date : null; b.exam_note = exams[0] ? exams[0].name : null; b.exams = exams;
       const ls = all('SELECT * FROM lectures WHERE batch_id=?', b.id), sb = latestSubs(b.id);
       const days = b.exam_date ? Math.ceil((Date.parse(b.exam_date + 'T00:00:00Z') - Date.parse(dayStr() + 'T00:00:00Z')) / DAY) : null;
@@ -459,11 +459,11 @@ function aiPrompt(t = now()) {
   L.push(`محاضرات اتبعتت: ${s.sent} / ${y.sent} | فيديوهات اتسلمت: ${s.videos} / ${y.videos} | ملفات أسئلة: ${s.qfiles} / ${y.qfiles} | اترفعت: ${s.uploaded} / ${y.uploaded}`);
   L.push(`متأخرة الآن: ${s.lateNow} | قيد التنفيذ: ${s.progress} | مستنية رفع: ${s.toUpload}`);
   L.push(`أسئلة جديدة: ${s.questions} / ${y.questions} | تذاكر عدّت المهلة: ${s.ticketsLate} | مشاكل جديدة: ${s.problemsNew} | اتحلت: ${s.problemsClosed} | مفتوحة: ${s.problemsOpen}`, '');
-  L.push('[الدفعات] الكود | الجامعة | المسؤول | الاشتراكات (آخر قراءة / اللي قبلها / المتوقع) | متأخر | مشاكل مفتوحة | محاضرات | مراجعات | أقرب امتحان');
+  L.push('[الدفعات] الكود | الجامعة | المسؤول | الاشتراكات (آخر قراءة / اللي قبلها / المتوقع) | متأخر | مشاكل الطلبة | محاضرات | مراجعات | أقرب امتحان');
   for (const b of batchRows(admin)) L.push(`${b.code} | ${b.uni} ${b.year} | ${b.coordinator || '—'} | ${b.subs ?? '—'} / ${b.subs_prev ?? '—'} / ${b.expected_subs || '—'} | ${b.lateNow} | ${b.problems} | ${b.lectures} | ${b.revisions} | ${b.exam_date ? `${b.exam_date} (بعد ${b.exam_days} يوم)` : '—'}`);
   L.push('', '[الدكاترة] الاسم | اتبعتله النهارده | المحاضرات المتفق عليها في اليوم | متأخر الآن | أيام تقصير (30 يوم) | الالتزام | التقييم | متوسط تسليم الفيديو');
   for (const d of all("SELECT id, name FROM users WHERE role='doctor' AND active=1")) { const x = doctorStats(d.id); if (!x.assigned) continue; L.push(`${d.name} | ${x.sentToday} | ${x.capacity} | ${x.lateNow} | ${x.shortDays} | ${Math.round(x.compliance * 100)}% | ${x.score.total} | ${fmtDur(x.avgVideo)}`); }
-  L.push('', '[مسؤولين الدفعات] الاسم | ردود اتأخرت | رفع اتأخر | مشاكل مفتوحة | إنجاز الليستة النهارده | التقييم');
+  L.push('', '[مسؤولين الدفعات] الاسم | ردود اتأخرت | رفع اتأخر | مشاكل الطلبة | إنجاز الليستة النهارده | التقييم');
   for (const c of all("SELECT id, name FROM users WHERE role='coordinator' AND active=1")) { const x = coordinatorStats(c.id); const done = (one('SELECT COUNT(*) n FROM checklist WHERE user_id=? AND period=? AND done=1', c.id, dayStr(t)) || {}).n; L.push(`${c.name} | ${x.replyLate} | ${x.uploadLate} | ${x.openProblems} | ${done}/${Object.keys(DAILY).length} | ${x.score.total}`); }
   L.push('', '[خدمة العملاء] الاسم | تذاكر اتعاملت معاها | اتأخرت | الالتزام');
   for (const c of all("SELECT id, name FROM users WHERE role='cs' AND active=1")) { const x = csStats(c.id); L.push(`${c.name} | ${x.handled} | ${x.late} | ${x.score}%`); }
@@ -545,7 +545,7 @@ function dailyReportText(r, brand = setting('brand')) {
   for (const [t, x] of Object.entries(r.delivered.byType)) L.push(`   ${TYPES[t]}: ${x.n} = ${m(x.sum)}`);
   L.push('', `⏰ محاضرات متأخرة: ${r.late.length}`);
   L.push(...cap(r.late, 15, l => `• #${l.id} ${l.name} · دفعة ${l.batch_code}\n   متأخرة من ${fmtDur(l.late_ms)} · ناقص ${l.missing.join(' و')}\n   د. ${l.doctor} · المسؤول: ${l.coordinator} · المشرف: ${l.supervisor}`));
-  L.push('', `❗ مشاكل مفتوحة: ${r.problems.length}`);
+  L.push('', `❗ مشاكل الطلبة المفتوحة: ${r.problems.length}`);
   L.push(...cap(r.problems, 10, p => `• #${p.id} دفعة ${p.batch_code} · مفتوحة من ${fmtDur(p.age_ms)} · ${p.coordinator}\n   ${p.body.slice(0, 80)}`));
   L.push('', `💬 أسئلة متأخرة: ${r.lateQ.length}${r.waitingDoctor.length ? ` · مستنية رد الدكتور: ${r.waitingDoctor.length}` : ''}`);
   L.push(...cap(r.lateQ, 10, q => `• #${q.id} دفعة ${q.batch_code} · ${q.stage} · متأخر ${fmtDur(q.late_ms)} · على: ${q.owner}`));

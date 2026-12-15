@@ -18,6 +18,7 @@ function parseCovers(raw, bid) {
   return all(`SELECT id FROM lectures WHERE batch_id=? AND id IN (${ids.map(() => '?').join(',')})`, bid, ...ids).map(r => r.id);
 }
 
+let dupCols = false; function ensureDupCols() { if (dupCols) return; for (const c of ['lec_sha TEXT', 'dup_note TEXT']) { try { run(`ALTER TABLE lectures ADD COLUMN ${c}`); } catch {} } try { run('CREATE INDEX IF NOT EXISTS lec_sha_i ON lectures(lec_sha)'); } catch {} dupCols = true; }
 async function createLecture(u, body, files = {}) {
   const bot = require('./bot');
   if (!['admin', 'coordinator', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح');
@@ -39,13 +40,24 @@ async function createLecture(u, body, files = {}) {
   // v2.43 a theory lecture always needs a questions file from the doctor, UNLESS its file came with the questions already under the slides (the automatic guide) or someone exempted it on purpose
   // v2.46.10 notes mode: every lecture needs the doctor's notes, unless the doctor is exempted or the lecture is (with who)
   const NO = L.notesOn(), noq = NO ? (!!doc.notes_exempt || body.no_notes === true || body.no_notes === '1') : body.no_q === true || body.no_q === '1' || body.no_q === 'on' || (type !== 'theory' && require('./db').setting('q_required') !== '1'), t0 = Date.now(), pr = Math.max(0, Math.min(3, int(body.priority) ?? 1));
+  // v2.46.11 the same file twice for the same batch is stopped: the supervisor (or the admin) can still send it with a reason; another batch → only a note
+  const lsha = files.lec && files.lec.buf ? require('node:crypto').createHash('sha256').update(files.lec.buf).digest('hex') : null, lfid = int(body.lfile_id) || null; let dupNote = null;
+  { ensureDupCols(); const prevL = (lfid && (() => { const f = one('SELECT lecture_id FROM lfiles WHERE id=?', lfid); return f && f.lecture_id ? one('SELECT * FROM lectures WHERE id=? AND batch_id=?', f.lecture_id, bid) : null; })()) || (lsha && one('SELECT * FROM lectures WHERE lec_sha=? AND batch_id=? ORDER BY id DESC LIMIT 1', lsha, bid));
+    if (prevL) { const dn = one('SELECT name FROM users WHERE id=?', prevL.doctor_id) || {}, st = prevL.video_ok_at ? '✅ اتشرحت واتعتمدت' : prevL.video_at ? '🎥 اتسلمت ومستنية الاعتماد' : '⏳ لسه عند الدكتور', why = str(body.dup_why, 300);
+      if (!(body.force_dup === true || body.force_dup === '1' || body.force_dup === 1) || !['admin', 'supervisor'].includes(u.role) || !why || why.length < 3) {
+        const e = new HttpError(409, `🚫 الملف ده اتبعت لنفس الدفعة قبل كده: #${prevL.id} «${prevL.name}» · ${dn.name || ''} · ${st} · السعر ${prevL.price}. ${['admin', 'supervisor'].includes(u.role) ? 'لو عايز تبعته تاني اكتب السبب.' : 'مينفعش يتبعت تاني غير بموافقة المشرف وسبب.'}`);
+        e.dup = { id: prevL.id, name: prevL.name, doctor: dn.name || null, state: st, price: prevL.price, can: ['admin', 'supervisor'].includes(u.role) }; throw e; }
+      dupNote = `اتبعت تاني بقرار ${u.name}: ${why} (المحاضرة القديمة #${prevL.id})`; }
+    const other = lsha ? one('SELECT l.id, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.lec_sha=? AND l.batch_id<>? ORDER BY l.id DESC LIMIT 1', lsha, bid) : null; if (other) body._other = `اتشرح قبل كده لدفعة ${other.code} (#${other.id})`; }
+  // v2.46.11 every lecture gets its module: the one running for the batch (by the subject when several run together); several → the follower / supervisor picks
+  let autoMid = null; if (!int(body.module_id)) { const MR = require('./modules').moduleFor(bid, subj, Date.now(), true); if (MR.id) autoMid = MR.id; else if (MR.choices.length > 1 && !body.no_module) { const e = new HttpError(409, `فيه ${MR.choices.length} موديولات شغالين للدفعة دي: اختار المحاضرة تبع أنهي موديول (${MR.choices.map(m => m.name).join('، ')})`); e.need_module = true; e.choices = MR.choices; throw e; } }
   const r = run('INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,q_at,q_ok_at,priority,covers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
     bid, did, coord, type, kind, name, price, t0, noq ? 1 : 0, noq ? t0 : null, noq ? t0 : null, pr, covers.length ? JSON.stringify(covers) : null);
   if (NO && noq) run('UPDATE lectures SET no_notes_by=?, no_notes_at=?, no_notes_why=? WHERE id=?', u.id, t0, doc.notes_exempt ? 'الدكتور معفي من النوتس' : str(body.no_notes_why, 300) || 'من غير نوتس', Number(r.lastInsertRowid));
-  const mid = int(body.module_id) || null;
+  const mid = int(body.module_id) || autoMid || null;
   if (mid) { require('./modules').ensure(); const m = one("SELECT * FROM modules WHERE id=? AND batch_id=? AND status='open'", mid, bid); if (!m) fail(400, 'الموديول ده مش في الدفعة دي أو اتقفل'); run('UPDATE lectures SET module_id=?, show_module=? WHERE id=?', mid, (body.show_module === true || body.show_module === '1' || body.show_module === 'on' || body.show_module === 1) ? 1 : 0, Number(r.lastInsertRowid)); }
   const l = one('SELECT * FROM lectures WHERE id=?', Number(r.lastInsertRowid));
-  run('UPDATE lectures SET created_by=? WHERE id=?', u.id, l.id); if (preason) run('UPDATE lectures SET price_reason=? WHERE id=?', preason, l.id);
+  run('UPDATE lectures SET created_by=?, lec_sha=?, dup_note=? WHERE id=?', u.id, lsha, dupNote, l.id); if (lfid) run('UPDATE lfiles SET lecture_id=COALESCE(lecture_id, ?) WHERE id=?', l.id, lfid); if (preason) run('UPDATE lectures SET price_reason=? WHERE id=?', preason, l.id);
   if (int(body.parts) > 1) run('UPDATE lectures SET parts=? WHERE id=?', Math.min(5, int(body.parts)), l.id);
   if (subj || warn) run('UPDATE lectures SET subject_id=?, forced=? WHERE id=?', subj, warn, l.id);
   if (files.lec) { // keep the lecture file on the server too, so the doctor can get it again any time
@@ -57,7 +69,7 @@ async function createLecture(u, body, files = {}) {
   const teamOn = files.lec && !u.ac && body.prep !== 'self' && body.prep !== undefined ? true : files.lec && !u.ac && body.prep === undefined && process.env.VMX_MANUAL_PREP !== '0' && require('./db').setting('manual_prep') !== '0';
   if (teamOn) { require('./autocoord').ensure(); run('UPDATE lectures SET team_at=? WHERE id=?', Date.now(), l.id); const aid = require('./db').aid();
     setImmediate(() => require('./db').withAcademy(aid, () => require('./autocoord').prepManual(l.id, files, u.id)).catch(e => console.error('prep manual', e.message)));
-    return { id: l.id, team: true, doctor: doc.name, jumped: 0, delivered_to_bot: null }; }
+    return { id: l.id, team: true, doctor: doc.name, jumped: 0, delivered_to_bot: null, ...(body._other ? { other_batch: body._other } : {}) }; }
   const fl = [];
   if (files.lec) fl.push({ ...files.lec, field: 'lec_file', label: 'ملف المحاضرة' });
   if (files.qsrc) fl.push({ ...files.qsrc, field: 'src_q_file', label: 'مرجع ملف الأسئلة' });
@@ -77,7 +89,7 @@ async function createLecture(u, body, files = {}) {
     jumped = q.slice(pos + 1).filter(x => x.sent_at < l.sent_at).length;
     const du = one('SELECT tg_id FROM users WHERE id=?', did);
     if (jumped && du && du.tg_id) await bot.send(du.tg_id, `🔝 المحاضرة الجديدة #${l.id} أهم، فجت قبل ${jumped === 1 ? 'محاضرة' : jumped + ' محاضرات'} كانت عندك.\nالترتيب الجديد (من المشرف):\n${q.slice(0, 8).map((x, i) => `${i + 1}) #${x.id} ${x.name}`).join('\n')}\n\nاشرح بالترتيب ده. المحاضرات اللي اتأخرت عشان قبلها محاضرات أهم مش هيتحسب عليك فيها تأخير، طول ما إنت ماشي على الريت اليومي بتاعك (${doc.capacity} في اليوم).`).catch(() => null); } catch (e) { console.error('queue notice', e.message); }
-  return { id: l.id, jumped, delivered_to_bot: sent, over_capacity: today > doc.capacity, left: Math.max(0, doc.capacity - today), doctor: doc.name };
+  return { id: l.id, ...(body._other ? { other_batch: body._other } : {}), jumped, delivered_to_bot: sent, over_capacity: today > doc.capacity, left: Math.max(0, doc.capacity - today), doctor: doc.name };
 }
 
 // delete a lecture: the manager any time; whoever sent it (coordinator/supervisor) only before the doctor delivers anything

@@ -43,6 +43,7 @@ const ROLES = ['cs', 'admin', 'supervisor'];
 const staffOf = chat => one(`SELECT * FROM users WHERE tg_id=? AND active=1 AND role IN (${ROLES.map(() => '?').join(',')})`, String(chat), ...ROLES);
 const st = chat => one('SELECT * FROM cs_staff WHERE tg_id=?', String(chat));
 const setStep = (chat, step, data = {}) => run('INSERT INTO cs_staff(tg_id,step,data,at) VALUES(?,?,?,?) ON CONFLICT(tg_id) DO UPDATE SET step=excluded.step, data=excluded.data, at=excluded.at', String(chat), step, JSON.stringify(data), Date.now());
+const getStep = chat => { const r = st(chat) || {}; let d = {}; try { d = JSON.parse(r.data || '{}') || {}; } catch { /* */ } return { step: r.step || null, data: d }; }; // v2.46.11
 const brand = () => setting('file_brand') || setting('brand') || 'الأكاديمية';
 const base = () => (process.env.PUBLIC_URL || '').replace(/\/$/, '');
 const money = (c, cur) => `${Math.round((c || 0) / 100)} ${cur === 'SAR' ? 'ريال' : cur === 'EGP' ? 'جنيه' : cur || ''}`.trim();
@@ -99,7 +100,8 @@ async function onUpdate(aid, upd) {
     const chat = String(m.chat.id), text = L.toEn(String(m.text || '').trim()), u = staffOf(chat);
     if (!u) return say(chat, `البوت ده لفريق خدمة العملاء في ${brand()} بس.\nلو إنت من الفريق: اربط تليجرامك بحسابك في الداشبورد الأول من بوت الفريق، وبعدين ارجع هنا ودوس /start.`, { reply_markup: { remove_keyboard: true } });
     run('UPDATE cs_staff SET user_id=? WHERE tg_id=?', u.id, chat);
-    if (/^\/start/.test(text) || text === M.x || text === '/cancel') { setStep(chat, null); return say(chat, `أهلًا ${u.name.split(' ')[0]} 👋 اختار اللي محتاجه:`, menu()); }
+    if (/^\/start/.test(text) || text === M.x || /^(\/cancel|إلغاء|الغاء|✖️ ?إلغاء)$/i.test(text)) { const was = getStep(chat).step; setStep(chat, null); return say(chat, was && !/^\/start/.test(text) ? '✖️ اتلغى. مفيش حاجة اتعملت.' : `أهلًا ${u.name.split(' ')[0]} 👋 اختار اللي محتاجه:`, menu()); }
+    if (/^(رجوع|⬅️ ?رجوع|\/back)$/i.test(text)) { const g0 = getStep(chat); if (g0.data && g0.data.nid && g0.step !== 'stu') return showStudent(chat, u, g0.data.nid); setStep(chat, null); return say(chat, '⬅️ رجعنا للقايمة:', menu()); } // v2.46.11 back one step
     const s = st(chat) || {}, d = J(s.data), step = s.step;
     if (text === M.lec || text === M.q) { setStep(chat, null); return say(chat, `${text === M.lec ? '📚 «حالة محاضرة»' : '❓ «سؤال للدكتور»'} بقت على بوت الفريق (VitalMedX): افتحه ودوس /menu ← ${text === M.lec ? '«📚 حالة محاضرة»' : '«➕ سؤال جديد»'}.\nالبوت ده بقى لحاجات نيرديو بس.`, menu()); }
     if (text === M.stu) { setStep(chat, 'phone'); return say(chat, 'اكتب رقم الطالب (أي شكل: 05… أو +966… أو 01…):'); }

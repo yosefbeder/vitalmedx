@@ -191,6 +191,18 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 - The follower's daily tasks are measured by themselves (12 tasks, work hours only, a warning an hour before); the new score: tasks 40 · decisions' accuracy 20 · reviews 10 · meeting 10 · subscriptions 10 · ideas 5 (the supervisor rates) · complaints 5. Months before the update keep the old score.
 - «مين يقرر في المقارنة» defaults to both; periodic revisions go to the follower and the supervisor (either sends).
 
+## v2.46.11 delivered
+- Bots: «⬅️ رجوع» and «✖️ إلغاء» on every step of every flow (team, leaders, customer service), also by typing «إلغاء / رجوع». A new lecture with several running modules asks which module (buttons).
+- Leaders' bot: words like «خلصت / لا خلاص / تمام» end the sending, never become a file title; old files titled that way take their file name.
+- Every lecture belongs to a module: the batch's module running that day (by the subject when several run together), else the follower / supervisor picks; old lectures linked by date; the rest listed in «📚 الموديولات» to place.
+- Exams: one place only, the module (old batch exams moved; the same exam twice kept once). A batch with no modules keeps its exams until it has one.
+- The same file twice to the same batch is stopped (shows the old lecture, its doctor, state and price); only the supervisor / admin can send it again, with a reason. Another batch → «اتشرح قبل كده لدفعة X».
+- Module state from its dates (شغال / قرب يخلص / لسه ما بدأش / انتهى / من غير مواعيد); «انتهى» before the end date asks to confirm; a daily alert for modules with no dates. /api/modules lists every module.
+- Price log: the same price isn't logged as a change; a price different from the doctor's needs a reason (shown in the log).
+- Nerdio subscribers per module every day (subscribers, paid, free, new yesterday, late installments) in the batch modules and the universities bank; the customer service «record subscriptions» task removed.
+- Subjects: a name like one that exists is warned; look-alike subjects listed with «🔀 ادمجهم» (lectures, doctors, order, modules move).
+- Doctor points: no questions-file item (weight with the video, editable in the settings). «مشاكل الطلبة» (students' problems) and «تنبيهات المتابعة» (the overseer's alerts) are named apart everywhere.
+
 ## v2.46.10 delivered
 - Colors: 🔴 90%+ · 🟢 below · ⚪ unread pages (no orange). This year's similar files (90%+): the first one 🟢, the later ones 🔴 «شبه ملف X» (with %, when, state); «أيوه شبهه» closes it and it leaves the inbox.
 - The suggested doctor: the batch's main doctor, then the backups in order (labelled), else the subject's doctors by rank; nobody set → no suggestion (no random doctor). The one the team picked twice is only marked.

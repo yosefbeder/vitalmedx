@@ -24,7 +24,7 @@ function remove(u, id) { run('UPDATE task_defs SET active=0 WHERE id=?', id); D.
 function seed(u, role) {
   if (!ROLES[role]) throw err('اختار الدور'); if (has(role)) throw err('فيه مهام مكتوبة للدور ده بالفعل');
   const src = role === 'supervisor' ? Object.values(L.SUP_DAILY || {}).map(t => [t, 'daily']) : role === 'coordinator' ? [...Object.values(L.DAILY || {}).map(t => [t, 'daily']), ...Object.values(L.WEEKLY || {}).map(t => [t, 'weekly'])]
-    : [['الرد على أسئلة الطلبة وإرسال رد الدكتور للطالب خلال 30 دقيقة', 'daily'], ['مراجعة رسايل حساب تليجرام الأكاديمية', 'daily'], ['متابعة الطلبة اللي عليهم أقساط متأخرة', 'daily'], ['تسجيل أرقام الاشتراكات', 'weekly']];
+    : [['الرد على أسئلة الطلبة وإرسال رد الدكتور للطالب خلال 30 دقيقة', 'daily'], ['مراجعة رسايل حساب تليجرام الأكاديمية', 'daily'], ['متابعة الطلبة اللي عليهم أقساط متأخرة', 'daily'], ];
   src.forEach(([t, f], i) => run('INSERT INTO task_defs(role,title,freq,per_batch,required,need_note,ord,created_at) VALUES(?,?,?,0,1,?,?,?)', role, String(t).slice(0, 200), f, role === 'supervisor' ? 1 : 0, (i + 1) * 10, Date.now()));
   D.audit && D.audit(u.id, 'task_def_seed', { role }); return list();
 }

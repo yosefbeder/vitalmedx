@@ -34,7 +34,7 @@ function coordinator(u, T) {
   const fwd = all(`SELECT t.*, b.code FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.batch_id IN (${ids}) AND t.kind='question' AND t.direct=0 AND t.lecture_id IS NULL AND t.sent_doctor_at IS NULL AND t.reply_at IS NULL AND t.closed_at IS NULL`);
   if (fwd.length) { out.push('', `💬 أسئلة مستنياك تبعتها للدكتور أو ترد عليها (${fwd.length}):`); out.push(...cap(fwd, 6, t => `• #${t.id} · دفعة ${t.code} · من ${fmtDur(T - t.created_at)}`)); }
   const pr = all(`SELECT t.*, b.code FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.batch_id IN (${ids}) AND t.kind='problem' AND t.to_sup=0 AND t.closed_at IS NULL ORDER BY t.created_at`);
-  if (pr.length) { out.push('', `❗ مشاكل مفتوحة (${pr.length}):`); out.push(...cap(pr, 6, t => `• #${t.id} · دفعة ${t.code} · من ${fmtDur(T - t.created_at)}: ${String(t.body).slice(0, 50)}`)); }
+  if (pr.length) { out.push('', `❗ مشاكل الطلبة المفتوحة (${pr.length}):`); out.push(...cap(pr, 6, t => `• #${t.id} · دفعة ${t.code} · من ${fmtDur(T - t.created_at)}: ${String(t.body).slice(0, 50)}`)); }
   if (late.length) { out.push('', `⏰ دكاترة متأخرين في دفعاتك (${late.length}):`); out.push(...cap(late, 6, l => `• ${l.dname} · ${l.name} · متأخر ${fmtDur(T - l.sent_at - Dl)}`)); }
   const h = Number(L.localHM(T).slice(0, 2));
   if (h >= 12) { const day = L.dayStr(T), done = new Set(all('SELECT item FROM checklist WHERE user_id=? AND period=? AND done=1', u.id, day).map(r => r.item)); const miss = Object.entries(L.DAILY).filter(([k]) => !done.has(k)).map(([, v]) => v); if (miss.length) { out.push('', `📝 مهام النهارده اللي لسه (${miss.length})${L.ckDue(day) ? ' — عدّى المعاد 🔴' : ` — قدامك لحد ${L.localHM(L.ckDeadline(day))}`}:`); out.push(...miss.slice(0, 8).map(m => `• ${m}`)); } }
@@ -54,7 +54,7 @@ function supervisor(u, T) {
   const late = all(`SELECT l.*, b.code, d.name dname FROM lectures l JOIN batches b ON b.id=l.batch_id JOIN users d ON d.id=l.doctor_id WHERE l.batch_id IN (${ids}) AND l.excused=0 AND l.deferred=0 AND (l.video_at IS NULL OR (l.no_q=0 AND l.q_at IS NULL)) AND l.sent_at<?`, T - Dl);
   if (late.length) { out.push('', `⏰ محاضرات متأخرة في دفعاتك (${late.length}):`); out.push(...cap(late, 8, l => `• ${l.dname} · ${l.name} · دفعة ${l.code} · ${fmtDur(T - l.sent_at - Dl)}`)); }
   const pr = all(`SELECT t.*, b.code FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.batch_id IN (${ids}) AND t.kind='problem' AND t.to_sup=0 AND t.closed_at IS NULL AND t.created_at<?`, T - DAY);
-  if (pr.length) { out.push('', `❗ مشاكل مفتوحة من أكتر من يوم (${pr.length}):`); out.push(...cap(pr, 5, t => `• #${t.id} · دفعة ${t.code} · من ${fmtDur(T - t.created_at)}`)); }
+  if (pr.length) { out.push('', `❗ مشاكل طلبة مفتوحة من أكتر من يوم (${pr.length}):`); out.push(...cap(pr, 5, t => `• #${t.id} · دفعة ${t.code} · من ${fmtDur(T - t.created_at)}`)); }
   return out;
 }
 function cs(u, T) {

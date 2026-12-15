@@ -154,7 +154,7 @@ function ownerText(slot, sc, tr, sugs, ai) {
   const brand = setting('brand'), byKind = k => tr.open.filter(x => x.kind === k), age = x => fmtDur(sc.T - x.first_seen);
   const L_ = [`🧭 تقرير المشرف العام · ${brand} · ${slot === 'noon' ? 'الضهر' : slot === 'night' ? 'بالليل' : 'دلوقتي'} ${L.dayStr(sc.T)}`, ''];
   if (ai && ai.owner) L_.push(ai.owner.trim(), '');
-  L_.push(`📌 مشاكل مفتوحة دلوقتي: ${tr.open.length}${tr.resolved.length ? ` · اتحل من آخر تقرير: ${tr.resolved.length} ✓` : ''}`);
+  L_.push(`📌 تنبيهات المتابعة المفتوحة دلوقتي: ${tr.open.length}${tr.resolved.length ? ` · اتحل من آخر تقرير: ${tr.resolved.length} ✓` : ''}`);
   const sec = (title, arr, n = 8) => { if (!arr.length) return; L_.push('', `${title} (${arr.length})`); for (const x of arr.slice(0, n)) L_.push(`• ${x.text}${x.first_seen < sc.T - 6 * H ? ` ⏳ متقالة من ${age(x)}` : ''}`); if (arr.length > n) L_.push(`… و${arr.length - n} كمان في صفحة المشرف العام`); };
   sec('⏰ محاضرات متأخرة', byKind('late'));
   sec('✅ مستنية اعتماد', byKind('approve'), 5); sec('⬆️ مستنية رفع', byKind('upload'), 5);
@@ -164,7 +164,7 @@ function ownerText(slot, sc, tr, sugs, ai) {
   const sups = supervisorsOf(sc);
   if (sups.length) {
     L_.push('', '👥 المشرفين:');
-    for (const s of sups) { const mine = tr.open.filter(x => x.sup_id === s.id), own = sc.events.filter(e => e.user_id === s.id).length; L_.push(`• ${s.name}: ${mine.length ? `${mine.length} مشكلة مفتوحة في دفعاته` : 'دفعاته نضيفة ✓'}${own ? ` · اتأخر يتدخل ${own} مرة الأسبوع ده` : ''}`); }
+    for (const s of sups) { const mine = tr.open.filter(x => x.sup_id === s.id), own = sc.events.filter(e => e.user_id === s.id).length; L_.push(`• ${s.name}: ${mine.length ? `${mine.length} تنبيه متابعة مفتوح في دفعاته` : 'دفعاته نضيفة ✓'}${own ? ` · اتأخر يتدخل ${own} مرة الأسبوع ده` : ''}`); }
   }
   // repeat offenders
   const cnt = new Map(); for (const e of sc.events) if (!String(e.ref).startsWith('ck')) cnt.set(e.user_id, new Set([...(cnt.get(e.user_id) || []), e.ref]));

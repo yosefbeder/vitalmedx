@@ -280,6 +280,7 @@ async function tick() {
   ensure(); const c = cfg(); const a = D.aid(); if (busy.has(a)) return; busy.add(a);
   try {
   await syncAll().catch(e => console.error('nerdio sync', e.message));
+  if (new Date().getUTCHours() >= 3) await subsSync().catch(e => console.error('nerdio subs', e.message)); // v2.46.11 once a day
   if (!c.on) return;
   requeueSkippedVideos();
   for (const l of all(`SELECT l.* FROM lectures l LEFT JOIN nerdio_jobs j ON j.lecture_id=l.id WHERE j.id IS NULL AND l.video_ok_at IS NOT NULL AND l.video_ok_at>=? AND l.video_file IS NOT NULL AND (COALESCE(l.no_q,0)=1 OR l.q_ok_at IS NOT NULL) LIMIT 20`, c.since || 0)) queue(l);
@@ -322,4 +323,24 @@ function startTest(lid, courseId, by, subject) {
 async function copyInto(contentId, moduleId, kind, subject) { ensure(); const m = one('SELECT * FROM modules WHERE id=?', moduleId); const courseId = await courseFor(m); const { section } = await ensureSec(courseId, kind === 'practical' ? 'practical' : kind === 'revision' ? 'review' : 'theory', subject || 'Lectures'); const r = await NX().change('post:contents/[id]/copy', { id: contentId }, { sectionId: section.id }); D.audit && D.audit(null, 'nerdio_copy', { content: contentId, module: moduleId }); return { ok: true, id: (r && (r.id || (r.content && r.content.id))) || null }; }
 async function unhide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: false }); try { run('UPDATE nx_contents SET hidden=0 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_unhide', { content: contentId }); return { ok: true }; }
 async function hide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: true }); try { run('UPDATE nx_contents SET hidden=1 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_hide', { content: contentId }); return { ok: true }; } // v2.46.5 «محتاجة شرح جديد» after an automatic show
-module.exports = { quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+/* ---------- v2.46.11 Nerdio subscribers per module, every day ---------- */
+// For every module linked to a Nerdio course: subscribers, paid, free, new yesterday, and who has an installment past its date. Saved per module, shown in the batches page and the universities bank.
+function subsEnsure() { run('CREATE TABLE IF NOT EXISTS module_subs(module_id INTEGER PRIMARY KEY, course_id TEXT, subs INTEGER, paid INTEGER, free INTEGER, new_y INTEGER, overdue INTEGER, expired INTEGER, at INTEGER, error TEXT)'); }
+function subsOf(rows, t = Date.now()) { const L = require("./logic"), today0 = L.dayStart(t), y0 = today0 - 864e5, o = { subs: 0, paid: 0, free: 0, new_y: 0, overdue: 0, expired: 0 };
+  for (const e of rows || []) { const bp = e.bundlePurchase || {}; if (e.isExpired || bp.isExpired) { o.expired++; continue; } o.subs++;
+    const free = !!(e.isFree || bp.isFree || e.forgivenAt || bp.forgivenAt); if (free) o.free++; else o.paid++;
+    const c = Date.parse(e.createdAt || ''); if (c >= y0 && c < today0) o.new_y++;
+    const ins = [...(e.installments || []), ...(bp.installments || [])]; if (!free && ins.some(i => Date.parse(i.dueDate || '') < today0 && !(i.payment && i.payment.status === 'CONFIRMED'))) o.overdue++; }
+  return o; }
+async function subsSync({ force = false } = {}) { ensure(); subsEnsure(); const L = require('./logic'), day = L.dayStr();
+  if (!force && setting('nx_subs_day') === day) return { skipped: true }; if (!NX().connected()) return { error: 'Nerdio مش متوصل' };
+  set('nx_subs_day', day); let n = 0;
+  for (const m of all('SELECT m.id, m.nerdio_course_id c FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 AND m.nerdio_course_id IS NOT NULL')) {
+    try { const rows = []; for (let pg = 1; pg <= 40; pg++) { const r = await NX().read('get:courses/[courseId]/enrollments', { courseId: m.c }, { page: String(pg), limit: '100' }); const d = (r && (r.data || (r.body && r.body.data))) || []; rows.push(...d);
+        const meta = (r && (r.metadata || (r.body && r.body.metadata))) || {}; if (!d.length || pg >= (meta.totalPages || 1)) break; }
+      const o = subsOf(rows); run('INSERT INTO module_subs(module_id,course_id,subs,paid,free,new_y,overdue,expired,at,error) VALUES(?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(module_id) DO UPDATE SET course_id=excluded.course_id, subs=excluded.subs, paid=excluded.paid, free=excluded.free, new_y=excluded.new_y, overdue=excluded.overdue, expired=excluded.expired, at=excluded.at, error=NULL', m.id, m.c, o.subs, o.paid, o.free, o.new_y, o.overdue, o.expired, Date.now()); n++; }
+    catch (e) { run('INSERT INTO module_subs(module_id,course_id,at,error) VALUES(?,?,?,?) ON CONFLICT(module_id) DO UPDATE SET error=excluded.error', m.id, m.c, Date.now(), String(e.message || e).slice(0, 200)); } }
+  return { ok: true, modules: n }; }
+function subsList() { subsEnsure(); return Object.fromEntries(all('SELECT * FROM module_subs').map(r => [r.module_id, r])); }
+
+module.exports = { subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };

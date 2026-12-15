@@ -63,9 +63,16 @@ function tagAcademy(chat, text) {
   return `🏫 ${(D.academy(s.aid) || {}).name}\n${text}`;
 }
 // every ordinary private message carries the open-threads keyboard (so it never disappears)
+// v2.46.11 every step of a command can go back one step or be cancelled: the step's question is kept, «⬅️ رجوع» shows the one before
+const NAV_KINDS = new Set(['new', 'nfp', 'nvn', 'gapn', 'prq', 'rtq', 'leave', 'lvedit', 'rev', 'lst', 'addto', 'oldy', 'qe', 'swhy', 'cwhy', 'lmiss', 'gfx', 'frn', 'dfp', 'tkq']);
+const NAV_ROW = [{ text: '⬅️ رجوع', callback_data: 'fl:b' }, { text: '✖️ إلغاء', callback_data: 'fl:x' }];
+function flowNow(tg) { try { return one('SELECT * FROM bot_flows WHERE tg_id=? AND at>?', String(tg), Date.now() - 20 * 60e3); } catch { return null; } }
 const send = (chat_id, text, extra = {}) => {
   if (!chat_id) return null;
-  const { _kb, ...ex } = extra;
+  const { _kb, _nonav, ...ex } = extra;
+  if (Number(chat_id) > 0 && !_nonav) { const fl = flowNow(chat_id); if (fl && NAV_KINDS.has(fl.kind) && (!ex.reply_markup || ex.reply_markup.inline_keyboard)) {
+    try { run('UPDATE bot_flows SET ptext=?, pmarkup=? WHERE tg_id=?', String(text || '').slice(0, 3500), ex.reply_markup ? JSON.stringify(ex.reply_markup) : null, String(chat_id)); } catch { /* */ }
+    ex.reply_markup = { inline_keyboard: [...((ex.reply_markup && ex.reply_markup.inline_keyboard) || []), NAV_ROW] }; } }
   if (!ex.reply_markup && !_kb && Number(chat_id) > 0) { try { const mk = require('./threads').markupFor(chat_id); if (mk) ex.reply_markup = mk; } catch {} }
   try { require('./webpush').mirror(chat_id, text); } catch {} // v2.31 same message as a phone notification
   return call('sendMessage', { chat_id, text: tagAcademy(chat_id, text), ...ex });
@@ -408,7 +415,8 @@ async function handleUpdate(u) {
   if (user.owner_id && text === '/report') { await send(chat, '🧭 بجهّز التقرير…'); const r = await require('./overseer').report('now', { deliver: false }); const o = require('./overseer'); return o.deliverNow(r); }
   if (text === '/msg') return chatPicker(chat, user);
   if (text === '/new' && ['admin', 'coordinator', 'supervisor'].includes(user.role)) return newFlowStart(chat, user, from);
-  if (text === '/cancel' || text === '/stop') { run('DELETE FROM bot_flows WHERE tg_id=?', from); return send(chat, 'اتلغى ✓'); }
+  if (/^(\/cancel|\/stop|✖️ ?إلغاء|إلغاء|الغاء|الغي|إلغي|cancel)$/i.test(text || '')) return flowCancel(chat, from); // v2.46.11
+  if (/^(\/back|⬅️ ?رجوع|رجوع|ارجع)$/i.test(text || '') && flowNow(from)) return flowBack(chat, from);
   const fl = one('SELECT * FROM bot_flows WHERE tg_id=? AND at>?', from, Date.now() - 20 * 60e3);
   if (fl && !text.startsWith('/')) { const r = await onFlowInput(fl, m, user, chat, from, text, mc); if (r !== false) return r; }
   if (user.role === 'cs' || (user.role === 'admin' && !text.startsWith('/'))) {
@@ -476,6 +484,7 @@ async function handleUpdate(u) {
 }
 async function onCallback(q) {
   const from = String(q.from.id), chat = q.message && q.message.chat.id;
+  if (q.data === 'fl:b' || q.data === 'fl:x') { await ans(q); await module.exports.editKeyboard(q, []).catch(() => null); return q.data === 'fl:b' ? flowBack(chat, from) : flowCancel(chat, from); } // v2.46.11 ⬅️ رجوع / ✖️ إلغاء
   if (/^nxw:/.test(q.data || '')) { const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!user || !['admin', 'supervisor', 'coordinator'].includes(user.role)) return ans(q, 'مش مسموح'); await ans(q); const r = await require('./nerdio').onWaitCb(q.data, user).catch(e => ({ msg: '⚠️ ' + e.message })); return editMsg(q, r.msg); }
   if (/^(k|tb|tl|tto|tps|ts|tg|tga|tq|tpr|tdl|td|tr|tc|tp|tsr|tro):/.test(q.data || '')) return onTicketCallback(q, from, chat);
   if (/^(mn|nf|cm|ap|upl|ck|ex|sb|pa|lx|lxy):/.test(q.data || '')) return onFlowCallback(q, from, chat);
@@ -1068,8 +1077,16 @@ async function forwardFile(chat_id, fileId, kind, caption) { return call(kind ==
 const RN = { admin: 'الإدارة', supervisor: 'مشرف', coordinator: 'مسؤول دفعة', cs: 'خدمة العملاء', doctor: 'دكتور' };
 const kb = rows => ({ reply_markup: { inline_keyboard: rows } });
 const pairs = btns => { const r = []; for (let i = 0; i < btns.length; i += 2) r.push(btns.slice(i, i + 2)); return r; };
-const setFlow = (tg, kind, step, data, prompt) => run('INSERT INTO bot_flows(tg_id,kind,step,data,prompt_id,at) VALUES(?,?,?,?,?,?) ON CONFLICT(tg_id) DO UPDATE SET kind=excluded.kind, step=excluded.step, data=excluded.data, prompt_id=excluded.prompt_id, at=excluded.at', String(tg), kind, step, JSON.stringify(data || {}), prompt || null, Date.now());
-const endFlow = tg => run('DELETE FROM bot_flows WHERE tg_id=?', String(tg));
+const setFlow = (tg, kind, step, data, prompt) => (flowHist(tg, kind, step), run('INSERT INTO bot_flows(tg_id,kind,step,data,prompt_id,at) VALUES(?,?,?,?,?,?) ON CONFLICT(tg_id) DO UPDATE SET ptext=CASE WHEN bot_flows.step IS excluded.step AND bot_flows.kind IS excluded.kind THEN bot_flows.ptext ELSE NULL END, pmarkup=CASE WHEN bot_flows.step IS excluded.step AND bot_flows.kind IS excluded.kind THEN bot_flows.pmarkup ELSE NULL END, kind=excluded.kind, step=excluded.step, data=excluded.data, prompt_id=excluded.prompt_id, at=excluded.at', String(tg), kind, step, JSON.stringify(data || {}), prompt || null, Date.now()));
+const endFlow = tg => { try { run('DELETE FROM bot_flow_hist WHERE tg_id=?', String(tg)); } catch { /* */ } return run('DELETE FROM bot_flows WHERE tg_id=?', String(tg)); };
+// the step he leaves is kept (same command, another step); another command starts a new history
+function flowHist(tg, kind, step) { try { const c = one('SELECT * FROM bot_flows WHERE tg_id=?', String(tg)); if (!c || c.kind !== kind) { run('DELETE FROM bot_flow_hist WHERE tg_id=?', String(tg)); return; } if (c.step === step) return;
+  run('INSERT INTO bot_flow_hist(tg_id,kind,step,data,ptext,pmarkup,at) VALUES(?,?,?,?,?,?,?)', String(tg), c.kind, c.step, c.data, c.ptext, c.pmarkup, Date.now()); run('DELETE FROM bot_flow_hist WHERE tg_id=? AND id NOT IN (SELECT id FROM bot_flow_hist WHERE tg_id=? ORDER BY id DESC LIMIT 15)', String(tg), String(tg)); } catch { /* */ } }
+async function flowBack(chat, tg) { run("DELETE FROM bot_flow_hist WHERE tg_id=? AND COALESCE(ptext,'')=''", String(tg)); const h = one('SELECT * FROM bot_flow_hist WHERE tg_id=? ORDER BY id DESC LIMIT 1', String(tg)); const c = flowNow(tg);
+  if (!c) return send(chat, 'مفيش حاجة مفتوحة ترجعلها.'); if (!h || !h.ptext) return send(chat, 'دي أول خطوة. لو عايز تلغي الأمر كله دوس «✖️ إلغاء».', { reply_markup: { inline_keyboard: [NAV_ROW] }, _nonav: true });
+  run('DELETE FROM bot_flow_hist WHERE id=?', h.id); run('UPDATE bot_flows SET kind=?, step=?, data=?, ptext=?, pmarkup=?, at=? WHERE tg_id=?', h.kind, h.step, h.data, h.ptext, h.pmarkup, Date.now(), String(tg));
+  const mk = h.pmarkup ? JSON.parse(h.pmarkup) : null; return send(chat, '⬅️ رجعنا خطوة:\n' + h.ptext, mk ? { reply_markup: mk } : {}); }
+async function flowCancel(chat, tg) { const c = flowNow(tg); endFlow(tg); try { run('DELETE FROM bot_pending WHERE tg_id=?', String(tg)); } catch { /* */ } return send(chat, c ? '✖️ اتلغى. مفيش حاجة اتبعتت ولا اتسجلت.' : 'مفيش حاجة مفتوحة تتلغي.'); }
 const scopeIds = u => L.batchIds(u); // null = all
 const inScope = (u, bid) => { const ids = scopeIds(u); return !ids || ids.includes(Number(bid)); };
 
@@ -1239,7 +1256,7 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
   }
   if (fl.kind === 'exam' && text) {
     const mm = /^(\d{4}-\d{2}-\d{2})\s*(.*)$/.exec(text.replace(/\//g, '-')); if (!mm) return send(chat, 'اكتبها بالشكل ده: 2026-12-11 باطنة');
-    run('INSERT INTO exams(batch_id,date,name,created_by,created_at) VALUES(?,?,?,?,?)', d.batch_id, mm[1], mm[2] || null, user.id, Date.now()); endFlow(tg);
+    try { require('./modules').addExam(d.batch_id, mm[1], mm[2] || null, user.id); } catch (e) { return send(chat, `${e.message}\nسجّله من الداشبورد ← 📚 الموديولات.`); } endFlow(tg); // v2.46.11 the module is the one source
     return send(chat, `اتسجل امتحان ${mm[1]}${mm[2] ? ' · ' + mm[2] : ''} ✓`);
   }
   if (fl.kind === 'subs' && text) {
@@ -1302,6 +1319,7 @@ async function onFlowCallback(q, from, chat) {
     if (a === 'rqgo') { try { const r = await require('./autocoord').nofileRequest(user, d); endFlow(from); await editMsg(q, '✓');
         return send(chat, r.direct ? `اتبعتت لـ ${r.doctor} ✓ #${r.id}` : '📨 الطلب وصل للمشرف، أول ما يوافق هيتبعت للدكتور ويوصلك.'); } catch (e) { if (e.warn) { d.force = 1; setFlow(from, 'new', 'rqok', d); return send(chat, `⚠️ ${e.message}`, kb([[{ text: 'أيوه', callback_data: 'nf:rqgo:0' }, { text: 'لأ', callback_data: 'nf:x:0' }]])); } return send(chat, `ماتبعتش: ${e.message}`); } }
     if (a === 'x') { endFlow(from); return editMsg(q, 'اتلغت.'); }
+    if (a === 'md') { const m = one('SELECT id, name FROM modules WHERE id=? AND batch_id=?', Number(b), d.batch_id); if (!m) return ans(q, 'الموديول ده مش تبع الدفعة'); d.module_id = m.id; await editMsg(q, `📚 ${m.name}`); return confirmLec(chat, from, d); } // v2.46.11 the lecture's module
     if (a === 'go' || a === 'gof') {
       if (!d.lec_file_id) { setFlow(from, 'new', 'file0', d); return send(chat, '📎 ملف المحاضرة مطلوب: ابعته الأول، أو دوس «📝 طلب من غير ملف».', kb([[{ text: '📝 طلب من غير ملف', callback_data: 'nf:nofile:0' }]])); } // v2.46.7
       if (a === 'gof') d.force = 1;
@@ -1310,7 +1328,8 @@ async function onFlowCallback(q, from, chat) {
         if (d.lec_file_id) { const doc = one('SELECT tg_id FROM users WHERE id=?', d.doctor_id); if (doc && doc.tg_id) { const fm = await sendByKind(doc.tg_id, 'document', d.lec_file_id, `ملف المحاضرة #${r.id}`); if (fm && fm.message_id) run('INSERT INTO lecture_msgs(lecture_id,chat,msg_id) VALUES(?,?,?)', r.id, String(doc.tg_id), fm.message_id); } run('UPDATE lectures SET lec_file=? WHERE id=?', d.lec_file_id, r.id); }
         if (q.message) await call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => null);
         return send(chat, `اتبعتت لـ ${r.doctor} ✓ #${r.id}${r.delivered_to_bot ? '' : ' (الدكتور مش رابط البوت، هيشوفها في اللوحة)'}${r.over_capacity ? '\n⚠️ الدكتور ده مكانش باقي له محاضرات النهارده' : ''}`, kb([[{ text: '🗑️ بعتها غلط؟ امسحها', callback_data: `lx:${r.id}` }]]));
-      } catch (e) { if (e.warn) { setFlow(from, 'new', 'confirm', d); return send(chat, `⚠️ ${e.message}`, kb([[{ text: 'أيوه ابعتها', callback_data: 'nf:gof' }, { text: 'لأ', callback_data: 'nf:x' }]])); } endFlow(from); return send(chat, `ماتبعتتش: ${e.message}`); }
+      } catch (e) { if (e.need_module) { setFlow(from, 'new', 'module', d); return send(chat, '📚 فيه أكتر من موديول شغال للدفعة دي. المحاضرة تبع أنهي موديول؟', kb(e.choices.slice(0, 10).map(m => [{ text: `${m.name}${m.code ? ' · ' + m.code : ''}`.slice(0, 60), callback_data: `nf:md:${m.id}` }]))); } // v2.46.11
+        if (e.warn) { setFlow(from, 'new', 'confirm', d); return send(chat, `⚠️ ${e.message}`, kb([[{ text: 'أيوه ابعتها', callback_data: 'nf:gof' }, { text: 'لأ', callback_data: 'nf:x' }]])); } endFlow(from); return send(chat, `ماتبعتتش: ${e.message}`); }
     }
     return;
   }
@@ -1385,8 +1404,8 @@ async function menuAction(a, user, chat, tg) {
       for (const l of ls) await send(chat, `#${l.id} ${l.name} · دفعة ${bcode(l.batch_id)}\nاتعتمدت من ${L.fmtDur(Date.now() - Math.max(l.video_ok_at, l.q_ok_at))}`, kb([[{ text: '📥 الملفات', callback_data: `ap:f:${l.id}` }, { text: '✅ اترفعت على الداشبورد والقناة', callback_data: `upl:${l.id}` }]]));
       return; }
     case 'tk': { const ts = all(`SELECT t.*, u.name dn FROM tickets t LEFT JOIN users u ON u.id=t.doctor_id WHERE ${bw.replace('batch_id', 't.batch_id')} AND t.closed_at IS NULL ${user.role === 'coordinator' ? 'AND t.to_sup=0' : ''} ORDER BY t.priority DESC, t.created_at LIMIT 15`);
-      if (!ts.length) return send(chat, 'مفيش أسئلة أو مشاكل مفتوحة ✓');
-      const st = t => (t.kind === 'problem' ? (t.to_sup ? '📣 شكوى للمشرف' : 'مشكلة مفتوحة') : !t.sent_doctor_at ? 'عند مسؤول الدفعة' : !t.reply_at ? `مستني رد ${t.dn || 'الدكتور'} من ${L.fmtDur(Date.now() - t.sent_doctor_at)}` : !t.returned_at ? 'الرد مستني يرجع' : 'مستني يتبعت للطالب');
+      if (!ts.length) return send(chat, 'مفيش أسئلة أو مشاكل طلبة مفتوحة ✓');
+      const st = t => (t.kind === 'problem' ? (t.to_sup ? '📣 شكوى للمشرف' : 'مشكلة طالب مفتوحة') : !t.sent_doctor_at ? 'عند مسؤول الدفعة' : !t.reply_at ? `مستني رد ${t.dn || 'الدكتور'} من ${L.fmtDur(Date.now() - t.sent_doctor_at)}` : !t.returned_at ? 'الرد مستني يرجع' : 'مستني يتبعت للطالب');
       return send(chat, `المفتوح (${ts.length}):\n\n${ts.map(t => `#${t.id}${t.priority >= 2 ? ' 🔴' : ''} · دفعة ${bcode(t.batch_id)} · ${st(t)}${t.due_at && Date.now() > t.due_at ? ' ⚠️ عدّى المهلة' : ''}\n${t.body.slice(0, 120)}`).join('\n\n')}`); }
     case 'exam': { if (!staff) return; const bs = L.batchRows(user); return send(chat, 'امتحان لأنهي دفعة؟', kb(pairs(bs.map(b => ({ text: `${b.code}${b.exam_date ? ` (أقرب: ${b.exam_date})` : ''}`.slice(0, 40), callback_data: `ex:${b.id}` }))))); }
     case 'ck': if (user.role === 'coordinator') { const t = require('./coordtasks').today(user.id); return send(chat, `📋 مهام النهارده (بتتحسب لوحدها، مش محتاج تعلّم):\n\n${t.tasks.map(x => `${x.late ? '🔴' : x.open ? '🟡' : '✅'} ${x.label}${x.open ? ` · مستني ${x.open}${x.late ? ` (${x.late} عدّى وقتها)` : x.left_min != null ? ` · فاضل ${x.left_min} دقيقة` : ''}` : ''}`).join('\n')}\n\n📅 ${t.note_reviews}`, kb([...Object.entries(L.WEEKLY).map(([k, v]) => [{ text: `◻️ ${v} (أسبوعي)`.slice(0, 60), callback_data: `ck:${k}` }])])); } return send(chat, `مهام النهارده — دوس على المهمة عشان تعلّم عليها:`, kb(checklistRows(user)));

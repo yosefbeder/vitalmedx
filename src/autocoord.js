@@ -361,7 +361,7 @@ async function sendTo(f, did, x = {}) {
   const buf = useG ? fs.readFileSync(g.doc_path) : f.clean_path && fs.existsSync(f.clean_path) ? fs.readFileSync(f.clean_path) : f.file_id || f.path ? await LD.fileBuf(f) : null;
   const lec = !buf ? null : useG ? { buf, name: `${title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} - ${G.fileLabel(g)}.pdf`, mime: 'application/pdf' } : { buf, name: (f.clean_path && f.clean_name) || f.file_name || 'lecture', mime: (f.clean_path && f.clean_mime) || f.mime };
   const sid = f.subject_id || null;
-  const r = await A.createLecture(u, { batch_id: f.batch_id, doctor_id: did, type: lectureType(f), name: title, subject_id: sid, module_id: f.module_id || null, force: true, ...(f.guide_id ? { no_q: true } : {}), ...(f.prio != null ? { priority: f.prio } : {}) }, lec ? { lec } : {}); // v2.43 the questions are already under the slides → no questions file
+  const r = await A.createLecture(u, { batch_id: f.batch_id, doctor_id: did, lfile_id: f.id, type: lectureType(f), name: title, subject_id: sid, module_id: f.module_id || null, no_module: true, force: true, ...(f.guide_id ? { no_q: true } : {}), ...(f.prio != null ? { priority: f.prio } : {}) }, lec ? { lec } : {}); // v2.43 the questions are already under the slides → no questions file
   if (useG) { G.attach(g.id, r.id); const du = one('SELECT tg_id FROM users WHERE id=?', did); if (du && du.tg_id) await bot().send(du.tg_id, G.isQ(g) ? `📝 ملف المحاضرة #${r.id}: السلايدات زي ما هي، والأسئلة في الآخر. اشرح من السلايدات، وراجع الأسئلة والإجابات في آخر الملف.\nلو لقيت أي غلطة في الأسئلة دوس الزرار وابعتها.` : `📘 ده دليل المحاضرة #${r.id}: السلايدات على الشمال وشرحها قصادها، والأسئلة في الآخر. اشرح منه على طول 🙏
 لو لقيت أي غلطة في الشرح أو الأسئلة دوس الزرار وابعتها.`, { reply_markup: { inline_keyboard: [[{ text: G.isQ(g) ? '🧾 فيه غلطة في الأسئلة' : '🧾 فيه غلطة في الدليل', callback_data: `gx:${r.id}` }]] } }).catch(() => null); }
   if (f.link) { const du = one('SELECT tg_id FROM users WHERE id=?', did); if (du && du.tg_id) await bot().send(du.tg_id, `🔗 لينك المحاضرة #${r.id}:\n${f.link}`); }
@@ -446,7 +446,7 @@ async function decide(u, j, a, x = {}) {
   if (j.kind === 'rev') {
     if (a === 'skip') { close(j, 'skipped', u.id); return { ok: true, msg: 'اتجاهلت' }; }
     if (a === 'send') { const did = Number(x.doctor_id || d.doctor_id); const A = require('./actions');
-      const r = await A.createLecture(actor(j.batch_id), { batch_id: j.batch_id, doctor_id: did, type: 'revision', name: d.name, covers: d.covers, module_id: d.module_id, subject_id: d.subject_id, force: true });
+      const r = await A.createLecture(actor(j.batch_id), { batch_id: j.batch_id, doctor_id: did, type: 'revision', name: d.name, covers: d.covers, module_id: d.module_id, subject_id: d.subject_id, no_module: true, force: true }); // v2.46.11 several running modules → placed later from «📚 الموديولات»
       close(j, 'done', u.id, `اتبعتت #${r.id}`); return { ok: true, msg: `المراجعة اتبعتت لـ ${dr(r.doctor)}` }; }
   }
   if (j.kind === 'gap' && ['before', 'cancelled'].includes(a)) { markGap(u, j.batch_id, d.plan ? { plan_id: d.id } : { gkey: d.gkey || `${d.subject}|${d.num}` }, a, x.note || x.reason); close(j, 'done', u.id, a === 'before' ? 'اتشرحت قبل كده' : 'ملغية'); return { ok: true, msg: a === 'before' ? '♻️ اتسجلت: اتشرحت قبل كده' : '🚫 اتسجلت: ملغية' }; }
@@ -493,7 +493,7 @@ async function nofileRequest(u, d) {
   ensure(); if (!NOFILE[d.req]) throw Object.assign(new Error('اختار نوع الطلب'), { status: 400 });
   if (!(Number(d.price) >= 0) || d.price === '' || d.price == null) throw Object.assign(new Error('اكتب السعر'), { status: 400 });
   const body = { ...d, kind: d.kind || 'new', price: Number(d.price), price_reason: `طلب من غير ملف (${NOFILE[d.req].replace(/^\S+ /, '')})` };
-  if (isBoss(u, d.batch_id)) { const r = await require('./actions').createLecture(u, body, {}); return { direct: true, ...r }; } // the one who approves doesn't ask himself
+  if (isBoss(u, d.batch_id)) { const r = await require('./actions').createLecture(u, { no_module: true, ...body }, {}); return { direct: true, ...r }; } // the one who approves doesn't ask himself
   const j = job('nofile', d.batch_id, { d: body, by: u.id }); const text = nofileText(body, u.name) + '\n\nتوافق؟';
   await tell(d.batch_id, text, { inline_keyboard: [[{ text: '✅ وافق وابعتها', callback_data: `ac:fo:${j.id}` }], [{ text: '💰 عدّل السعر', callback_data: `ac:fp:${j.id}` }, { text: '❌ ارفض', callback_data: `ac:fx:${j.id}` }]] });
   return { pending: true, job_id: j.id };
@@ -503,7 +503,7 @@ async function nofileDecide(u, j, a, x, d) {
   if (a === 'no') { close(j, 'done', u.id, 'اترفض' + (x.reason ? ` · ${String(x.reason).slice(0, 300)}` : '')); await tellBy(`❌ ${u.name} رفض الطلب «${body.name}»${x.reason ? `\nالسبب: ${x.reason}` : ''}`); return { ok: true, msg: 'اترفض' }; }
   if (a === 'price') { const p = Number(x.price); if (!(p >= 0) || x.price == null) throw Object.assign(new Error('اكتب السعر رقم'), { status: 400 }); body.price = p; body.price_reason = `${body.price_reason || ''} · السعر عدّله ${u.name}`; a = 'ok'; }
   if (a !== 'ok') throw Object.assign(new Error('مش معروف'), { status: 400 });
-  const maker = by && ['admin', 'supervisor', 'coordinator'].includes(by.role) ? by : u, r = await require('./actions').createLecture(maker, body, {});
+  const maker = by && ['admin', 'supervisor', 'coordinator'].includes(by.role) ? by : u, r = await require('./actions').createLecture(maker, { no_module: true, ...body }, {});
   close(j, 'done', u.id, `اتوافق واتبعتت #${r.id}${body.price !== d.d.price ? ` · السعر ${body.price}` : ''}`); await tellBy(`✅ ${u.name} وافق على «${body.name}»${body.price !== d.d.price ? ` بسعر ${body.price}` : ''}، واتبعتت لـ ${dr(r.doctor)} #${r.id}`);
   return { ok: true, msg: `اتبعتت لـ ${dr(r.doctor)} #${r.id}`, lecture_id: r.id };
 }

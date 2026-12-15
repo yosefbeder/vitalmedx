@@ -40,6 +40,8 @@ function ensure() {
   for (const c of ['src TEXT', 'src_leader INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} }
   for (const c of ['mean_cmp TEXT', 'mean_at INTEGER', 'nx_show TEXT', 'prio INTEGER', 'mod_pick INTEGER', 'arch_at INTEGER', 'arch_sha1 TEXT', 'arch_note TEXT', 'team_go_at INTEGER', 'team_go_by INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} } // v2.45 the compare by meaning, done by itself
   try { D.cur().exec("ALTER TABLE leaders ADD COLUMN kind TEXT NOT NULL DEFAULT 'leader'"); } catch {} // v2.45 a student can be added to the bot too (sends files like a leader, not counted as a leader)
+  // v2.46.11 files named by a command typed by mistake («لا خلاص», «<<خلصت>>», «تمام»): their name comes from the file
+  if (!setting('v24611_titles')) { try { for (const f of all("SELECT id, title, file_name FROM lfiles WHERE title IS NOT NULL")) if (isJunkTitle(f.title) && f.file_name) run('UPDATE lfiles SET title=? WHERE id=?', fileTitle(f), f.id); } catch (e) { console.error('v24611 titles', e.message); } run("INSERT INTO settings(key,value) VALUES('v24611_titles','1') ON CONFLICT(key) DO NOTHING"); }
 }
 const one = (s, ...a) => D.one(s, ...a), all = (s, ...a) => D.all(s, ...a), run = (s, ...a) => D.run(s, ...a);
 const J = s => { try { return JSON.parse(s || '{}'); } catch { return {}; } };
@@ -85,6 +87,7 @@ async function tg(method, body) {
   try { const r = await fetch(`${TGAPI()}/bot${b.token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }); const j = await r.json(); if (!j.ok) console.error('ld tg', method, j.description); return j.ok ? j.result : null; } catch (e) { console.error('ld tg', method, e.message); return null; }
 }
 const say = (chat, text, extra = {}) => tg('sendMessage', { chat_id: chat, text, ...extra });
+const say0 = (...a) => say(...a);
 const ik = rows => ({ reply_markup: { inline_keyboard: rows } });
 const MENU = { send: '📤 ابعت محاضرة', tt: '📅 ابعت جدول', msg: '✉️ رسالة للإدارة', fb: '💬 فيدباك' };
 const menuKb = () => ({ reply_markup: { keyboard: [[{ text: MENU.send }, { text: MENU.tt }], [{ text: MENU.msg }, { text: MENU.fb }]], resize_keyboard: true, is_persistent: true } });
@@ -116,6 +119,10 @@ function curModule(ld) {
 }
 function newCode() { for (;;) { const c = String(crypto.randomInt(100000, 999999)); if (!one('SELECT 1 FROM leaders WHERE code=?', c)) return c; } }
 // a lecture link in a message: the URL (also hidden text links), and whatever text came with it as the name
+// v2.46.11 «خلصت», «لا خلاص», «<<خلصت>>», «تمام»…: a command, never the name of a lecture
+const isDone = t => /^(لا\s+)?(خلصت|خلصنا|خلاص|خلص|تم|done|finish(ed)?|\/done|كده خلاص|بس كده)$/i.test(String(t || '').replace(/[^\p{L}\p{N}\s/]+/gu, ' ').replace(/\s+/g, ' ').trim());
+const isJunkTitle = t => isDone(t) || /^(تمام|اوك|أوك|ok|okay|شكرا|شكرًا|لا|ايوه|أيوه|اه|آه|\.|\?)$/i.test(String(t || '').replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim()) || String(t || '').replace(/[^\p{L}\p{N}]+/gu, '').length < 2;
+const fileTitle = f => String(f.file_name || 'file').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 function linkOf(m) {
   const t = L.toEn(m.text || m.caption || ''), ents = m.entities || m.caption_entities || [];
   const tl = ents.find(e => e.type === 'text_link' && e.url); let url = tl ? tl.url : null, raw = '';
@@ -179,6 +186,7 @@ async function onUpdate(aid, u) {
     const st = state(chat);
     const link = !file && st.step !== 'msg' && st.step !== 'fb' ? linkOf(m) : null;
     // a message / feedback for the admin (text or media)
+    if (['msg', 'fb', 'tt', 'note', 'newsubj'].includes(st.step) && /^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel)$/i.test(text)) { setState(chat, 'idle'); return say(chat, '✖️ اتلغى. مفيش حاجة اتبعتت.', menuKb()); } // v2.46.11
     if ((st.step === 'msg' || st.step === 'fb') && !isMenu(text)) {
       const body = text || m.caption || ''; if (!body && !file) return say(chat, 'اكتب رسالتك أو ابعتها صورة/فويس.');
       const media = file || (m.voice ? { file_id: m.voice.file_id, name: 'voice.ogg', mime: 'audio/ogg' } : null);
@@ -202,7 +210,7 @@ async function onUpdate(aid, u) {
       }
     }
     if (file) {
-      const pending = one("SELECT id FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat), cap = L.toEn((m.caption || '').trim()).slice(0, 200);
+      const pending = one("SELECT id FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat), cap0 = L.toEn((m.caption || '').trim()).slice(0, 200), cap = isJunkTitle(cap0) ? '' : cap0; // v2.46.11 «خلصت» as a caption isn't a name
       const id = Number(run("INSERT INTO lfiles(batch_id,module_id,leader_id,title,file_id,file_name,mime,size,status,step,chat,arrived_at) VALUES(?,?,?,?,?,?,?,?,'draft',?,?,?)",
         ld.batch_id, curModule(ld), ld.id, cap || null, file.file_id, file.name, file.mime || null, file.size || null, cap ? 'subject' : 'title', chat, Date.now()).lastInsertRowid);
       if (pending) await say(chat, `استلمت «${file.name}» ✓ هنكمّل بياناته بعد الملف اللي قبله.`, { reply_to_message_id: m.message_id });
@@ -211,12 +219,13 @@ async function onUpdate(aid, u) {
       if (buf) run('UPDATE lfiles SET path=?, size=COALESCE(size,?), sha1=? WHERE id=?', storeBuf(id, file.name, buf), buf.length, crypto.createHash('sha1').update(buf).digest('hex'), id);
       return null;
     }
-    if (st.step === 'note' && text && !isMenu(text) && !/^(خلصت|خلاص|تم|done|\/done)$/i.test(text)) return saveNote(chat, st.data.fid, text, `الليدر ${ld.name}`);
-    if (/^(خلصت|خلاص|تم|done|\/done)$/i.test(text)) return finish(chat, ld);
+    { const dx = /^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel|رجوع|⬅️ ?رجوع|\/back)$/i.test(text) ? one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat) : null; if (dx) return /رجوع|back/i.test(text) ? draftBack(chat, dx) : draftCancel(chat, dx); if (/^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel)$/i.test(text)) { setState(chat, 'idle'); return say(chat, '✖️ اتلغى.', menuKb()); } } // v2.46.11
+    if (st.step === 'note' && text && !isMenu(text) && !isDone(text)) return saveNote(chat, st.data.fid, text, `الليدر ${ld.name}`);
+    if (isDone(text)) { const dr0 = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat); if (dr0 && dr0.step === 'title') { await say(chat, `قبل ما تخلص: «${dr0.file_name || 'الملف'}» لسه محتاج اسم المحاضرة.`); return prompt(chat, dr0); } return finish(chat, ld); } // v2.46.11 never the lecture's name
     const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat);
     if (d && text && st.step === 'newsubj' && d.step === 'subject') return addSubject(chat, ld, d, text);
     if (d && text) {
-      if (d.step === 'title') { run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
+      if (d.step === 'title') { if (isJunkTitle(text)) return say(chat, `«${text.slice(0, 30)}» مش اسم محاضرة. اكتب اسم المحاضرة (زي: Lec 5 Cardiac cycle) أو دوس «📄 استخدم اسم الملف».`).then(() => prompt(chat, d)); run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
       if (d.step === 'subject' && !d.mod_pick && parallelModules(d).length >= 2) return prompt(chat, d); // pick the module first
       if (d.step === 'subject') { // typed subject: match it against the academy's list
         const hits = rank(text, subjectsAll(), s => s.name, 0.3).slice(0, 5); const exact = hits.find(h => normText(h.name) === normText(text));
@@ -267,7 +276,7 @@ async function onStaff(chat, sf, m, text) {
   const st = state(chat), link = !file ? linkOf(m) : null;
   if (file || link) {
     const bs = staffBatches(sf); if (!bs.length) return say(chat, 'مفيش دفعات متاحة ليك على السيستم.');
-    const one_ = bs.length === 1 ? bs[0].id : null, cap = L.toEn(file ? (m.caption || '').trim() : link.rest).slice(0, 200);
+    const one_ = bs.length === 1 ? bs[0].id : null, cap0 = L.toEn(file ? (m.caption || '').trim() : link.rest).slice(0, 200), cap = isJunkTitle(cap0) ? '' : cap0;
     const pending = one("SELECT id FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat);
     const id = Number(run("INSERT INTO lfiles(batch_id,module_id,by_user,title,file_id,file_name,mime,size,status,step,chat,arrived_at,link) VALUES(?,?,?,?,?,?,?,?,'draft',?,?,?,?)",
       one_, one_ ? curModule({ batch_id: one_, module_id: null }) : null, sf.id, cap || null, file ? file.file_id : null, file ? file.name : link.url.slice(0, 120), file ? file.mime || null : 'text/uri-list', file ? file.size || null : null, one_ ? 'src' : 'batch', chat, Date.now(), link ? link.url : null).lastInsertRowid);
@@ -277,13 +286,14 @@ async function onStaff(chat, sf, m, text) {
     return null;
   }
   const actor = { id: null, name: sf.name, batch_id: null };
-  if (st.step === 'note' && text && !isMenu(text) && !/^(خلصت|خلاص|تم|done|\/done)$/i.test(text)) return saveNote(chat, st.data.fid, text, `${STAFF_ROLES[sf.role]} ${sf.name}`);
-  if (/^(خلصت|خلاص|تم|done|\/done)$/i.test(text)) return finish(chat, actor);
+  { const dx = /^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel|رجوع|⬅️ ?رجوع|\/back)$/i.test(text) ? one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat) : null; if (dx) return /رجوع|back/i.test(text) ? draftBack(chat, dx) : draftCancel(chat, dx); if (/^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel)$/i.test(text)) { setState(chat, 'idle'); return say(chat, '✖️ اتلغى.'); } } // v2.46.11
+  if (st.step === 'note' && text && !isMenu(text) && !isDone(text)) return saveNote(chat, st.data.fid, text, `${STAFF_ROLES[sf.role]} ${sf.name}`);
+  if (isDone(text)) { const dr0 = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat); if (dr0 && dr0.step === 'title') { await say(chat, `قبل ما تخلص: «${dr0.file_name || 'الملف'}» لسه محتاج اسم المحاضرة.`); return prompt(chat, dr0); } return finish(chat, actor); }
   const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat);
   if (d && text) { actor.batch_id = d.batch_id;
     if (st.step === 'newsubj' && d.step === 'subject') return addSubject(chat, actor, d, text);
     if (d.step === 'batch' || d.step === 'src') return prompt(chat, d);
-    if (d.step === 'title') { run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
+    if (d.step === 'title') { if (isJunkTitle(text)) return say(chat, `«${text.slice(0, 30)}» مش اسم محاضرة. اكتب اسم المحاضرة أو دوس «📄 استخدم اسم الملف».`).then(() => prompt(chat, d)); run("UPDATE lfiles SET title=?, step='subject' WHERE id=?", text.slice(0, 200), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
     if (d.step === 'subject' && !d.mod_pick && parallelModules(d).length >= 2) return prompt(chat, d);
     if (d.step === 'subject') { const hits = rank(text, subjectsAll(), s_ => s_.name, 0.3).slice(0, 5); const exact = hits.find(h => normText(h.name) === normText(text)); if (exact) return pickSubject(chat, d, exact.id);
       setState(chat, 'idle', { raw: text.slice(0, 80) }); return say(chat, hits.length ? 'تقصد أنهي مادة؟' : 'مش لاقي المادة دي في القايمة.', ik([...hits.map(h => [{ text: h.name, callback_data: `ld:s:${h.id}` }]), [{ text: `➕ ضيف «${text.slice(0, 30)}» مادة جديدة`, callback_data: 'ld:sa' }]])); }
@@ -291,7 +301,15 @@ async function onStaff(chat, sf, m, text) {
   }
   return say(chat, STAFF_HOWTO);
 }
+// v2.46.11 back one step / cancel this file (a file sent by mistake, a wrong subject…)
+const navKb = (x, d) => { const rows = ((x && x.reply_markup && x.reply_markup.inline_keyboard) || []).slice(); rows.push([{ text: '⬅️ رجوع', callback_data: `ld:bk:${d.id}` }, { text: '✖️ إلغاء الملف ده', callback_data: `ld:cx:${d.id}` }]); return { ...(x || {}), reply_markup: { inline_keyboard: rows } }; };
+const STEPS = f => [...(f.leader_id ? [] : ['batch', 'src']), 'title', 'subject', 'type'];
+async function draftBack(chat, d) { const st = STEPS(d), i = st.indexOf(d.step); if (i <= 0) { await say0(chat, 'دي أول خطوة للملف ده. لو بعته بالغلط دوس «✖️ إلغاء الملف ده».'); return prompt(chat, d); }
+  const prev = st[i - 1]; run('UPDATE lfiles SET step=?' + (prev === 'subject' ? ', subject_id=NULL, subject_name=NULL, mod_pick=NULL' : '') + ' WHERE id=?', prev, d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
+async function draftCancel(chat, d) { run("DELETE FROM lfiles WHERE id=? AND status='draft'", d.id); setState(chat, 'idle');
+  const nx = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat); await say0(chat, `✖️ اتلغى «${d.title || d.file_name || 'الملف'}» ومش هيتسجل.${nx ? '\nنكمّل الملف اللي بعده:' : ''}`); return nx ? prompt(chat, nx) : null; }
 async function prompt(chat, d) {
+  const say = (c, t, x) => say0(c, t, navKb(x, d)); // v2.46.11 every step: ⬅️ رجوع · ✖️ إلغاء
   if (d.step === 'batch') { const sf = staffOf(chat), bs = sf ? staffBatches(sf) : []; const rows = []; for (let i = 0; i < Math.min(bs.length, 40); i += 2) rows.push(bs.slice(i, i + 2).map(b => ({ text: `${b.code}${b.uni ? ' · ' + b.uni : ''}`.slice(0, 32), callback_data: `ld:b:${b.id}` })));
     return say(chat, `📄 «${d.title || d.file_name}»
 تبع أنهي دفعة؟`, ik(rows)); }
@@ -397,6 +415,7 @@ async function onCb(q) {
   if (k === 'done') return finish(chat, ld);
   if (k === 'nt') { const f = one('SELECT id, title, chat FROM lfiles WHERE id=?', Number(v)); if (!f || String(f.chat) !== chat) return say(chat, 'الملف ده مش موجود'); setState(chat, 'note', { fid: f.id }); return say(chat, `📝 اكتب ملاحظتك على الملف ${f.id} «${f.title}» (مثلًا: المحاضرة دي مهمة جدًا):`); }
   if (k === 'fb') { setState(chat, 'fb'); return say(chat, 'قولّنا رأيك بصراحة في الأسبوع اللي فات: الحلو والوحش 🙏'); }
+  if (k === 'bk' || k === 'cx') { const dx = one("SELECT * FROM lfiles WHERE id=? AND chat=? AND status='draft'", Number(v), chat); if (!dx) return say(chat, 'الملف ده بياناته خلصت ✓ (لو عايز تغيّر حاجة فيه كلّم متابع الدفعة).'); return k === 'bk' ? draftBack(chat, dx) : draftCancel(chat, dx); } // v2.46.11
   const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat); if (!d) return say(chat, 'الملف ده بياناته خلصت ✓ ابعت الملف اللي بعده.');
   if (!ld.batch_id) ld.batch_id = d.batch_id;
   if (sf && k === 'b' && d.step === 'batch') { const bid = Number(v); if (!staffBatches(sf).some(b => b.id === bid)) return prompt(chat, d); run("UPDATE lfiles SET batch_id=?, module_id=?, step='src' WHERE id=?", bid, curModule({ batch_id: bid, module_id: null }), d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
@@ -795,4 +814,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };

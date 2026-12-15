@@ -51,13 +51,15 @@ module.exports = function register(route, { PDF }) {
 
   /* ---------- عدد محاضرات كل موديول: ماسك الدفعة / خدمة العملاء / المشرف / الأدمن ---------- */
   const myBatches = u => { if (['admin', 'cs'].includes(u.role)) return null; return D.all(`SELECT id FROM batches WHERE ${u.role === 'supervisor' ? 'supervisor_id' : 'coordinator_id'}=?`, u.id).map(r => r.id); };
-  route('GET', '/api/modules', async ({ u }) => {
+  route('GET', '/api/modules', async ({ u }) => { // v2.46.11 every module of the academy, with its batch, dates, state, Nerdio course, exams, lectures and subscribers
+    if (!['admin', 'cs', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return require('./modules').allModules(u); });
+  route('GET', '/api/uni-modules', async ({ u }) => {
     if (!['admin', 'cs', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح');
     const ids = myBatches(u), bs = Object.fromEntries(D.all('SELECT b.id, b.code, b.year, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id').map(b => [b.id, b]));
     return U.all('SELECT c.key, c.name, m.batch_id, m.module, m.lectures, m.lectures_by FROM uni_courses c JOIN uni_map m ON m.key=c.key WHERE c.aid=? AND m.batch_id IS NOT NULL AND m.ignore=0 ORDER BY m.batch_id, m.module', D.aid())
       .filter(r => !ids || ids.includes(r.batch_id)).map(r => ({ ...r, batch: bs[r.batch_id] ? `${bs[r.batch_id].uni} ${bs[r.batch_id].year} (${bs[r.batch_id].code})` : '' }));
   });
-  route('PUT', '/api/modules', async ({ u, body }) => {
+  route('PUT', '/api/uni-modules', async ({ u, body }) => {
     if (!['admin', 'cs', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح');
     const m = U.one('SELECT c.aid, m.* FROM uni_courses c JOIN uni_map m ON m.key=c.key WHERE c.key=?', String(body.key)); if (!m || m.aid !== D.aid()) fail(404, 'الموديول مش موجود');
     const ids = myBatches(u); if (ids && !ids.includes(m.batch_id)) fail(403, 'الدفعة دي مش عندك');

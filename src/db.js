@@ -102,6 +102,8 @@ for (const [c, d] of [['replied_by', 'INTEGER'], ['cr_msg_id', 'INTEGER']]) addC
 db.exec('CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, body TEXT, file_id TEXT, file_kind TEXT, path TEXT, mime TEXT, name TEXT, tg_msg_id INTEGER, read_at INTEGER, created_at INTEGER NOT NULL)');
 db.exec('CREATE INDEX IF NOT EXISTS msg_pair ON messages(from_id, to_id, created_at)');
 db.exec('CREATE TABLE IF NOT EXISTS bot_flows(tg_id TEXT PRIMARY KEY, kind TEXT NOT NULL, step TEXT, data TEXT, prompt_id INTEGER, at INTEGER NOT NULL)');
+for (const [c, d] of [['ptext', 'TEXT'], ['pmarkup', 'TEXT']]) if (!db.prepare("SELECT 1 FROM pragma_table_info('bot_flows') WHERE name=?").get(c)) db.exec(`ALTER TABLE bot_flows ADD COLUMN ${c} ${d}`); // v2.46.11 the step's question, to show it again on «⬅️ رجوع»
+db.exec('CREATE TABLE IF NOT EXISTS bot_flow_hist(id INTEGER PRIMARY KEY, tg_id TEXT NOT NULL, kind TEXT, step TEXT, data TEXT, ptext TEXT, pmarkup TEXT, at INTEGER)');
 if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='exams'").get()) {
   db.exec('CREATE TABLE exams(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, date TEXT NOT NULL, name TEXT, created_by INTEGER, created_at INTEGER NOT NULL)');
   for (const b of db.prepare('SELECT id, exam_date, exam_note FROM batches WHERE exam_date IS NOT NULL').all()) db.prepare('INSERT INTO exams(batch_id,date,name,created_at) VALUES(?,?,?,?)').run(b.id, b.exam_date, b.exam_note, Date.now());

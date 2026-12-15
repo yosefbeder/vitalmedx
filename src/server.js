@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.10';
+const VERSION = '2.46.11';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -276,7 +276,7 @@ route('POST', '/api/batches', async ({ u, body }) => {
 route('POST', '/api/batches/:id/exams', async ({ u, body, p }) => {
   const id = int(p.id); if (!canBatch(u, id) || !['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح');
   const d = /^\d{4}-\d{2}-\d{2}$/.test(body.date || '') ? body.date : fail(400, 'اكتب تاريخ الامتحان');
-  run('INSERT INTO exams(batch_id,date,name,created_by,created_at) VALUES(?,?,?,?,?)', id, d, str(body.name, 200), u.id, Date.now()); return { ok: true };
+  try { return require('./modules').addExam(id, d, str(body.name, 200), u.id, int(body.module_id)); } catch (e) { fail(e.status || 400, e.message); } // v2.46.11 the module is the one source
 });
 route('DELETE', '/api/exams/:id', async ({ u, p }) => {
   const e = one('SELECT * FROM exams WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
@@ -284,7 +284,7 @@ route('DELETE', '/api/exams/:id', async ({ u, p }) => {
 });
 route('PATCH', '/api/batches/:id', async ({ u, body, p }) => {
   const id = int(p.id); if (!canBatch(u, id) || u.role === 'cs') fail(403, 'مش مسموح');
-  if (body.exam_date && /^\d{4}-\d{2}-\d{2}$/.test(body.exam_date)) run('INSERT INTO exams(batch_id,date,name,created_by,created_at) VALUES(?,?,?,?,?)', id, body.exam_date, str(body.exam_note, 200), u.id, Date.now());
+  if (body.exam_date && /^\d{4}-\d{2}-\d{2}$/.test(body.exam_date)) { try { require('./modules').addExam(id, body.exam_date, str(body.exam_note, 200), u.id, int(body.module_id)); } catch (e) { fail(e.status || 400, e.message); } }
   if (u.role === 'admin') {
     for (const [k, f] of [['year', v => str(v, 40)], ['code', v => str(v, 20)], ['supervisor_id', int], ['coordinator_id', int], ['expected_subs', int], ['active', int]])
       if (k in body) run(`UPDATE batches SET ${k}=? WHERE id=?`, f(body[k]), id);
@@ -390,7 +390,7 @@ route('GET', '/api/lectures/:id', async ({ u, p }) => {
   if (u.role !== 'doctor') { try { const lf = one('SELECT id, leader_id, by_user, note, note_kind FROM lfiles WHERE lecture_id=? ORDER BY id LIMIT 1', l.id); if (lf) { const ld = lf.leader_id ? one('SELECT name FROM leaders WHERE id=?', lf.leader_id) : null, bu = lf.by_user ? one('SELECT name FROM users WHERE id=?', lf.by_user) : null; d.from_file = { id: lf.id, by: ld ? `الليدر ${ld.name}` : bu ? bu.name : null, note: lf.note_kind === 'sender' ? lf.note : null }; } } catch { /* no leaders yet */ } }
   if (u.role !== 'doctor') { try { d.follow = require('./docfollow').view(l.id); } catch { /* */ } }
   if (l.no_notes_by) d.no_notes_by_name = (one('SELECT name FROM users WHERE id=?', l.no_notes_by) || {}).name || null; // v2.46.10 who said «من غير نوتس»
-  { const LX = require('./lecx'); d.prep_label = LX.prepLabel(l); d.parts_done = LX.partsDone(l); d.base_price = LX.basePrice(l); d.price_reason = l.price_reason || null; if (u.role !== 'doctor') { d.price_reqs = LX.requests(l.id); d.parts_list = LX.parts(l.id).map(x => ({ n: x.n, at: x.at })); d.quick_alert = !!l.quick_alert; } delete d.video_uid; } if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); d.cancel_why = ACT_.cancelWhy(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
+  { const LX = require('./lecx'); d.prep_label = LX.prepLabel(l); d.parts_done = LX.partsDone(l); d.base_price = LX.basePrice(l); d.price_reason = l.price_reason || null; if (u.role !== 'doctor') { d.price_reqs = LX.requests(l.id); d.parts_list = LX.parts(l.id).map(x => ({ n: x.n, at: x.at })); d.quick_alert = !!l.quick_alert; } delete d.video_uid; } if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); d.cancel_why = ACT_.cancelWhy(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? AND (pl.old IS NULL OR pl.new IS NULL OR pl.old<>pl.new) ORDER BY at', l.id); // v2.46.11 a «change» to the same price is not a change
   if (u.role === 'cs') for (const k of ['price', 'base_price', 'price_log', 'price_reqs', 'price_reason', 'settlement_id']) delete d[k];
   return d;
 });
@@ -526,7 +526,10 @@ const MOD = require('./modules');
 route('GET', '/api/batches/:id/modules', async ({ u, p }) => { try { return { list: MOD.list(u, int(p.id)), can_edit: u.role === 'admin' || (u.role === 'supervisor' && (one('SELECT supervisor_id FROM batches WHERE id=?', int(p.id)) || {}).supervisor_id === u.id) }; } catch (e) { fail(e.status || 400, e.message); } });
 route('GET', '/api/batches/:id/open-modules', async ({ u, p }) => { if (u.role === 'doctor') fail(403, 'مش مسموح'); return MOD.openFor(int(p.id)); });
 route('POST', '/api/batch-modules', async ({ u, body }) => { try { return MOD.save(u, body); } catch (e) { fail(e.status || 400, e.message); } });
-route('PATCH', '/api/batch-modules/:id', async ({ u, p, body }) => { try { return MOD.setStatus(u, int(p.id), !!body.done, body.reason); } catch (e) { fail(e.status || 400, e.message); } });
+route('PATCH', '/api/batch-modules/:id', async ({ u, p, body }) => { try { return MOD.setStatus(u, int(p.id), !!body.done, body.reason, !!body.confirm); } catch (e) { fail(e.status || 400, e.message); } });
+// v2.46.11 lectures with no module (the team picks) · every module of the academy (batch, dates, state, Nerdio course, exams, lectures, subscribers)
+route('GET', '/api/modules-unplaced', async ({ u }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return MOD.unplaced(u); });
+route('POST', '/api/lectures/:id/module', async ({ u, p, body }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); try { return MOD.placeLecture(u, int(p.id), int(body.module_id)); } catch (e) { fail(e.status || 400, e.message); } });
 route('DELETE', '/api/batch-modules/:id', async ({ u, p }) => { try { return MOD.remove(u, int(p.id)); } catch (e) { fail(e.status || 400, e.message); } });
 route('POST', '/api/module-exams', async ({ u, body }) => { try { return MOD.examEdit(u, { module_id: int(body.module_id), date: body.date, title: body.title }); } catch (e) { fail(e.status || 400, e.message); } }); // v2.46.7 the follower too
 route('PATCH', '/api/module-exams/:id', async ({ u, p, body }) => { try { return MOD.examEdit(u, { id: int(p.id), date: body.date, title: body.title, reason: body.reason }); } catch (e) { fail(e.status || 400, e.message); } });
@@ -1067,7 +1070,7 @@ function rankings(month) {
       let score, detail;
       if (role === 'doctor') { const s = L.doctorStats(x.id, w); score = s.assigned ? s.score.total : null; detail = `${s.delivered}/${s.assigned} محاضرة · التزام ${Math.round(s.compliance * 100)}%`; }
       else if (role === 'coordinator') { const s = L.coordinatorStats(x.id, w); score = s.score.total; detail = `ردود اتأخرت ${s.replyLate} · رفع اتأخر ${s.uploadLate}`; }
-      else if (role === 'supervisor') { const s = L.supervisorStats(x.id, w); score = s.score.total; detail = `${s.batches} دفعة · مشاكل مفتوحة ${s.openProblems}`; }
+      else if (role === 'supervisor') { const s = L.supervisorStats(x.id, w); score = s.score.total; detail = `${s.batches} دفعة · مشاكل الطلبة ${s.openProblems}`; }
       else { const s = L.csStats(x.id, w); score = s.handled ? s.score : null; detail = `${s.handled} تذكرة · اتأخر ${s.late}`; }
       return { id: x.id, name: x.name, score, detail, meet_auto: MEET.meetPct(x.id, w) };
     }).sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
@@ -1236,6 +1239,7 @@ route('GET', '/api/audit', async ({ u, q }) => {
   });
   return { rows: out, more: rows.length === 150 ? rows.at(-1).id : null, users: all('SELECT id, name, role FROM users ORDER BY role, name') };
 });
+route('POST', '/api/nerdio/subs', async ({ u }) => { need(u, 'admin'); return require('./nerdio').subsSync({ force: true }); }); // v2.46.11 Nerdio subscribers per module now
 route('POST', '/api/nerdio/sheet', async ({ u }) => { need(u, 'admin'); const c = await require('./nerdio').sheet({ fresh: true }); if (c && c.error && !c.rows.length) fail(502, c.error); return { at: c && c.at, courses: (c && c.rows || []).length, students: (c && c.rows || []).reduce((a, r) => a + r.students, 0) }; });
 // v2.39 «فحص النظام»
 route('GET', '/api/health', async ({ u }) => { need(u, 'admin'); const HL = require('./health'); return { last: HL.last(), log: HL.recent(Date.now() - 7 * 86400e3).slice(0, 80) }; });
@@ -1344,7 +1348,10 @@ route('GET', '/api/subjects', async ({ u }) => {
   const ds = all("SELECT ds.*, COALESCE(ds.staff_level, ds.level) eff, u.name FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE u.active=1 ORDER BY ds.status='approved' DESC, COALESCE(ds.rank, 999), u.name");
   return { levels: L.LEVELS, can_edit: STAFF(u), subjects: subs.map(x => ({ ...x, doctors: ds.filter(d => d.subject_id === x.id) })) };
 });
-route('POST', '/api/subjects', async ({ u, body }) => { if (!STAFF(u)) fail(403, 'مش مسموح'); const n = str(body.name, 80) || fail(400, 'اكتب اسم المادة'); if (one('SELECT 1 FROM subjects WHERE name=? COLLATE NOCASE', n)) fail(400, 'المادة موجودة'); return { id: Number(run('INSERT INTO subjects(name,created_at) VALUES(?,?)', n, Date.now()).lastInsertRowid) }; });
+route('POST', '/api/subjects', async ({ u, body }) => { if (!STAFF(u)) fail(403, 'مش مسموح'); const n = str(body.name, 80) || fail(400, 'اكتب اسم المادة'); if (one('SELECT 1 FROM subjects WHERE name=? COLLATE NOCASE', n)) fail(400, 'المادة موجودة');
+  { const sim = require('./subjmerge').similar(n); if (sim.length && !(body.force === true || body.force === '1')) { const e = new HttpError(409, `⚠️ فيه مادة اسمها شبهها: ${sim.map(x => '«' + x.name + '»').join('، ')}. اختارها بدل ما تضيف واحدة جديدة. لو دي مادة مختلفة فعلًا، كمّل.`); e.warn = true; throw e; } } return { id: Number(run('INSERT INTO subjects(name,created_at) VALUES(?,?)', n, Date.now()).lastInsertRowid) }; });
+route('GET', '/api/subjects/similar', async ({ u }) => { if (!STAFF(u)) fail(403, 'مش مسموح'); return { groups: require('./subjmerge').groups() }; }); // v2.46.11
+route('POST', '/api/subjects/merge', async ({ u, body }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'الأدمن أو المشرف بس'); try { return require('./subjmerge').merge(u, body.keep, body.drop); } catch (e) { fail(e.status || 400, e.message); } });
 route('PATCH', '/api/subjects/:id', async ({ u, p, body }) => {
   if (!STAFF(u)) fail(403, 'مش مسموح'); const sid = int(p.id); one('SELECT 1 FROM subjects WHERE id=?', sid) || fail(404, 'مش موجودة');
   if (str(body.name, 80)) { if (one('SELECT 1 FROM subjects WHERE name=? COLLATE NOCASE AND id!=?', str(body.name, 80), sid)) fail(400, 'فيه مادة بنفس الاسم'); run('UPDATE subjects SET name=? WHERE id=?', str(body.name, 80), sid); }
@@ -1731,7 +1738,7 @@ route('GET', '/api/slow', async ({ u }) => { need(u, 'admin'); const by = {}; fo
 function fail500(res, e) {
   {
     if (res.headersSent) return;
-    if (e instanceof HttpError) return send(res, e.code, { error: e.message });
+    if (e instanceof HttpError) return send(res, e.code, { error: e.message, ...(e.dup ? { dup: e.dup } : {}), ...(e.need_module ? { need_module: true, choices: (e.choices || []).map(m => ({ id: m.id, name: m.name })) } : {}), ...(e.warn ? { warn: true } : {}) });
     if (/UNIQUE constraint failed: users.email/.test(e.message)) return send(res, 400, { error: 'الإيميل ده مستخدم قبل كده' });
     if (/UNIQUE constraint failed/.test(e.message)) return send(res, 400, { error: 'القيمة دي موجودة قبل كده' });
     console.error(e); send(res, 500, { error: 'حصل خطأ في السيرفر' });

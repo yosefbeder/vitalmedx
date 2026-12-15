@@ -33,7 +33,7 @@ function sections(a, w, P, hooks = {}) {
       tryq(() => out.push('[لوحة التحكم النهارده]', L.dailyReportText(L.dailyReport({ role: 'admin', id: 0 }))));
       tryq(() => { require('./overseer').ensureTables();
         const iss = all('SELECT * FROM ov_issues WHERE resolved_at IS NULL ORDER BY sev DESC, first_seen');
-        out.push(`[المشرف العام: مشاكل مفتوحة دلوقتي ${iss.length}] الخطورة | من إمتى | المسؤول | الدفعة | المشكلة`);
+        out.push(`[المشرف العام: تنبيهات المتابعة المفتوحة دلوقتي ${iss.length}] الخطورة | من إمتى | المسؤول | الدفعة | المشكلة`);
         for (const i of iss.slice(0, 200)) out.push(`${i.sev} | ${fmt(i.first_seen)} | ${nm(i.user_id)} | ${bc(i.batch_id)} | ${cut(i.text, 220)}`);
         const res = one('SELECT COUNT(*) n FROM ov_issues WHERE resolved_at ' + inW, ...W).n; out.push(`مشاكل اتحلت في الفترة: ${res}`);
         const rep = all('SELECT * FROM ov_reports WHERE at ' + inW + ' ORDER BY at DESC LIMIT 3', ...W);
@@ -56,7 +56,7 @@ function sections(a, w, P, hooks = {}) {
       if (ls.length > MAX_ROWS) out.push(`… و ${ls.length - MAX_ROWS} محاضرة كمان (قصّر الفترة عشان تشوفهم)`);
       const open = all('SELECT * FROM lectures WHERE sent_at<? AND NOT (video_at IS NOT NULL AND (no_q=1 OR q_at IS NOT NULL))', w.from);
       if (open.length) out.push(`محاضرات اتبعتت قبل الفترة ولسه مفتوحة: ${open.length} — ` + open.slice(0, 60).map(l => `#${l.id} ${cut(l.name, 40)} (${bc(l.batch_id)}، ${nm(l.doctor_id)}، من ${fmt(l.sent_at)})`).join(' · '));
-      const pl = tryq(() => all('SELECT * FROM price_log WHERE at ' + inW, ...W)); if (pl.length) out.push(`تغييرات أسعار محاضرات: ${pl.length} — ` + pl.slice(0, 40).map(p => `#${p.lecture_id} ${p.old}→${p.new} (${nm(p.by)})`).join(' · '));
+      const pl = tryq(() => all('SELECT * FROM price_log WHERE (old IS NULL OR old<>new) AND at ' + inW, ...W)); if (pl.length) out.push(`تغييرات أسعار محاضرات: ${pl.length} — ` + pl.slice(0, 40).map(p => `#${p.lecture_id} ${p.old}→${p.new} (${nm(p.by)})`).join(' · '));
     }
 
     /* ---------- الأسئلة والمشاكل ---------- */

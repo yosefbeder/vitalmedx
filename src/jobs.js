@@ -194,7 +194,7 @@ function weeklySummaryText(T = Date.now()) {
   try { const sups = all("SELECT id, name FROM users WHERE role='supervisor' AND active=1"), miss = [];
     for (const u of sups) { let skip = 0; for (let d = w.from; d < w.to; d += L.DAY) { const day = L.dayStr(d + 12 * L.H), done = one('SELECT COUNT(*) n FROM checklist WHERE user_id=? AND period=? AND done=1', u.id, day).n; if (done < Object.keys(L.SUP_DAILY).length) skip++; } if (skip) miss.push(`${u.name} (${skip} يوم)`); }
     if (miss.length) out.push(`📝 مشرفين ماكملوش مهام اليوم: ${miss.join('، ')}`); } catch {}
-  try { require('./overseer').ensureTables(); const n = one('SELECT COUNT(*) n FROM ov_issues WHERE resolved_at IS NULL').n, hi = one('SELECT COUNT(*) n FROM ov_issues WHERE resolved_at IS NULL AND sev>=3').n; if (n) out.push(`🔎 المشرف العام: ${n} مشكلة مفتوحة${hi ? ` (منهم ${hi} خطيرة)` : ''}`); } catch {}
+  try { require('./overseer').ensureTables(); const n = one('SELECT COUNT(*) n FROM ov_issues WHERE resolved_at IS NULL').n, hi = one('SELECT COUNT(*) n FROM ov_issues WHERE resolved_at IS NULL AND sev>=3').n; if (n) out.push(`🔎 المشرف العام: ${n} تنبيه متابعة مفتوح${hi ? ` (منهم ${hi} خطير)` : ''}`); } catch {}
   const unpaid = all('SELECT net FROM settlements WHERE paid_at IS NULL'); if (unpaid.length) out.push(`💰 حسابات متقفلة ومادفعتش: ${unpaid.length} (${unpaid.reduce((s, x) => s + (x.net || 0), 0).toLocaleString('en-US')})`);
   const pen = all("SELECT COUNT(*) n FROM penalties WHERE status='proposed'")[0].n; if (pen) out.push(`⚖️ قرارات مستنية اعتمادك: ${pen}`);
   out.push('', 'التفاصيل كلها: Claude ← «انسخ التقرير الكامل».');
