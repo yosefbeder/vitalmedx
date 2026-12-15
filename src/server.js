@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.6';
+const VERSION = '2.46.7';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -387,7 +387,10 @@ route('GET', '/api/lectures/:id', async ({ u, p }) => {
   if (u.role === 'cs') for (const k of ['price', 'base_price', 'price_log', 'price_reqs', 'price_reason', 'settlement_id']) delete d[k];
   return d;
 });
-route('POST', '/api/lectures', async ({ u, body, files }) => ACT_.createLecture(u, body, files));
+route('POST', '/api/lectures', async ({ u, body, files = {} }) => { // v2.46.7 the lecture file is required; without it → «📝 طلب من غير ملف» the supervisor approves (the batch's supervisor / the admin: sent right away)
+  if (!(files.lec && files.lec.size !== 0) && body.req) { if (!['admin', 'coordinator', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); const r = await require('./autocoord').nofileRequest(u, { ...body, batch_id: int(body.batch_id), doctor_id: int(body.doctor_id), subject_id: int(body.subject_id) || null, covers: body.covers }); return r.direct ? r : { ok: true, pending: true, job_id: r.job_id }; }
+  if (!(files.lec) && !u.ac && (D.setting('lec_file_required') ?? (process.env.VMX_LEC_FILE_OPTIONAL === '1' ? '0' : '1')) !== '0') fail(400, 'ملف المحاضرة مطلوب. لو مراجعة أو حل أسئلة أو إعادة تسجيل من غير ملف، اختار «📝 طلب من غير ملف» والمشرف يوافق.');
+  return ACT_.createLecture(u, body, files); });
 /* v2.16 الملفات المرسلة: every lecture file sent to a doctor, for the supervisor to confirm */
 const frLate = l => !!(l.fr_sent_at && L.bizMs('supervisor', l.fr_sent_at, l.fr_at || Date.now(), (one('SELECT supervisor_id FROM batches WHERE id=?', l.batch_id) || {}).supervisor_id) > L.timing('supervisor', (one('SELECT supervisor_id FROM batches WHERE id=?', l.batch_id) || {}).supervisor_id).review * 6e4);
 /* v2.16 الفيدباك */
@@ -440,7 +443,7 @@ route('GET', '/api/lfiles/search', async ({ u, q }) => { if (!ldSee(u)) fail(403
 route('POST', '/api/lfiles/ai-search', async ({ u, body }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return ldErr(() => LD.aiSearch(u, body)); });
 route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } const mean = LD.meanOf(f);
   let old_same = null; try { const r = require('./docindex').result('f' + f.id); const o = r && (r.old || []).find(x => x.content >= ((r.th || {}).review || 75)); if (o) old_same = { ref: o.ref, title: o.title, content: o.content, same: o.content >= ((r.th || {}).same || 90), module: o.module || null }; } catch { /* */ } // v2.46.5 the compare with LAST YEAR's file, shown on top
-  return { file: LD.row(f), similar: sim.slice(0, 12), mean: mean ? mean.list : null, mean_note: mean ? mean.note : null, old_same }; });
+  return { file: LD.row(f), similar: sim.slice(0, 12), mean: mean ? mean.list : null, mean_note: mean ? mean.note : null, old_same, cmp: LD.cmpOf(f, true) }; });
 route('POST', '/api/lfiles/:id/ai-compare', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return ldErr(async () => { if (!LD.canAct(u, f) && u.role !== 'cs') fail(403, 'مش مسموح'); const r = await LD.meanRun(f.id); if (!r) return LD.aiCompare(u, f); return r.list; }); });
 route('POST', '/api/lfiles/:id/act', async ({ u, p, body }) => { LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
   return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind, title: str(body.title, 200) || null, subject_id: body.subject_id, module_id: body.module_id, type: body.type, batch_id: body.batch_id, doctor_id: body.doctor_id, reason: str(body.reason, 500) }))); });
@@ -518,6 +521,9 @@ route('GET', '/api/batches/:id/open-modules', async ({ u, p }) => { if (u.role =
 route('POST', '/api/batch-modules', async ({ u, body }) => { try { return MOD.save(u, body); } catch (e) { fail(e.status || 400, e.message); } });
 route('PATCH', '/api/batch-modules/:id', async ({ u, p, body }) => { try { return MOD.setStatus(u, int(p.id), !!body.done, body.reason); } catch (e) { fail(e.status || 400, e.message); } });
 route('DELETE', '/api/batch-modules/:id', async ({ u, p }) => { try { return MOD.remove(u, int(p.id)); } catch (e) { fail(e.status || 400, e.message); } });
+route('POST', '/api/module-exams', async ({ u, body }) => { try { return MOD.examEdit(u, { module_id: int(body.module_id), date: body.date, title: body.title }); } catch (e) { fail(e.status || 400, e.message); } }); // v2.46.7 the follower too
+route('PATCH', '/api/module-exams/:id', async ({ u, p, body }) => { try { return MOD.examEdit(u, { id: int(p.id), date: body.date, title: body.title, reason: body.reason }); } catch (e) { fail(e.status || 400, e.message); } });
+route('DELETE', '/api/module-exams/:id', async ({ u, p, q }) => { try { return MOD.examEdit(u, { id: int(p.id), del: true, reason: q.reason }); } catch (e) { fail(e.status || 400, e.message); } });
 route('GET', '/api/exams', async ({ u, q }) => { if (u.role === 'doctor') fail(403, 'مش مسموح'); return MOD.exams(u, { all: q.all === '1' }); });
 route('POST', '/api/exams/:id/confirm', async ({ u, p, body }) => { try { return MOD.confirm(u, int(p.id), String(body.kind || ''), str(body.note, 500)); } catch (e) { fail(e.status || 400, e.message); } });
 route('GET', '/api/files', async ({ u, q }) => {
@@ -794,7 +800,7 @@ route('GET', '/api/checklist', async ({ u, q }) => {
   const id = u.role === 'coordinator' ? u.id : int(q.user) || fail(400, 'المستخدم مطلوب');
   if (u.role === 'supervisor' && !all('SELECT 1 FROM batches WHERE supervisor_id=? AND coordinator_id=?', u.id, id).length) fail(403, 'مش مسموح');
   if (!['coordinator', 'supervisor', 'admin'].includes(u.role)) fail(403, 'مش مسموح');
-  return L.coordinatorReport(id, str(q.day, 10) || L.dayStr());
+  const day = str(q.day, 10) || L.dayStr(), rep = L.coordinatorReport(id, day); try { rep.auto = require('./coordtasks').today(id, day); } catch (e) { console.error('coord tasks', e.message); } return rep;
 });
 route('PUT', '/api/checklist', async ({ u, body }) => {
   need(u, 'coordinator', 'supervisor');
@@ -947,9 +953,9 @@ const ptsRole = id => (one("SELECT role FROM users WHERE id=? AND role IN ('coor
 route('GET', '/api/coord-points/:id', async ({ u, p, q }) => {
   const cid = Number(p.id), c = one("SELECT * FROM users WHERE id=? AND role IN ('coordinator','supervisor')", cid) || fail(404, 'مش موجود'), isSup = c.role === 'supervisor';
   if (u.id !== cid && !canPoints(u, cid)) fail(403, 'مش مسموح');
-  const month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), st = isSup ? L.supervisorStats(cid, L.monthWin(month)) : L.coordinatorStats(cid, L.monthWin(month)), s = st.score, W = L.weights(c.role);
+  const month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), st = isSup ? L.supervisorStats(cid, L.monthWin(month)) : L.coordinatorStats(cid, L.monthWin(month)), s = st.score, W = !isSup && s.v1 ? L.V1_W : L.weights(c.role);
   const reasons = Object.fromEntries(all('SELECT item, reason, delta, at, by FROM score_items WHERE user_id=? AND month=?', cid, month).map(r => [r.item, r]));
-  const items = Object.entries(isSup ? L.SUP_ITEMS : L.COORD_ITEMS).map(([k, label]) => ({ key: k, label, max: W[k], auto: Math.round(((k === 'meet' ? s.meet_auto : (s.auto || {})[k]) ?? 0) * 10) / 10, adj: (reasons[k] || {}).delta || 0, reason: (reasons[k] || {}).reason || '', final: Math.round((s[k] ?? 0) * 10) / 10, given: L.GIVEN.includes(k) }));
+  const items = Object.entries(isSup ? L.SUP_ITEMS : s.v1 ? L.COORD_ITEMS_V1 : L.COORD_ITEMS).map(([k, label]) => ({ key: k, label, max: W[k], auto: Math.round(((k === 'meet' ? s.meet_auto : (s.auto || {})[k]) ?? 0) * 10) / 10, adj: (reasons[k] || {}).delta || 0, reason: (reasons[k] || {}).reason || '', final: Math.round((s[k] ?? 0) * 10) / 10, given: L.GIVEN.includes(k) }));
   const c_ = MON().bonusPreview(cid, month);
   return { name: c.name, role: c.role, month, items, total: s.total, salary: c.salary, bonus: c_ ? c_.amount : null, stats: isSup ? { team_avg: st.team_avg, filesLate: st.filesLate, dashDays: st.dashDays, openProblems: st.openProblems } : { replyLate: st.replyLate, uploadLate: st.uploadLate, unrated: st.unrated, wrongFiles: st.wrongFiles }, can_edit: (isSup ? u.role === 'admin' : canPoints(u, cid)) && u.id !== cid };
 });
@@ -961,9 +967,9 @@ route('POST', '/api/sup-check', async ({ u, body }) => {
 });
 route('PUT', '/api/coord-points/:id', async ({ u, p, body }) => {
   const cid = Number(p.id), role = ptsRole(cid); if (!role || (role === 'supervisor' ? u.role !== 'admin' : !canPoints(u, cid)) || u.id === cid) fail(403, 'مش مسموح');
-  const ITEMS = role === 'supervisor' ? L.SUP_ITEMS : L.COORD_ITEMS;
-  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : L.dayStr().slice(0, 7), item = String(body.item || ''); if (!ITEMS[item]) fail(400, 'البند غلط');
-  const W = L.weights(role), d = Number(L.toEn(body.delta ?? 0)); if (!Number.isFinite(d) || Math.abs(d) > W[item]) fail(400, `من −${W[item]} لـ +${W[item]}`);
+  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : L.dayStr().slice(0, 7), item = String(body.item || ''), old = role !== 'supervisor' && L.coordV1(L.monthWin(month));
+  const ITEMS = role === 'supervisor' ? L.SUP_ITEMS : old ? L.COORD_ITEMS_V1 : L.COORD_ITEMS; if (!ITEMS[item]) fail(400, 'البند غلط');
+  const W = old ? L.V1_W : L.weights(role), d = Number(L.toEn(body.delta ?? 0)); if (!Number.isFinite(d) || Math.abs(d) > W[item]) fail(400, `من −${W[item]} لـ +${W[item]}`);
   const reason = str(body.reason, 500); if (d && !reason) fail(400, 'اكتب السبب');
   if (!d) run('DELETE FROM score_items WHERE user_id=? AND month=? AND item=?', cid, month, item);
   else run('INSERT INTO score_items(user_id,month,item,delta,reason,by,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,month,item) DO UPDATE SET delta=excluded.delta, reason=excluded.reason, by=excluded.by, at=excluded.at', cid, month, item, d, reason, u.id, Date.now());

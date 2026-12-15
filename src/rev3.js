@@ -36,7 +36,7 @@ async function tick() {
       const part = g.wait.slice(0, N), subj = [...new Set(part.map(l => l.subject).filter(Boolean))].join(' + '), name = `مراجعة ${subj || g.module || ''} (${part.length} محاضرات)`.replace(/\s+/g, ' ').trim();
       const j = AC._job('rev', b.id, { name, covers: part.map(l => l.id), module_id: g.module_id, subject_id: part[0].subject_id || null, doctor_id: g.doctor_id, every: N }, { key: `rev3:${g.module_id || g.gk}:${g.doctor_id}:${part[0].id}` });
       if (!j) continue; n++;
-      await AC.tell(b.id, `🔁 مسؤول المراجعات · دفعة ${b.code}${g.module ? ` · ${g.module}` : ''}\n${AC.dr(g.doctor)} شرح ${part.length} محاضرات${subj ? ` (${subj})` : ''}، فليه محاضرة مراجعة عليهم:\n${part.map(l => '• ' + l.name).join('\n')}`, { inline_keyboard: [[{ text: `✅ ابعت المراجعة لـ ${String(g.doctor || '').slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }], [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }).catch(() => null);
+      await AC.tellAll(b.id, `🔁 مسؤول المراجعات · دفعة ${b.code}${g.module ? ` · ${g.module}` : ''}\n${AC.dr(g.doctor)} شرح ${part.length} محاضرات${subj ? ` (${subj})` : ''}، فليه محاضرة مراجعة عليهم:\n${part.map(l => '• ' + l.name).join('\n')}`, { inline_keyboard: [[{ text: `✅ ابعت المراجعة لـ ${String(g.doctor || '').slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }], [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }).catch(() => null);
     }
   }
   return n;

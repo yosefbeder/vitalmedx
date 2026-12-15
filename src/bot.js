@@ -502,6 +502,12 @@ async function onCallback(q) {
       return send(chat, Number(n) === 1 ? `تمام، المحاضرة #${l.id} فيديو واحد.` : `تمام ✓ المحاضرة #${l.id} على ${n} أجزاء. ابعت كل جزء لما يخلص واختار المحاضرة، وهقولك فاضل كام.`); } catch (e) { return ans(q, e.message); } }
   if (/^pt:\d+:\d+:[1-5]$/.test(q.data || '')) { const u = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from); const [, pend, lid, n] = q.data.split(':'); if (!u) return ans(q);
     try { require('./lecx').setParts(u, Number(lid), Number(n)); } catch (e) { return ans(q, e.message); } q.data = `p:${pend}:${lid}`; return onCallback(q); }
+  if (/^nv:(ok|pb|mi|el):\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); const [, k, id] = q.data.split(':'); // v2.46.7 «اتأكدت منها على نيرديو»
+    if (k === 'ok') { try { const r = require('./nxverify').check(u, Number(id), 'ok'); await ans(q, '✓'); await module.exports.editKeyboard(q, []).catch(() => null); return send(chat, r.msg); } catch (e) { return ans(q, e.message); } }
+    await ans(q); if (k === 'pb') return send(chat, 'المشكلة إيه؟', kb([[{ text: '❌ ما لقيتهاش خالص', callback_data: `nv:mi:${id}` }], [{ text: '📍 لقيتها في مكان تاني', callback_data: `nv:el:${id}` }]]));
+    setFlow(from, 'nvn', 'note', { id: Number(id), kind: k === 'mi' ? 'missing' : 'elsewhere' }); await module.exports.editKeyboard(q, []).catch(() => null);
+    return send(chat, k === 'mi' ? '✍️ اكتب دورت فين. لو ما لقيتهاش، دوّر عليها بالبحث بتاع نيرديو واكتبلنا لقيتها فين.' : '✍️ اكتب لقيتها فين بالظبط (الكورس والقسم).'); }
+  if (/^oy:pdf:\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u || !['admin', 'supervisor'].includes(u.role)) return ans(q, 'مش مسموح'); try { require('./oldyear').toPdfAgain(Number(q.data.split(':')[2])); await ans(q, '✓'); await module.exports.editKeyboard(q, []).catch(() => null); return send(chat, '⏳ بيتحول PDF تاني، لو فشل هقولك.'); } catch (e) { return ans(q, e.message); } } // v2.46.7
   if (/^oy:/.test(q.data || '')) return oldyCb(q, from, chat); // v2.43 last year's files in bulk
   if (/^df:\d+:(now|today|tom|prob)$/.test(q.data || '')) { const u = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from); if (!u) return ans(q); const [, id, a] = q.data.split(':'); // v2.43 the doctor answers the follow-up
     if (a === 'prob') { await ans(q); setFlow(from, 'dfp', 'text', { id: Number(id) }); return send(chat, `⚠️ اكتب المشكلة في المحاضرة #${id} في رسالة واحدة، وهتوصل للمشرف على طول:`); }
@@ -515,6 +521,7 @@ async function onCallback(q) {
     setFlow(from, 'prq', 'text', { id: l.id }); return send(chat, `💰 المحاضرة #${l.id} «${l.name}» · سعرها دلوقتي ${l.price}\nاكتب السعر اللي شايفه والسبب في رسالة واحدة، مثلًا:\n400 - المحاضرة قصيرة\n(/cancel للإلغاء)`); }
   if (/^prq:\d+:(ok|no)$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); const [, id, a] = q.data.split(':');
     try { const r = await require('./lecx').decidePrice(u, Number(id), a); await ans(q, '✓'); await module.exports.editKeyboard(q, []); return send(chat, `✓ ${r.msg}`); } catch (e) { return ans(q, e.message); } }
+  if (q.data === 'gpn:0') { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from), fl = one("SELECT * FROM bot_flows WHERE tg_id=? AND kind='gapn'", from); await ans(q); if (!u || !fl) return null; await module.exports.editKeyboard(q, []).catch(() => null); return gapNoteDone(chat, from, u, JSON.parse(fl.data || '{}'), ''); } // v2.46.7
   if (q.data === 'noop') return call('answerCallbackQuery', { callback_query_id: q.id });
   const m = /^p:(\d+):(\d+)$/.exec(q.data || '');
   const user = one("SELECT * FROM users WHERE tg_id=? AND role='doctor' AND active=1", from);
@@ -1050,20 +1057,38 @@ function tasksText(u) {
 }
 async function newFlowStart(chat, user, tg) {
   const bs = L.batchRows(user); if (!bs.length) return send(chat, 'مفيش دفعات عندك.');
-  setFlow(tg, 'new', 'batch', {});
-  return send(chat, 'محاضرة جديدة ➕\nأنهي دفعة؟ (/cancel للإلغاء)', kb(pairs(bs.map(b => ({ text: `${b.code} · ${b.uni}`.slice(0, 40), callback_data: `nf:b:${b.id}` })))));
+  setFlow(tg, 'new', 'file0', {}); // v2.46.7 the lecture file comes FIRST (compared right away); no file → «📝 طلب من غير ملف» that the supervisor approves
+  return send(chat, 'محاضرة جديدة ➕\n📎 ابعت ملف المحاضرة الأول (PDF أو بوربوينت)، وهقارنه على طول بكل اللي اتشرح قبل كده.\n\nلو مراجعة أو حل أسئلة أو إعادة تسجيل من غير ملف، دوس «📝 طلب من غير ملف». (/cancel للإلغاء)', kb([[{ text: '📝 طلب من غير ملف', callback_data: 'nf:nofile:0' }], [{ text: '❌ إلغاء', callback_data: 'nf:x:0' }]]));
 }
+async function askBatch(chat, tg, d) { const user = one('SELECT * FROM users WHERE tg_id=? AND active=1', tg); const bs = user ? L.batchRows(user) : []; setFlow(tg, 'new', 'batch', d);
+  return send(chat, 'أنهي دفعة؟', kb(pairs(bs.map(b => ({ text: `${b.code} · ${b.uni}`.slice(0, 40), callback_data: `nf:b:${b.id}` }))))); }
+const nameFromFile = n => String(n || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+// the file is compared before anything else: 🔴 ≥ 90% · 🟠 ≥ 75% · 🟢 nothing like it
+async function lecFileIn(chat, tg, d, doc) {
+  d.lec_file_id = doc.file_id; d.lec_name = doc.file_name || null; d.name = d.name || nameFromFile(doc.file_name); setFlow(tg, 'new', 'cmp', d);
+  await send(chat, '⏳ بقارن الملف بكل المحاضرات والملفات وفيديوهات نيرديو…');
+  let r = null; try { const buf = await dlFile(doc.file_id); if (buf) r = await Promise.race([require('./docindex').checkUpload({ buf, name: doc.file_name || 'file', mime: doc.mime_type }, { title: d.name }), new Promise(res => setTimeout(() => res(null), 150e3))]); } catch (e) { console.error('nf compare', e.message); }
+  const c = r && r.ok ? require('./leaders').cmpColor(r) : null; d.cmp = c ? { level: c.level, pct: c.top ? c.top.pct : null } : null; setFlow(tg, 'new', 'cmp', d);
+  if (!c) { await send(chat, '⚠️ مقدرتش أقارن الملف دلوقتي (هيتقارن تاني لوحده بعد ما يتبعت). كمّل.'); return askName(chat, tg, d); }
+  const top = c.top, line = top ? `«${top.title}» ${top.pct}%\n📍 ${top.where}` : '';
+  if (c.level === 'green') { await send(chat, '🟢 ما لقيتش أي ملف شبهه: محاضرة جديدة.'); return askName(chat, tg, d); }
+  return send(chat, `${c.level === 'red' ? '🔴 فيه ملف شبهه جدًا (90% أو أكتر):' : top ? '🟠 فيه ملف شبهه (من 75% لـ 89%)، بص عليه الأول:' : '🟠 صفحات كتير ما اتقرتش كويس، بص على الملف بنفسك:'}\n${line}${(c.more || []).length ? `\n\nوكمان:\n${c.more.map(x => `• «${x.title}» ${x.pct}% · ${x.where}`).join('\n')}` : ''}\n\nتكمّل وتبعتها برضه؟`, kb([[{ text: '➡️ كمّل برضه', callback_data: 'nf:cont:0' }, { text: '❌ إلغاء', callback_data: 'nf:x:0' }]]));
+}
+async function askName(chat, tg, d) { setFlow(tg, 'new', 'name', d); return d.name ? send(chat, `اسم المحاضرة: «${d.name}»\nتمام؟ ولا اكتب الاسم الصح.`, kb([[{ text: '✅ الاسم تمام', callback_data: 'nf:nm:0' }]])) : send(chat, 'اكتب اسم المحاضرة:'); }
 function coverRows(d) {
   const ls = all('SELECT id, name FROM lectures WHERE batch_id=? AND type!=? ORDER BY sent_at DESC LIMIT 24', d.batch_id, 'revision'), on = new Set(d.covers || []);
   return [...ls.map(l => [{ text: `${on.has(l.id) ? '✅' : '◻️'} ${l.name}`.slice(0, 60), callback_data: `nf:c:${l.id}` }]), [{ text: `خلاص (${on.size})`, callback_data: 'nf:cd:0' }]];
 }
 async function askLecName(chat, tg, d) { setFlow(tg, 'new', 'name', d); return send(chat, d.type === 'revision' ? 'اكتب اسم المراجعة (زي: Cardio Revision):' : 'اكتب اسم المحاضرة:'); }
-async function askLecFile(chat, tg, d) { setFlow(tg, 'new', 'file', d); return send(chat, 'لو عندك ملف المحاضرة PDF للدكتور ابعته دلوقتي، أو دوس تخطي.', kb([[{ text: 'تخطي', callback_data: 'nf:f:0' }]])); }
+function reqName(d) { const cv = (d.covers || []).length ? all(`SELECT name FROM lectures WHERE id IN (${d.covers.map(Number).join(',')})`).map(x => x.name) : []; if (!cv.length) return null; return `${{ revision: 'مراجعة على محاضرات', solve: 'حل أسئلة', redo: 'إعادة تسجيل' }[d.req]}: ${cv.join(' · ')}`.slice(0, 200); }
+async function askReqName(chat, tg, d) { const n = reqName(d); if (n) { d.name = n; return askReqPrice(chat, tg, d); } setFlow(tg, 'new', 'rqname', d); return send(chat, 'اكتب اسم الطلب (زي: مراجعة على الكارديو):'); }
+async function askReqPrice(chat, tg, d) { setFlow(tg, 'new', 'price', d); return send(chat, `الاسم: «${d.name}»\n💰 اكتب السعر بالرقم:`); }
+async function confirmReq(chat, tg, d) { setFlow(tg, 'new', 'rqok', d); return send(chat, require('./autocoord').NOFILE ? `راجع قبل الإرسال:\n${(() => { try { const t = require('./autocoord'); const b = one('SELECT code FROM batches WHERE id=?', d.batch_id) || {}, doc = one('SELECT name FROM users WHERE id=?', d.doctor_id) || {}; return `${t.NOFILE[d.req]}\nالدفعة: ${b.code || ''}\nالدكتور: ${doc.name || ''}\nالاسم: ${d.name}\nالسعر: ${money(d.price)}`; } catch { return ''; } })()}\n\nهيروح للمشرف يوافق الأول.` : '', kb([[{ text: '📨 ابعت للمشرف', callback_data: 'nf:rqgo:0' }, { text: 'إلغاء', callback_data: 'nf:x:0' }]])); }
 async function confirmLec(chat, tg, d) {
   setFlow(tg, 'new', 'confirm', d);
   const b = one('SELECT code FROM batches WHERE id=?', d.batch_id) || {}, doc = one('SELECT u.name, x.* FROM users u JOIN doctors x ON x.user_id=u.id WHERE u.id=?', d.doctor_id) || {};
   const price = d.price ?? doc[`price_${d.type}`], cv = (d.covers || []).length ? all(`SELECT name FROM lectures WHERE id IN (${d.covers.map(Number).join(',')})`).map(x => x.name) : [];
-  return send(chat, `راجع قبل الإرسال:\nالدفعة: ${b.code}\nالدكتور: ${doc.name}\nالنوع: ${L.typeLabel(d)}\nالاسم: ${d.name}${cv.length ? `\nعلى المحاضرات: ${cv.join('، ')}` : ''}\nالسعر: ${money(price)}${d.lec_file_id ? '\nملف PDF: ✓' : ''}`, kb([[{ text: 'ابعت ✓', callback_data: 'nf:go:0' }, { text: 'إلغاء', callback_data: 'nf:x:0' }]]));
+  return send(chat, `راجع قبل الإرسال:\nالدفعة: ${b.code}\nالدكتور: ${doc.name}\nالنوع: ${L.typeLabel(d)}\nالاسم: ${d.name}${cv.length ? `\nعلى المحاضرات: ${cv.join('، ')}` : ''}\nالسعر: ${money(price)}${d.lec_file_id ? `\n📎 الملف: ${d.lec_name || '✓'}` : ''}${d.cmp ? `\nالمقارنة: ${{ red: '🔴', orange: '🟠', green: '🟢' }[d.cmp.level] || ''}${d.cmp.pct != null ? ` ${d.cmp.pct}%` : ' مفيش شبيه'}` : ''}`, kb([[{ text: 'ابعت ✓', callback_data: 'nf:go:0' }, { text: 'إلغاء', callback_data: 'nf:x:0' }]]));
 }
 // dates typed in the bot: "10/12", "10/12 لـ 12/12", "2026-12-10", "بكرة"
 function parseDays(text) {
@@ -1129,6 +1154,9 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
     endFlow(tg); try { await require('./lecx').requestPrice(user, d.id, Number(mm[1]), mm[2].trim()); return send(chat, '✓ طلبك وصل للمشرف، وهيوصلك الرد هنا.'); } catch (e) { return send(chat, '⚠️ ' + e.message); } }
   if (fl.kind === 'gfx' && text) { endFlow(tg); try { await require('./guide').reportFix(user, d.id, text.slice(0, 1500)); return send(chat, '✓ شكرًا، الغلطة وصلت للمشرف وهتتصلح قبل ما الملف يتنشر للطلبة.'); } catch (e) { return send(chat, '⚠️ ' + e.message); } }
   if (fl.kind === 'lmiss' && text) { const m = /(\d{1,3})/.exec(text); if (!m) return send(chat, 'اكتب رقم السلايد الأول (مثلًا: 3 لوجو فوق شمال).'); endFlow(tg); await send(chat, `⏳ بنضّف سلايد ${m[1]} تاني…`); try { const r = await require('./autocoord').fixMissed(user, d.id, Number(m[1]), text.replace(m[1], '').trim() || text); if (!r.ok) return send(chat, (r.report || []).join('\n') || 'مقدرتش ألاقيه'); } catch (e) { return send(chat, '⚠️ ' + e.message); } return null; } // v2.46
+  if (fl.kind === 'nvn' && text) { try { const r = require('./nxverify').check(user, d.id, d.kind, text); endFlow(tg); return send(chat, '✓ ' + r.msg); } catch (e) { if (!e.need_reason) endFlow(tg); return send(chat, '⚠️ ' + e.message); } }
+  if (fl.kind === 'gapn' && text) return gapNoteDone(chat, tg, user, d, text.slice(0, 300)); // v2.46.7
+  if (fl.kind === 'nfp' && text) { const p = Number(L.toEn(text).replace(/[^\d.]/g, '')); if (!L.toEn(text).match(/\d/) || !(p >= 0)) return send(chat, 'اكتب السعر رقم.'); endFlow(tg); const j = one('SELECT * FROM ac_jobs WHERE id=?', d.id); try { const r = await require('./autocoord').decide(user, j, 'price', { price: p }); return send(chat, '✓ ' + r.msg); } catch (e) { return send(chat, '⚠️ ' + e.message); } } // v2.46.7
   if (fl.kind === 'swhy' && text) { if (text.trim().length < 3) return send(chat, 'اكتب السبب في جملة.'); endFlow(tg); return require('./autocoord').sendWhy(chat, d.id, d.k, text.trim()); } // v2.46.5 why it goes without the guide
   if (fl.kind === 'cwhy' && text) { try { run('UPDATE ld_changes SET reason=? WHERE id=?', text.slice(0, 500), d.id); } catch { /* */ } endFlow(tg); return send(chat, '✓ اتسجل السبب، والاقتراحات هتتعلم منه.'); } // v2.46 why another doctor / batch
   if (fl.kind === 'frn' && text) { const l = await fileReviewed(user, d.id, false, text.slice(0, 1000)); endFlow(tg); return send(chat, l ? '✓ اتسجل، والغلط وصل لماسك الدفعة.' : 'مش مسموح'); }
@@ -1160,9 +1188,11 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
     return send(chat, `اتسجل ${n} مشترك ✓`);
   }
   if (fl.kind === 'new') {
-    if (fl.step === 'name' && text) { d.name = text.slice(0, 200); if (d.kind === 'repeat') { setFlow(tg, 'new', 'price', d); return send(chat, 'دي معادة: اكتب سعرها بالرقم:'); } return askLecFile(chat, tg, d); }
-    if (fl.step === 'price' && text) { const p = Number(text.replace(/[^\d.]/g, '')); if (!(p >= 0) || !text.match(/\d/)) return send(chat, 'اكتب السعر رقم.'); d.price = p; return askLecFile(chat, tg, d); }
-    if (fl.step === 'file' && m.document) { d.lec_file_id = m.document.file_id; return confirmLec(chat, tg, d); }
+    if (fl.step === 'file0' && m.document) return lecFileIn(chat, tg, d, m.document);
+    if (fl.step === 'file0' && (text || m.photo)) return send(chat, '📎 ابعت ملف المحاضرة نفسه (PDF أو بوربوينت) كملف، أو دوس «📝 طلب من غير ملف».');
+    if (fl.step === 'name' && text) { d.name = text.slice(0, 200); return askBatch(chat, tg, d); }
+    if (fl.step === 'rqname' && text) { d.name = text.slice(0, 200); return askReqPrice(chat, tg, d); }
+    if (fl.step === 'price' && text) { const p = Number(L.toEn(text).replace(/[^\d.]/g, '')); if (!(p >= 0) || !L.toEn(text).match(/\d/)) return send(chat, 'اكتب السعر رقم.'); d.price = p; return d.req ? confirmReq(chat, tg, d) : confirmLec(chat, tg, d); }
   }
   return false;
 }
@@ -1194,17 +1224,26 @@ async function onFlowCallback(q, from, chat) {
       if (subs.length) { setFlow(from, 'new', 'subject', d); return editMsg(q, 'المادة؟').then(() => send(chat, `📚 المحاضرة في أنهي مادة؟\n${subs.length > 16 ? 'اكتب أي حروف من اسمها (زي: اناتومي، تشريح، فارما)، أو اختار:' : 'اختار، أو اكتب أي حروف من اسمها:'}`, kb(pairs(subs.slice(0, 16).map(x => ({ text: x.name.slice(0, 30), callback_data: `nf:s:${x.id}` })))))); }
       return docPicker(q, chat, from, d); }
     if (a === 's') { d.subject_id = Number(b) || null; return docPicker(q, chat, from, d); }
+    if (a === 'd' && d.req === 'revision') { d.doctor_id = Number(b); d.type = 'revision'; d.kind = 'new'; d.covers = []; setFlow(from, 'new', 'covers', d); return editMsg(q, 'مراجعة 📚').then(() => send(chat, 'المراجعة على أنهي محاضرات؟ علّم عليها وبعدين دوس خلاص:', kb(coverRows(d)))); }
     if (a === 'd') { d.doctor_id = Number(b); setFlow(from, 'new', 'type', d); return editMsg(q, 'النوع؟').then(() => send(chat, 'النوع:', kb([[{ text: 'نظري', callback_data: 'nf:t:theory' }, { text: 'عملي', callback_data: 'nf:t:practical' }, { text: '📚 مراجعة', callback_data: 'nf:t:revision' }]]))); }
     if (a === 't') { if (!(b in L.TYPES)) return; d.type = b;
       if (b === 'revision') { d.kind = 'new'; d.covers = []; setFlow(from, 'new', 'covers', d); return editMsg(q, 'مراجعة 📚').then(() => send(chat, 'المراجعة على أنهي محاضرات؟ علّم عليها وبعدين دوس خلاص:', kb(coverRows(d)))); }
+      if (d.req) { d.kind = 'new'; d.covers = []; setFlow(from, 'new', 'covers', d); return editMsg(q, L.TYPES[b]).then(() => send(chat, d.req === 'redo' ? 'إعادة تسجيل أنهي محاضرة؟ علّم عليها وبعدين دوس خلاص:' : 'حل أسئلة أنهي محاضرات؟ علّم عليها وبعدين دوس خلاص:', kb(coverRows(d)))); }
       setFlow(from, 'new', 'kind', d); return editMsg(q, L.TYPES[b]).then(() => send(chat, 'نوع الشرح:', kb([[{ text: 'محاضرة جديدة', callback_data: 'nf:k:new' }, { text: 'استكمال شرح', callback_data: 'nf:k:continue' }, { text: 'معادة', callback_data: 'nf:k:repeat' }]]))); }
-    if (a === 'k') { if (!(b in L.KINDS)) return; d.kind = b; await editMsg(q, L.KINDS[b]); return askLecName(chat, from, d); }
+    if (a === 'k') { if (!(b in L.KINDS)) return; d.kind = b; await editMsg(q, L.KINDS[b]); if (d.req) return askReqName(chat, from, d); if (b === 'repeat') { setFlow(from, 'new', 'price', d); return send(chat, 'دي معادة: اكتب سعرها بالرقم:'); } return confirmLec(chat, from, d); }
     if (a === 'c') { const id = Number(b), set = new Set(d.covers || []); set.has(id) ? set.delete(id) : set.add(id); d.covers = [...set]; setFlow(from, 'new', 'covers', d);
       return q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: coverRows(d) } }) : null; }
-    if (a === 'cd') { await editMsg(q, `اخترت ${(d.covers || []).length} محاضرة ✓`); return askLecName(chat, from, d); }
-    if (a === 'f') { await editMsg(q, 'من غير ملف.'); return confirmLec(chat, from, d); }
+    if (a === 'cd') { await editMsg(q, `اخترت ${(d.covers || []).length} محاضرة ✓`); if (d.req) return askReqName(chat, from, d); return d.name ? confirmLec(chat, from, d) : askLecName(chat, from, d); }
+    if (a === 'cont') { await editMsg(q, '➡️ كمّل'); return askName(chat, from, d); }
+    if (a === 'nm') { await editMsg(q, `الاسم: «${d.name}» ✓`); return askBatch(chat, from, d); }
+    if (a === 'nofile') { const fl0 = one("SELECT step FROM bot_flows WHERE tg_id=? AND kind='new'", from); if (!fl0 || fl0.step !== 'file0') return; await editMsg(q, '📝 طلب من غير ملف');
+      setFlow(from, 'new', 'req', {}); return send(chat, 'نوع الطلب؟ (هيروح للمشرف يوافق عليه قبل ما يتبعت للدكتور)', kb([[{ text: '📚 مراجعة', callback_data: 'nf:rq:revision' }], [{ text: '❓ حل أسئلة', callback_data: 'nf:rq:solve' }], [{ text: '🔁 إعادة تسجيل', callback_data: 'nf:rq:redo' }]])); }
+    if (a === 'rq') { if (!['revision', 'solve', 'redo'].includes(b)) return; d.req = b; d.nofile = 1; await editMsg(q, require('./autocoord').NOFILE[b]); return askBatch(chat, from, d); }
+    if (a === 'rqgo') { try { const r = await require('./autocoord').nofileRequest(user, d); endFlow(from); await editMsg(q, '✓');
+        return send(chat, r.direct ? `اتبعتت لـ ${r.doctor} ✓ #${r.id}` : '📨 الطلب وصل للمشرف، أول ما يوافق هيتبعت للدكتور ويوصلك.'); } catch (e) { if (e.warn) { d.force = 1; setFlow(from, 'new', 'rqok', d); return send(chat, `⚠️ ${e.message}`, kb([[{ text: 'أيوه', callback_data: 'nf:rqgo:0' }, { text: 'لأ', callback_data: 'nf:x:0' }]])); } return send(chat, `ماتبعتش: ${e.message}`); } }
     if (a === 'x') { endFlow(from); return editMsg(q, 'اتلغت.'); }
     if (a === 'go' || a === 'gof') {
+      if (!d.lec_file_id) { setFlow(from, 'new', 'file0', d); return send(chat, '📎 ملف المحاضرة مطلوب: ابعته الأول، أو دوس «📝 طلب من غير ملف».', kb([[{ text: '📝 طلب من غير ملف', callback_data: 'nf:nofile:0' }]])); } // v2.46.7
       if (a === 'gof') d.force = 1;
       try {
         const r = await require('./actions').createLecture(user, d, {}); endFlow(from);
@@ -1290,7 +1329,7 @@ async function menuAction(a, user, chat, tg) {
       const st = t => (t.kind === 'problem' ? (t.to_sup ? '📣 شكوى للمشرف' : 'مشكلة مفتوحة') : !t.sent_doctor_at ? 'عند مسؤول الدفعة' : !t.reply_at ? `مستني رد ${t.dn || 'الدكتور'} من ${L.fmtDur(Date.now() - t.sent_doctor_at)}` : !t.returned_at ? 'الرد مستني يرجع' : 'مستني يتبعت للطالب');
       return send(chat, `المفتوح (${ts.length}):\n\n${ts.map(t => `#${t.id}${t.priority >= 2 ? ' 🔴' : ''} · دفعة ${bcode(t.batch_id)} · ${st(t)}${t.due_at && Date.now() > t.due_at ? ' ⚠️ عدّى المهلة' : ''}\n${t.body.slice(0, 120)}`).join('\n\n')}`); }
     case 'exam': { if (!staff) return; const bs = L.batchRows(user); return send(chat, 'امتحان لأنهي دفعة؟', kb(pairs(bs.map(b => ({ text: `${b.code}${b.exam_date ? ` (أقرب: ${b.exam_date})` : ''}`.slice(0, 40), callback_data: `ex:${b.id}` }))))); }
-    case 'ck': return send(chat, `مهام النهارده — دوس على المهمة عشان تعلّم عليها:`, kb(checklistRows(user)));
+    case 'ck': if (user.role === 'coordinator') { const t = require('./coordtasks').today(user.id); return send(chat, `📋 مهام النهارده (بتتحسب لوحدها، مش محتاج تعلّم):\n\n${t.tasks.map(x => `${x.late ? '🔴' : x.open ? '🟡' : '✅'} ${x.label}${x.open ? ` · مستني ${x.open}${x.late ? ` (${x.late} عدّى وقتها)` : x.left_min != null ? ` · فاضل ${x.left_min} دقيقة` : ''}` : ''}`).join('\n')}\n\n📅 ${t.note_reviews}`, kb([...Object.entries(L.WEEKLY).map(([k, v]) => [{ text: `◻️ ${v} (أسبوعي)`.slice(0, 60), callback_data: `ck:${k}` }])])); } return send(chat, `مهام النهارده — دوس على المهمة عشان تعلّم عليها:`, kb(checklistRows(user)));
     case 'rep': return send(chat, L.dailyReportText(L.dailyReport(user)));
     case 'newq': { const old = one('SELECT * FROM bot_drafts WHERE tg_id=? ORDER BY id DESC', tg); if (old && !['inbox', 'msgpick'].includes(old.stage || '')) return send(chat, `عندك سؤال لسه بتسجله (${draftCount(old)} رسايل). تكمّله ولا تلغيه؟`, kb([[{ text: '▶️ أكمّله', callback_data: old.stage === 'collect' ? `cq:done:${old.id}` : 'noop' }], [{ text: '❌ ألغيه وابدأ جديد', callback_data: `cq:x:${old.id}` }]]));
       if (old) run('DELETE FROM bot_drafts WHERE id=?', old.id);
@@ -1312,6 +1351,9 @@ async function menuAction(a, user, chat, tg) {
 }
 
 async function askMissed(tg, jid) { setFlow(tg, 'lmiss', 'note', { id: jid }); return send(tg, '🧽 اكتب رقم السلايد ووصف اللي فات في رسالة واحدة.\nمثلًا:\n3 لوجو أخضر فوق شمال\n5 مكتوب KFU تحت\n(ولو اسم أو اختصار حطه بين « » أو اكتبه كابيتال)'); }
+async function gapNoteDone(chat, tg, user, d, note) { endFlow(tg); const j = one('SELECT * FROM ac_jobs WHERE id=?', d.id); try { const r = await require('./autocoord').decide(user, j, d.mark, { note }); return send(chat, '✓ ' + r.msg); } catch (e) { return send(chat, '⚠️ ' + e.message); } }
+async function askGapNote(tg, jid, mark) { setFlow(tg, 'gapn', 'note', { id: jid, mark }); return send(tg, mark === 'before' ? '♻️ اتشرحت فين؟ اكتبها في رسالة (مثلًا: مديول قديم، نيرديو)، أو دوس «من غير».' : '🚫 اتلغت ليه؟ اكتب السبب في رسالة، أو دوس «من غير».', kb([[{ text: '⏭ من غير', callback_data: 'gpn:0' }]])); }
+async function askPrice(tg, jid) { setFlow(tg, 'nfp', 'price', { id: jid }); return send(tg, '💰 اكتب السعر الجديد بالرقم:'); }
 async function askSendWhy(tg, jid, k, text) { setFlow(tg, 'swhy', 'note', { id: jid, k }); return send(tg, text); }
 async function askWhy(tg, changeId, text) { setFlow(tg, 'cwhy', 'note', { id: changeId }); return send(tg, text); }
-module.exports = { codeOf, ticketCard, askMissed, askWhy, askSendWhy, pauseTicket, resumeTicket, tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { askGapNote, askPrice, codeOf, ticketCard, askMissed, askWhy, askSendWhy, pauseTicket, resumeTicket, tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };

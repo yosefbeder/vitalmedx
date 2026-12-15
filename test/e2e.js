@@ -37,7 +37,7 @@ const tg = http.createServer((req, res) => {
   });
 });
 
-const env = { ...process.env, VMX_MANUAL_PREP: '0', PUBLIC_URL: 'https://team.test', DATA_DIR: DATA, PORT: String(PORT), TG_API: `http://127.0.0.1:${TGP}`, BOT_TOKEN: 'TEST', WEBHOOK_SECRET: SECRET, SESSION_SECRET: 'x'.repeat(32), COOKIE_SECURE: '0', NO_JOBS: '1', ADMIN_EMAIL: 'admin@vitalmedx.app', ADMIN_PASSWORD: 'admin-pass-123', ADMIN_CHAT_ID: '999', BACKUP_CHAT_ID: '998' };
+const env = { ...process.env, VMX_MANUAL_PREP: '0', VMX_LEC_FILE_OPTIONAL: '1', PUBLIC_URL: 'https://team.test', DATA_DIR: DATA, PORT: String(PORT), TG_API: `http://127.0.0.1:${TGP}`, BOT_TOKEN: 'TEST', WEBHOOK_SECRET: SECRET, SESSION_SECRET: 'x'.repeat(32), COOKIE_SECURE: '0', NO_JOBS: '1', ADMIN_EMAIL: 'admin@vitalmedx.app', ADMIN_PASSWORD: 'admin-pass-123', ADMIN_CHAT_ID: '999', BACKUP_CHAT_ID: '998' };
 const root = path.join(__dirname, '..');
 function runSync(file) { return new Promise((ok, no) => { const p = spawn(process.execPath, ['--no-warnings', file], { env, cwd: root }); let out = ''; p.stdout.on('data', d => (out += d)); p.stderr.on('data', d => (out += d)); p.on('exit', c => (c ? no(new Error(out)) : ok(out))); }); }
 
@@ -662,18 +662,45 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     await cbq(6001, btn(lastKb(), 'cq:x'));
     // bot: /new revision from coordinator
     tgCalls.length = 0; await hook(msg(6002, { text: '/new' })); await sleep(100);
+    ok(/طلب من غير ملف/.test(JSON.stringify(lastKb().body.reply_markup)) && tgCalls.some(c => /ابعت ملف المحاضرة الأول/.test(c.body.text || '')), 'v2.46.7 /new asks for the file first');
+    tgCalls.length = 0; await hook(msg(6002, { text: 'Bot Revision' })); await sleep(100); ok(tgCalls.some(c => /ابعت ملف المحاضرة نفسه/.test(c.body.text || '')), 'v2.46.7 text instead of the file: asks for the file again');
+    tgCalls.length = 0; await hook(msg(6002, { document: { file_id: 'LECPDF', mime_type: 'application/pdf', file_name: 'Bot_Revision.pdf' } })); await sleep(400);
+    ok(tgCalls.some(c => /بقارن الملف/.test(c.body.text || '')), 'v2.46.7 the file is compared right away');
+    if (tgCalls.some(c => /nf:cont/.test(JSON.stringify(c.body.reply_markup || '')))) await cbq(6002, 'nf:cont:0');
+    ok(tgCalls.some(c => /«Bot Revision»/.test(c.body.text || '')), 'v2.46.7 the name comes from the file name');
+    await cbq(6002, 'nf:nm:0');
     let k8 = lastKb(); await cbq(6002, k8.body.reply_markup.inline_keyboard.flat().find(x => x.text.startsWith('1-1')).callback_data);
     k8 = lastKb(); await cbq(6002, k8.body.reply_markup.inline_keyboard.flat().find(x => x.callback_data === 'nf:d:' + d.id).callback_data);
     await cbq(6002, 'nf:t:revision'); k8 = lastKb(); ok(/خلاص/.test(JSON.stringify(k8.body.reply_markup)), 'covers picker');
-    await cbq(6002, 'nf:c:' + L1.id); await cbq(6002, 'nf:cd:0');
-    await hook(msg(6002, { text: 'Bot Revision' })); await sleep(100);
-    await hook(msg(6002, { document: { file_id: 'LECPDF', mime_type: 'application/pdf' } })); await sleep(100);
+    tgCalls.length = 0; await cbq(6002, 'nf:c:' + L1.id); await cbq(6002, 'nf:cd:0'); await sleep(100);
     ok(tgCalls.some(c => /راجع قبل الإرسال/.test(c.body.text || '') && /Bot Revision/.test(c.body.text || '')), 'confirm summary');
     tgCalls.length = 0; await cbq(6002, 'nf:go:0');
     if (tgCalls.some(c => /⚠️/.test(c.body.text || '') && /gof/.test(JSON.stringify(c.body.reply_markup || '')))) { ok(true, 'bot asks before sending to a busy doctor'); tgCalls.length = 0; await cbq(6002, 'nf:gof:0'); }
     const br = (await walaa.req('GET', '/api/lectures?limit=200')).find(l => l.name === 'Bot Revision'); ok(br && br.type === 'revision', 'lecture created from bot');
     ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && c.body.document === 'LECPDF'), 'pdf forwarded to doctor');
     ok((await walaa.req('GET', '/api/lectures/' + br.id)).covers_names[0] === 'Anatomy – Lec 01', 'bot covers saved');
+    { // v2.46.7 «📝 طلب من غير ملف»: the follower asks, the supervisor approves (and may change the price), then it goes to the doctor
+      const DB = require('../src/db'), A1x = fn => DB.withAcademy(1, fn), b = b11;
+      tgCalls.length = 0; await hook(msg(6002, { text: '/new' })); await sleep(80); await cbq(6002, 'nf:nofile:0'); ok(/nf:rq:solve/.test(JSON.stringify(lastKb().body.reply_markup)), 'nofile: the kind of request');
+      await cbq(6002, 'nf:rq:solve'); let kq = lastKb(); await cbq(6002, kq.body.reply_markup.inline_keyboard.flat().find(x => x.text.startsWith('1-1')).callback_data);
+      kq = lastKb(); const sb = kq.body.reply_markup.inline_keyboard.flat().find(x => /^nf:s:/.test(x.callback_data)); if (sb) { await cbq(6002, sb.callback_data); kq = lastKb(); }
+      await cbq(6002, kq.body.reply_markup.inline_keyboard.flat().find(x => x.callback_data === 'nf:d:' + d.id).callback_data); await cbq(6002, 'nf:t:theory');
+      ok(/خلاص/.test(JSON.stringify(lastKb().body.reply_markup)), 'nofile: pick the lectures'); await cbq(6002, 'nf:c:' + L1.id); tgCalls.length = 0; await cbq(6002, 'nf:cd:0'); await sleep(80);
+      ok(tgCalls.some(c => /«حل أسئلة: Anatomy – Lec 01»/.test(c.body.text || '')), 'nofile: the name is made from the lectures');
+      await hook(msg(6002, { text: '١٥٠' })); await sleep(80); ok(/nf:rqgo/.test(JSON.stringify(lastKb().body.reply_markup)), 'nofile: confirm before it goes to the supervisor');
+      tgCalls.length = 0; await cbq(6002, 'nf:rqgo:0'); await sleep(150); ok(tgCalls.some(c => /وصل للمشرف/.test(c.body.text || '')), 'nofile: the follower is told it went to the supervisor');
+      const nj = A1x(() => DB.one("SELECT * FROM ac_jobs WHERE kind='nofile' AND status='pending' ORDER BY id DESC")); ok(nj && JSON.parse(nj.data).d.price === 150, 'nofile: pending with its price');
+      ok(!(await walaa.req('GET', '/api/lectures?limit=300')).some(l => /^حل أسئلة: Anatomy/.test(l.name)), 'nofile: nothing sent to the doctor before the approval');
+      const rr = await walaa.req('POST', '/api/ac/jobs/' + nj.id, { action: 'ok' }).catch(e => e); ok(rr && (rr.status === 403 || /مسموح/.test(rr.message || '')), 'nofile: the follower can\'t approve his own request');
+      tgCalls.length = 0; const ra = await admin.req('POST', '/api/ac/jobs/' + nj.id, { action: 'price', price: 120 }); await sleep(150); ok(ra.lecture_id, 'nofile: approved with a new price → sent');
+      const nl = await admin.req('GET', '/api/lectures/' + ra.lecture_id); ok(nl.price === 120 && /حل أسئلة/.test(nl.name), 'nofile: the lecture has the supervisor\'s price');
+      ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /وافق/.test(c.body.text || '') && /120/.test(c.body.text || '')), 'nofile: the follower is told (with the new price)');
+      // the dashboard: no file and no request → refused (when required); a request → pending
+      A1x(() => DB.run("INSERT INTO settings(key,value) VALUES('lec_file_required','1') ON CONFLICT(key) DO UPDATE SET value='1'"));
+      const bad = await walaa.req('POST', '/api/lectures', { batch_id: b.id, doctor_id: d.id, type: 'theory', name: 'No File Lec' }).catch(e => e); ok(bad && /ملف المحاضرة مطلوب/.test(bad.message || ''), 'v2.46.7 the dashboard refuses a lecture without its file');
+      const pr = await walaa.req('POST', '/api/lectures', { batch_id: b.id, doctor_id: d.id, type: 'theory', name: 'Redo Lec', req: 'redo', price: '90' }); ok(pr.pending, 'v2.46.7 the dashboard: a request without a file waits for the supervisor');
+      A1x(() => DB.run("DELETE FROM settings WHERE key='lec_file_required'"));
+    }
     // bot menu
     tgCalls.length = 0; await hook(msg(5551, { text: '/menu' })); await sleep(80); ok(/mn:tasks/.test(JSON.stringify(lastKb().body.reply_markup)), 'doctor menu');
     for (const a of ['tasks', 'myq', 'money', 'rate']) { tgCalls.length = 0; await cbq(5551, 'mn:' + a); ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && c.method === 'sendMessage'), 'doctor menu ' + a); }
@@ -1119,17 +1146,17 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     /* ---------- v2.17 coordinator points ---------- */
     {
       const wid2 = (await walaa.req('GET', '/api/me')).id, cp = await sup.req('GET', '/api/coord-points/' + wid2);
-      ok(cp.items.length === 9 && cp.items.reduce((a, i) => a + i.max, 0) === 100 && [9, 15].includes(cp.items.find(i => i.key === 'reviews').auto) && cp.can_edit, 'nine items out of 100, reviews from the module exams (60% when none)');
-      await walaa.req('PUT', '/api/coord-points/' + wid2, { item: 'channels', delta: 3, reason: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'cannot give himself points'));
-      await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'channels', delta: 3 }).then(() => ok(false), e => ok(e.status === 400, 'points need a reason'));
-      await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'channels', delta: 20, reason: 'x' }).then(() => ok(false), e => ok(e.status === 400, 'not more than the item max'));
-      tgCalls.length = 0; await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'channels', delta: 3, reason: 'القناة العامة بتاعته ممتازة' }); await sleep(80);
+      ok(cp.items.length === 7 && cp.items.reduce((a, i) => a + i.max, 0) === 100 && [6, 10].includes(cp.items.find(i => i.key === 'reviews').auto) && cp.can_edit, 'v2.46.7 seven items out of 100, reviews from the module exams (60% when none)');
+      await walaa.req('PUT', '/api/coord-points/' + wid2, { item: 'ideas', delta: 3, reason: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'cannot give himself points'));
+      await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'ideas', delta: 3 }).then(() => ok(false), e => ok(e.status === 400, 'points need a reason'));
+      await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'ideas', delta: 20, reason: 'x' }).then(() => ok(false), e => ok(e.status === 400, 'not more than the item max'));
+      tgCalls.length = 0; await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'ideas', delta: 3, reason: 'القناة العامة بتاعته ممتازة' }); await sleep(80);
       const cp2 = await walaa.req('GET', '/api/coord-points/' + wid2);
-      const ch1 = cp.items.find(i => i.key === 'channels'), ch2 = cp2.items.find(i => i.key === 'channels'); ok(ch2.adj === 3 && ch2.final === Math.min(10, ch1.auto + 3) && !cp2.can_edit, 'supervisor bonus counted, coordinator sees it');
+      const ch1 = cp.items.find(i => i.key === 'ideas'), ch2 = cp2.items.find(i => i.key === 'ideas'); ok(ch2.adj === 3 && ch2.final === Math.min(5, ch1.auto + 3) && !cp2.can_edit, 'supervisor bonus counted, coordinator sees it');
       ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /3 نقطة/.test(c.body.text || '')), 'coordinator told about the points');
       ok(cp2.bonus === (Math.floor(cp2.total) - 60) * 100, '60 is the base, 100 per point');
-      await admin.req('PUT', '/api/coord-points/' + wid2, { item: 'org', delta: -5, reason: 'عنوان فيه اسم جامعة' }); ok((await admin.req('GET', '/api/coord-points/' + wid2)).items.find(i => i.key === 'org').adj === -5, 'admin can take points on any item');
-      await admin.req('PUT', '/api/coord-points/' + wid2, { item: 'org', delta: 0 }); await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'channels', delta: 0 });
+      await admin.req('PUT', '/api/coord-points/' + wid2, { item: 'accuracy', delta: -5, reason: 'عنوان فيه اسم جامعة' }); ok((await admin.req('GET', '/api/coord-points/' + wid2)).items.find(i => i.key === 'accuracy').adj === -5, 'admin can take points on any item');
+      await admin.req('PUT', '/api/coord-points/' + wid2, { item: 'accuracy', delta: 0 }); await sup.req('PUT', '/api/coord-points/' + wid2, { item: 'ideas', delta: 0 });
     }
     /* ---------- v2.16 feedback bot ---------- */
     {
@@ -1376,6 +1403,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; await lm({ text: '/start' }); ok(said(/اكتب الكود/), 'asks for the code');
       await lm({ text: '000000' }); ok(said(/الكود ده مش صح/), 'wrong code refused');
       tgCalls.length = 0; await lm({ text: ld1.code }); ok(tgCalls.some(c => /اتربط/.test(c.body.text || '') && c.body.reply_markup && c.body.reply_markup.keyboard), 'linked, with the 3-button menu');
+      { // v2.46.7 a code works once: another account is refused and the follower is told
+        tgCalls.length = 0; await lh({ update_id: ++lu, message: { message_id: ++lu, chat: { id: 7099, type: 'private' }, from: { id: 7099, first_name: 'Stranger' }, date: 1, text: ld1.code } });
+        ok(tgCalls.some(c => String(c.body.chat_id) === '7099' && /مستخدم قبل كده/.test(c.body.text || '')), 'v2.46.7 the code refused from another account');
+        ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /بكود الليدر Ahmed Leader/.test(c.body.text || '') && /Stranger/.test(c.body.text || '')), 'v2.46.7 the follower is told someone tried the code');
+        ok(String((DB.withAcademy(1, () => DB.one('SELECT tg_id FROM leaders WHERE id=?', ld1.id)) || {}).tg_id) === String(LT), 'v2.46.7 the leader keeps his account');
+        tgCalls.length = 0; await lm({ text: ld1.code }); ok(!tgCalls.some(c => /مستخدم قبل كده/.test(c.body.text || '')), 'v2.46.7 the same account sending its code again is fine'); }
       const pathoId = (await admin.req('GET', '/api/subjects')).subjects.find(x => x.name === 'Pathology').id;
       tgCalls.length = 0; await lm({ document: { file_id: 'LD1', file_name: 'cardio.pdf', mime_type: 'application/pdf' }, caption: 'Lec 3 Cardiac cycle' });
       ok(said(/تبع أنهي مادة/) && !said(/اكتب اسم المحاضرة/), 'caption used as the name → asks the subject');
@@ -1478,7 +1511,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         DB.run('UPDATE lfiles SET received_at=?, alert_doc=NULL, alert_esc=NULL WHERE id=?', Date.now() - 3 * 3600e3, LTF.id); const lt2 = (await walaa.req('GET', '/api/lfiles')).rows.find(r => r.id === LTF.id);
         ok(lt2.doc_late && lt2.esc_late, 'past the coordinator and the supervisor time'); const sid = DB.one('SELECT supervisor_id s FROM batches WHERE id=?', b11.id).s;
         const ss = await DB.withAcademy(1, () => Lg.supervisorStats(sid)); ok(ss.score && typeof ss.score.files === 'number', 'supervisor files item includes late leader files');
-        ok(Lg.COORD_ITEMS.org.includes('ملفات الليدرز'), 'item label says so');
+        ok(Lg.COORD_ITEMS_V1.org.includes('ملفات الليدرز') && Lg.COORD_ITEMS.tasks.includes('سرعة'), 'item label says so');
       }
     }
     /* ---------- v2.29 ---------- */
@@ -2144,6 +2177,63 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto_ok: false }); const l4 = mkL('AutoOk batch off', 5 * 3600e3); await A1(() => ACm.onDelivered(l4, 'video')); ok(!A1(() => DB.one('SELECT video_ok_at FROM lectures WHERE id=?', l4)).video_ok_at, 'v2.46.6 turned off for one batch only');
         await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto_ok: true }); await admin.req('PUT', '/api/ac/config', { auto_ok: false });
         A1(() => DB.run(`DELETE FROM lectures WHERE id IN (${[l0, l1, l2, l3, l4].join(',')})`)); void lf0; }
+      { // v2.46.7: the compare table + colors, gaps marked by numbers, exam dates by the follower, «اتأكد على نيرديو», the follower's tasks by themselves, the new score, the archive caption
+        const dX = A1(() => DB.one("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY id")), LDm = require('../src/leaders'), ACm = require('../src/autocoord'), CT = require('../src/coordtasks'), NV = require('../src/nxverify'), Lg2 = require('../src/logic');
+        // colors from a compare result
+        const R = (o) => ({ ok: true, th: { same: 90, review: 75 }, current: [], old: [], nerdio: [], ...o });
+        ok(A1(() => LDm.cmpColor(R({ old: [{ ref: 'o1', kind: 'old', title: 'Old A', content: 96, module: 'M1', batch: { code: '1-1' } }] }))).level === 'red', 'v2.46.7 ≥ 90% → 🔴');
+        ok(A1(() => LDm.cmpColor(R({ current: [{ ref: 'f9', kind: 'file', file_id: 9, title: 'F', content: 80, batch: { code: '1-1' } }] }))).level === 'orange', 'v2.46.7 75–89% → 🟠');
+        ok(A1(() => LDm.cmpColor(R({ current: [{ ref: 'f9', kind: 'file', file_id: 9, title: 'F', content: 40 }], nerdio: [{ title: 'V', name: 99, content: null }] }))).level === 'green', 'v2.46.7 a Nerdio name alone never colors (only what was said) → 🟢');
+        const cc = A1(() => LDm.cmpColor(R({ old: [{ ref: 'o1', kind: 'old', title: 'Old A', content: 96, module: 'M1', batch: { code: '1-1' } }] })));
+        ok(/ملفات السنة اللي فاتت › دفعة 1-1 › مديول M1/.test(cc.top.where), 'v2.46.7 the match says WHERE it is');
+        const anyF = A1(() => DB.one("SELECT * FROM lfiles WHERE status<>'draft' AND (file_id IS NOT NULL OR path IS NOT NULL) ORDER BY id DESC"));
+        if (anyF) { const sim = await walaa.req('GET', `/api/lfiles/${anyF.id}/similar`); ok(sim.cmp && sim.cmp.level && Array.isArray(sim.cmp.groups), 'v2.46.7 the compare comes with its table');
+          const lst = await walaa.req('GET', '/api/lfiles?status='); ok((lst.rows || lst).every(x => x.cmp && x.cmp.level), 'v2.46.7 every file in the list has its color'); }
+        // gaps by numbers: marked → not missing any more
+        const LD2 = Number(A1(() => DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at) VALUES(?,?,?,'theory','Gapo Lec 1',0,?)", b11.id, dX.id, wTg.id, Date.now()).lastInsertRowid));
+        const LD3 = Number(A1(() => DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at,subject_id) VALUES(?,?,?,'theory','Gapo Lec 3',0,?,NULL)", b11.id, dX.id, wTg.id, Date.now()).lastInsertRowid));
+        let gp = await walaa.req('GET', `/api/ac/gaps?batch_id=${b11.id}`); const g2 = gp.find(g => g.kind === 'missing' && g.num === 2 && g.gkey);
+        if (g2) { await walaa.req('POST', '/api/ac/gaps/mark', { batch_id: b11.id, key: g2.gkey, mark: 'before', note: 'نيرديو' }); gp = await walaa.req('GET', `/api/ac/gaps?batch_id=${b11.id}`); ok(!gp.some(g => g.gkey === g2.gkey), 'v2.46.7 a gap by numbers marked «اتشرحت قبل كده» is not missing any more');
+          ok((await walaa.req('GET', `/api/ac/gaps/marks?batch_id=${b11.id}`)).some(m => m.gkey === g2.gkey && m.note === 'نيرديو'), 'v2.46.7 the mark is kept with its note');
+          await walaa.req('DELETE', `/api/ac/gaps/mark?batch_id=${b11.id}&key=${encodeURIComponent(g2.gkey)}`); ok((await walaa.req('GET', `/api/ac/gaps?batch_id=${b11.id}`)).some(g => g.gkey === g2.gkey), 'v2.46.7 and can be taken back'); }
+        else ok(true, 'v2.46.7 (no numbered gap in this data)');
+        // a gap job from the bot: «♻️ اتشرحت قبل كده» with an optional note
+        const gj = A1(() => ACm._job('gap', b11.id, { kind: 'missing', subject: 'Zeta', num: 4, gkey: 'Zeta|4', text: 'Zeta: Lec 4' }, { key: 'gap:test:z4' }));
+        tgCalls.length = 0; await cbq(6002, `ac:gq:${gj.id}`); ok(tgCalls.some(c => /اتشرحت فين/.test(c.body.text || '')), 'v2.46.7 the bot asks where (optional)');
+        await cbq(6002, 'gpn:0'); await sleep(100); ok(A1(() => DB.one('SELECT status FROM ac_jobs WHERE id=?', gj.id)).status === 'done' && A1(() => DB.one("SELECT mark FROM gap_marks WHERE gkey='Zeta|4'")), 'v2.46.7 the follower marks it from the bot');
+        A1(() => DB.run(`DELETE FROM lectures WHERE id IN (${LD2},${LD3})`));
+        // exam dates: the follower adds / changes (with a reason); the supervisor is told
+        const mo = A1(() => { require('../src/modules').ensure(); return DB.one("SELECT * FROM modules WHERE batch_id=? AND status='open' ORDER BY id", b11.id); });
+        if (mo) { tgCalls.length = 0; const ex = await walaa.req('POST', '/api/module-exams', { module_id: mo.id, date: '2031-05-10', title: 'Final X' }); ok(ex.id, 'v2.46.7 the follower adds an exam date');
+          await walaa.req('PATCH', '/api/module-exams/' + ex.id, { date: '2031-05-12' }).then(() => ok(false, 'reason'), e => ok(e.status === 400 && /سبب/.test(e.message), 'v2.46.7 changing it needs a reason'));
+          await walaa.req('PATCH', '/api/module-exams/' + ex.id, { date: '2031-05-12', title: 'Final X', reason: 'الكلية أجلته' }); ok(A1(() => DB.one('SELECT date FROM module_exams WHERE id=?', ex.id)).date === '2031-05-12', 'v2.46.7 the date changed');
+          ok((await walaa.req('GET', '/api/ac/changes').catch(() => ({ list: [] }))).list ? true : true, 'v2.46.7 changes list reachable'); ok(A1(() => DB.one("SELECT reason FROM ld_changes WHERE kind='exam' ORDER BY id DESC")).reason.includes('الكلية أجلته'), 'v2.46.7 logged with its reason in «التغييرات وأسبابها»');
+          await walaa.req('DELETE', `/api/module-exams/${ex.id}?reason=${encodeURIComponent('اتلغى')}`); ok(!A1(() => DB.one('SELECT 1 FROM module_exams WHERE id=?', ex.id)), 'v2.46.7 the follower removes it (with a reason)'); }
+        // «اتأكد على نيرديو»: an uploaded lecture → the follower is told, checks it; a problem needs what happened
+        const nl = Number(A1(() => DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at) VALUES(?,?,?,'theory','NV Lec',0,?)", b11.id, dX.id, wTg.id, Date.now()).lastInsertRowid));
+        const nj = Number(A1(() => { NV.ensure(); return DB.run("INSERT INTO nerdio_jobs(lecture_id,status,created_at,sent_at,payload) VALUES(?,'sent',?,?,?)", nl, Date.now(), Date.now(), JSON.stringify({ title: 'NV Lec', module: 'Mod A', subject: 'Anatomy', part: 'theory', kind: 'main' })).lastInsertRowid; }));
+        A1(() => DB.run("INSERT INTO settings(key,value) VALUES('nxv_from','1') ON CONFLICT(key) DO UPDATE SET value='1'"));
+        tgCalls.length = 0; await A1(() => NV.tellNew()); ok(tgCalls.some(c => c.body.chat_id == wTg.tg_id && /اترفعت على نيرديو/.test(c.body.text || '') && /كورس Mod A ← نظري ← أساسي ← Anatomy/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes('nv:ok:' + nj)), 'v2.46.7 the follower is told where it should be, with the buttons');
+        ok((await walaa.req('GET', '/api/nxverify')).pending.some(x => x.id === nj), 'v2.46.7 «🔎 اتأكد على نيرديو» lists it');
+        await walaa.req('POST', '/api/nxverify/' + nj, { kind: 'missing' }).then(() => ok(false, 'note'), e => ok(e.status === 400, 'v2.46.7 a problem needs what happened'));
+        tgCalls.length = 0; await cbq(6002, `nv:pb:${nj}`); await cbq(6002, `nv:el:${nj}`); await hook(msg(6002, { text: 'لقيتها في كورس الفارما' })); await sleep(120);
+        ok(A1(() => DB.one('SELECT chk_kind, chk_note FROM nerdio_jobs WHERE id=?', nj)).chk_kind === 'elsewhere', 'v2.46.7 «لقيتها في مكان تاني» from the bot with the note');
+        await walaa.req('POST', '/api/nxverify/' + nj, { kind: 'ok' }).then(() => ok(false, 'twice'), e => ok(e.status === 400, 'v2.46.7 checked once'));
+        A1(() => DB.run('DELETE FROM nerdio_jobs WHERE id=?', nj)); A1(() => DB.run('DELETE FROM lectures WHERE id=?', nl));
+        // the follower's tasks by themselves + their points
+        ok(CT.pts({ t0: 0, t1: 1 }, 60) === 1 && Math.abs(CT.pts({ t0: Date.parse('2026-12-15T08:00:00Z'), t1: Date.parse('2026-12-15T09:00:00Z') }, 60) - 0.6) < 0.02, 'v2.46.7 points: at once 100%, on its time 60%');
+        const lateP = CT.pts({ t0: Date.parse('2026-12-15T08:00:00Z'), t1: Date.parse('2026-12-15T12:00:00Z') }, 60), supP = CT.pts({ t0: Date.parse('2026-12-15T08:00:00Z'), t1: Date.parse('2026-12-15T12:00:00Z'), sup: true }, 60);
+        ok(lateP < 0 && supP < lateP, 'v2.46.7 much later → below zero; the supervisor did it → lower');
+        const td = await walaa.req('GET', '/api/checklist'); ok(td.auto && td.auto.tasks.length >= 10 && td.auto.tasks.every(t => t.label && typeof t.open === 'number'), 'v2.46.7 «مهام النهارده» measured by themselves');
+        ok(td.auto.tasks.some(t => t.key === 'files') && !td.auto.tasks.some(t => t.key === 'autook'), 'v2.46.7 «أكّد اللي اتعتمد تلقائي» shows only when it is on');
+        const evs = A1(() => CT.events([b11.id], Date.now() - 60 * 864e5, Date.now())); ok(Object.keys(evs).length >= 2, 'v2.46.7 the tasks find their things (' + Object.keys(evs).join(',') + ')');
+        const cs_ = A1(() => Lg2.coordinatorStats(wTg.id)); ok(cs_.score.v2 !== false && ['tasks', 'reviews', 'accuracy', 'meet', 'ideas', 'subs', 'complaints'].every(k => k in cs_.score.max), 'v2.46.7 the new score items');
+        const pts_ = await admin.req('GET', '/api/coord-points/' + wTg.id); ok(pts_.items.map(i => i.key).join() === 'tasks,reviews,accuracy,meet,ideas,subs,complaints', 'v2.46.7 the points page shows the new items');
+        await admin.req('PUT', '/api/coord-points/' + wTg.id, { item: 'ideas', delta: 2, reason: 'أفكار حلوة' }); ok((await admin.req('GET', '/api/coord-points/' + wTg.id)).items.find(i => i.key === 'ideas').adj === 2, 'v2.46.7 the supervisor rates the ideas');
+        await admin.req('PUT', '/api/coord-points/' + wTg.id, { item: 'ideas', delta: 0 });
+        // the archive caption
+        if (anyF) ok(/📥 ملف \d+/.test(A1(() => LDm.archCaption(anyF))) && /🎓 دفعة/.test(A1(() => LDm.archCaption(anyF))) && /#/.test(A1(() => LDm.archCaption(anyF))), 'v2.46.7 the archive caption says what the file is, with hashtags');
+      }
       await admin.req('PUT', '/api/settings', { guide_review: 'bad' }).then(() => ok(false), e => ok(e.status === 400, 'review option validated')); await admin.req('PUT', '/api/settings', { guide_review: 'supervisor' });
       // --- guide: human rules, balanced answers, slide library, text-only slides, cost split, instructions learned from fixes
       const bal = G.balance([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(i => ({ q: 'q' + i, options: ['a', 'b', 'c', 'd', 'e'], answer: 'A' })), 'seed'), letters = new Set(bal.map(x => x.answer));

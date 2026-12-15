@@ -66,7 +66,7 @@ module.exports = function register(route) {
   route('POST', '/api/ac/jobs/:id', async ({ u, p: params, body }) => {
     staff(u); AC.ensure(); // v2.40 the batch follower decides the first look / review when the settings say so (decide() checks)
     const j = one('SELECT * FROM ac_jobs WHERE id=?', int(params.id)) || fail(404, 'مش موجود');
-    return wrap(() => AC.decide(u, j, String(body.action || ''), { doctor_id: int(body.doctor_id), note: body.note, reason: typeof body.reason === 'string' ? body.reason.slice(0, 500) : undefined, i: body.i != null ? int(body.i) : undefined }));
+    return wrap(() => AC.decide(u, j, String(body.action || ''), { doctor_id: int(body.doctor_id), note: body.note, reason: typeof body.reason === 'string' ? body.reason.slice(0, 500) : undefined, i: body.i != null ? int(body.i) : undefined, price: body.price != null && body.price !== '' ? Number(body.price) : undefined }));
   });
   // v2.34 the file before / after cleaning, and the supervisor's own edited copy
   route('GET', '/api/ac/jobs/:id/file', async ({ u, p, q, res }) => {
@@ -234,6 +234,11 @@ module.exports = function register(route) {
   route('PATCH', '/api/ac/modules/:id/chan', async ({ u, p: params, body }) => { boss(u); AC.ensure(); const m = one('SELECT * FROM modules WHERE id=?', int(params.id)) || fail(404, 'الموديول مش موجود'); canB(u, m.batch_id); const c = String(body.chan_id || '').trim(); if (c && !/^(-?\d{5,20}|@[A-Za-z0-9_]{4,64})$/.test(c)) fail(400, 'رقم القناة لازم يبدأ بـ -100 أو يكون @اسم_القناة'); run('UPDATE modules SET chan_id=? WHERE id=?', c || null, m.id); return { ok: true }; });
   route('POST', '/api/ac/test-chan', async ({ u, body }) => { boss(u); const c = String(body.chan_id || '').trim(); if (!c) fail(400, 'اكتب رقم القناة'); const r = await require('./bot').send(c, '🧪 تجربة من المنسق الذكي: البوت يقدر ينشر هنا ✓'); if (!r) fail(400, 'مقدرتش أبعت. اتأكد إن بوت الفريق أدمن في القناة وإن الرقم صح.'); return { ok: true }; });
   route('GET', '/api/ac/gaps', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return AC.gaps(b.id, int(q.module_id)); });
+  route('GET', '/api/nxverify', async ({ u, q }) => { staff(u); return require('./nxverify').list(u, { all: q.all === '1' }); }); // v2.46.7
+  route('POST', '/api/nxverify/:id', async ({ u, p, body }) => { staff(u); return wrap(() => require('./nxverify').check(u, int(p.id), String(body.kind || ''), body.note)); });
+  route('POST', '/api/ac/gaps/mark', async ({ u, body }) => { staff(u); const b = canB(u, int(body.batch_id)); return wrap(() => AC.markGap(u, b.id, { gkey: String(body.key || '') }, String(body.mark || ''), body.note)); }); // v2.46.7
+  route('GET', '/api/ac/gaps/marks', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return AC.gapMarks(b.id); });
+  route('DELETE', '/api/ac/gaps/mark', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); AC.ensure(); run('DELETE FROM gap_marks WHERE batch_id=? AND gkey=?', b.id, String(q.key || '')); return { ok: true }; });
   route('GET', '/api/ac/retention', async ({ u }) => { boss(u); const ids = L.batchIds(u) || all('SELECT id FROM batches WHERE active=1').map(x => x.id); return AC.retention(ids); });
   route('POST', '/api/ac/retention/:id/ideas', async ({ u, p: params }) => { boss(u); const b = canB(u, int(params.id)); return wrap(() => AC.retentionIdeas(b.id)); });
 };

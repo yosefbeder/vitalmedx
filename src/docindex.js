@@ -133,7 +133,17 @@ function seedAll() {
 let busy = false;
 // index ONE ref now (used for a new file before anything else happens to it), waits its turn in the queue
 async function indexNow(ref) { ensure(); enqueue(ref, 9); for (let i = 0; i < 600 && busy; i++) await new Promise(r => setTimeout(r, 500)); busy = true; try { return await indexOne(ref); } finally { busy = false; } }
-async function indexOne(ref) {
+async function indexOne(ref) { const r = await indexOne0(ref); try { if (ref[0] === 'o') { const x = one('SELECT status FROM doc_index WHERE ref=?', ref); if (x && ['error', 'nofile'].includes(x.status)) await pdfFailed(ref); } } catch (e) { console.error('pdf failed note', e.message); } return r; }
+// v2.46.7 last year's file that can't be turned into a PDF: the batch's supervisor is told, with «🔄 حوّل تاني»; failing again → «ارفعه PDF بإيدك»
+async function pdfFailed(ref) {
+  const id = Number(ref.slice(1)); require('./oldyear').ensure(); try { D.cur().exec('ALTER TABLE old_items ADD COLUMN pdf_fail INTEGER'); } catch { /* */ }
+  const o = one('SELECT o.*, m.name mname, m.batch_id FROM old_items o LEFT JOIN modules m ON m.id=o.module_id WHERE o.id=?', id); if (!o || !o.path) return; const n = (o.pdf_fail || 0) + 1; run('UPDATE old_items SET pdf_fail=? WHERE id=?', n, id);
+  if (n > 2) return; const b = o.batch_id ? one('SELECT code, supervisor_id FROM batches WHERE id=?', o.batch_id) : null, sup = b && b.supervisor_id ? one('SELECT tg_id FROM users WHERE id=? AND active=1', b.supervisor_id) : null;
+  const to = sup && sup.tg_id ? [sup.tg_id] : all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL").map(x => x.tg_id); const pub = process.env.PUBLIC_URL || '';
+  const where = `«${o.title}»${b ? ` · دفعة ${b.code}` : ''}${o.mname ? ` · مديول ${o.mname}` : ''}`;
+  for (const t of to) await require('./bot').send(t, n === 1 ? `❌ ملف السنة اللي فاتت ${where} مش راضي يتحول PDF، فمش بيتقارن بيه.` : `❌ ${where} فشل يتحول PDF تاني. ارفعه PDF بإيدك من «🧰 خدمات الطلبة ← 🗃 السنة اللي فاتت».`, { reply_markup: { inline_keyboard: n === 1 ? [[{ text: '🔄 حوّل تاني', callback_data: `oy:pdf:${id}` }]] : (pub ? [[{ text: '🗃 افتح مكانه', url: `${pub}/#auto` }]] : []) } }).catch(() => null);
+}
+async function indexOne0(ref) {
   const row = one('SELECT * FROM doc_index WHERE ref=?', ref); if (!row) return null; if (row.status === 'done') return row;
   run('UPDATE doc_index SET tries=tries+1 WHERE ref=?', ref);
   try {
@@ -157,6 +167,7 @@ async function indexOne(ref) {
 let lastSeed = 0;
 async function tick(budgetMs = 40e3) {
   ensure(); if (busy) return; if (Date.now() - lastSeed > 10 * 60e3) { lastSeed = Date.now(); seedAll(); cleanTemp(); }
+  try { require('./oldyear').ensure(); try { D.cur().exec('ALTER TABLE old_items ADD COLUMN pdf_fail INTEGER'); } catch { /* */ } for (const x of all("SELECT d.ref FROM doc_index d JOIN old_items o ON 'o'||o.id=d.ref WHERE d.status IN ('error','nofile') AND o.pdf_fail IS NULL AND o.path IS NOT NULL LIMIT 3")) await pdfFailed(x.ref); } catch (e) { console.error('pdf failed', e.message); } // v2.46.7 the ones that failed before too
   busy = true; const t0 = Date.now(); try { await transcriptTick(4); } catch { /* */ } // v2.43 Nerdio transcripts keep coming even while files are being read
   try { while (Date.now() - t0 < budgetMs) { const r = one("SELECT ref FROM doc_index WHERE status='pending' AND tries<3 ORDER BY prio DESC, created_at LIMIT 1"); if (!r) { await transcriptTick(3); break; } await indexOne(r.ref); } } finally { busy = false; }
 }

@@ -30,6 +30,7 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS lec_plan(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, module_id INTEGER, subject TEXT, title TEXT NOT NULL, num INTEGER, date TEXT, type TEXT, ord INTEGER, src TEXT, created_at INTEGER NOT NULL, created_by INTEGER);
     CREATE INDEX IF NOT EXISTS lec_plan_b ON lec_plan(batch_id, module_id);
     CREATE TABLE IF NOT EXISTS ai_wait(kind TEXT NOT NULL, ref INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(kind, ref));`);
+  try { D.cur().exec('CREATE TABLE IF NOT EXISTS gap_marks(batch_id INTEGER NOT NULL, gkey TEXT NOT NULL, mark TEXT NOT NULL, note TEXT, by_id INTEGER, at INTEGER NOT NULL, PRIMARY KEY(batch_id, gkey))'); } catch { /* */ } // v2.46.7 a gap by numbers marked «اتشرحت قبل كده» / «ملغية»
   const cols = t => all('SELECT name FROM pragma_table_info(?)', t).map(r => r.name);
   const bc = cols('batches'); if (!bc.includes('auto')) run('ALTER TABLE batches ADD COLUMN auto INTEGER NOT NULL DEFAULT 0'); if (!bc.includes('chan_id')) run('ALTER TABLE batches ADD COLUMN chan_id TEXT'); if (!bc.includes('pub_chan_id')) run('ALTER TABLE batches ADD COLUMN pub_chan_id TEXT');
   try { const mc = cols('modules'); if (mc.length && !mc.includes('chan_id')) run('ALTER TABLE modules ADD COLUMN chan_id TEXT'); } catch {}
@@ -58,6 +59,8 @@ function deciders(bid) {
   if (us.length) return us; const ad = all("SELECT id, tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL");
   return ad.length ? ad : process.env.ADMIN_CHAT_ID ? [{ id: null, tg_id: process.env.ADMIN_CHAT_ID }] : [];
 }
+// v2.46.7 the follower AND the supervisor (either one decides): revisions, gaps…
+async function tellAll(bid, text, markup) { const us = [...deciders(bid)]; for (const f of followers(bid)) if (!us.some(x => String(x.tg_id) === String(f.tg_id))) us.push(f); for (const u of us) await bot().send(u.tg_id, text, markup ? { reply_markup: markup } : {}).catch(() => null); }
 async function tell(bid, text, markup) { const us = deciders(bid); for (const u of us) await bot().send(u.tg_id, text, markup ? { reply_markup: markup } : {}).catch(() => null); }
 const actor = bid => { const b = batch(bid); const id = (b && b.supervisor_id) || (one("SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY id") || {}).id; return { id, role: 'admin', name: 'فريق المتابعة', ac: true }; };
 function job(kind, bid, data, x = {}) {
@@ -347,7 +350,7 @@ async function sendTo(f, did, x = {}) {
 
 /* ---------------- team-bot buttons + dashboard decisions ---------------- */
 function canDecide(u, j) { // v2.46.5 one place: who may take a decision (the dashboard list and the buttons agree)
-  const folOk = u.role === 'coordinator' && (L.batchIds(u) || []).includes(j.batch_id) && (j.kind === 'pre' || j.kind === 'docpick' || j.kind === 'nxshow' || (j.kind === 'cmp' && ['follower', 'both'].includes(setting('cmp_review_by'))) || (j.kind === 'clean' && (() => { try { return ['follower', 'both'].includes(JSON.parse(j.data || '{}').to); } catch { return false; } })()));
+  const folOk = u.role === 'coordinator' && (L.batchIds(u) || []).includes(j.batch_id) && (j.kind === 'pre' || j.kind === 'docpick' || j.kind === 'nxshow' || j.kind === 'gap' || j.kind === 'rev' || (j.kind === 'cmp' && ['follower', 'both'].includes(setting('cmp_review_by'))) || (j.kind === 'clean' && (() => { try { return ['follower', 'both'].includes(JSON.parse(j.data || '{}').to); } catch { return false; } })()));
   return !!(folOk || u.role === 'admin' || (u.role === 'supervisor' && (L.batchIds(u) || []).includes(j.batch_id)));
 }
 // v2.46.5 sending to the doctor without the guide / the original file / a big file without a guide: the reason is required
@@ -359,6 +362,7 @@ async function decide(u, j, a, x = {}) {
   const why = String(x.reason || '').trim(); if ((NEEDS_WHY[j.kind] || []).includes(a) && why.length < 3) throw Object.assign(new Error('اكتب السبب'), { status: 400, need_reason: true });
   const LD = require('./leaders'), f = j.lfile_id ? one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) : null, l = j.lecture_id ? one('SELECT * FROM lectures WHERE id=?', j.lecture_id) : null, d = JSON.parse(j.data || '{}');
   if (j.kind === 'nxshow') return nxDecide(u, j, a, x, f, d);
+  if (j.kind === 'nofile') return nofileDecide(u, j, a, x, d); // v2.46.7
   if (j.kind === 'oldsame') { // v2.40 the same file as last year's module
     if (a === 'reuse') { LD.act(u, f, 'reused'); close(j, 'done', u.id, 'نفس السنة اللي فاتت'); return { ok: true, msg: 'اتقفلت: نفس ملف السنة اللي فاتت (من غير شرح جديد)' }; }
     if (a === 'new') { close(j, 'done', u.id, 'كمّل'); await onFile(f, { pre: true, old: true }); return { ok: true, msg: 'تمام، كمّل عادي' }; }
@@ -418,13 +422,14 @@ async function decide(u, j, a, x = {}) {
       const r = await A.createLecture(actor(j.batch_id), { batch_id: j.batch_id, doctor_id: did, type: 'revision', name: d.name, covers: d.covers, module_id: d.module_id, subject_id: d.subject_id, force: true });
       close(j, 'done', u.id, `اتبعتت #${r.id}`); return { ok: true, msg: `المراجعة اتبعتت لـ ${dr(r.doctor)}` }; }
   }
+  if (j.kind === 'gap' && ['before', 'cancelled'].includes(a)) { markGap(u, j.batch_id, d.plan ? { plan_id: d.id } : { gkey: d.gkey || `${d.subject}|${d.num}` }, a, x.note || x.reason); close(j, 'done', u.id, a === 'before' ? 'اتشرحت قبل كده' : 'ملغية'); return { ok: true, msg: a === 'before' ? '♻️ اتسجلت: اتشرحت قبل كده' : '🚫 اتسجلت: ملغية' }; }
   if (j.kind === 'gap' || j.kind === 'subs') { close(j, a === 'skip' ? 'skipped' : 'done', u.id); return { ok: true, msg: 'تمام' }; }
   throw Object.assign(new Error('إجراء غير معروف'), { status: 400 });
 }
 async function askSure(chat, j, k, why) {
   let d = {}; try { d = JSON.parse(j.data || '{}'); } catch { /* */ } const t = d.title || '';
-  const what = { cl: `تبعت «${t}» للدكتور بالدليل`, gb: `تعمل الدليل لـ«${t}»`, cg: `تبعت «${t}» للدكتور من غير الدليل`, co: `تبعت الملف الأصلي لـ«${t}» من غير التنضيف والدليل`, gn: `تبعت «${t}» من غير دليل` }[k];
-  return bot().send(chat, `⚠️ متأكد إنك عايز ${what}؟${why ? `\nالسبب: ${why}` : ''}`, { reply_markup: { inline_keyboard: [[{ text: '✅ أيوه، ابعت', callback_data: `ac:y:${j.id}:${k}` }, { text: '↩️ لأ', callback_data: `ac:n:${j.id}` }]] } });
+  const what = { cl: `تبعت «${t}» للدكتور بالدليل`, gb: `تعمل الدليل لـ«${t}»`, cg: `تبعت «${t}» للدكتور من غير الدليل`, co: `تبعت الملف الأصلي لـ«${t}» من غير التنضيف والدليل`, gn: `تبعت «${t}» من غير دليل`, fx: `ترفض الطلب «${(d.d || {}).name || ''}»`, fo: `توافق على «${(d.d || {}).name || ''}» وتبعتها للدكتور` }[k];
+  return bot().send(chat, `⚠️ متأكد إنك عايز ${what}؟${why ? `\nالسبب: ${why}` : ''}`, { reply_markup: { inline_keyboard: [[{ text: k === 'fx' ? '✅ أيوه، ارفض' : '✅ أيوه، ابعت', callback_data: `ac:y:${j.id}:${k}` }, { text: '↩️ لأ', callback_data: `ac:n:${j.id}` }]] } });
 }
 // the reason typed in the bot → kept on the decision, then «متأكد؟»
 async function sendWhy(chat, jid, k, text) { const j = one('SELECT * FROM ac_jobs WHERE id=?', jid); if (!j || j.status !== 'pending') return bot().send(chat, 'القرار ده اتاخد قبل كده.');
@@ -433,7 +438,7 @@ async function onTeamCb(q, u) {
   const [, k, id, did, force] = String(q.data).split(':'), j = one('SELECT * FROM ac_jobs WHERE id=?', Number(id));
   if (k === 'lm') { const j0 = one('SELECT * FROM ac_jobs WHERE id=?', Number(id)); if (!j0 || j0.status !== 'pending') return bot().answer(q, 'الملف ده اتبعت خلاص'); await bot().answer(q); return bot().askMissed(q.message.chat.id, j0.id); } // v2.46
   // v2.46.5 sending to the doctor asks «متأكد؟» first; without the guide (or the original / a big file without a guide) the reason comes first
-  const SEND = { cl: 'بالدليل', gb: 'عمل الدليل', cg: 'من غير دليل', co: 'الملف الأصلي', gn: 'من غير دليل' }, WHY = ['cg', 'co', 'gn'];
+  const SEND = { cl: 'بالدليل', gb: 'عمل الدليل', cg: 'من غير دليل', co: 'الملف الأصلي', gn: 'من غير دليل', fo: 'للدكتور' }, WHY = ['cg', 'co', 'gn'];
   if (k === 'ak' || k === 'ap') { try { const r = k === 'ak' ? autoCheck(u, Number(id)) : await autoProblem(u, Number(id), ''); await bot().answer(q, r.msg); await bot().editKeyboard(q, []).catch(() => null); } catch (e) { await bot().answer(q, e.message); } return; } // v2.46.6
   if (k === 'n') { await bot().answer(q, 'تمام'); await bot().editKeyboard(q, []).catch(() => null); return bot().send(q.message.chat.id, '↩️ تمام، ماتبعتش حاجة. القرار لسه مستنيك.'); }
   if (SEND[k] && !q.confirmed) { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q);
@@ -441,12 +446,39 @@ async function onTeamCb(q, u) {
     return askSure(q.message.chat.id, j, k, ''); }
   if (k === 'y') { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); let d0 = {}; try { d0 = JSON.parse(j.data || '{}'); } catch { /* */ }
     return onTeamCb({ ...q, data: `ac:${did}:${id}`, confirmed: true, reason: (d0.pend_why || {})[did] || '' }, u); }
-  const map = { cs: ['same'], ce: ['extract'], cf: ['full'], cn: ['nxcopy'], cm: ['moved'], cl: ['ok'], co: ['orig'], cg: ['noguide'], gb: ['build'], gn: ['skip'], os: ['reuse'], on: ['new'], xs: ['show', { i: Number(did) }], xm: ['self'], xa: ['again'], pg: ['go'], pc: ['cancel'], ps: ['same'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], dp: ['pick', { doctor_id: Number(did) }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
+  if (k === 'gq' || k === 'gc') { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q); return bot().askGapNote(q.message.chat.id, j.id, k === 'gq' ? 'before' : 'cancelled'); } // v2.46.7
+  if (k === 'fp') { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q); return bot().askPrice(q.message.chat.id, j.id); } // v2.46.7
+  if (k === 'fx' && !q.reason) { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); await bot().answer(q); return bot().askSendWhy(q.message.chat.id, j.id, 'fx', '✍️ ليه رفضت؟ اكتب السبب في رسالة (هيوصل للي طلبها).'); }
+  const map = { fo: ['ok'], fx: ['no'], cs: ['same'], ce: ['extract'], cf: ['full'], cn: ['nxcopy'], cm: ['moved'], cl: ['ok'], co: ['orig'], cg: ['noguide'], gb: ['build'], gn: ['skip'], os: ['reuse'], on: ['new'], xs: ['show', { i: Number(did) }], xm: ['self'], xa: ['again'], pg: ['go'], pc: ['cancel'], ps: ['same'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], dp: ['pick', { doctor_id: Number(did) }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
   if (!map) return bot().answer(q);
   try { const r = await decide(u, j, map[0], { ...(map[1] || {}), ...(q.reason ? { reason: q.reason } : {}) }); await bot().answer(q, '✓'); await bot().editKeyboard(q, []); return bot().send(q.message.chat.id, `✓ ${r.msg}`); }
   catch (e) { return bot().answer(q, e.message); }
 }
 
+
+/* ---------------- v2.46.7 «📝 طلب من غير ملف»: a revision / solving questions / re-recording has no lecture file → the supervisor approves (and may change the price) before it goes to the doctor ---------------- */
+const NOFILE = { revision: '📚 مراجعة', solve: '❓ حل أسئلة', redo: '🔁 إعادة تسجيل' };
+const isBoss = (u, bid) => u.role === 'admin' || (u.role === 'supervisor' && (batch(bid) || {}).supervisor_id === u.id);
+function nofileText(d, who) { const b = batch(d.batch_id) || {}, doc = one('SELECT name FROM users WHERE id=?', d.doctor_id) || {}, sub = d.subject_id ? (one('SELECT name FROM subjects WHERE id=?', d.subject_id) || {}).name : null;
+  return `📝 طلب من غير ملف: ${NOFILE[d.req] || d.req}${who ? `\nمن: ${who}` : ''}\nالدفعة: ${b.code || ''}${sub ? `\nالمادة: ${sub}` : ''}\nالدكتور: ${dr(doc.name || '')}\nالاسم: ${d.name}\nالسعر: ${d.price} جنيه`; }
+async function nofileRequest(u, d) {
+  ensure(); if (!NOFILE[d.req]) throw Object.assign(new Error('اختار نوع الطلب'), { status: 400 });
+  if (!(Number(d.price) >= 0) || d.price === '' || d.price == null) throw Object.assign(new Error('اكتب السعر'), { status: 400 });
+  const body = { ...d, kind: d.kind || 'new', price: Number(d.price), price_reason: `طلب من غير ملف (${NOFILE[d.req].replace(/^\S+ /, '')})` };
+  if (isBoss(u, d.batch_id)) { const r = await require('./actions').createLecture(u, body, {}); return { direct: true, ...r }; } // the one who approves doesn't ask himself
+  const j = job('nofile', d.batch_id, { d: body, by: u.id }); const text = nofileText(body, u.name) + '\n\nتوافق؟';
+  await tell(d.batch_id, text, { inline_keyboard: [[{ text: '✅ وافق وابعتها', callback_data: `ac:fo:${j.id}` }], [{ text: '💰 عدّل السعر', callback_data: `ac:fp:${j.id}` }, { text: '❌ ارفض', callback_data: `ac:fx:${j.id}` }]] });
+  return { pending: true, job_id: j.id };
+}
+async function nofileDecide(u, j, a, x, d) {
+  const by = d.by ? one('SELECT * FROM users WHERE id=? AND active=1', d.by) : null, body = { ...d.d, force: 1 }, tellBy = t => by && by.tg_id ? bot().send(by.tg_id, t).catch(() => null) : null;
+  if (a === 'no') { close(j, 'done', u.id, 'اترفض' + (x.reason ? ` · ${String(x.reason).slice(0, 300)}` : '')); await tellBy(`❌ ${u.name} رفض الطلب «${body.name}»${x.reason ? `\nالسبب: ${x.reason}` : ''}`); return { ok: true, msg: 'اترفض' }; }
+  if (a === 'price') { const p = Number(x.price); if (!(p >= 0) || x.price == null) throw Object.assign(new Error('اكتب السعر رقم'), { status: 400 }); body.price = p; body.price_reason = `${body.price_reason || ''} · السعر عدّله ${u.name}`; a = 'ok'; }
+  if (a !== 'ok') throw Object.assign(new Error('مش معروف'), { status: 400 });
+  const maker = by && ['admin', 'supervisor', 'coordinator'].includes(by.role) ? by : u, r = await require('./actions').createLecture(maker, body, {});
+  close(j, 'done', u.id, `اتوافق واتبعتت #${r.id}${body.price !== d.d.price ? ` · السعر ${body.price}` : ''}`); await tellBy(`✅ ${u.name} وافق على «${body.name}»${body.price !== d.d.price ? ` بسعر ${body.price}` : ''}، واتبعتت لـ ${dr(r.doctor)} #${r.id}`);
+  return { ok: true, msg: `اتبعتت لـ ${dr(r.doctor)} #${r.id}`, lecture_id: r.id };
+}
 
 /* ---------------- v2.46.5 «مش متغيرة عن السنة اللي فاتت» → its explanation (already on Nerdio, hidden in this year's course) is shown ---------------- */
 const nxBase = s => String(s || '').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, ' ').replace(/^[^:\n]{1,40}:\s*/, '').replace(/\b(notes?|mcqs?|pdf|video|summary|ملخص|نوتس)\b/gi, ' ').replace(/\s+/g, ' ').trim().toLowerCase().split(' ').map(w => w.length > 5 ? w.replace(/(ations?|ing|ed|es|e|s)$/, '') : w.length > 4 ? w.replace(/s$/, '') : w).join(' '); // «examine / Examination», «pulses / pulse»
@@ -752,12 +784,24 @@ function gaps(bid, mid) {
   const items = [...modLectures(bid, mid).map(l => ({ subject: l.subject || '—', title: l.name, at: l.sent_at })), ...(() => { try { return all("SELECT subject_name subject, title, received_at at FROM lfiles WHERE batch_id=? AND status<>'draft'" + (mid ? ' AND module_id=?' : ''), ...(mid ? [bid, mid] : [bid])); } catch { return []; } })()];
   for (const x of items) { const k = x.subject || '—'; (by[k] ||= { nums: new Set(), last: 0, n: 0 }); const n = lecNum(x.title); if (n) by[k].nums.add(n); by[k].last = Math.max(by[k].last, x.at || 0); by[k].n++; }
   const out = [], T = Date.now(), active = Object.values(by).some(s => T - s.last < c.gap_days * L.DAY);
+  let marked = new Set(); try { marked = new Set(all('SELECT gkey FROM gap_marks WHERE batch_id=?', bid).map(x => x.gkey)); } catch { /* */ }
   for (const [subject, s] of Object.entries(by)) {
-    const ns = [...s.nums].sort((a, b) => a - b); if (ns.length >= 2) for (let i = ns[0]; i < ns[ns.length - 1]; i++) if (!s.nums.has(i)) out.push({ kind: 'missing', subject, num: i, text: `${subject}: Lec ${i} مش موجودة (عندنا ${ns[0]} لـ ${ns[ns.length - 1]})` });
+    const ns = [...s.nums].sort((a, b) => a - b); if (ns.length >= 2) for (let i = ns[0]; i < ns[ns.length - 1]; i++) if (!s.nums.has(i) && !marked.has(`${subject}|${i}`)) out.push({ kind: 'missing', subject, num: i, gkey: `${subject}|${i}`, text: `${subject}: Lec ${i} مش موجودة (عندنا ${ns[0]} لـ ${ns[ns.length - 1]})` });
     if (active && s.n >= 2 && T - s.last > c.gap_days * L.DAY) out.push({ kind: 'quiet', subject, text: `${subject}: مفيش محاضرات جديدة من ${Math.round((T - s.last) / L.DAY)} يوم والمواد التانية شغالة` });
   }
   return out;
 }
+// v2.46.7 «♻️ اتشرحت قبل كده» / «🚫 ملغية» for a missing lecture: from the official list, the gaps by numbers, or the bot's message → it isn't missing anymore and the leaders aren't asked about it
+function markGap(u, bid, x, mark, note) {
+  ensure(); if (!['before', 'cancelled'].includes(mark)) throw Object.assign(new Error('اختار: اتشرحت قبل كده أو ملغية'), { status: 400 }); const nt = String(note || '').trim().slice(0, 300) || null;
+  if (x.plan_id) { run('UPDATE lec_plan SET mark=?, mark_note=?, mark_by=?, mark_at=? WHERE id=? AND batch_id=?', mark, nt, u.id, Date.now(), Number(x.plan_id), bid); }
+  else if (x.gkey) run('INSERT INTO gap_marks(batch_id,gkey,mark,note,by_id,at) VALUES(?,?,?,?,?,?) ON CONFLICT(batch_id,gkey) DO UPDATE SET mark=excluded.mark, note=excluded.note, by_id=excluded.by_id, at=excluded.at', bid, String(x.gkey).slice(0, 200), mark, nt, u.id, Date.now());
+  else throw Object.assign(new Error('مش معروفة'), { status: 400 });
+  D.audit && D.audit(u.id, 'gap_mark', { batch: bid, ...x, mark });
+  for (const j of all("SELECT * FROM ac_jobs WHERE kind='gap' AND status='pending' AND batch_id=?", bid)) { let d = {}; try { d = JSON.parse(j.data || '{}'); } catch { /* */ } if ((x.plan_id && d.plan && Number(d.id) === Number(x.plan_id)) || (x.gkey && d.gkey === x.gkey)) close(j, 'done', u.id, mark === 'before' ? 'اتشرحت قبل كده' : 'ملغية'); }
+  return { ok: true };
+}
+const gapMarks = bid => { ensure(); try { return all('SELECT g.*, u.name by_name FROM gap_marks g LEFT JOIN users u ON u.id=g.by_id WHERE g.batch_id=? ORDER BY g.at DESC', bid); } catch { return []; } };
 function retention(bids) {
   const out = [];
   for (const bid of bids) { const b = batch(bid); if (!b || !b.active) continue;
@@ -819,11 +863,11 @@ async function tick() {
       if (due) { const subjCount = {}; for (const l of since) if (l.subject_id) subjCount[l.subject_id] = (subjCount[l.subject_id] || 0) + 1; const sid = Number(Object.entries(subjCount).sort((a, b) => b[1] - a[1])[0]?.[0]) || null;
         const { main, rest } = candidates(bid, sid), doc = (main && main.ok ? main : rest.find(x => x.ok)) || main || rest[0];
         const j = job('rev', bid, { name: `مراجعة ${m.name}${soon ? ' قبل الامتحان' : ''} (${since.length} محاضرة)`, covers: since.map(l => l.id), module_id: m.id, subject_id: sid, doctor_id: doc && doc.id }, { key: `rev:${m.id}:${since[since.length - 1].id}` });
-        if (j) await tell(bid, `🔁 مسؤول المراجعات: مراجعة ${soon ? 'قبل امتحان' : 'دورية'} · دفعة ${b.code} · ${m.name}\nفيه ${since.length} محاضرة من غير مراجعة:\n${since.slice(0, 12).map(l => '• ' + l.name).join('\n')}${since.length > 12 ? '\n…' : ''}${doc ? `\n\nاقتراحي: ${dr(doc.name)}` : ''}`, { inline_keyboard: [...(doc ? [[{ text: `✅ ابعت المراجعة لـ ${doc.name.slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }]] : []), [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }); }
+        if (j) await tellAll(bid, `🔁 مسؤول المراجعات: مراجعة ${soon ? 'قبل امتحان' : 'دورية'} · دفعة ${b.code} · ${m.name}\nفيه ${since.length} محاضرة من غير مراجعة:\n${since.slice(0, 12).map(l => '• ' + l.name).join('\n')}${since.length > 12 ? '\n…' : ''}${doc ? `\n\nاقتراحي: ${dr(doc.name)}` : ''}`, { inline_keyboard: [...(doc ? [[{ text: `✅ ابعت المراجعة لـ ${doc.name.slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }]] : []), [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }); }
 
     }
     for (const g of gaps(bid)) { const j = job('gap', bid, g, { key: g.plan ? `gap:${bid}:plan:${g.id}` : `gap:${bid}:${g.subject}:${g.kind}:${g.num || L.dayStr().slice(0, 7)}` });
-        if (j) { await tell(bid, `🔎 مسؤول المتابعة · دفعة ${b.code}\n${g.text}`, { inline_keyboard: [[{ text: '✓ تمام، عارف', callback_data: `ac:gx:${j.id}` }]] });
+        if (j) { const kbg = { inline_keyboard: [...(g.kind === 'missing' ? [[{ text: '♻️ اتشرحت قبل كده', callback_data: `ac:gq:${j.id}` }, { text: '🚫 ملغية', callback_data: `ac:gc:${j.id}` }]] : []), [{ text: '✓ تمام، عارف', callback_data: `ac:gx:${j.id}` }]] }; await tell(bid, `🔎 مسؤول المتابعة · دفعة ${b.code}\n${g.text}`, kbg); for (const fu of followers(bid)) if (!deciders(bid).some(x => String(x.tg_id) === String(fu.tg_id))) await bot().send(fu.tg_id, `🔎 محاضرة ناقصة · دفعة ${b.code}\n${g.text}`, { reply_markup: kbg }).catch(() => null);
           if (g.kind === 'missing') try { const LD = require('./leaders'); for (const ld of all('SELECT * FROM leaders WHERE batch_id=? AND active=1 AND tg_id IS NOT NULL', bid)) await LD.say(ld.tg_id, g.plan ? `🙏 يا ${ld.name}، ناقصنا محاضرة «${g.title}»${g.subject && g.subject !== '—' ? ` (${g.subject})` : ''}${g.date ? ` اللي كانت يوم ${g.date}` : ''}. لو نزلت ابعتهالنا هنا.` : `🙏 يا ${ld.name}، ناقصنا ${g.subject} Lec ${g.num}. لو نزلت ابعتهالنا هنا.`).catch(() => null); } catch {} } }
     const r = retention([bid])[0]; if (r && r.risk === 'high') { const j = job('subs', bid, r, { key: `subs:${bid}:${L.dayStr().slice(0, 7)}:${r.day}` }); if (j) await tell(bid, `⚠️ مسؤول الاشتراكات: الاشتراكات في خطر · دفعة ${b.code}\nدلوقتي ${r.now}${r.week != null ? ` · الأسبوع ده ${r.week >= 0 ? '+' : ''}${r.week}` : ''}${r.month != null ? ` · الشهر ده ${r.month >= 0 ? '+' : ''}${r.month}` : ''}\nمحاضرات متأخرة ${r.late}/${r.lectures} · مشاكل ${r.problems}${r.negative ? ` · فيدباك سلبي ${r.negative}` : ''}\nالاقتراحات في الداشبورد ← فريق المتابعة ← الاشتراكات.`); }
   }
@@ -886,6 +930,7 @@ async function teamGo(u, fid, did, x = {}) {
   { const sug = teamDoctors(f).find(d => d.main); if (did && sug && Number(did) !== sug.id) { if (reason.length < 3) throw Object.assign(new Error(`اكتب سبب اختيار دكتور غير المقترح (${sug.name})`), { status: 400, need_reason: true }); logChange(u, f, 'doctor', sug.id, Number(did), reason); } }
   const ds = teamDoctors(f), d = did ? ds.find(x => x.id === Number(did)) || (one("SELECT id, name FROM users WHERE id=? AND role='doctor' AND active=1", did)) : ds.find(x => x.main && x.ok) || ds.find(x => x.ok) || ds[0];
   if (!d) throw Object.assign(new Error('مفيش دكتور للمادة دي: اختار دكتور'), { status: 400 });
+  try { run('UPDATE lfiles SET team_go_at=COALESCE(team_go_at,?), team_go_by=COALESCE(team_go_by,?) WHERE id=?', Date.now(), u.id, f.id); } catch { /* */ } // v2.46.7 the moment he pressed «كمّل تلقائي» (his task is done; the rest is the platform's)
   run('UPDATE lfiles SET doc_ok=?, wait_doc=NULL WHERE id=?', d.id, f.id); try { run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result='الفريق يكمّلها' WHERE lfile_id=? AND kind IN ('docpick','pre','cmp','match') AND status='pending'", Date.now(), u.id, f.id); } catch { /* */ }
   const aid = D.aid(); setImmediate(() => D.withAcademy(aid, async () => { const f2 = one('SELECT * FROM lfiles WHERE id=?', f.id); if (f2) await cleanStep(f2, { noAsk: true }); }).catch(e => console.error('team go', e.message))); /* v2.46.5 a file removed meanwhile is skipped */
   D.audit && D.audit(u.id, 'lfile_team', { id: f.id, doctor: d.id }); return { ok: true, doctor: d.name };
@@ -910,4 +955,4 @@ async function fixMissed(u, jid, slide, hint) {
   if (u.tg_id) await reviewSend(nf, j, g && g.status === 'done' ? g : null, nf.clean_title || nf.title, r.report, [u], null).catch(() => null);
   return { ok: r.changed, report: r.report };
 }
-module.exports = { setting, okOn, autoCheck, autoProblem, nxShowStart, nxCands, nxState, canDecide, sendWhy, batchSubjects, sidOf, fixMissed, learnedDoctor, logChange, changesView, teamDoctors, teamGo, prepManual, _job: (...a) => job(...a), followers, deciders, cmpStep, cmpOn, levels, LEVEL_DEF, hiddenSubjects, removeSubject, matchTh, matchFile, textOfRef, askDoctor, mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };
+module.exports = { tellAll, markGap, gapMarks, nofileRequest, NOFILE, setting, okOn, autoCheck, autoProblem, nxShowStart, nxCands, nxState, canDecide, sendWhy, batchSubjects, sidOf, fixMissed, learnedDoctor, logChange, changesView, teamDoctors, teamGo, prepManual, _job: (...a) => job(...a), followers, deciders, cmpStep, cmpOn, levels, LEVEL_DEF, hiddenSubjects, removeSubject, matchTh, matchFile, textOfRef, askDoctor, mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };

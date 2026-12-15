@@ -9,6 +9,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'vitalmedx.db'); // academy #1 keeps the original file
 
 const DEFAULTS = {
+  cmp_review_by: 'both', // v2.46.7 the compare decisions go to the follower and the supervisor (either decides)
   deadline_hours: '24', remind_hours: '6', upload_minutes: '30', coord_reply_minutes: '60', cs_reply_minutes: '30',
   exam_alert_days: '10', report_time: '23:00', backup_time: '03:00', repeat_ratio: '0.5', brand: 'VitalMedX',
   // alerts: comma-separated lists the admin edits from Settings → التنبيهات

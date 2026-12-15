@@ -16,7 +16,7 @@ const DAILY = { new_data: 'الداتا الجديدة اتبعتت للدكات
 const SUP_DAILY = { priv: 'مراجعة القنوات الخاصة', nerdio: 'مراجعة ترتيب محاضرات Nerdio', pub: 'مراجعة القنوات العامة لكل الدفعات (البوستات والتنشيط)', new_docs: 'تقييم الدكاترة الجداد', old_doc: 'تقييم دكتور من الدكاترة القدام',
   problems: 'حل مشاكل اليوم: المفتوحة واللي اتحلت', team: 'متابعة ماسكين الدفعات وملفات الليدرز المتأخرة', exams: 'الامتحانات الجاية: مواعيدها وتأكيد المراجعات', feedback: 'الفيدباك المفتوح من الطلبة' };
 const NOTE_MIN = 8;
-const WEEKLY = { feedback: 'فيدباك من أدمن الدفعة عن الشرح', ideas: 'فكرتين لتنشيط الاشتراكات' };
+const WEEKLY = { ideas: 'أفكار لتنشيط الاشتراكات (المشرف بيقيّمها)' }; // v2.46.7 «فيدباك من أدمن الدفعة» is gone; the ideas are rated by the supervisor (جودة الأفكار)
 
 // Cairo-local day string
 const TZ = process.env.TZ_NAME || 'Africa/Cairo';
@@ -101,8 +101,8 @@ function ticketHolder(t) {
   if (t.returned_at) return 'cs'; if (!t.sent_doctor_at) return 'coordinator'; if (!t.reply_at) return 'doctor'; if (!t.returned_at) return 'coordinator'; return 'cs';
 }
 /* ---------- score weights (admin-editable), meetings, manual adjustment ---------- */
-const DEF_W = { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, vol: 10, meet: 0 }, coordinator: { org: 15, upload: 15, rate: 10, reviews: 15, urge: 15, meet: 10, channels: 10, checklist: 5, subs: 5 }, supervisor: { team: 35, files: 15, dash: 15, problems: 15, reports: 10, meet: 10 }, cs: { ontime: 100, meet: 0 } };
-const W_LABELS = { dl: 'الالتزام بالمهلة', video: 'جودة الفيديو', q: 'ملف الأسئلة', instr: 'الالتزام بالتعليمات', comm: 'التواصل', subs: 'الاشتراكات مقابل المتوقع', deadlines: 'المهل', problems: 'المشاكل', checklist: 'مهام اليوم', delays: 'التأخيرات', reports: 'التقرير اليومي', ontime: 'الردود في معادها', vol: 'حجم الشغل (عدد المحاضرات)', meet: 'الالتزام بالميتينج' };
+const DEF_W = { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, vol: 10, meet: 0 }, coordinator: { tasks: 40, reviews: 10, accuracy: 20, meet: 10, ideas: 5, subs: 10, complaints: 5 }, supervisor: { team: 35, files: 15, dash: 15, problems: 15, reports: 10, meet: 10 }, cs: { ontime: 100, meet: 0 } };
+const W_LABELS = { tasks: 'المهام اليومية', accuracy: 'دقة القرارات', ideas: 'جودة الأفكار', complaints: 'شكاوى الطلبة', dl: 'الالتزام بالمهلة', video: 'جودة الفيديو', q: 'ملف الأسئلة', instr: 'الالتزام بالتعليمات', comm: 'التواصل', subs: 'الاشتراكات مقابل المتوقع', deadlines: 'المهل', problems: 'المشاكل', checklist: 'مهام اليوم', delays: 'التأخيرات', reports: 'التقرير اليومي', ontime: 'الردود في معادها', vol: 'حجم الشغل (عدد المحاضرات)', meet: 'الالتزام بالميتينج' };
 // v2.39 the batch followers' score is off (their work is light now); the owner can turn it back on
 const coordScoresOn = () => { try { return setting('coord_scores') === '1'; } catch { return false; } };
 const qReq2 = () => { try { return setting('q_required') === '1'; } catch { return false; } };
@@ -110,6 +110,7 @@ function weights(role) {
   let w = {}; try { w = JSON.parse(setting('score_weights') || '{}')[role] || {}; } catch {}
   // weights saved before v2.8 have no "vol": make room for it (others scaled to 90)
   if (role === 'coordinator' && ('deadlines' in w || 'problems' in w)) w = {};
+  if (role === 'coordinator' && !('tasks' in w)) w = {}; // v2.46.7 the new items (the old saved weights don't apply)
   if (role === 'supervisor' && ('subs' in w || 'delays' in w)) w = {}; // v2.19 supervisors on points too // v2.17 new points system replaces the old split
   if (role === 'doctor' && Object.keys(w).length && w.vol == null) { const k = 0.9; for (const x of Object.keys(w)) w[x] = Math.round(w[x] * k * 10) / 10; w.vol = 10; }
   const out = { ...DEF_W[role], ...w };
@@ -198,7 +199,8 @@ const ckDeadline = (day = dayStr()) => { const hm = /^\d{2}:\d{2}$/.test(setting
 const ckDue = (day, t = now()) => day < dayStr(t) || t >= ckDeadline(day);
 const winDays = w => Math.max(1, Math.ceil((Math.min(w.to, now()) - w.from) / DAY));
 /* v2.17 تقييم ماسك الدفعة بالنقط (من 100، الأساسي 60). Automatic parts are strict: full at 98%+, half at 90%, zero at 80% or less. */
-const COORD_ITEMS = { org: 'تنظيم المحاضرات وسرعة ملفات الليدرز', upload: 'رفع وترتيب الفيديو', rate: 'تقييم المحاضرات', reviews: 'تنظيم المراجعات قبل الامتحانات', urge: 'استعجال الدكاترة والأسئلة والمشاكل', meet: 'الميتنج الأسبوعي', channels: 'القنوات العامة', checklist: 'مهام اليوم', subs: 'الاشتراكات' };
+const COORD_ITEMS = { tasks: 'المهام اليومية (سرعة الاستجابة في أوقات الشغل)', reviews: 'تنظيم المراجعات قبل الامتحانات', accuracy: 'دقة القرارات', meet: 'الالتزام بالميتنج', ideas: 'جودة الأفكار', subs: 'الاشتراكات مقابل المتوقع', complaints: 'شكاوى الطلبة' };
+const COORD_ITEMS_V1 = { org: 'تنظيم المحاضرات وسرعة ملفات الليدرز', upload: 'رفع وترتيب الفيديو', rate: 'تقييم المحاضرات', reviews: 'تنظيم المراجعات قبل الامتحانات', urge: 'استعجال الدكاترة والأسئلة والمشاكل', meet: 'الميتنج الأسبوعي', channels: 'القنوات العامة', checklist: 'مهام اليوم', subs: 'الاشتراكات' };
 const GIVEN = [];
 // v2.29 five difficulty levels: [full marks from %, half marks at %, zero at or below %]
 const SCORE_LV = { very_easy: [85, 65, 45], easy: [90, 75, 60], medium: [95, 85, 70], hard: [98, 90, 80], very_hard: [99, 95, 88] };
@@ -212,8 +214,29 @@ function strict(r) {
 // المراجعات قبل الامتحانات: filled from module exams (v2.18); no exam in the period → neutral 60%
 function reviewsFrac(bids, w) { try { return require('./modules').reviewsFrac(bids, w); } catch { return 0.6; } }
 const itemAdj = (id, month) => Object.fromEntries(all('SELECT item, delta FROM score_items WHERE user_id=? AND month=?', id, month).map(r => [r.item, r.delta]));
+// v2.46.7 the new score (from the day this version started); months before it keep the old one
+const v2From = () => { let v = setting('coord_v2_from'); if (!v) { v = String(Date.now()); try { run("INSERT INTO settings(key,value) VALUES('coord_v2_from',?) ON CONFLICT(key) DO NOTHING", v); } catch { /* */ } } return Number(v) || 0; };
+const coordV1 = w => (w ? w.to : now()) <= v2From();
+const coordItems = month => (month && coordV1(monthWin(month)) ? COORD_ITEMS_V1 : COORD_ITEMS);
+const V1_W = { org: 15, upload: 15, rate: 10, reviews: 15, urge: 15, meet: 10, channels: 10, checklist: 5, subs: 5 };
 function coordinatorStats(id, w = defWin()) {
-  const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id), W = weights('coordinator'), month = scoreMonth(w), adj = itemAdj(id, month);
+  if (coordV1(w)) return coordinatorStatsV1(id, w);
+  const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id), W = weights('coordinator'), month = scoreMonth(w), adj = itemAdj(id, month), CT = require('./coordtasks');
+  const w2 = { from: Math.max(w.from, v2From()), to: w.to }, tf = CT.tasksFrac(bids, w2);
+  const auto = { tasks: W.tasks * tf, reviews: W.reviews * reviewsFrac(bids, w2), accuracy: W.accuracy * CT.accuracyFrac(id, bids, w2), ideas: W.ideas * 0.6, subs: W.subs * subsRatio(bids, dayStr(Math.min(w.to - 1, now()))), complaints: W.complaints * CT.complaintsFrac(bids, w2) };
+  const sc = {}; for (const k of Object.keys(auto)) sc[k] = k === 'tasks' ? Math.max(-W.tasks / 2, Math.min(W[k], auto[k] + (adj[k] || 0))) : clamp(auto[k] + (adj[k] || 0), 0, W[k]); // the tasks can go below 0: taken off the total
+  sc.auto = auto; sc.adj_items = adj;
+  const s = finishScore(sc, 'coordinator', id, w);
+  if (s.meet_pct == null) s.meet = W.meet * 0.6;
+  s.meet_auto = s.meet; s.meet = clamp(s.meet + (adj.meet || 0), 0, W.meet);
+  s.total = Math.round(clamp(Object.keys(W).reduce((a, k) => a + (s[k] ?? 0), 0) + (s.adj || 0), 0, 100));
+  const tk = all(`SELECT * FROM tickets WHERE batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to);
+  let lfDue = 0, lfOk = 0; try { const LD = require('./leaders'); LD.ensure(); const c = LD.cfg(); for (const f of all(`SELECT * FROM lfiles WHERE batch_id IN (${inList(bids)}) AND status NOT IN ('draft','cancel') AND received_at>=? AND received_at<?`, w.from, w.to)) { const lt = LD.lateOf(f, c); if (lt.doc_open && !lt.doc_late) continue; lfDue++; if (!lt.sup_late && !lt.doc_late && !lt.by_sup) lfOk++; } } catch { /* */ }
+  return { batches: bids.length, replyLate: tk.filter(t => qLate(t)).length, uploadLate: 0, openProblems: tk.filter(t => t.kind === 'problem' && !t.closed_at).length, unrated: 0, wrongFiles: 0, leaderFiles: lfDue, leaderFilesLate: lfDue - lfOk, score: s, v2: true };
+}
+function coordinatorStatsV1(id, w = defWin()) { // the months before v2.46.7: the old items and weights
+  const weightsV1 = () => V1_W;
+  const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id), W = weightsV1(), month = scoreMonth(w), adj = itemAdj(id, month);
   const tk = all(`SELECT * FROM tickets WHERE batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to);
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
   // تنظيم المحاضرات: files the supervisor reviewed without finding a mistake
@@ -244,7 +267,7 @@ function coordinatorStats(id, w = defWin()) {
   };
   const sc = {}; for (const k of Object.keys(auto)) sc[k] = clamp(auto[k] + (adj[k] || 0), 0, W[k]);
   sc.auto = auto; sc.adj_items = adj;
-  const s = finishScore(sc, 'coordinator', id, w);
+  const s = finishScore(sc, 'coordinator', id, w); s.max = W; s.v1 = true;
   if (s.meet_pct == null) s.meet = W.meet * 0.6; // no meeting this month → neutral
   s.meet_auto = s.meet; s.meet = clamp(s.meet + (adj.meet || 0), 0, W.meet);
   s.total = Math.round(clamp(Object.keys(W).reduce((a, k) => a + (s[k] ?? 0), 0) + (s.adj || 0), 0, 100));
@@ -464,11 +487,12 @@ function dailyReport(u, t = now()) {
   const coords = u.role === 'supervisor' ? all("SELECT DISTINCT u.id, u.name FROM batches b JOIN users u ON u.id=b.coordinator_id WHERE b.supervisor_id=? AND u.active=1", u.id) : all("SELECT id, name FROM users WHERE role='coordinator' AND active=1 ORDER BY name");
   for (const c of coords) {
     const done = new Set(all('SELECT item FROM checklist WHERE user_id=? AND done=1 AND period IN (?,?)', c.id, day, weekStr(t)).map(r => r.item));
-    let miss = Object.entries(DAILY).filter(([k]) => !done.has(k)).map(([, v]) => v);
-    if (miss.length === Object.keys(DAILY).length) miss = [`ماعلّمش على أي مهمة من الـ${miss.length} ${day === dayStr() ? 'النهارده' : 'اليوم ده'}`];
-    if (lastDayOfWeek) for (const [k, v] of Object.entries(WEEKLY)) if (!done.has(k)) miss.push(v + ' (أسبوعي)');
-    const due = ckDue(day);
-    team.push({ id: c.id, name: c.name, role: 'coordinator', missing: due ? miss : [], pending: due ? [] : miss, deadline: ckDeadline(day), total: Object.keys(DAILY).length, done: Object.keys(DAILY).filter(k => done.has(k)).length });
+    // v2.46.7 his tasks are measured by themselves: what's still waiting past its time
+    let tt = null; try { tt = require('./coordtasks').today(c.id, day); } catch { /* */ }
+    const miss = tt ? tt.tasks.filter(x => x.late).map(x => `${x.label} (${x.late} عدّى وقتها)`) : [];
+    if (lastDayOfWeek && !done.has('ideas')) miss.push(WEEKLY.ideas + ' (أسبوعي)');
+    const due = ckDue(day), tot = tt ? tt.tasks.length : 0;
+    team.push({ id: c.id, name: c.name, role: 'coordinator', missing: due ? miss : [], pending: due ? [] : (tt ? tt.tasks.filter(x => x.open && !x.late).map(x => x.label) : []), deadline: ckDeadline(day), total: tot, done: tt ? tt.tasks.filter(x => !x.late).length : 0 });
   }
   if (u.role === 'admin') {
     for (const s of all("SELECT id, name FROM users WHERE role='supervisor' AND active=1 ORDER BY name")) {
@@ -575,5 +599,5 @@ function docAvail(did, t = now()) {
   return { day, suspended: d.suspended ? { reason: d.suspend_reason } : null, leave, reduced: red, cap, baseCap: d.capacity, today, open: open.length, late: open.filter(x => t - x.sent_at > D).length, full: today >= cap };
 }
 const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} مش باقي له محاضرات النهارده${a.late ? ` (ومتأخر عنده ${a.late})` : ''}` : null); // v2.19: the daily rate itself is shown only to the main owner
-module.exports = { coordScoresOn, SCORE_LV, strictN, SUP_DAILY, NOTE_MIN, checklistItems, supervisorChecklist, uniRank, queueSort, updateDeferrals, followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+module.exports = { coordItems, COORD_ITEMS_V1, V1_W, coordV1, v2From, coordScoresOn, SCORE_LV, strictN, SUP_DAILY, NOTE_MIN, checklistItems, supervisorChecklist, uniRank, queueSort, updateDeferrals, followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

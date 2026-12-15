@@ -91,6 +91,23 @@ function examRow(e) {
   return { ...e, module: m.name, module_code: m.code, batch_id: m.batch_id, batch: m.bcode, uni: m.uni, coordinator: nm(m.coordinator_id), supervisor: nm(m.supervisor_id), coordinator_id: m.coordinator_id, supervisor_id: m.supervisor_id,
     days: daysTo(e.date), coord_name: nm(e.coord_by), sup_name: nm(e.sup_by), frac: examFrac(e) };
 }
+// v2.46.7 the batch's follower adds / changes / removes exam dates too (only the dates; the module itself stays the supervisor's). A change by him → the supervisor is told (old → new) and it's logged with its reason
+function examEdit(u, x) {
+  ensure(); const byId = x.id ? one('SELECT * FROM module_exams WHERE id=?', Number(x.id)) : null; if (x.id && !byId) throw Object.assign(new Error('مش موجود'), { status: 404 });
+  const mid = byId ? byId.module_id : Number(x.module_id), m = one('SELECT m.*, b.code bcode, b.supervisor_id, b.coordinator_id FROM modules m JOIN batches b ON b.id=m.batch_id WHERE m.id=?', mid); if (!m) throw Object.assign(new Error('اختار المديول'), { status: 400 });
+  const okU = u.role === 'admin' || (u.role === 'supervisor' && m.supervisor_id === u.id) || (u.role === 'coordinator' && m.coordinator_id === u.id); if (!okU) throw Object.assign(new Error('مش مسموح'), { status: 403 });
+  const why = String(x.reason || '').trim().slice(0, 300); if (byId && u.role === 'coordinator' && why.length < 3) throw Object.assign(new Error('اكتب سبب التعديل أو المسح'), { status: 400, need_reason: true });
+  const d = x.del ? null : day(x.date); if (!x.del && !d) throw Object.assign(new Error('اكتب تاريخ الامتحان'), { status: 400 }); const t = x.del ? null : String(x.title || '').trim().slice(0, 100) || null;
+  if (d && one('SELECT 1 FROM module_exams WHERE module_id=? AND date=? AND id<>?', mid, d, byId ? byId.id : 0)) throw Object.assign(new Error('الميعاد ده متسجل للمديول ده قبل كده'), { status: 400 });
+  let id = byId && byId.id, what;
+  if (x.del) { run('DELETE FROM module_exams WHERE id=?', id); what = `اتمسح ميعاد امتحان ${byId.date}${byId.title ? ` (${byId.title})` : ''}`; }
+  else if (byId) { run('UPDATE module_exams SET date=?, title=?, notified_at=CASE WHEN date<>? THEN NULL ELSE notified_at END WHERE id=?', d, t, d, id); what = `ميعاد الامتحان اتغير: ${byId.date} ← ${d}${t ? ` (${t})` : ''}`; }
+  else { id = Number(run('INSERT INTO module_exams(module_id,date,title,created_at) VALUES(?,?,?,?)', mid, d, t, Date.now()).lastInsertRowid); what = `ميعاد امتحان جديد: ${d}${t ? ` (${t})` : ''}`; }
+  try { require('./autocoord').ensure(); run('INSERT INTO ld_changes(lfile_id,kind,from_id,to_id,reason,by_id,at,batch_id,subject_id) VALUES(?,?,?,?,?,?,?,?,?)', null, 'exam', null, null, `${m.name}: ${what}${why ? ` · السبب: ${why}` : ''}`, u.id, Date.now(), m.batch_id, null); } catch { /* */ }
+  D.audit(u.id, 'exam_edit', { module: mid, id, del: !!x.del, date: d, reason: why || null });
+  if (u.role === 'coordinator' && m.supervisor_id) { const sp = one('SELECT tg_id FROM users WHERE id=? AND active=1', m.supervisor_id); if (sp && sp.tg_id) require('./bot').send(sp.tg_id, `📅 ${u.name} · دفعة ${m.bcode} · مديول ${m.name}\n${what}${why ? `\nالسبب: ${why}` : ''}`).catch(() => null); }
+  return { ok: true, id };
+}
 function exams(u, { all: showAll } = {}) {
   ensure(); const bids = u.role === 'admin' || u.role === 'cs' ? null : all(`SELECT id FROM batches WHERE ${u.role === 'supervisor' ? 'supervisor_id' : 'coordinator_id'}=?`, u.id).map(r => r.id);
   if (bids && !bids.length) return [];
@@ -160,4 +177,4 @@ function batchIssues(bid, T = Date.now()) {
   }
   return out;
 }
-module.exports = { statusLog, linkLectures, modSubjects, setSubjects, batchIssues, TRACK, TERM, ensure, list, save, setStatus, remove, openFor, exams, confirm, reviewsFrac, tick, onCallback, examFrac };
+module.exports = { examEdit, statusLog, linkLectures, modSubjects, setSubjects, batchIssues, TRACK, TERM, ensure, list, save, setStatus, remove, openFor, exams, confirm, reviewsFrac, tick, onCallback, examFrac };

@@ -177,3 +177,16 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 - «✅ الاعتماد التلقائي بعد التسليم» (admin setting, off by default; off per batch from its page): the video is approved by itself as soon as it is delivered (not when it came too fast or is the same video as another lecture), the questions file is reviewed on the rules (ok → approved, issues → the supervisor), then the upload (Nerdio + the module's private channel). Leader files still wait for «كمّل تلقائي».
 - «🎬 المحاضرات ← ✅ اتعتمدت تلقائي»: what was approved by itself, not yet checked first; «👍 تأكيد الاعتماد» (who / when kept) or «⚠️ فيه مشكلة» (to the supervisor with the note). Same buttons on the bot message; the follower's «شغلك دلوقتي» lists what waits.
 - The file card (dashboard + bot) no longer has «✏️ اتعدلت واتبعتت للمشرف» and «👨‍⚕️ اتبعتت للدكتور»: sending happens from «كمّل تلقائي» and the status follows by itself (old files keep their status).
+
+## v2.46.7 delivered
+- The compare is one table: «📄 your file» (where it is + open) on top, the verdict, then «🔍 compared with» per source (last year / this year's files / lectures sent / Nerdio videos), best first, «مفيش شبيه» when nothing, each match with its place, open and «قارن الصفحات»; the file's buttons under it.
+- The files list is a table: one line per file with a colored dot (🔴 ≥ 90 · 🟠 ≥ 75 or unread pages · 🟢 none · ⚪ not yet); a Nerdio name alone never colors.
+- Team bot «➕ محاضرة جديدة»: the file first (compared right away, colored, with where), the name from the file; the file is required (bot + dashboard). «📝 طلب من غير ملف» (revision / solving questions / re-recording): lectures picked, price → the supervisor approves / changes the price / refuses (with a reason); the batch's supervisor / admin send right away.
+- A leader's code works once: another account is refused and the follower + supervisor are told.
+- «♻️ اتشرحت قبل كده» / «🚫 ملغية» for missing lectures by numbers (gap_marks, can be taken back) and from the bot's gap message (optional note); gap messages go to the follower too.
+- Every lecture file is archived in the module's private channel (batch channel otherwise), with a caption + hashtags, once per identical file, 3 a minute; next year «📥 هات ملفات السنة دي من الأرشيف».
+- Last year's file whose PDF fails: the supervisor is told with «🔄 حوّل تاني» (then «ارفعه PDF بإيدك»); «❌ فشل التحويل» filter.
+- The follower adds / changes / removes exam dates of his modules (a reason for changes, the supervisor told, logged in «📒 التغييرات وأسبابها»).
+- «🔎 اتأكد على نيرديو»: every Nerdio upload is checked by the follower within an hour of work time, then the supervisor (half an hour); problems (not found / elsewhere + where) go to the supervisor and the admin.
+- The follower's daily tasks are measured by themselves (12 tasks, work hours only, a warning an hour before); the new score: tasks 40 · decisions' accuracy 20 · reviews 10 · meeting 10 · subscriptions 10 · ideas 5 (the supervisor rates) · complaints 5. Months before the update keep the old score.
+- «مين يقرر في المقارنة» defaults to both; periodic revisions go to the follower and the supervisor (either sends).
