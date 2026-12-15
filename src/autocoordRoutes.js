@@ -19,12 +19,12 @@ module.exports = function register(route) {
     return AC.removeSubject(u, bid, sid); });
   route('GET', '/api/ac/overview', async ({ u }) => {
     staff(u); AC.ensure(); const ids = L.batchIds(u);
-    const bs = all(`SELECT b.id, b.code, b.year, b.auto, b.chan_id, b.pub_chan_id, b.supervisor_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.active=1${ids ? ` AND b.id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY un.name, b.year`);
+    const bs = all(`SELECT b.id, b.code, b.year, b.auto, b.auto_ok, b.chan_id, b.pub_chan_id, b.supervisor_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.active=1${ids ? ` AND b.id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY un.name, b.year`);
     let modSubj = []; try { require('./modules').ensure(); modSubj = all('SELECT DISTINCT m.batch_id, ms.subject_id FROM module_subjects ms JOIN modules m ON m.id=ms.module_id'); } catch {}
     const used = all('SELECT DISTINCT batch_id, subject_id FROM lectures WHERE subject_id IS NOT NULL');
     const c = AC.cfg();
     return {
-      cfg: u.role === 'admin' ? c : { video_auto: c.video_auto }, ai: require('./claude').enabled(), can_decide: ['admin', 'supervisor'].includes(u.role), can_review: u.role === 'coordinator', /* v2.46.5 the batch follower takes the decisions of his batches (القرارات) */
+      cfg: u.role === 'admin' ? { ...c, auto_ok: AC.setting ? AC.setting('ac_auto_ok') === '1' : false } : { video_auto: c.video_auto, auto_ok: AC.setting ? AC.setting('ac_auto_ok') === '1' : false }, ai: require('./claude').enabled(), can_decide: ['admin', 'supervisor'].includes(u.role), can_review: u.role === 'coordinator', /* v2.46.5 the batch follower takes the decisions of his batches (القرارات) */
       batches: bs.map(b => { const hid = new Set(AC.hiddenSubjects(b.id)); return { ...b, mapping: AC.mapping(b.id), subjects: [...new Set([...modSubj, ...used].filter(x => x.batch_id === b.id && !hid.has(x.subject_id)).map(x => x.subject_id))] }; }),
       subjects: all('SELECT id, name FROM subjects WHERE active=1 ORDER BY name'),
       doctors: all("SELECT u.id, u.name FROM users u WHERE u.role='doctor' AND u.active=1 ORDER BY u.name"),
@@ -35,6 +35,7 @@ module.exports = function register(route) {
   route('PATCH', '/api/ac/batches/:id', async ({ u, p: params, body }) => {
     boss(u); const b = canB(u, int(params.id));
     if (body.auto !== undefined) run('UPDATE batches SET auto=? WHERE id=?', body.auto ? 1 : 0, b.id);
+    if (body.auto_ok !== undefined) run('UPDATE batches SET auto_ok=? WHERE id=?', body.auto_ok ? null : 0, b.id); // v2.46.6 off for this batch only
     if (body.chan_id !== undefined) { const c = String(body.chan_id || '').trim(); if (c && !/^(-?\d{5,20}|@[A-Za-z0-9_]{4,64})$/.test(c)) fail(400, 'رقم القناة لازم يبدأ بـ -100 أو يكون @اسم_القناة'); run('UPDATE batches SET chan_id=? WHERE id=?', c || null, b.id); }
     D.audit(u.id, 'ac_batch', { batch: b.id, auto: body.auto, chan: body.chan_id !== undefined }); return AC.batch(b.id);
   });
@@ -47,10 +48,17 @@ module.exports = function register(route) {
     const docs = (Array.isArray(body.doctors) ? body.doctors : []).map(Number).filter(d => one("SELECT 1 FROM users WHERE id=? AND role='doctor'", d));
     D.audit(u.id, 'ac_map', { batch: b.id, subject: sid, doctors: docs }); return AC.setMapping(b.id, sid, docs);
   });
+  // v2.46.6 «✅ اتعتمدت تلقائي»: what was approved by itself, the follower checks it
+  route('GET', '/api/autook', async ({ u, q }) => { staff(u); AC.ensure(); if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); const ids = L.batchIds(u), all0 = (q && q.all) === '1';
+    const rows = all(`SELECT l.id, l.name, l.batch_id, l.type, l.auto_ok_at, l.auto_ok_what, l.auto_chk_at, l.auto_chk_by, l.auto_prob, l.video_at, l.q_at, l.no_q, l.uploaded_at, l.sent_at, b.code, d.name doctor, c.name chk FROM lectures l JOIN batches b ON b.id=l.batch_id LEFT JOIN users d ON d.id=l.doctor_id LEFT JOIN users c ON c.id=l.auto_chk_by WHERE l.auto_ok_at IS NOT NULL${ids ? ` AND l.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''}${all0 ? ' AND l.auto_ok_at>' + (Date.now() - 30 * 864e5) : ' AND (l.auto_chk_at IS NULL OR l.auto_ok_at>' + (Date.now() - 864e5) + ')'} ORDER BY (l.auto_chk_at IS NOT NULL), l.auto_ok_at DESC LIMIT 300`);
+    return { rows, on: AC.setting ? AC.setting('ac_auto_ok') === '1' : false, waiting: rows.filter(r => !r.auto_chk_at).length }; });
+  route('POST', '/api/autook/:id/check', async ({ u, p }) => { staff(u); if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return wrap(() => AC.autoCheck(u, int(p.id))); });
+  route('POST', '/api/autook/:id/problem', async ({ u, p, body }) => { staff(u); if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return wrap(() => AC.autoProblem(u, int(p.id), body && body.note)); });
   route('PUT', '/api/ac/config', async ({ u, body }) => {
     if (u.role !== 'admin') fail(403, 'للأدمن بس');
     if (body.rules !== undefined) AC.set('ac_rules', String(body.rules || '').trim().slice(0, 4000) || AC.DEF_RULES);
     if (body.video_auto !== undefined) AC.set('ac_video_auto', body.video_auto ? '1' : '0');
+    if (body.auto_ok !== undefined) AC.set('ac_auto_ok', body.auto_ok ? '1' : '0'); // v2.46.6 «الاعتماد التلقائي بعد التسليم»
     if (body.clean_terms !== undefined) AC.set('clean_terms', String(body.clean_terms || '').slice(0, 4000));
     for (const k of ['rev_days', 'rev_before', 'gap_days']) if (body[k] !== undefined) { const n = int(body[k]); if (n == null || n < 1 || n > 60) fail(400, 'رقم الأيام لازم من 1 لـ 60'); AC.set('ac_' + k, n); }
     D.audit(u.id, 'ac_config'); return AC.cfg();

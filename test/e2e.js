@@ -1382,7 +1382,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       await lm({ text: 'pathology' }); ok(said(/نوعها إيه/), 'typed subject matched → asks the type');
       tgCalls.length = 0; await lc('ld:y:theory'); await sleep(150);
       ok(said(/وصلت ✅ «Lec 3 Cardiac cycle» · Pathology · نظري/), 'leader told it arrived');
-      ok(tgCalls.some(c => c.method === 'sendDocument' && /6002/.test(c.body.text || '') && /ldf:s:/.test(c.body.text || '')), 'coordinator gets the file with buttons on the team bot');
+      ok(tgCalls.some(c => c.method === 'sendDocument' && /6002/.test(c.body.text || '') && /ldf:r:/.test(c.body.text || '') && !/ldf:s:|ldf:d:/.test(c.body.text || '')), 'coordinator gets the file with buttons on the team bot (v2.46.6 without «اتعدلت واتبعتت للمشرف» / «اتبعتت للدكتور»)');
       let rs = (await walaa.req('GET', '/api/lfiles')).rows, F1 = rs.find(r => r.title === 'Lec 3 Cardiac cycle');
       ok(F1 && F1.status === 'new' && F1.subject === 'Pathology' && F1.leader === 'Ahmed Leader' && F1.sup_open && !F1.sup_late && F1.has_file, 'file in the dashboard, timer running');
       // several files: the second waits for the first
@@ -2128,6 +2128,22 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         await A1(() => require('../src/autocoord').onTeamCb({ id: 'x' + upd++, from: { id: Number(wTg.tg_id) }, data: `ac:xa:${aj.id}`, message: { message_id: 95, chat: { id: Number(wTg.tg_id) } } }, DB.one('SELECT * FROM users WHERE id=?', wTg.id))); await until(() => A1(() => DB.one('SELECT status FROM lfiles WHERE id=?', af.id)).status !== 'reused');
         ok(hidden.includes('nxv3') && A1(() => DB.one('SELECT status, nx_show FROM lfiles WHERE id=?', af.id)).nx_show === null, 'v2.46.5 «محتاجة شرح جديد» hides it again and the file goes on');
         NEm.unhide = u0; NEm.hide = h0; A1(() => { DB.run('DELETE FROM ac_jobs WHERE lfile_id IN (?,?)', pf.id, af.id); DB.run('DELETE FROM nx_contents WHERE module_id=?', m1.id); }); }
+      { // v2.46.6 «الاعتماد التلقائي بعد التسليم»: the video is approved by itself (leader files still wait), the follower confirms it in «✅ اتعتمدت تلقائي»
+        const ACm = require('../src/autocoord'), dd = A1(() => DB.one("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY id")), bb = A1(() => DB.one('SELECT * FROM batches WHERE id=?', b11.id));
+        const mkL = (nm, ago) => Number(A1(() => DB.run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,name,price,sent_at,video_file,video_at,no_q) VALUES(?,?,?,'theory',?,300,?,'vidX',?,1)", b11.id, dd.id, bb.coordinator_id, nm, Date.now() - ago, Date.now()).lastInsertRowid));
+        const l0 = mkL('AutoOk off', 5 * 3600e3); await A1(() => ACm.onDelivered(l0, 'video')); ok(!A1(() => DB.one('SELECT video_ok_at FROM lectures WHERE id=?', l0)).video_ok_at, 'v2.46.6 off by default: the video waits for the follower');
+        await admin.req('PUT', '/api/ac/config', { auto_ok: true }); ok((await admin.req('GET', '/api/ac/overview')).cfg.auto_ok === true, 'v2.46.6 the admin turns it on');
+        tgCalls.length = 0; const l1 = mkL('AutoOk on', 5 * 3600e3); await A1(() => ACm.onDelivered(l1, 'video')); const r1 = A1(() => DB.one('SELECT video_ok_at, auto_ok_at FROM lectures WHERE id=?', l1));
+        ok(r1.video_ok_at && r1.auto_ok_at && tgCalls.some(c => c.body.chat_id == wTg.tg_id && /اتعتمد لوحده/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes('ac:ak:' + l1)), 'v2.46.6 on: approved by itself, the follower is told with «تأكيد الاعتماد»');
+        const lf0 = A1(() => DB.one("SELECT COUNT(*) n FROM ac_jobs WHERE kind='pre'")).n; ok(!bb.auto, 'v2.46.6 the batch is not «المتابعة الكاملة» (leader files still wait for «كمّل تلقائي»)');
+        const l2 = mkL('AutoOk too fast', 2 * 60e3); tgCalls.length = 0; await A1(() => ACm.onDelivered(l2, 'video')); ok(!A1(() => DB.one('SELECT video_ok_at FROM lectures WHERE id=?', l2)).video_ok_at && tgCalls.some(c => /ما اتعتمدش لوحده/.test(c.body.text || '')), 'v2.46.6 a video delivered too fast is not approved by itself');
+        const lst = await walaa.req('GET', '/api/autook'); ok(lst.on && lst.rows.some(x => x.id === l1 && !x.auto_chk_at) && lst.waiting >= 1, 'v2.46.6 «✅ اتعتمدت تلقائي» lists it for the follower');
+        const ck = await walaa.req('POST', `/api/autook/${l1}/check`); ok(/اتأكد/.test(ck.msg) && A1(() => DB.one('SELECT auto_chk_by FROM lectures WHERE id=?', l1)).auto_chk_by === wTg.id, 'v2.46.6 «👍 تأكيد الاعتماد» is kept with who did it');
+        const l3 = mkL('AutoOk problem', 5 * 3600e3); await A1(() => ACm.onDelivered(l3, 'video')); tgCalls.length = 0; const pb = await walaa.req('POST', `/api/autook/${l3}/problem`, { note: 'الصوت مش واضح' }); await until(() => tgCalls.some(c => /بلّغ إن فيه مشكلة/.test(c.body.text || '')));
+        ok(/المشرف/.test(pb.msg) && tgCalls.some(c => /بلّغ إن فيه مشكلة/.test(c.body.text || '') && /الصوت مش واضح/.test(c.body.text || '')), 'v2.46.6 «⚠️ فيه مشكلة» reaches the supervisor with the note');
+        await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto_ok: false }); const l4 = mkL('AutoOk batch off', 5 * 3600e3); await A1(() => ACm.onDelivered(l4, 'video')); ok(!A1(() => DB.one('SELECT video_ok_at FROM lectures WHERE id=?', l4)).video_ok_at, 'v2.46.6 turned off for one batch only');
+        await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto_ok: true }); await admin.req('PUT', '/api/ac/config', { auto_ok: false });
+        A1(() => DB.run(`DELETE FROM lectures WHERE id IN (${[l0, l1, l2, l3, l4].join(',')})`)); void lf0; }
       await admin.req('PUT', '/api/settings', { guide_review: 'bad' }).then(() => ok(false), e => ok(e.status === 400, 'review option validated')); await admin.req('PUT', '/api/settings', { guide_review: 'supervisor' });
       // --- guide: human rules, balanced answers, slide library, text-only slides, cost split, instructions learned from fixes
       const bal = G.balance([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(i => ({ q: 'q' + i, options: ['a', 'b', 'c', 'd', 'e'], answer: 'A' })), 'seed'), letters = new Set(bal.map(x => x.answer));

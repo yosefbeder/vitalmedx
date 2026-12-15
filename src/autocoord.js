@@ -36,6 +36,8 @@ function ensure() {
   const fc = cols('lfiles'); for (const c of ['clean_path', 'clean_name', 'clean_mime', 'clean_title']) if (fc.length && !fc.includes(c)) run(`ALTER TABLE lfiles ADD COLUMN ${c} TEXT`);
   try { const fc = cols('lfiles'); if (fc.length && !fc.includes('clean_report')) run('ALTER TABLE lfiles ADD COLUMN clean_report TEXT'); if (fc.length && !fc.includes('guide_id')) run('ALTER TABLE lfiles ADD COLUMN guide_id INTEGER'); } catch { /* no lfiles */ }
   try { require('./guide').ensure(); } catch (e) { console.error('guide ensure', e.message); }
+  for (const c of ['auto_ok_at INTEGER', 'auto_ok_what TEXT', 'auto_chk_at INTEGER', 'auto_chk_by INTEGER', 'auto_prob TEXT']) { try { D.cur().exec('ALTER TABLE lectures ADD COLUMN ' + c); } catch { /* there */ } }
+  try { D.cur().exec('ALTER TABLE batches ADD COLUMN auto_ok INTEGER'); } catch { /* there */ }
   try { const fc3 = cols('lfiles'); for (const c of ['part_path', 'part_pages', 'cmp_level', 'nx_show']) if (fc3.length && !fc3.includes(c)) run(`ALTER TABLE lfiles ADD COLUMN ${c} TEXT`); } catch { /* no lfiles */ }
   try { const fc2 = cols('lfiles'); if (fc2.length && !fc2.includes('doc_ok')) run('ALTER TABLE lfiles ADD COLUMN doc_ok INTEGER'); if (fc2.length && !fc2.includes('wait_doc')) run('ALTER TABLE lfiles ADD COLUMN wait_doc INTEGER'); } catch (e) { console.error('lfiles doc_ok', e.message); }
   { const pc = cols('lec_plan'); for (const c of ['mark TEXT', 'mark_note TEXT', 'mark_by INTEGER', 'mark_at INTEGER']) if (!pc.includes(c.split(' ')[0])) run('ALTER TABLE lec_plan ADD COLUMN ' + c); } // v2.42 «اتشرحت قبل كده» / «ملغية» by hand
@@ -432,6 +434,7 @@ async function onTeamCb(q, u) {
   if (k === 'lm') { const j0 = one('SELECT * FROM ac_jobs WHERE id=?', Number(id)); if (!j0 || j0.status !== 'pending') return bot().answer(q, 'الملف ده اتبعت خلاص'); await bot().answer(q); return bot().askMissed(q.message.chat.id, j0.id); } // v2.46
   // v2.46.5 sending to the doctor asks «متأكد؟» first; without the guide (or the original / a big file without a guide) the reason comes first
   const SEND = { cl: 'بالدليل', gb: 'عمل الدليل', cg: 'من غير دليل', co: 'الملف الأصلي', gn: 'من غير دليل' }, WHY = ['cg', 'co', 'gn'];
+  if (k === 'ak' || k === 'ap') { try { const r = k === 'ak' ? autoCheck(u, Number(id)) : await autoProblem(u, Number(id), ''); await bot().answer(q, r.msg); await bot().editKeyboard(q, []).catch(() => null); } catch (e) { await bot().answer(q, e.message); } return; } // v2.46.6
   if (k === 'n') { await bot().answer(q, 'تمام'); await bot().editKeyboard(q, []).catch(() => null); return bot().send(q.message.chat.id, '↩️ تمام، ماتبعتش حاجة. القرار لسه مستنيك.'); }
   if (SEND[k] && !q.confirmed) { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q);
     if (WHY.includes(k)) return bot().askSendWhy(q.message.chat.id, j.id, k, `✍️ ليه هتتبعت ${SEND[k]}؟ اكتب السبب في رسالة.`);
@@ -519,14 +522,34 @@ async function reviewQ(l) {
   const j = parseJson(t); if (!j) return t ? { ok: false, issues: ['المراجعة الأولى مش واضحة. محتاج مراجعة بإيدك.'], manual: true } : null;
   return { ok: !!j.ok && !(j.issues || []).length, issues: (j.issues || []).map(String).slice(0, 15), count: j.count, summary: j.summary };
 }
+/* ---------------- v2.46.6 «الاعتماد التلقائي بعد التسليم»: the video and the questions file are approved by themselves (the leader files still wait for «كمّل تلقائي») ---------------- */
+const okOn = bid => { if (setting('ac_auto_ok') !== '1') return false; const b = batch(bid); return !!(b && b.auto_ok !== 0); };
+const markAuto = (lid, what) => run("UPDATE lectures SET auto_ok_at=?, auto_ok_what=TRIM(COALESCE(auto_ok_what,'') || ' ' || ?), auto_chk_at=NULL, auto_chk_by=NULL WHERE id=?", Date.now(), what, lid);
+async function tellAuto(l, text) { const kb = { inline_keyboard: [[{ text: '👍 تأكيد الاعتماد', callback_data: `ac:ak:${l.id}` }, { text: '⚠️ فيه مشكلة', callback_data: `ac:ap:${l.id}` }]] }; for (const u of followers(l.batch_id)) await bot().send(u.tg_id, text, { reply_markup: kb }).catch(() => null); }
+async function videoAuto(l) {
+  const LX = require('./lecx'), b = batch(l.batch_id) || {}, first = (LX.parts(l.id)[0] || {}).at || l.video_at, mins = Math.round((first - l.sent_at) / 60e3);
+  const dup = l.video_uid ? one('SELECT id FROM lectures WHERE video_uid=? AND id<>?', l.video_uid, l.id) : null;
+  if (mins < LX.quickMin() || dup) { for (const u of followers(l.batch_id)) await bot().send(u.tg_id, `✋ فيديو #${l.id} «${l.name}» (${b.code}) ما اتعتمدش لوحده: ${dup ? `نفس فيديو المحاضرة #${dup.id}` : `اتسلم بعد ${mins < 1 ? 'أقل من دقيقة' : mins + ' دقيقة'} بس من ما اتبعت`}. راجعه واعتمده بنفسك.`).catch(() => null); return false; } // too fast / the same video again: a person looks first
+  run('UPDATE lectures SET video_ok_at=COALESCE(video_ok_at,?) WHERE id=?', Date.now(), l.id); markAuto(l.id, 'video');
+  const x = one('SELECT * FROM lectures WHERE id=?', l.id);
+  await tellAuto(x, `✅ اتعتمد لوحده: فيديو المحاضرة #${l.id} «${l.name}» (${b.code})${x.no_q || x.q_ok_at ? '\n⬆️ بيترفع دلوقتي' : '\n⏳ مستني ملف الأسئلة عشان يترفع'}\nبص عليه، ودوس «👍 تأكيد الاعتماد» أو «⚠️ فيه مشكلة». (ولقيته كمان في المحاضرات ← ✅ اتعتمدت تلقائي)`);
+  await tryUpload(x).catch(e => console.error('auto upload', e.message)); return true;
+}
+// the follower checked it / found a problem (bot + dashboard)
+function autoCheck(u, lid) { const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l || !l.auto_ok_at) throw Object.assign(new Error('مش من اللي اتعتمدوا تلقائي'), { status: 404 }); const ids = L.batchIds(u); if (ids && !ids.includes(l.batch_id)) throw Object.assign(new Error('مش من دفعاتك'), { status: 403 });
+  if (l.auto_chk_at) return { ok: true, msg: `اتأكدت قبل كده (${(one('SELECT name FROM users WHERE id=?', l.auto_chk_by) || {}).name || ''})` }; run('UPDATE lectures SET auto_chk_at=?, auto_chk_by=? WHERE id=?', Date.now(), u.id, l.id); return { ok: true, msg: 'اتأكد الاعتماد ✓' }; }
+async function autoProblem(u, lid, note) { const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l || !l.auto_ok_at) throw Object.assign(new Error('مش من اللي اتعتمدوا تلقائي'), { status: 404 }); const ids = L.batchIds(u); if (ids && !ids.includes(l.batch_id)) throw Object.assign(new Error('مش من دفعاتك'), { status: 403 });
+  const n = String(note || '').trim().slice(0, 800); run("UPDATE lectures SET auto_chk_at=?, auto_chk_by=?, auto_prob=? WHERE id=?", Date.now(), u.id, n || 'فيه مشكلة', l.id); const b = batch(l.batch_id) || {};
+  await tell(l.batch_id, `⚠️ ${u.name} بلّغ إن فيه مشكلة في محاضرة اتعتمدت لوحدها\n#${l.id} «${l.name}» (${b.code})${n ? `\n«${n}»` : ''}\nافتحها من المحاضرات واتصرف (الرفع ممكن يكون حصل).`); return { ok: true, msg: 'اتبلّغ المشرف ⚠️' }; }
 async function onDelivered(lid, kind) {
-  ensure(); const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l || !isAuto(l.batch_id)) return;
+  ensure(); const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l) return; const full = isAuto(l.batch_id), on = okOn(l.batch_id); if (!full && !on) return;
+  if (kind === 'video') return on || cfg().video_auto ? videoAuto(l) : undefined;
   if (kind !== 'q') return;
   if (aiHeld()) return aiHold('qreview', l.id);
   const r = await reviewQ(l).catch(e => (console.error('ai review', e.message), null)); if (!r) return aiHeld() ? aiHold('qreview', l.id) : undefined; // no key → the supervisor approves as usual
   run('UPDATE lectures SET ai_q=?, ai_q_at=? WHERE id=?', JSON.stringify(r), Date.now(), l.id);
   const b = batch(l.batch_id);
-  if (r.ok) { run('UPDATE lectures SET q_ok_at=COALESCE(q_ok_at,?) WHERE id=?', Date.now(), l.id); await tell(l.batch_id, `📝 مسؤول مراجعة الأسئلة: ملف أسئلة #${l.id} «${l.name}» (${b.code}) اتراجع ومفيهوش ملاحظات → اتعتمد تلقائي ✓${r.count ? ` · ${r.count} سؤال` : ''}`); return tryUpload(one('SELECT * FROM lectures WHERE id=?', l.id)); }
+  if (r.ok) { run('UPDATE lectures SET q_ok_at=COALESCE(q_ok_at,?) WHERE id=?', Date.now(), l.id); markAuto(l.id, 'q'); if (on) await tellAuto(l, `✅ اتعتمد لوحده: ملف أسئلة المحاضرة #${l.id} «${l.name}» (${b.code}) اتراجع على القواعد ومفيهوش ملاحظات${r.count ? ` · ${r.count} سؤال` : ''}.\nبص عليه، ودوس «👍 تأكيد الاعتماد» أو «⚠️ فيه مشكلة».`); await tell(l.batch_id, `📝 مسؤول مراجعة الأسئلة: ملف أسئلة #${l.id} «${l.name}» (${b.code}) اتراجع ومفيهوش ملاحظات → اتعتمد تلقائي ✓${r.count ? ` · ${r.count} سؤال` : ''}`); return tryUpload(one('SELECT * FROM lectures WHERE id=?', l.id)); }
   const j = job('qreview', l.batch_id, { issues: r.issues }, { lecture_id: l.id, key: `qrev:${l.id}:${l.q_file}` }); if (!j) return;
   for (const u of deciders(l.batch_id)) await bot().forwardFile(u.tg_id, l.q_file, 'doc', `#${l.id} ${l.name} · ملف الأسئلة`).catch(() => null);
   return tell(l.batch_id, `📝 مسؤول مراجعة الأسئلة: ملف أسئلة #${l.id} «${l.name}» (${b.code}) محتاج مراجعة:\n${r.issues.map(x => '• ' + x).join('\n')}`, { inline_keyboard: [[{ text: '✅ تمام، اعتمده', callback_data: `ac:qo:${j.id}` }], [{ text: '↩️ رجّعه للدكتور بالملاحظات', callback_data: `ac:qb:${j.id}` }]] });
@@ -538,7 +561,7 @@ async function tryUpload(l, opts = {}) {
   if (l && !opts.force && aiHeld() && l.video_ok_at && (l.no_q || l.q_ok_at)) { aiHold('upload', l.id); return false; } // the summary is part of the upload
   if (l && !opts.force) { try { if (require('./guide').openFixes(l.id).length) return false; } catch { /* no guides */ } } // v2.39 a reported mistake in the guide: nothing goes to students until it's fixed
   if (l) await require('./nerdio').onApproved(l).catch(e => console.error('nerdio', e.message)); // v2.35: every academy, auto or not
-  if (!l || l.up_chan) return false; const b = batch(l.batch_id); if (!b || !b.auto) return false; const chan = privChan(l); if (!chan) return false;
+  if (!l || l.up_chan) return false; const b = batch(l.batch_id); if (!b || !(b.auto || okOn(b.id))) return false; const chan = privChan(l); if (!chan) return false;
   if (!(l.video_ok_at && (l.no_q || l.q_ok_at) && l.video_file)) return false;
   run('UPDATE lectures SET up_chan=1 WHERE id=? AND COALESCE(up_chan,0)=0', l.id); // claim it (no double posting)
   const name = require('./clean').cleanTitle(l.name), mod = l.module_id ? (one('SELECT name FROM modules WHERE id=?', l.module_id) || {}).name : null, cap = `${name}${mod ? `\n📚 ${mod}` : ''}`;
@@ -776,10 +799,10 @@ async function nxRetro() { if (setting('v2465_nxretro') === 'done') return; cons
 async function tick() {
   ensure(); try { await reviewEscalate(); } catch (e) { console.error('review escalate', e.message); }
   try { await nxRetro(); } catch (e) { console.error('nx retro', e.message); }
-  const c = cfg(), autos = all('SELECT id FROM batches WHERE auto=1 AND active=1').map(x => x.id); if (!autos.length) return;
-  const inB = autos.join(',');
+  const c = cfg(), autos = all('SELECT id FROM batches WHERE auto=1 AND active=1').map(x => x.id), oks = setting('ac_auto_ok') === '1' ? all('SELECT id FROM batches WHERE auto=0 AND active=1 AND COALESCE(auto_ok,1)=1').map(x => x.id) : []; if (!autos.length && !oks.length) return;
+  const inB = [...autos, ...oks].join(','), inA = autos.join(',') || '0'; // v2.46.6 «الاعتماد التلقائي بعد التسليم»: the questions review + the upload, not the daily work
   // videos: approve automatically when the admin turned that on
-  if (c.video_auto) run(`UPDATE lectures SET video_ok_at=? WHERE batch_id IN (${inB}) AND video_at IS NOT NULL AND video_ok_at IS NULL`, Date.now());
+  if (c.video_auto && autos.length) run(`UPDATE lectures SET video_ok_at=? WHERE batch_id IN (${inA}) AND video_at IS NOT NULL AND video_ok_at IS NULL`, Date.now());
   // questions files delivered while the review was off / failed: review now (one at a time)
   const pend = one(`SELECT id FROM lectures WHERE batch_id IN (${inB}) AND q_at IS NOT NULL AND q_ok_at IS NULL AND no_q=0 AND ai_q_at IS NULL AND q_file IS NOT NULL ORDER BY q_at LIMIT 1`);
   if (pend && require('./claude').enabled()) { run('UPDATE lectures SET ai_q_at=? WHERE id=?', Date.now(), pend.id); await onDelivered(pend.id, 'q').catch(e => console.error('ac review', e.message)); }
@@ -887,4 +910,4 @@ async function fixMissed(u, jid, slide, hint) {
   if (u.tg_id) await reviewSend(nf, j, g && g.status === 'done' ? g : null, nf.clean_title || nf.title, r.report, [u], null).catch(() => null);
   return { ok: r.changed, report: r.report };
 }
-module.exports = { nxShowStart, nxCands, nxState, canDecide, sendWhy, batchSubjects, sidOf, fixMissed, learnedDoctor, logChange, changesView, teamDoctors, teamGo, prepManual, _job: (...a) => job(...a), followers, deciders, cmpStep, cmpOn, levels, LEVEL_DEF, hiddenSubjects, removeSubject, matchTh, matchFile, textOfRef, askDoctor, mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };
+module.exports = { setting, okOn, autoCheck, autoProblem, nxShowStart, nxCands, nxState, canDecide, sendWhy, batchSubjects, sidOf, fixMissed, learnedDoctor, logChange, changesView, teamDoctors, teamGo, prepManual, _job: (...a) => job(...a), followers, deciders, cmpStep, cmpOn, levels, LEVEL_DEF, hiddenSubjects, removeSubject, matchTh, matchFile, textOfRef, askDoctor, mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };

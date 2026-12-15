@@ -535,7 +535,7 @@ async function onCallback(q) {
   if (p.kind === 'video' && p.uid) run('UPDATE lectures SET video_uid=? WHERE id=?', p.uid, l.id);
   run('DELETE FROM bot_pending WHERE id=?', p.id);
   audit(user.id, 'deliver', { lecture: l.id, kind: p.kind });
-  if (p.kind !== 'video') { const aid = require('./db').aid(); setImmediate(() => require('./db').withAcademy(aid, () => require('./autocoord').onDelivered(l.id, 'q')).catch(e => console.error('ac deliver', e.message))); } // v2.32 AI review
+  { const aid = require('./db').aid(), kd = p.kind === 'video' ? 'video' : 'q'; setImmediate(() => require('./db').withAcademy(aid, () => require('./autocoord').onDelivered(l.id, kd)).catch(e => console.error('ac deliver', e.message))); } // v2.32 AI review · v2.46.6 the video too («الاعتماد التلقائي بعد التسليم»)
   await call('answerCallbackQuery', { callback_query_id: q.id, text: 'تم ✓' });
   const late = at - l.sent_at > L.deadline();
   const txt = `تم ربط ${what} بالمحاضرة #${l.id} ✓\n${l.name}\nوقت الاستلام: ${fmt(at)} · ${late ? 'متأخر، والتأخير اتسجل' : 'في الموعد'}`;

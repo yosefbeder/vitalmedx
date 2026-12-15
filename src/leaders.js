@@ -410,7 +410,7 @@ async function onCb(q) {
 }
 
 /* ---------------- notifications on the team bot ---------------- */
-const teamBtns = f => ({ inline_keyboard: [...(f.file_id || f.path ? [[{ text: '✅ كمّل تلقائي (الدكتور المقترح)', callback_data: `ldf:tg:${f.id}` }]] : []), [{ text: '✏️ اتعدلت واتبعتت للمشرف', callback_data: `ldf:s:${f.id}` }], [{ text: '♻️ قارنتها: مش متغيرة عن السنة اللي فاتت (اترفعت)', callback_data: `ldf:r:${f.id}` }], [{ text: '👨‍⚕️ اتبعتت للدكتور', callback_data: `ldf:d:${f.id}` }, { text: '✅ اتشرحت', callback_data: `ldf:x:${f.id}` }], [{ text: '🔁 اتبعتت قبل كده', callback_data: `ldf:p:${f.id}` }]] });
+const teamBtns = f => ({ inline_keyboard: [...(f.file_id || f.path ? [[{ text: '✅ كمّل تلقائي (الدكتور المقترح)', callback_data: `ldf:tg:${f.id}` }]] : []), [{ text: '♻️ مش متغيرة عن السنة اللي فاتت', callback_data: `ldf:r:${f.id}` }], [{ text: '✅ اتشرحت', callback_data: `ldf:x:${f.id}` }], /* v2.46.6 «اتعدلت واتبعتت للمشرف» and «اتبعتت للدكتور» are gone: sending happens from «كمّل تلقائي» and the status follows by itself */ [{ text: '🔁 اتبعتت قبل كده', callback_data: `ldf:p:${f.id}` }]] });
 function hints(f) {
   const out = [], same = (f.sha1 && one("SELECT * FROM lfiles WHERE sha1=? AND id<>? AND batch_id=? AND status NOT IN ('draft','cancel') ORDER BY id LIMIT 1", f.sha1, f.id, f.batch_id)) || (f.link && one("SELECT * FROM lfiles WHERE link=? AND id<>? AND batch_id=? AND status NOT IN ('draft','cancel') ORDER BY id LIMIT 1", f.link, f.id, f.batch_id));
   if (same) out.push(`⚠️ نفس الملف ده بالظبط وصل قبل كده: #${same.id} «${same.title}» (${ST[same.status]})`);
@@ -491,7 +491,7 @@ async function onTeamCb(q, u) {
     const a = { s: 'sup', d: 'doctor', x: 'done', pd: 'dup', r: 'reused' }[k]; if (!a) return bot.answer(q);
     const x = k === 'pd' ? (other[0] === 'f' ? { dup_of: Number(other.slice(1)) } : other[0] === 'n' ? null : { dup_lecture: Number(other.slice(1)) }) : {};
     const nf = x === null ? act(u, f, 'reused') : act(u, f, a, x); await bot.answer(q, 'اتسجل ✓');
-    return bot.send(q.message.chat.id, `✓ «${nf.title}»: ${ST[nf.status]}${nf.status === 'sup' ? '\nلما تبعتها للدكتور دوس «اتبعتت للدكتور».' : ''}`, nf.status === 'sup' || nf.status === 'doctor' ? { reply_markup: { inline_keyboard: [[...(nf.status === 'sup' ? [{ text: '👨‍⚕️ اتبعتت للدكتور', callback_data: `ldf:d:${nf.id}` }] : []), { text: '✅ اتشرحت', callback_data: `ldf:x:${nf.id}` }]] } } : {});
+    return bot.send(q.message.chat.id, `✓ «${nf.title}»: ${stLabel(nf)}`, nf.status === 'doctor' ? { reply_markup: { inline_keyboard: [[{ text: '✅ اتشرحت', callback_data: `ldf:x:${nf.id}` }]] } } : {});
   } catch (e) { return bot.answer(q, e.message); }
 }
 

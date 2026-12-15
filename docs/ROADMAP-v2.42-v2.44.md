@@ -172,3 +172,8 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 - «🔍 مقارنة الملف»: last year's result comes first («🗃 نفس ملف السنة اللي فاتت 100%»), with «📄 قارن الصفحات» (last year's file opens from its PDF copy).
 - Last year's files: «examine / examination / past…» no longer turn a lecture into «questions» (fixed once on the server), «↔️ دي محاضرة / دي أسئلة», a PDF column («PDF ✓ · 📄 صفحاته» / «❌ فشل · 🔄 حوّل تاني»); every file of last year gets its PDF copy.
 - Files closed as «مش متغيرة» in the 30 days before this version go through the same show flow (one per tick, at most 40).
+
+## v2.46.6 delivered
+- «✅ الاعتماد التلقائي بعد التسليم» (admin setting, off by default; off per batch from its page): the video is approved by itself as soon as it is delivered (not when it came too fast or is the same video as another lecture), the questions file is reviewed on the rules (ok → approved, issues → the supervisor), then the upload (Nerdio + the module's private channel). Leader files still wait for «كمّل تلقائي».
+- «🎬 المحاضرات ← ✅ اتعتمدت تلقائي»: what was approved by itself, not yet checked first; «👍 تأكيد الاعتماد» (who / when kept) or «⚠️ فيه مشكلة» (to the supervisor with the note). Same buttons on the bot message; the follower's «شغلك دلوقتي» lists what waits.
+- The file card (dashboard + bot) no longer has «✏️ اتعدلت واتبعتت للمشرف» and «👨‍⚕️ اتبعتت للدكتور»: sending happens from «كمّل تلقائي» and the status follows by itself (old files keep their status).

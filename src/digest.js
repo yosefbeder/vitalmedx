@@ -29,6 +29,7 @@ function coordinator(u, T) {
   const upl = ls.filter(l => l.video_ok_at && (l.no_q || l.q_ok_at));
   const late = ls.filter(l => !l.excused && !l.deferred && (!l.video_at || (!l.no_q && !l.q_at)) && T > l.sent_at + Dl);
   if (apr.length) { out.push(`✅ مستنية تعتمدها (${apr.length}):`); out.push(...cap(apr, 6, l => `• ${l.name} · دفعة ${l.code} · ${l.dname}`)); }
+  { let ak = []; try { ak = all(`SELECT l.name, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE b.coordinator_id=? AND l.auto_ok_at IS NOT NULL AND l.auto_chk_at IS NULL ORDER BY l.auto_ok_at`, u.id); } catch { /* the columns come with v2.46.6 */ } if (ak.length) { out.push('', `👀 اتعتمدت لوحدها ومستنية تبص عليها وتأكدها (${ak.length}): المحاضرات ← ✅ اتعتمدت تلقائي`); out.push(...cap(ak, 6, l => `• ${l.name} · دفعة ${l.code}`)); } } // v2.46.6
   if (upl.length) { out.push('', `⬆️ معتمدة ومستنية ترفعها (${upl.length}):`); out.push(...cap(upl, 6, l => { const ok = Math.max(l.video_ok_at, l.q_ok_at || 0); return `• ${l.name} · دفعة ${l.code}${T - ok > upLim ? ` · متأخرة ${fmtDur(T - ok - upLim)} ⚠️` : ''}`; })); }
   const fwd = all(`SELECT t.*, b.code FROM tickets t JOIN batches b ON b.id=t.batch_id WHERE t.batch_id IN (${ids}) AND t.kind='question' AND t.direct=0 AND t.lecture_id IS NULL AND t.sent_doctor_at IS NULL AND t.reply_at IS NULL AND t.closed_at IS NULL`);
   if (fwd.length) { out.push('', `💬 أسئلة مستنياك تبعتها للدكتور أو ترد عليها (${fwd.length}):`); out.push(...cap(fwd, 6, t => `• #${t.id} · دفعة ${t.code} · من ${fmtDur(T - t.created_at)}`)); }
