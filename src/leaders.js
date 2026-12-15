@@ -13,7 +13,12 @@ const TYPES = { theory: 'نظري', practical: 'عملي', revision: 'مراجع
 const ST = { draft: 'لسه الليدر بيكمّل بياناته', new: 'وصل · مستني تعديل', sup: 'اتعدلت واتبعتت للمشرف', doctor: 'اتبعتت للدكتور', done: 'اتشرحت ✅', dup: 'اتبعتت قبل كده', cancel: 'ملغية', reused: 'مش متغيرة عن السنة اللي فاتت' };
 // v2.46.5 «اترفعت» only once it's really shown on Nerdio
 const nxLabel = f => { let st = null; try { st = f.nx_show ? JSON.parse(f.nx_show) : null; } catch { /* */ } return !st || st.state === 'none' ? '' : st.state === 'done' ? ' · 👁 ظاهرة على نيرديو ✅' : ' · ⏳ مستنية إظهار على نيرديو'; };
-const stLabel = f => (ST[f.status] || f.status) + (f.status === 'reused' ? nxLabel(f) : '');
+// v2.46.10 where the team's «كمّل تلقائي» is: the guide being made → ready, waiting for approval
+function goStage(f) { if (!f.team_go_at || !['new', 'sup'].includes(f.status)) return null;
+  try { if (one("SELECT 1 x FROM ac_jobs WHERE lfile_id=? AND kind IN ('clean','gbig') AND status='pending'", f.id)) return { k: 'review', label: '📘 الدليل جاهز · مستني الاعتماد' };
+    const g = one("SELECT status FROM guides WHERE lfile_id=? ORDER BY id DESC", f.id); if (g && g.status === 'error') return { k: 'error', label: '⚠️ الدليل وقف: افتح الملف' };
+    return { k: 'making', label: '⏳ بيتجهز الدليل…' }; } catch { return null; } }
+const stLabel = f => { const g = goStage(f); return g ? g.label : (ST[f.status] || f.status) + (f.status === 'reused' ? nxLabel(f) : ''); };
 const NOTE_KINDS = { cancelled: 'المحاضرة اتلغت', not_ours: 'مش علينا نشرحها', done_before: 'اتشرحت قبل كده', other: 'ملاحظة' };
 
 D.core.exec('CREATE TABLE IF NOT EXISTS ld_bots(aid INTEGER PRIMARY KEY, token TEXT, username TEXT, secret TEXT)');
@@ -559,13 +564,16 @@ function cmpRows(r) { const T = r.th || { same: 90, review: 75 }, bc = x => x &&
   const items = [...(r.old || []).map(it), ...(r.current || []).map(it)];
   const nx = (r.nerdio || []).map(v => ({ ref: null, src: 'nerdio', title: v.title || '—', pct: v.content != null ? v.content : v.name, how: v.content != null ? 'بكلام الفيديو' : 'بالاسم بس', by_name: v.content == null, where: ['نيرديو', v.module && 'كورس ' + v.module, v.hidden ? 'مخفي' : 'ظاهر'].filter(Boolean).join(' › '), link: v.link || null, hidden: !!v.hidden }));
   return { T, items, nx }; }
-function cmpColor(r) { const { T, items, nx } = cmpRows(r), strong = [...items, ...nx.filter(v => !v.by_name)].sort((a, b) => b.pct - a.pct), top = strong[0] || null;
-  const level = top && top.pct >= T.same ? 'red' : top && top.pct >= T.review ? 'orange' : r.unread ? 'orange' : 'green';
+// v2.46.10 two colors only: 🔴 a match of 90% or more · 🟢 below that (⚪ pages it couldn't read). A file of this year that came AFTER this one is a copy of it, not its source: left out
+function cmpColor(r, f = null) { let { T, items, nx } = cmpRows(r); if (f) { const me = f.received_at || f.arrived_at || 0; items = items.filter(x => !(x.src === 'file' && x.file_id && (() => { const o = fileAt(x.file_id); return o && ((o.at || 0) > me || ((o.at || 0) === me && o.file_id > f.id)); })())); }
+  const strong = [...items, ...nx.filter(v => !v.by_name)].sort((a, b) => b.pct - a.pct), top = strong[0] || null;
+  const level = top && top.pct >= T.same ? 'red' : r.unread ? 'unread' : 'green';
   return { level, T, items, nx, top: top && top.pct >= T.review ? top : null, more: strong.slice(1, 3).filter(x => x.pct >= T.review) }; }
 // v2.46.9 the exact same file sent twice: the newer one is «مكرر» of the first one sent (with when each was sent), even if the first one isn't explained yet
 const fileAt = id => { const x = one('SELECT id, title, status, received_at, arrived_at FROM lfiles WHERE id=?', id); return x ? { file_id: x.id, title: x.title, status: x.status, status_label: ST[x.status] || x.status, at: x.received_at || x.arrived_at || null } : null; };
-const sameFiles = (f, r) => (r.current || []).filter(x => x.same_file && x.kind === 'file' && x.file_id && x.file_id !== f.id && !x.cancelled).map(x => fileAt(x.file_id)).filter(x => x && !['cancel', 'draft'].includes(x.status));
-function dupInfo(f, r) { const me = f.received_at || f.arrived_at || 0, older = sameFiles(f, r).filter(x => (x.at || 0) < me || ((x.at || 0) === me && x.file_id < f.id)).sort((a, b) => (a.at || 0) - (b.at || 0)); return older[0] || null; }
+// v2.46.10 not only the exact same file: any file of this year 90% or more like it
+const sameFiles = (f, r) => { const T = (r.th || {}).same || 90; return (r.current || []).filter(x => x.kind === 'file' && x.file_id && x.file_id !== f.id && !x.cancelled && (x.same_file || (x.content || 0) >= T)).map(x => { const o = fileAt(x.file_id); return o && { ...o, pct: x.same_file ? 100 : x.content || 0, same_file: !!x.same_file }; }).filter(x => x && !['cancel', 'draft', 'closed'].includes(x.status)); };
+function dupInfo(f, r) { const me = f.received_at || f.arrived_at || 0, older = sameFiles(f, r).filter(x => (x.at || 0) < me || ((x.at || 0) === me && x.file_id < f.id)).sort((a, b) => (a.status === 'dup') - (b.status === 'dup') || (a.at || 0) - (b.at || 0)); return older[0] || null; }
 function twinsOf(f, r) { const me = f.received_at || f.arrived_at || 0; return sameFiles(f, r).filter(x => (x.at || 0) > me || ((x.at || 0) === me && x.file_id > f.id)).sort((a, b) => (a.at || 0) - (b.at || 0)); }
 const CMP_CACHE = new Map();
 function cmpOf(f, full) {
@@ -573,9 +581,9 @@ function cmpOf(f, full) {
   const ck = `${D.aid()}:f${f.id}`; let atCol = null; if (!full) { try { const a = one('SELECT at FROM cmp_results WHERE ref=?', 'f' + f.id); atCol = a ? a.at : null; if (a && CMP_CACHE.has(ck) && CMP_CACHE.get(ck).at === a.at) return CMP_CACHE.get(ck).v; } catch { /* */ } } // the list: one small read per file, the big result only when it changed
   let r = null; try { r = require('./docindex').result('f' + f.id); } catch { /* */ }
   if (!r) return full ? { level: 'wait', label: 'لسه بيتقارن', groups: [] } : { level: 'wait', label: 'لسه بيتقارن' };
-  let { level, T, items, nx, top } = cmpColor(r);
+  let { level, T, items, nx, top } = cmpColor(r, f);
   let label = top ? `${CMP_SRC[top.src].replace(/^\S+ /, '')} ${top.pct}%` : r.unread ? 'صفحات ما اتقرتش، بص بنفسك' : 'مفيش شبيه';
-  const dup = dupInfo(f, r); if (dup) { level = 'dup'; label = `🔁 مكرر: نفس ملف ${dup.file_id} بالظبط`; }
+  const dup = dupInfo(f, r); if (dup) { level = 'dup'; label = dup.same_file ? `🔁 مكرر: نفس ملف ${dup.file_id} بالظبط` : `🔁 شبه ملف ${dup.file_id} (${dup.pct}%)`; }
   if (!full) { const v = { level, label, dup, top: top ? { title: top.title, pct: top.pct, src: top.src } : null }; if (CMP_CACHE.size > 5000) CMP_CACHE.clear(); if (atCol != null && !dup) CMP_CACHE.set(ck, { at: atCol, v }); return v; }
   const groups = ['old', 'file', 'lecture', 'nerdio'].map(k => { const list = (k === 'nerdio' ? nx : items.filter(x => x.src === k)).sort((a, b) => b.pct - a.pct).slice(0, 5); return { key: k, label: CMP_SRC[k], items: list, best: list.length ? list[0].pct : -1 }; }).sort((a, b) => b.best - a.best);
   return { level, label, dup, twins: twinsOf(f, r), th: T, unread: !!r.unread, at: r.at || null, top: top ? { title: top.title, pct: top.pct, src: top.src, where: top.where } : null, groups };
@@ -584,7 +592,7 @@ function row(f, c = cfg()) { const mean = meanOf(f);
   const ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, b = batchOf(f.batch_id);
   return { id: f.id, batch_id: f.batch_id, batch: b.code, uni: b.uni, module_id: f.module_id, module: modName(f.module_id), title: f.title, subject_id: f.subject_id || null, subject: subjLabel(f), type: f.type, type_label: TYPES[f.type] || '', file_name: f.file_name, has_file: !!(f.path || f.file_id), link: f.link || null, size: f.size,
     leader: ld && ld.name, by_cs: f.by_user ? userName(f.by_user) : null, by_staff: f.by_user ? staffWho(f) : null, src: f.src || null, src_label: srcLabel(f), status: f.status, status_label: stLabel(f), nx_show: (() => { try { return f.nx_show ? JSON.parse(f.nx_show) : null; } catch { return null; } })(), received_at: f.received_at, sup_at: f.sup_at, doc_at: f.doc_at, done_at: f.done_at, closed_at: f.closed_at,
-    sup_by: userName(f.sup_by), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? /"state":"done"/.test(f.nx_show || '') : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, same_as: ['new', 'sup', 'doctor'].includes(f.status) && !f.dup_of && !f.dup_lecture ? sameAs(f.id) : null, mean: mean ? mean.note : null, mean_at: f.mean_at || null, cmp: cmpOf(f), ...lateOf(f, c) };
+    sup_by: userName(f.sup_by), go: (() => { const g = goStage(f); return g ? { ...g, by: userName(f.team_go_by), at: f.team_go_at } : null; })(), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? /"state":"done"/.test(f.nx_show || '') : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, same_as: ['new', 'sup', 'doctor'].includes(f.status) && !f.dup_of && !f.dup_lecture ? sameAs(f.id) : null, mean: mean ? mean.note : null, mean_at: f.mean_at || null, cmp: cmpOf(f), ...lateOf(f, c) };
 }
 function list(u, q = {}) {
   ensure(); const ids = L.batchIds(u), c = cfg(), w = [], a = [];

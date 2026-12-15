@@ -84,7 +84,7 @@ module.exports = function register(route) {
     run('UPDATE lfiles SET clean_path=?, clean_name=?, clean_mime=? WHERE id=?', fp, require('./clean').cleanTitle(String(fl.name || 'file').replace(/\.[^.]+$/, '')) + '.' + ext, fl.mime || null, j.lfile_id);
     const d = JSON.parse(j.data || '{}'); (d.report ||= []).push(`المشرف ${u.name} رفع نسخة متعدلة بإيده`); run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify(d), j.id); return { ok: true };
   });
-  route('GET', '/api/ac/candidates', async ({ u, q }) => { boss(u); const b = canB(u, int(q.batch_id)); const r = AC.candidates(b.id, int(q.subject_id)); return [r.main, ...r.rest].filter(Boolean).map(x => ({ id: x.id, name: x.name, ok: x.ok, main: x === r.main, why: x.ok ? '' : (x.avail.leave ? 'إجازة' : x.avail.suspended ? 'متعلّق' : 'ريته خلص'), open: x.avail.open, today: x.avail.today, cap: x.avail.cap })); });
+  route('GET', '/api/ac/candidates', async ({ u, q }) => { boss(u); const b = canB(u, int(q.batch_id)); const r = AC.candidates(b.id, int(q.subject_id)); return [r.main, ...r.rest].filter(Boolean).map(x => ({ id: x.id, name: x.name, ok: x.ok, main: x === r.main, role: x.role || null, why: x.ok ? '' : (x.avail.leave ? 'إجازة' : x.avail.suspended ? 'متعلّق' : 'ريته خلص'), open: x.avail.open, today: x.avail.today, cap: x.avail.cap })); });
 
   // student services
   route('GET', '/api/ac/bank', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return AC.bank(b.id, int(q.module_id)); });
@@ -115,8 +115,10 @@ module.exports = function register(route) {
     const l = lecOf(u, params.id), key = `${D.aid()}:${l.id}`; if (busy.has(key)) return { started: true };
     if (body && body.big && u.role !== 'admin') fail(403, 'الأدمن بس اللي يوافق على تكلفة الملف الكبير');
     if (body && body.model && !(u.role === 'admin' || u.role === 'supervisor')) fail(403, 'تغيير الموديل للمشرف والأدمن');
+    { const g0 = AC.guideNow({ lecture_id: l.id }); if (g0) { if (!(body && String(body.reason || '').trim().length >= 3)) fail(409, AC.guideBusyMsg(g0)); if (g0.status !== 'done') fail(409, AC.guideBusyMsg(g0)); // v2.46.10 one guide per lecture; a second one: the reason (+ the supervisor)
+      if (!['admin', 'supervisor'].includes(u.role)) return AC.guideAgain(u, { lecture_id: l.id }, body.reason); D.audit && D.audit(u.id, 'guide_again', { lecture_id: l.id, reason: String(body.reason).slice(0, 300) }); } }
     const a = D.aid(); busy.set(key, Date.now());
-    D.withAcademy(a, () => AC.summarize(l.id, { fresh: !!(body && (body.fresh || body.model)), bigOk: !!(body && body.big), batch: !!(body && body.batch), model: body && body.model ? String(body.model).slice(0, 60) : null })).catch(e => D.withAcademy(a, () => { try { require('./health').log('guide', `#${l.id}: ${e.message}`); } catch { /* */ } })).finally(() => busy.delete(key));
+    D.withAcademy(a, () => AC.summarize(l.id, { again: !!(body && String(body.reason || '').trim().length >= 3), fresh: !!(body && (body.fresh || body.model)), bigOk: !!(body && body.big), batch: !!(body && body.batch), model: body && body.model ? String(body.model).slice(0, 60) : null })).catch(e => D.withAcademy(a, () => { try { require('./health').log('guide', `#${l.id}: ${e.message}`); } catch { /* */ } })).finally(() => busy.delete(key));
     return { started: true };
   });
   route('GET', '/api/ac/guides/:id/pdf', async ({ u, p: params, q, res }) => {

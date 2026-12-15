@@ -3,7 +3,7 @@
 const { one, all, run, setting } = require('./db');
 const L = require('./logic');
 
-const KINDS = { video: 'تأخير الفيديو', qfile: 'تأخير ملف الأسئلة', answer: 'تأخير الرد على سؤال' };
+const KINDS = { video: 'تأخير الفيديو', qfile: 'تأخير النوتس', answer: 'تأخير الرد على سؤال' };
 function rules() {
   let r = {}; try { r = JSON.parse(setting('auto_pen') || '{}') || {}; } catch {}
   const out = {};
@@ -46,7 +46,7 @@ function apply() {
   if (R.video.length || R.qfile.length) for (const l of all('SELECT * FROM lectures WHERE sent_at>=?', since)) {
     cancelAuto('lecture_id=? AND user_id!=?', l.id, l.doctor_id); // اتنقلت لدكتور تاني
     if (l.excused || l.deferred) { cancelAuto('lecture_id=?', l.id); continue; }
-    for (const [kind, at] of [['video', l.video_at], ['qfile', l.no_q || setting('q_penalty') !== '1' ? -1 : l.q_at]]) { // v2.44 a late questions file is a reminder, a penalty only if the owner turns it on
+    for (const [kind, at] of [['video', l.video_at], ['qfile', l.no_q || (setting('q_penalty') !== '1' && !L.notesOn()) ? -1 : l.q_at]]) { // v2.44 a late questions file is a reminder, a penalty only if the owner turns it on
       if (at === -1) continue;
       const el = (at || now) - l.sent_at, tier = tierFor(R[kind], el); if (!tier) continue;
       upsert(`${kind}:${l.id}:${l.doctor_id}`, { kind, tier, el, done: !!at, price: l.price, user: l.doctor_id, lec: l.id, what: `محاضرة #${l.id} ${l.name}` });

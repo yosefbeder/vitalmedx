@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.9';
+const VERSION = '2.46.10';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -165,7 +165,7 @@ route('GET', '/api/me', async ({ u, req }) => {
   const bu = ac.bot_username || process.env.BOT_USERNAME || null;
   x.codes = u.role === 'doctor' ? {} : (() => { try { return Object.fromEntries(require('./codefmt').map()); } catch { return {}; } })(); // v2.42 batch codes with an arrow (doctors never see codes)
   return { ...x, owner: !!u.owner_id, accounts: !u.owner_id && req ? (accts => accts.length > 1 ? accts : undefined)(accountsOf(A.readRaw(req, 'accts', 'accts:'))) : undefined, fb: ['admin', 'supervisor', 'cs'].includes(x.role) || require('./feedback').handlers().includes(x.id), bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, hide: require('./vis').hideList(x), grants: require('./vis').grants(x), owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
-    impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), pb: { sup: setting('pb_sup') === '1', on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
+    impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), notes: L.notesOn(), notes_self: x.role === 'doctor' ? L.notesSelf(x.id) : undefined, pb: { sup: setting('pb_sup') === '1', on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     timing: { coordinator: L.timing('coordinator'), supervisor: L.timing('supervisor'), cs: L.timing('cs') }, timing_users: (() => { try { return JSON.parse(setting('timing_users') || '{}'); } catch { return {}; } })(),
     score_level: setting('score_level') || 'medium',
     settings: { deadline_hours: setting('deadline_hours'), upload_minutes: setting('upload_minutes'), coord_reply_minutes: setting('coord_reply_minutes'), cs_reply_minutes: setting('cs_reply_minutes'), sup_grace_minutes: setting('sup_grace_minutes') }, kinds: L.KINDS, today: L.dayStr(), week: L.weekStr() };
@@ -319,6 +319,7 @@ route('GET', '/api/doctors/:id', async ({ u, p }) => {
   const d = doctorRow(id, u) || fail(404, 'مش موجود');
   d.lectures = L.scopedLectures(u, 'AND doctor_id=? ORDER BY sent_at DESC LIMIT 40', id).map(l => sanitizeLecture(l, u));
   d.penalties = all('SELECT * FROM penalties WHERE user_id=? ORDER BY created_at DESC', id);
+  if (u.role !== 'doctor') { const x = one('SELECT notes_exempt, notes_self FROM users WHERE id=?', id) || {}; d.notes_cfg = { on: L.notesOn(), exempt: !!x.notes_exempt, self: x.notes_self == null ? 'default' : x.notes_self ? 'allow' : 'block', self_now: L.notesSelf(id), def_self: setting('notes_self') === '1', no_notes_30: (one('SELECT COUNT(*) n FROM lectures WHERE doctor_id=? AND no_notes_by=? AND no_notes_at>?', id, id, Date.now() - 30 * L.DAY) || {}).n || 0 }; } // v2.46.10
   if (NOTE_ROLES.includes(u.role)) d.notes = doctorNotes(id, u);
   return d;
 });
@@ -340,6 +341,11 @@ route('PATCH', '/api/doctors/:id', async ({ u, body, p }) => {
   return { ok: true };
 });
 
+// v2.46.10 the notes of one doctor: exempted from them · may he say «مفيش نوتس» himself (default / allowed / not allowed)
+route('PATCH', '/api/doctors/:id/notes', async ({ u, body, p }) => { need(u, 'admin', 'supervisor'); const id = int(p.id); one("SELECT 1 x FROM users WHERE id=? AND role='doctor'", id) || fail(404, 'مش موجود');
+  if ('exempt' in body) run('UPDATE users SET notes_exempt=? WHERE id=?', body.exempt === true || body.exempt === 1 || body.exempt === '1' ? 1 : 0, id);
+  if ('self' in body) { if (!['default', 'allow', 'block'].includes(body.self)) fail(400, 'اختار'); run('UPDATE users SET notes_self=? WHERE id=?', body.self === 'default' ? null : body.self === 'allow' ? 1 : 0, id); }
+  audit(u.id, 'doctor_notes', { id, ...body }); return { ok: true }; });
 route('POST', '/api/doctors/:id/queue', async ({ u, body, p }) => {
   need(u, 'admin', 'supervisor'); const did = int(p.id), ids = (Array.isArray(body.order) ? body.order : []).map(Number);
   const before = L.queueSort(all('SELECT * FROM lectures WHERE doctor_id=? AND (video_at IS NULL OR q_at IS NULL)', did)).map(x => x.id).join(',');
@@ -383,6 +389,7 @@ route('GET', '/api/lectures/:id', async ({ u, p }) => {
   const d = sanitizeLecture(l, u); d.has_lec_file = !!(l.lec_file || l.lec_path); delete d.lec_path;
   if (u.role !== 'doctor') { try { const lf = one('SELECT id, leader_id, by_user, note, note_kind FROM lfiles WHERE lecture_id=? ORDER BY id LIMIT 1', l.id); if (lf) { const ld = lf.leader_id ? one('SELECT name FROM leaders WHERE id=?', lf.leader_id) : null, bu = lf.by_user ? one('SELECT name FROM users WHERE id=?', lf.by_user) : null; d.from_file = { id: lf.id, by: ld ? `الليدر ${ld.name}` : bu ? bu.name : null, note: lf.note_kind === 'sender' ? lf.note : null }; } } catch { /* no leaders yet */ } }
   if (u.role !== 'doctor') { try { d.follow = require('./docfollow').view(l.id); } catch { /* */ } }
+  if (l.no_notes_by) d.no_notes_by_name = (one('SELECT name FROM users WHERE id=?', l.no_notes_by) || {}).name || null; // v2.46.10 who said «من غير نوتس»
   { const LX = require('./lecx'); d.prep_label = LX.prepLabel(l); d.parts_done = LX.partsDone(l); d.base_price = LX.basePrice(l); d.price_reason = l.price_reason || null; if (u.role !== 'doctor') { d.price_reqs = LX.requests(l.id); d.parts_list = LX.parts(l.id).map(x => ({ n: x.n, at: x.at })); d.quick_alert = !!l.quick_alert; } delete d.video_uid; } if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); d.cancel_why = ACT_.cancelWhy(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? ORDER BY at', l.id);
   if (u.role === 'cs') for (const k of ['price', 'base_price', 'price_log', 'price_reqs', 'price_reason', 'settlement_id']) delete d[k];
   return d;
@@ -597,14 +604,14 @@ route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
       const me = one('SELECT tg_id FROM users WHERE id=?', u.id);
       if (!me.tg_id) fail(400, 'اربط حسابك بالبوت الأول من صفحة حسابي');
       { const pts = l.parts > 1 ? all('SELECT n, file_id FROM lecture_parts WHERE lecture_id=? ORDER BY n', l.id) : []; if (pts.length) { for (const x of pts) await bot.forwardFile(me.tg_id, x.file_id, 'video', `#${l.id} ${l.name} · فيديو جزء ${x.n} من ${l.parts}`); } else if (l.video_file) await bot.forwardFile(me.tg_id, l.video_file, 'video', `#${l.id} ${l.name} · فيديو`); }
-      if (l.q_file) await bot.forwardFile(me.tg_id, l.q_file, 'doc', `#${l.id} ${l.name} · ملف الأسئلة`);
+      if (l.q_file) await bot.forwardFile(me.tg_id, l.q_file, 'doc', `#${l.id} ${l.name} · ${L.fileLbl()}`);
       if (l.lec_file || l.lec_path) await bot.sendLecFile(me.tg_id, l);
       break; }
     case 'priority': run('UPDATE lectures SET priority=? WHERE id=?', Math.max(0, Math.min(3, int(body.priority) ?? 1)), l.id); break;
     case 'excuse': run('UPDATE lectures SET excused=1, excuse_note=? WHERE id=?', str(body.note, 300), l.id); break;
     case 'unexcuse': run('UPDATE lectures SET excused=0, excuse_note=NULL WHERE id=?', l.id); break;
-    case 'exempt_q': if (l.q_at && !l.no_q) fail(400, 'ملف الأسئلة اتسلم خلاص'); run('UPDATE lectures SET no_q=1, q_at=sent_at, q_ok_at=?, q_file=NULL WHERE id=?', t, l.id); break;
-    case 'unexempt_q': if (!l.no_q) fail(400, 'المحاضرة مش معفية'); if (l.settlement_id) fail(400, 'المحاضرة اتحاسبت'); run('UPDATE lectures SET no_q=0, q_at=NULL, q_ok_at=NULL WHERE id=?', l.id); break;
+    case 'exempt_q': if (l.q_at && !l.no_q) fail(400, `${L.fileLbl()} اتسلم خلاص`); run('UPDATE lectures SET no_q=1, q_at=sent_at, q_ok_at=?, q_file=NULL, no_notes_by=?, no_notes_at=?, no_notes_why=? WHERE id=?', t, u.id, t, String(body.reason || '').trim().slice(0, 300) || null, l.id); break; // v2.46.10 who exempted it, when, why
+    case 'unexempt_q': if (!l.no_q) fail(400, 'المحاضرة مش معفية'); if (l.settlement_id) fail(400, 'المحاضرة اتحاسبت'); run('UPDATE lectures SET no_q=0, q_at=NULL, q_ok_at=NULL, no_notes_by=NULL, no_notes_at=NULL, no_notes_why=NULL WHERE id=?', l.id); break;
     case 'cancel': return ACT_.cancelLecture(u, l, { force: !!body.force });
     default: fail(400, 'إجراء غير معروف');
   }
@@ -1156,7 +1163,7 @@ route('PATCH', '/api/users/:id', async ({ u, body, p }) => {
   return { ok: true };
 });
 const ACT = {
-  'POST /api/lectures': 'بعت محاضرة جديدة', 'POST /api/my-revisions': 'بعت مراجعة من عنده', 'POST /api/meetings': 'عمل ميتنج', 'DELETE /api/meetings/:id': 'وقّف ميتنج', 'POST /api/meeting-occ/:id/link': 'بعت رابط ميتنج', 'POST /api/meeting-occ/:id/cancel': 'لغى ميتنج', 'POST /api/meeting-occ/:id/join': 'أكد دخول ميتنج', 'PATCH /api/lectures/:id': { approve: 'اعتمد ملفات محاضرة', rate: 'قيّم محاضرة', uploaded: 'سجّل رفع محاضرة على Nerdio', price: 'عدّل سعر محاضرة', forward: 'طلب ملفات محاضرة على تليجرام', priority: 'غيّر أولوية محاضرة', excuse: 'استثنى محاضرة من التأخير', unexcuse: 'شال استثناء التأخير', exempt_q: 'أعفى محاضرة من ملف الأسئلة', unexempt_q: 'لغى إعفاء ملف الأسئلة', cancel: 'مسح محاضرة' },
+  'POST /api/lectures': 'بعت محاضرة جديدة', 'POST /api/my-revisions': 'بعت مراجعة من عنده', 'POST /api/meetings': 'عمل ميتنج', 'DELETE /api/meetings/:id': 'وقّف ميتنج', 'POST /api/meeting-occ/:id/link': 'بعت رابط ميتنج', 'POST /api/meeting-occ/:id/cancel': 'لغى ميتنج', 'POST /api/meeting-occ/:id/join': 'أكد دخول ميتنج', 'PATCH /api/lectures/:id': { approve: 'اعتمد ملفات محاضرة', rate: 'قيّم محاضرة', uploaded: 'سجّل رفع محاضرة على Nerdio', price: 'عدّل سعر محاضرة', forward: 'طلب ملفات محاضرة على تليجرام', priority: 'غيّر أولوية محاضرة', excuse: 'استثنى محاضرة من التأخير', unexcuse: 'شال استثناء التأخير', exempt_q: 'أعفى محاضرة من النوتس', unexempt_q: 'لغى إعفاء النوتس', cancel: 'مسح محاضرة' },
   'POST /api/tickets': 'فتح تذكرة', 'PATCH /api/tickets/:id': { send_doctor: 'بعت سؤال للدكتور', set_reply: 'سجّل رد الدكتور', return: 'رجّع الرد لخدمة العملاء', deliver: 'سجّل إن الرد وصل للطالب', delete: 'مسح تذكرة', forward: 'طلب تذكرة على تليجرام', close: 'قفل مشكلة' },
   'PATCH /api/doctors/:id': 'عدّل تعاقد دكتور', 'POST /api/doctors/:id/queue': 'رتّب محاضرات دكتور', 'POST /api/doctors/:id/notes': 'كتب ملاحظة على دكتور', 'DELETE /api/notes/:id': 'مسح ملاحظة على دكتور',
   'PUT /api/checklist': 'حدّث مهام اليوم', 'PUT /api/reports': 'رفع التقرير اليومي', 'POST /api/subs': 'سجّل اشتراكات', 'POST /api/shift': 'كتب ملاحظة شيفت',
@@ -1604,7 +1611,7 @@ route('GET', '/api/work-settings', async ({ u }) => { if (!require('./vis').can(
   return { precheck_on: setting('precheck_on') === '1', guide_review: setting('guide_review') || 'supervisor', guide_review_min: Number(setting('guide_review_min') || 60),
     doctor_confirm: setting('doctor_confirm') !== '0', match: { ...require('./autocoord').matchTh(), content_on: setting('ac_match_content_on') !== '0' },
     guide_mode: require('./guide').MODES.includes(setting('guide_mode')) ? setting('guide_mode') : 'questions', guide_mode_u: JS('guide_mode_u'), guide_mode_b: JS('guide_mode_b'),
-    guide_key: setting('guide_key') || 'main', guide_key_u: JS('guide_key_u'), guide_key_b: JS('guide_key_b'), guide_model: setting('guide_model') || '', guide_model_u: { ...JS('guide_models'), ...JS('guide_model_u') }, guide_model_b: JS('guide_model_b'),
+    q_counts: require('./guide').qCounts(), guide_key: setting('guide_key') || 'main', guide_key_u: JS('guide_key_u'), guide_key_b: JS('guide_key_b'), guide_model: setting('guide_model') || '', guide_model_u: { ...JS('guide_models'), ...JS('guide_model_u') }, guide_model_b: JS('guide_model_b'),
     keys: !u.owner_id ? {} : (() => { const CL = require('./claude'), a = CL.aiCfg(), b = CL.aiCfg2 && CL.aiCfg2(); return { main: a ? { provider: a.provider, model: a.model } : null, second: b ? { provider: b.provider, model: b.model } : null, q_openai: setting('q_model_openai') || 'gpt-6.3-astra' }; })(),
     unis: all('SELECT id, name FROM universities ORDER BY name'), batches: all('SELECT b.id, b.code, b.university_id uni_id FROM batches b WHERE b.active=1 ORDER BY b.code') }; });
 route('PUT', '/api/work-settings', async ({ u, body }) => {
@@ -1625,6 +1632,7 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
   const okModel = v => typeof v === 'string' && /^[\w.\-:]{2,60}$/.test(v.trim());
   if ('guide_model' in body) { if (body.guide_model && !okModel(body.guide_model)) fail(400, 'اسم الموديل غلط'); set('guide_model', String(body.guide_model || '').trim()); }
   for (const k of ['guide_model_u', 'guide_model_b']) if (body[k] && typeof body[k] === 'object') { const o = {}; for (const [id, v] of Object.entries(body[k])) if (okModel(v) && Number(id) > 0) o[Number(id)] = String(v).trim(); set(k, JSON.stringify(o)); if (k === 'guide_model_u') set('guide_models', JSON.stringify(o)); }
+  if (Array.isArray(body.q_counts)) { const v = body.q_counts.map(r => (Array.isArray(r) ? r : []).map(Number)); if (!v.length || v.some(r => r.length !== 3 || r.some(x => !(x >= 0 && x <= 9999)) || r[1] > 80 || r[2] > 10)) fail(400, 'أرقام الأسئلة غلط'); set('q_counts', JSON.stringify(v.sort((a, b) => a[0] - b[0]))); } // v2.46.10 how many MCQs / cases by the lecture's size
   if ('q_model_openai' in body) { if (!okModel(body.q_model_openai)) fail(400, 'اسم موديل الأسئلة غلط'); set('q_model_openai', String(body.q_model_openai).trim()); }
   audit(u.id, 'work_settings', body); return { ok: true };
 });
@@ -1698,17 +1706,28 @@ const server = http.createServer(async (req, res) => {
     return await D.withAcademy(ctxA, () => handle(req, res, r, url, pathname));
   } catch (e) { return fail500(res, e); }
 });
+// v2.46.10 speed: switching between the dashboard and the decisions doesn't redo the heavy work every time (15 s, per person; any change in the academy clears it). Slow pages are noted for the checkup
+const FAST_MS = Number(process.env.VMX_FAST_MS ?? 15000), FAST = new Map(), FAST_ROUTES = new Set(['/api/home', '/api/ac/overview', '/api/checklist', '/api/lfiles', '/api/lfiles/stats', '/api/alerts']), SLOW = [];
+const fastKey = (u, url) => { try { return `${D.aid()}|${u.id}|${url.pathname}${url.search}`; } catch { return null; } };
+function fastClear() { try { const a = D.aid() + '|'; for (const k of FAST.keys()) if (k.startsWith(a)) FAST.delete(k); } catch { FAST.clear(); } }
 async function handle(req, res, r, url, pathname) {
+  const t0 = Date.now();
   try {
     const u = A.userFromReq(req); if (!r.public && !u) fail(401, 'سجل دخول الأول');
     if (u && require('./vis').guard(u, pathname)) fail(403, 'الجزء ده مقفول لدورك'); // v2.40 the owner chose what this role sees
     const { body, files } = req.method === 'GET' ? { body: {}, files: {} } : await parse(req);
     const p = r.re.exec(pathname).groups || {};
+    if (req.method !== 'GET') fastClear();
+    const fk = FAST_MS > 0 && req.method === 'GET' && u && FAST_ROUTES.has(r.pattern) && !url.searchParams.has('fresh') && req.headers['x-fresh'] !== '1' ? fastKey(u, url) : null, hit = fk && FAST.get(fk);
+    if (hit && Date.now() - hit.at < FAST_MS) return send(res, 200, hit.out);
     const out = await require('./claude').actor.run(u ? { id: u.id, name: u.name } : null, () => r.fn({ req, res, u, body, files, q: Object.fromEntries([...url.searchParams].map(([k, v]) => [k, L.toEn(v)])), p }));
     if (req.method !== 'GET' && u && !r.noAudit) try { logAction(req, u, r, pathname, p, body); } catch (e) { console.error('audit', e.message); }
+    if (fk && out && !res.headersSent) { if (FAST.size > 2000) FAST.clear(); FAST.set(fk, { at: Date.now(), out }); }
     if (!res.headersSent) send(res, 200, out ?? { ok: true });
   } catch (e) { return fail500(res, e); }
+  finally { const ms = Date.now() - t0; if (ms > 1500 && !/\/(file|pdf|pages|download|upload)/.test(pathname)) { SLOW.push({ at: Date.now(), path: r.pattern, ms }); if (SLOW.length > 200) SLOW.shift(); } }
 }
+route('GET', '/api/slow', async ({ u }) => { need(u, 'admin'); const by = {}; for (const x of SLOW) { const b = by[x.path] || (by[x.path] = { path: x.path, n: 0, max: 0, sum: 0 }); b.n++; b.max = Math.max(b.max, x.ms); b.sum += x.ms; } return Object.values(by).map(b => ({ path: b.path, n: b.n, max_ms: b.max, avg_ms: Math.round(b.sum / b.n) })).sort((a, b) => b.max_ms - a.max_ms); });
 function fail500(res, e) {
   {
     if (res.headersSent) return;

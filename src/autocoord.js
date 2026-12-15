@@ -63,6 +63,25 @@ function deciders(bid) {
 async function tellAll(bid, text, markup) { const us = [...deciders(bid)]; for (const f of followers(bid)) if (!us.some(x => String(x.tg_id) === String(f.tg_id))) us.push(f); for (const u of us) await bot().send(u.tg_id, text, markup ? { reply_markup: markup } : {}).catch(() => null); }
 async function tell(bid, text, markup) { const us = deciders(bid); for (const u of us) await bot().send(u.tg_id, text, markup ? { reply_markup: markup } : {}).catch(() => null); }
 const actor = bid => { const b = batch(bid); const id = (b && b.supervisor_id) || (one("SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY id") || {}).id; return { id, role: 'admin', name: 'فريق المتابعة', ac: true }; };
+// v2.46.10 one guide per lecture. A second one: a reason; the follower's request goes to the supervisor, the supervisor / admin go ahead
+function guideNow(o) { try { const G = require('./guide'); return G.existingGuide(o); } catch { return null; } }
+// where the team's «كمّل تلقائي» stands: a guide made / being made, a review waiting, or pressed a moment ago → no second press (a guide that stopped → it works again)
+function teamState(f) { const g = guideNow({ lfile_id: f.id }), jw = one("SELECT 1 x FROM ac_jobs WHERE lfile_id=? AND kind IN ('clean','gbig') AND status='pending'", f.id), gl = one('SELECT status FROM guides WHERE lfile_id=? ORDER BY id DESC', f.id);
+  const going = !!f.team_go_at && ['new', 'sup'].includes(f.status) && !(gl && gl.status === 'error') && Date.now() - f.team_go_at < 30 * 60e3;
+  if (!g && !jw && !going) return null;
+  return { g, msg: g ? guideBusyMsg(g) : jw ? 'الدليل جاهز ومستني الاعتماد في «🗳 القرارات».' : `الملف ده بيكمّل لوحده خلاص (${uname(f.team_go_by) || ''} ${L.dayStr(f.team_go_at)} ${L.localHM(f.team_go_at)}): الدليل بيتجهز.` }; }
+function guideBusyMsg(g) { const when = g ? `${L.dayStr(g.created_at)} ${L.localHM(g.created_at)}` : ''; return g && g.status !== 'done' ? `الدليل بتاع المحاضرة دي بيتجهز دلوقتي (من ${when}). استنى لحد ما يخلص، وهتلاقيه في «🗳 القرارات» مستني الاعتماد.` : `المحاضرة دي اتعملها دليل قبل كده (${when}). لو لسه ما اتعتمدش هتلاقيه في «🗳 القرارات» مستني الاعتماد، أو راجعه من «📘 الدليل» وسجل القرارات. لو محتاج دليل تاني اكتب السبب، والمشرف يوافق.`; }
+async function guideAgain(u, o, reason, approved = false) {
+  const why = String(reason || '').trim(); if (why.length < 3) throw Object.assign(new Error('اكتب سبب الدليل التاني'), { status: 400, need_reason: true });
+  const f = o.lfile_id ? one('SELECT * FROM lfiles WHERE id=?', o.lfile_id) : null, l = o.lecture_id ? one('SELECT * FROM lectures WHERE id=?', o.lecture_id) : null, bid = (f || l || {}).batch_id, title = f ? (f.clean_title || f.title) : l ? l.name : '';
+  if (!approved && !['admin', 'supervisor'].includes(u.role)) {
+    const j = job('gagain', bid, { reason: why, by: u.id, title }, { lfile_id: f ? f.id : null, lecture_id: l ? l.id : null, key: `gagain:${f ? 'f' + f.id : 'l' + l.id}:${Date.now()}` });
+    const kb = { inline_keyboard: [[{ text: '✅ وافق: اعمل دليل تاني', callback_data: `ac:ga:${j.id}` }, { text: '❌ لا', callback_data: `ac:gx:${j.id}` }]] };
+    await tell(bid, `📘 ${uname(u.id)} طالب دليل تاني لـ «${title}» · دفعة ${(batch(bid) || {}).code || ''}\nالسبب: ${why}\nالدليل الأول موجود. الدليل التاني هيتحسب تكلفته من تاني.`, kb);
+    return { ok: true, pending: true, msg: 'الطلب راح للمشرف، والدليل التاني هيتعمل لما يوافق' }; }
+  D.audit && D.audit(u.id, 'guide_again', { ...o, reason: why });
+  const aid = D.aid(); setImmediate(() => D.withAcademy(aid, async () => { if (f) { const f2 = one('SELECT * FROM lfiles WHERE id=?', f.id); if (f2) await guideStep(f2, { again: true, bigOk: true }); } else if (l) await summarize(l.id, { again: true, fresh: true }); }).catch(e => console.error('guide again', e.message)));
+  return { ok: true, msg: '⏳ الدليل التاني بيتعمل' }; }
 function job(kind, bid, data, x = {}) {
   ensure(); if (x.key && one('SELECT 1 FROM ac_jobs WHERE key=?', x.key)) return null;
   const r = run('INSERT INTO ac_jobs(kind,batch_id,lfile_id,lecture_id,data,key,created_at) VALUES(?,?,?,?,?,?,?)', kind, bid, x.lfile_id || null, x.lecture_id || null, JSON.stringify(data || {}), x.key || null, Date.now());
@@ -91,12 +110,13 @@ const whyNot = (a, name) => a.suspended ? `${name} متعلّق مؤقتًا` : 
 // best doctors for a subject in a batch: the batch's list first, then anyone approved for the subject; available first, least loaded, fewest late
 function candidates(bid, sid) {
   const mapped = sid ? all('SELECT doctor_id id, ord FROM batch_doctors WHERE batch_id=? AND subject_id=? ORDER BY ord', bid, sid) : [];
-  let others = []; try { others = sid ? all("SELECT ds.doctor_id id FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.subject_id=? AND ds.status='approved' AND u.active=1", sid) : []; } catch {}
-  if (!mapped.length && !others.length) others = all("SELECT id FROM users WHERE role='doctor' AND active=1");
+  let others = []; try { others = sid ? all("SELECT ds.doctor_id id, ds.rank FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.subject_id=? AND ds.status='approved' AND u.active=1 ORDER BY COALESCE(ds.rank, 999), u.name", sid) : []; } catch {}
+  const none = !mapped.length && !others.length; if (none) others = all("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY name"); // v2.46.10 nobody set for the subject: no suggestion, the team picks
   const seen = new Set(), out = [];
-  for (const [list, src] of [[mapped, 'batch'], [others, 'subject']]) for (const x of list) { if (seen.has(x.id)) continue; seen.add(x.id); const u = one("SELECT id, name FROM users WHERE id=? AND role='doctor' AND active=1", x.id); if (!u) continue; const a = L.docAvail(u.id); out.push({ id: u.id, name: u.name, src, ord: x.ord || 99, avail: a, ok: okNow(a) }); }
-  const main = out.filter(x => x.src === 'batch')[0] || null;
-  const rest = out.filter(x => x !== main).sort((a, b) => (b.ok - a.ok) || (a.src === 'batch' ? -1 : 0) - (b.src === 'batch' ? -1 : 0) || a.ord - b.ord || (a.avail.late - b.avail.late) || (a.avail.open - b.avail.open));
+  for (const [list, src] of [[mapped, 'batch'], [others, 'subject']]) for (const x of list) { if (seen.has(x.id)) continue; seen.add(x.id); const u = one("SELECT id, name FROM users WHERE id=? AND role='doctor' AND active=1", x.id); if (!u) continue; const a = L.docAvail(u.id); out.push({ id: u.id, name: u.name, src, ord: src === 'batch' ? x.ord || 99 : 100 + (x.rank || 99), avail: a, ok: okNow(a) }); }
+  // v2.46.10 the order the admin set, nothing else: the batch's main doctor, its backups in order, then the subject's doctors by their rank (when the batch has none, the subject's first one is the main)
+  const list = out.slice().sort((a, b) => a.ord - b.ord), main = none ? null : list[0] || null, rest = none ? list : list.slice(1), hasB = list.some(x => x.src === 'batch');
+  let k = 0; for (const x of list) { x.role = none ? null : !hasB || x.src === 'batch' ? (k ? `احتياطي ${k}` : 'الأساسي') : 'دكتور المادة'; if (!hasB || x.src === 'batch') k++; }
   return { main, rest };
 }
 
@@ -251,7 +271,8 @@ async function guideStep(f, opts = {}) {
   const buf = await cleanBuf(f); if (!buf) return approveStep(f);
   const chips = [f.subject_name || (f.subject_id ? subjName(f.subject_id) : null), f.type === 'practical' ? 'Practical' : f.type === 'revision' ? 'Revision' : null].filter(Boolean);
   try {
-    const g = await G.build({ buf, name: f.clean_name || f.file_name, mime: f.clean_mime || f.mime, title: f.clean_title || f.title, chips, lfile_id: f.id, batch_id: f.batch_id, bigOk: !!opts.bigOk });
+    const g = await G.build({ buf, name: f.clean_name || f.file_name, mime: f.clean_mime || f.mime, title: f.clean_title || f.title, chips, lfile_id: f.id, batch_id: f.batch_id, bigOk: !!opts.bigOk, again: !!opts.again });
+    if (g.busy) return; // v2.46.10 the guide is being made already: nothing new
     if (g.big) { const e = g.estimate, j = job('gbig', f.batch_id, { guide_id: g.id, est: e }, { lfile_id: f.id, key: `gbig:${f.id}:${g.id}` }); if (!j) return;
       const text = `📘 مسؤول التلخيص · «${f.clean_title || f.title}»\nالملف كبير: ${e.slides} سلايد. الدليل هيكلّف حوالي ${e.usd}$ (≈ ${e.egp} جنيه).\nأعمله؟`, kb = { inline_keyboard: [[{ text: '✅ اعمل الدليل', callback_data: `ac:gb:${j.id}` }], [{ text: '📄 ابعت الملف من غير دليل', callback_data: `ac:gn:${j.id}` }]] };
       await tell(f.batch_id, text, kb); for (const a of all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL")) if (!deciders(f.batch_id).some(d => String(d.tg_id) === String(a.tg_id))) await bot().send(a.tg_id, text, { reply_markup: kb }).catch(() => null);
@@ -311,7 +332,7 @@ async function askDoctor(f) {
   const { main, rest } = candidates(f.batch_id, sid), subj = sid ? subjName(sid) : (f.subject_name || 'من غير مادة'), opts = [main, ...rest].filter(Boolean).slice(0, 6);
   const j = job('docpick', f.batch_id, { main: main && main.id, options: opts.map(x => x.id) }, { lfile_id: f.id, key: `docpick:${f.id}` }); if (!j) return;
   const av = x => x.ok ? `متاح · ${x.avail.open} مفتوحة` : whyNot(x.avail, '').trim() || 'مش متاح';
-  const rows = opts.map(x => [{ text: `${x === main ? '⭐ ' : ''}${x.name.slice(0, 26)} · ${av(x)}`.slice(0, 60), callback_data: `ac:dp:${j.id}:${x.id}` }]);
+  const rows = opts.map(x => [{ text: `${x === main ? '⭐ ' : ''}${x.name.slice(0, 24)}${x.role ? ` (${x.role})` : ''} · ${av(x)}`.slice(0, 64), callback_data: `ac:dp:${j.id}:${x.id}` }]);
   const who = [...followers(f.batch_id), ...deciders(f.batch_id)].filter((u, i, a) => a.findIndex(x => String(x.tg_id) === String(u.tg_id)) === i);
   const text = `👨‍⚕️ مين هيشرح «${require('./clean').cleanTitle(f.title || f.file_name || '')}»؟ · دفعة ${b.code} · ${subj}\n${main ? `المقترح: ${dr(main.name)} (الدكتور الأساسي للمادة) · ${av(main)}` : 'مفيش دكتور أساسي محدد للمادة دي، اختار من تحت.'}\nبعد ما تختار، الملف هيروحله لوحده أول ما يجهز.`;
   for (const u of who) await bot().send(u.tg_id, text, { reply_markup: { inline_keyboard: rows } }).catch(() => null);
@@ -323,7 +344,7 @@ async function assign(f, opts = {}) {
   const b = batch(f.batch_id), sid = f.subject_id || (f.subject_name ? (one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id : null);
   const { main, rest } = candidates(f.batch_id, sid), subj = sid ? subjName(sid) : (f.subject_name || 'من غير مادة');
   if (main && main.ok) return sendTo(f, main.id, { why: 'الدكتور الأساسي للمادة' });
-  const alt = rest.find(x => x.ok);
+  const alt = main ? rest.find(x => x.ok) : null; // v2.46.10 the backup in order; nobody set → the team picks (no random doctor)
   const why = main ? whyNot(main.avail, main.name) : `مفيش دكتور أساسي محدد لمادة ${subj} في الدفعة دي`;
   const j = job('assign', f.batch_id, { main: main && main.id, alt: alt && alt.id, why, options: rest.slice(0, 5).map(x => x.id) }, { lfile_id: f.id, key: `assign:${f.id}` });
   if (!j) return;
@@ -365,6 +386,10 @@ async function decide(u, j, a, x = {}) {
   const LD = require('./leaders'), f = j.lfile_id ? one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) : null, l = j.lecture_id ? one('SELECT * FROM lectures WHERE id=?', j.lecture_id) : null, d = JSON.parse(j.data || '{}');
   if (j.kind === 'nxshow') return nxDecide(u, j, a, x, f, d);
   if (j.kind === 'nofile') return nofileDecide(u, j, a, x, d); // v2.46.7
+  if (j.kind === 'gagain') { // v2.46.10 a second guide for the same lecture: the supervisor approves (with the reason it was asked for)
+    if (a === 'no') { close(j, 'done', u.id, 'اترفض: مفيش دليل تاني'); if (d.by) { const r = one('SELECT tg_id FROM users WHERE id=?', d.by); if (r && r.tg_id) await bot().send(r.tg_id, `❌ طلب دليل تاني لـ «${d.title || ''}» اترفض من ${uname(u.id)}. راجع الدليل اللي اتعمل.`).catch(() => null); } return { ok: true, msg: 'اترفض ✓' }; }
+    if (a === 'ok') { close(j, 'done', u.id, 'اتوافق على دليل تاني'); await guideAgain(u, j.lfile_id ? { lfile_id: j.lfile_id } : { lecture_id: j.lecture_id }, d.reason, true); return { ok: true, msg: '⏳ الدليل التاني بيتعمل' }; }
+  }
   if (j.kind === 'oldsame') { // v2.40 the same file as last year's module
     if (a === 'reuse') { LD.act(u, f, 'reused'); close(j, 'done', u.id, 'نفس السنة اللي فاتت'); return { ok: true, msg: 'اتقفلت: نفس ملف السنة اللي فاتت (من غير شرح جديد)' }; }
     if (a === 'new') { close(j, 'done', u.id, 'كمّل'); await onFile(f, { pre: true, old: true }); return { ok: true, msg: 'تمام، كمّل عادي' }; }
@@ -452,7 +477,7 @@ async function onTeamCb(q, u) {
   if (k === 'gq' || k === 'gc') { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q); return bot().askGapNote(q.message.chat.id, j.id, k === 'gq' ? 'before' : 'cancelled'); } // v2.46.7
   if (k === 'fp') { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q); return bot().askPrice(q.message.chat.id, j.id); } // v2.46.7
   if (k === 'fx' && !q.reason) { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); await bot().answer(q); return bot().askSendWhy(q.message.chat.id, j.id, 'fx', '✍️ ليه رفضت؟ اكتب السبب في رسالة (هيوصل للي طلبها).'); }
-  const map = { fo: ['ok'], fx: ['no'], cs: ['same'], ce: ['extract'], cf: ['full'], cn: ['nxcopy'], cm: ['moved'], cl: ['ok'], co: ['orig'], cg: ['noguide'], gb: ['build'], gn: ['skip'], os: ['reuse'], on: ['new'], xs: ['show', { i: Number(did) }], xm: ['self'], xa: ['again'], pg: ['go'], pc: ['cancel'], ps: ['same'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], dp: ['pick', { doctor_id: Number(did) }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
+  const map = { fo: ['ok'], fx: ['no'], cs: ['same'], ce: ['extract'], cf: ['full'], cn: ['nxcopy'], cm: ['moved'], cl: ['ok'], co: ['orig'], ga: ['ok'], gx: ['no'], cg: ['noguide'], gb: ['build'], gn: ['skip'], os: ['reuse'], on: ['new'], xs: ['show', { i: Number(did) }], xm: ['self'], xa: ['again'], pg: ['go'], pc: ['cancel'], ps: ['same'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], dp: ['pick', { doctor_id: Number(did) }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
   if (!map) return bot().answer(q);
   try { const r = await decide(u, j, map[0], { ...(map[1] || {}), ...(q.reason ? { reason: q.reason } : {}) }); await bot().answer(q, '✓'); await bot().editKeyboard(q, []); return bot().send(q.message.chat.id, `✓ ${r.msg}`); }
   catch (e) { return bot().answer(q, e.message); }
@@ -580,6 +605,7 @@ async function onDelivered(lid, kind) {
   ensure(); const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l) return; const full = isAuto(l.batch_id), on = okOn(l.batch_id); if (!full && !on) return;
   if (kind === 'video') return on || cfg().video_auto ? videoAuto(l) : undefined;
   if (kind !== 'q') return;
+  if (L.notesOn()) return; // v2.46.10 the notes aren't reviewed by the AI (they're approved when they arrive)
   if (aiHeld()) return aiHold('qreview', l.id);
   const r = await reviewQ(l).catch(e => (console.error('ai review', e.message), null)); if (!r) return aiHeld() ? aiHold('qreview', l.id) : undefined; // no key → the supervisor approves as usual
   run('UPDATE lectures SET ai_q=?, ai_q_at=? WHERE id=?', JSON.stringify(r), Date.now(), l.id);
@@ -607,7 +633,7 @@ async function tryUpload(l, opts = {}) {
   if (pts.length) { for (const x of pts) { v = await bot().forwardFile(chan, x.file_id, 'video', `${cap}\nجزء ${x.n} من ${l.parts}`); if (!v) break; } } else v = await bot().forwardFile(chan, l.video_file, 'video', cap);
   if (!v) { run('UPDATE lectures SET up_chan=0 WHERE id=?', l.id); return false; }
   const gl = one('SELECT guide_id FROM lectures WHERE id=?', l.id) || {};
-  if (l.q_file && !l.no_q && !gl.guide_id) await bot().forwardFile(chan, l.q_file, 'doc', `📝 أسئلة: ${name}`);
+  if (l.q_file && !l.no_q && (L.notesOn() || !gl.guide_id)) await bot().forwardFile(chan, l.q_file, 'doc', L.notesOn() ? `📒 النوتس: ${name}` : `📝 أسئلة: ${name}`); // v2.46.10 the notes go with the lecture
   const gg = gl.guide_id ? require('./guide').get(gl.guide_id) : null;
   if (sp) await bot().sendFile('sendDocument', 'document', chan, fs.readFileSync(sp), `${name.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80) || 'lecture'} - ${gg ? require('./guide').fileLabel(gg) : 'summary'}.pdf`, `${gg ? require('./guide').fileAr(gg) : '📒 ملخص'}: ${name}`, 'application/pdf');
   D.audit && D.audit(null, 'ac_upload', { lecture: l.id }); return true;
@@ -703,7 +729,8 @@ async function summarize(lid, opts = {}) {
   if (!buf) buf = l.lec_path && fs.existsSync(l.lec_path) ? fs.readFileSync(l.lec_path) : null; if (!buf && l.lec_file) buf = await download(l.lec_file);
   if (!buf) throw Object.assign(new Error('مفيش ملف للمحاضرة أقدر أقراه (PDF أو PowerPoint أو Word)'), { status: 400 });
   const chips = [l.module_name && require('./clean').cleanTitle(l.module_name), (one('SELECT name FROM subjects WHERE id=?', l.subject_id) || {}).name, l.type === 'practical' ? 'Practical' : l.type === 'revision' ? 'Revision' : null].filter(Boolean);
-  const g = await G.build({ buf, name, mime, title: require('./clean').cleanTitle(l.name), chips, lecture_id: l.id, batch_id: l.batch_id, bigOk: opts.bigOk !== false, batch: !!opts.batch, model: opts.model || null, fresh: !!opts.fresh, mode: opts.mode && opts.mode !== 'clean' ? opts.mode : (G.modeOf(l.batch_id) === 'clean' ? 'full' : undefined) });
+  const g = await G.build({ buf, name, mime, title: require('./clean').cleanTitle(l.name), chips, lecture_id: l.id, batch_id: l.batch_id, bigOk: opts.bigOk !== false, batch: !!opts.batch, model: opts.model || null, fresh: !!opts.fresh, again: !!opts.again, mode: opts.mode && opts.mode !== 'clean' ? opts.mode : (G.modeOf(l.batch_id) === 'clean' ? 'full' : undefined) });
+  if (g.busy) return { id: l.id, name: l.name, busy: true, guide_id: g.id };
   if (g.batch) return { id: l.id, name: l.name, batch: true, guide_id: g.id };
   if (g.big) throw Object.assign(new Error(`الملف كبير (${g.estimate.slides} سلايد ≈ ${g.estimate.usd}$). وافق عليه من «دليل المحاضرة»`), { status: 409, big: g.estimate });
   G.attach(g.id, l.id);
@@ -864,7 +891,7 @@ async function tick() {
       const ex = one('SELECT * FROM module_exams WHERE module_id=? AND date>=? ORDER BY date', m.id, day), soon = ex && (Date.parse(ex.date) - L.dayStart()) / L.DAY <= c.rev_before;
       const due = setting('rev3_on') === '0' && since.length >= 4 && (soon || !lastRev || Date.now() - lastRev.sent_at > c.rev_days * L.DAY); // v2.45 replaced by «every doctor, every 3 lectures» (rev3.js) unless it's turned off
       if (due) { const subjCount = {}; for (const l of since) if (l.subject_id) subjCount[l.subject_id] = (subjCount[l.subject_id] || 0) + 1; const sid = Number(Object.entries(subjCount).sort((a, b) => b[1] - a[1])[0]?.[0]) || null;
-        const { main, rest } = candidates(bid, sid), doc = (main && main.ok ? main : rest.find(x => x.ok)) || main || rest[0];
+        const { main, rest } = candidates(bid, sid), doc = main ? (main.ok ? main : rest.find(x => x.ok) || main) : null; // v2.46.10 nobody set for the subject → no random doctor
         const j = job('rev', bid, { name: `مراجعة ${m.name}${soon ? ' قبل الامتحان' : ''} (${since.length} محاضرة)`, covers: since.map(l => l.id), module_id: m.id, subject_id: sid, doctor_id: doc && doc.id }, { key: `rev:${m.id}:${since[since.length - 1].id}` });
         if (j) await tellAll(bid, `🔁 مسؤول المراجعات: مراجعة ${soon ? 'قبل امتحان' : 'دورية'} · دفعة ${b.code} · ${m.name}\nفيه ${since.length} محاضرة من غير مراجعة:\n${since.slice(0, 12).map(l => '• ' + l.name).join('\n')}${since.length > 12 ? '\n…' : ''}${doc ? `\n\nاقتراحي: ${dr(doc.name)}` : ''}`, { inline_keyboard: [...(doc ? [[{ text: `✅ ابعت المراجعة لـ ${doc.name.slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }]] : []), [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }); }
 
@@ -909,8 +936,9 @@ function batchSubjects(bid) { const ids = new Set();
   const list = [...ids].filter(Boolean).map(id => one('SELECT id, name FROM subjects WHERE id=? AND active=1', id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
   return list.length ? list : all('SELECT id, name FROM subjects WHERE active=1 ORDER BY name'); }
 function teamDoctors(f) { const sid = sidOf(f), { main, rest } = candidates(f.batch_id, sid), lr = learnedDoctor(f.batch_id, sid);
-  let list = [main, ...rest].filter(Boolean).slice(0, 8).map(x => ({ id: x.id, name: x.name, main: x === main, ok: !!x.ok, open: (x.avail || {}).open || 0 }));
-  if (lr) { let x = list.find(d => d.id === lr.to_id); if (!x) { const u = one("SELECT id, name FROM users WHERE id=? AND active=1 AND role='doctor'", lr.to_id); if (!u) return list; const a = L.docAvail(u.id); x = { id: u.id, name: u.name, ok: !a.suspended, open: a.open || 0 }; } list = [{ ...x, main: true, learned: lr.n }, ...list.filter(d => d.id !== x.id).map(d => ({ ...d, main: false }))]; }
+  let list = [main, ...rest].filter(Boolean).slice(0, main ? 8 : 40).map(x => ({ id: x.id, name: x.name, main: x === main, ok: !!x.ok, open: (x.avail || {}).open || 0 }));
+  list = list.map(d => ({ ...d, role: ([main, ...rest].find(x => x && x.id === d.id) || {}).role || null }));
+  if (lr) { const x = list.find(d => d.id === lr.to_id); if (x && !x.main) x.learned = lr.n; } // v2.46.10 the main doctor stays the suggestion; the one the team picked twice is only marked
   return list; }
 function logChange(u, f, kind, from, to, reason) { ensure(); run('INSERT INTO ld_changes(lfile_id,kind,from_id,to_id,reason,by_id,at,batch_id,subject_id) VALUES(?,?,?,?,?,?,?,?,?)', f.id, kind, from || null, to || null, String(reason || '').slice(0, 500), u.id, Date.now(), kind === 'batch' ? to : f.batch_id, sidOf(f)); }
 function changesView(u) { ensure(); const ids = L.batchIds(u), inB = ids ? ` AND c.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : '';
@@ -923,6 +951,9 @@ async function teamGo(u, fid, did, x = {}) {
   if (!['new', 'sup'].includes(f.status)) throw Object.assign(new Error('الملف ده اتصرف فيه خلاص'), { status: 400 });
   if (!(u.role === 'admin' || ['supervisor', 'coordinator'].includes(u.role) && (L.batchIds(u) || []).includes(f.batch_id))) throw Object.assign(new Error('مش مسموح'), { status: 403 });
   if (!f.file_id && !f.path) throw Object.assign(new Error('ده لينك مش ملف: ابعته يدوي'), { status: 400 });
+  { const st = teamState(f), g0 = st && st.g;
+    if (st) { if (x.again) return guideAgain(u, { lfile_id: f.id }, x.reason); // v2.46.10 pressed again: no second guide without a reason (+ the supervisor)
+      throw Object.assign(new Error(st.msg), { status: 409, guide_exists: true }); } }
   // v2.46 another batch / not the suggested doctor → the reason is required and kept
   const reason = String(x.reason || '').trim();
   if (x.batch_id && Number(x.batch_id) !== f.batch_id) { const nb = Number(x.batch_id), ids = L.batchIds(u); if (ids && !ids.includes(nb)) throw Object.assign(new Error('الدفعة دي مش بتاعتك'), { status: 403 }); if (!one('SELECT 1 x FROM batches WHERE id=? AND active=1', nb)) throw Object.assign(new Error('الدفعة مش موجودة'), { status: 400 });
@@ -931,8 +962,8 @@ async function teamGo(u, fid, did, x = {}) {
     if (!sid) throw Object.assign(new Error('اختار المادة الأول'), { status: 400, need_subject: true });
     if (Number(x.subject_id) && Number(x.subject_id) !== sidOf(f)) { const sn = one('SELECT name FROM subjects WHERE id=?', sid); if (!sn) throw Object.assign(new Error('المادة مش موجودة'), { status: 400 }); run('UPDATE lfiles SET subject_id=?, subject_name=? WHERE id=?', sid, sn.name, f.id); Object.assign(f, { subject_id: sid, subject_name: sn.name }); } }
   { const sug = teamDoctors(f).find(d => d.main); if (did && sug && Number(did) !== sug.id) { if (reason.length < 3) throw Object.assign(new Error(`اكتب سبب اختيار دكتور غير المقترح (${sug.name})`), { status: 400, need_reason: true }); logChange(u, f, 'doctor', sug.id, Number(did), reason); } }
-  const ds = teamDoctors(f), d = did ? ds.find(x => x.id === Number(did)) || (one("SELECT id, name FROM users WHERE id=? AND role='doctor' AND active=1", did)) : ds.find(x => x.main && x.ok) || ds.find(x => x.ok) || ds[0];
-  if (!d) throw Object.assign(new Error('مفيش دكتور للمادة دي: اختار دكتور'), { status: 400 });
+  const ds = teamDoctors(f), d = did ? ds.find(x => x.id === Number(did)) || (one("SELECT id, name FROM users WHERE id=? AND role='doctor' AND active=1", did)) : ds.find(x => x.main && x.ok) || (ds.some(x => x.main) ? ds.find(x => x.ok) || ds[0] : null); // v2.46.10 nobody set for the subject → the team picks
+  if (!d) throw Object.assign(new Error('مفيش دكتور أساسي للمادة دي: اختار الدكتور'), { status: 400 });
   try { run('UPDATE lfiles SET team_go_at=COALESCE(team_go_at,?), team_go_by=COALESCE(team_go_by,?) WHERE id=?', Date.now(), u.id, f.id); } catch { /* */ } // v2.46.7 the moment he pressed «كمّل تلقائي» (his task is done; the rest is the platform's)
   run('UPDATE lfiles SET doc_ok=?, wait_doc=NULL WHERE id=?', d.id, f.id); try { run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result='الفريق يكمّلها' WHERE lfile_id=? AND kind IN ('docpick','pre','cmp','match') AND status='pending'", Date.now(), u.id, f.id); } catch { /* */ }
   const aid = D.aid(); setImmediate(() => D.withAcademy(aid, async () => { const f2 = one('SELECT * FROM lfiles WHERE id=?', f.id); if (f2) await cleanStep(f2, { noAsk: true }); }).catch(e => console.error('team go', e.message))); /* v2.46.5 a file removed meanwhile is skipped */
@@ -958,4 +989,4 @@ async function fixMissed(u, jid, slide, hint) {
   if (u.tg_id) await reviewSend(nf, j, g && g.status === 'done' ? g : null, nf.clean_title || nf.title, r.report, [u], null).catch(() => null);
   return { ok: r.changed, report: r.report };
 }
-module.exports = { tellAll, markGap, gapMarks, nofileRequest, NOFILE, setting, okOn, autoCheck, autoProblem, nxShowStart, nxCands, nxState, canDecide, sendWhy, batchSubjects, sidOf, fixMissed, learnedDoctor, logChange, changesView, teamDoctors, teamGo, prepManual, _job: (...a) => job(...a), followers, deciders, cmpStep, cmpOn, levels, LEVEL_DEF, hiddenSubjects, removeSubject, matchTh, matchFile, textOfRef, askDoctor, mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };
+module.exports = { teamState, guideAgain, guideNow, guideBusyMsg, tellAll, markGap, gapMarks, nofileRequest, NOFILE, setting, okOn, autoCheck, autoProblem, nxShowStart, nxCands, nxState, canDecide, sendWhy, batchSubjects, sidOf, fixMissed, learnedDoctor, logChange, changesView, teamDoctors, teamGo, prepManual, _job: (...a) => job(...a), followers, deciders, cmpStep, cmpOn, levels, LEVEL_DEF, hiddenSubjects, removeSubject, matchTh, matchFile, textOfRef, askDoctor, mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };

@@ -225,7 +225,18 @@ function balance(mcqs, seed) {
     const opts = [...q.options]; [opts[cur], opts[want]] = [opts[want], opts[cur]]; return { ...q, options: opts, answer: L_[want] };
   });
 }
-const counts = n => (n <= 12 ? [8, 1] : n <= 30 ? [12, 1] : n <= 50 ? [15, 2] : [20, 2]);
+// v2.46.10 more MCQs and cases (settings: «عدد الأسئلة»): [up to N slides, MCQs, cases]
+const Q_COUNTS_DEF = [[12, 12, 2], [30, 18, 2], [50, 25, 3], [9999, 30, 4]];
+function qCounts() { try { const v = JSON.parse(setting('q_counts') || 'null'); if (Array.isArray(v) && v.length && v.every(r => Array.isArray(r) && r.length === 3 && r.every(x => Number(x) >= 0))) return v.map(r => r.map(Number)).sort((a, b) => a[0] - b[0]); } catch { /* default */ } return Q_COUNTS_DEF; }
+const counts = n => { const t = qCounts(), r = t.find(x => n <= x[0]) || t[t.length - 1]; return [r[1], r[2]]; };
+// v2.46.10 questions INSIDE the lecture: after each part (a topic, a few slides), 1-2 MCQs on that part only, to tie it together while the doctor explains
+const CHECKS = nPages => `checks: split the lecture into its natural parts (by topic, about every ${nPages > 40 ? '6-8' : '4-6'} slides; never cut a topic in the middle). After the LAST slide of each part put 1 or 2 MCQs (or one short clinical mini-case question when the part is clinical) about THAT part only, testing understanding in the exam's style. "after" is the number of the last slide of the part. These are different from the end MCQs (never the same question). Each with the answer letter and a one-line "why".`;
+const CHECKS_JSON = `"checks":[{"after":5,"part":"short topic name","mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":".."}]}]`;
+function cleanChecks(j, nPages) { const okQ = x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim()) && 'ABCDEFGH'.indexOf(String(x.answer).trim().toUpperCase()) < x.options.length;
+  const seen = new Set((j.mcqs || []).map(m => String(m.q || '').trim().toLowerCase()));
+  j.checks = (Array.isArray(j.checks) ? j.checks : []).map(c => ({ after: Math.round(Number(c && c.after)), part: String((c && c.part) || '').slice(0, 80), mcqs: (c && c.mcqs || []).filter(okQ).filter(m => !seen.has(String(m.q).trim().toLowerCase())).slice(0, 2).map(m => ({ ...m, answer: String(m.answer).trim().toUpperCase() })) }))
+    .filter(c => c.after >= 1 && (!nPages || c.after <= nPages) && c.mcqs.length).sort((a, b) => a.after - b.after).filter((c, i, a) => !i || c.after !== a[i - 1].after);
+  return j; }
 const HY = 'high_yield: 7 to 10 SHORT points only (one line each, the things a student must remember before the exam). Never more than 10.';
 async function wrapUp(title, slides, text, nPages, meter, mix = mixFor(null), qm = null, noQ = false) { // intro, high-yield, MCQs, cases (text only: cheap)
   if (noQ) return summaryOnly(title, slides, text, meter, qm);
@@ -236,15 +247,16 @@ ${slides.length ? '' : 'There are no slide pictures: also write the explanation 
 Write about ${q} MCQs (more or fewer only if the lecture clearly needs it; answer clearly stated in the lecture, a short "why") and ${c} clinical case${c > 1 ? 's' : ''} with 2-4 questions each and their answers. Mix recall and understanding; no trick questions.
 ${MCQ_RULES}
 ${mixText(q, mix)}
+${CHECKS(nPages || slides.length)}
 focus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page: the most important things and the common confusions of THIS lecture.
 ${HY}
-Return JSON only: {"title":"lecture title","intro_ar":"one Egyptian Arabic sentence about the lecture","high_yield":["7-10 short points, English"],"focus_ar":["3-5 Egyptian Arabic lines: what to focus on, common confusions"],${slides.length ? '' : '"sections":[{"heading":"..","text":"..","points":[".."],"table":{"head":[".."],"rows":[[".."]]},"focus_ar":".."}],'}"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}]}`;
-  const j = await ask(SYS_Q, [{ type: 'text', text: ask1 }], 9000, meter, qm);
+Return JSON only: {"title":"lecture title","intro_ar":"one Egyptian Arabic sentence about the lecture","high_yield":["7-10 short points, English"],"focus_ar":["3-5 Egyptian Arabic lines: what to focus on, common confusions"],${slides.length ? '' : '"sections":[{"heading":"..","text":"..","points":[".."],"table":{"head":[".."],"rows":[[".."]]},"focus_ar":".."}],'}"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}],${CHECKS_JSON}}`;
+  const j = await ask(SYS_Q, [{ type: 'text', text: ask1 }], 16000, meter, qm);
   if (Array.isArray(j.high_yield)) j.high_yield = j.high_yield.slice(0, 10);
   j.mcqs = (j.mcqs || []).filter(x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim()) && 'ABCDEFGH'.indexOf(String(x.answer).trim().toUpperCase()) < x.options.length).map(x => ({ ...x, answer: String(x.answer).trim().toUpperCase() }));
   j.mcqs = balance(gradeQs(j.mcqs), title);
   j.cases = (j.cases || []).filter(x => x && x.scenario && (x.questions || []).length);
-  return j;
+  return cleanChecks(j, nPages || slides.length);
 }
 const SYS_Q = 'You are a careful medical educator who writes accurate exam questions. Output JSON only.';
 // v2.45 «تنظيف + تلخيص» (no questions): only the intro, the high-yield points and the focus lines after the slides
@@ -281,12 +293,13 @@ ${STYLE}
 This file is QUESTIONS ONLY (the students study the slides with the doctor's video). Write about ${q} MCQs that cover the whole lecture from start to end (every important slide gets at least one question; answer clearly stated in the lecture, a short "why" that teaches the point) and ${c} NEW clinical case${c > 1 ? 's' : ''} (not copied from the slides) with 2-4 questions each and their answers.
 ${MCQ_RULES}
 ${mixText(q, mix)}
+${CHECKS(nPages)}
 focus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page: the most important things and the common confusions of THIS lecture.
-Return JSON only: {"title":"lecture title","intro_ar":"one Egyptian Arabic sentence about the lecture","focus_ar":[".."],"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}]}`;
+Return JSON only: {"title":"lecture title","intro_ar":"one Egyptian Arabic sentence about the lecture","focus_ar":[".."],"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}],${CHECKS_JSON}}`;
 }
 async function qOnly(title, text, nPages, meter, mix, qm = null) {
-  const j = await ask(SYS_Q, [{ type: 'text', text: qOnlyPrompt(title, text, nPages, mix) }], 9000, meter, qm);
-  return cleanQs(j, title);
+  const j = await ask(SYS_Q, [{ type: 'text', text: qOnlyPrompt(title, text, nPages, mix) }], 16000, meter, qm);
+  return cleanChecks(cleanQs(j, title), nPages);
 }
 function cleanQs(j, title) {
   j.mcqs = balance(gradeQs((j.mcqs || []).filter(x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim()) && 'ABCDEFGH'.indexOf(String(x.answer).trim().toUpperCase()) < x.options.length).map(x => ({ ...x, answer: String(x.answer).trim().toUpperCase() }))), title);
@@ -322,20 +335,30 @@ function modelFor(uniId) { let m = {}; try { m = JSON.parse(setting('guide_model
 function uniOfBatch(bid) { const b = bid ? one('SELECT university_id FROM batches WHERE id=?', bid) : null; return b ? b.university_id : null; }
 const get = id => { ensure(); return one('SELECT * FROM guides WHERE id=?', id); };
 // opts: { buf, name, mime, title, chips, lfile_id, lecture_id, bigOk }
-async function build(opts) {
+// the guide this file / lecture already has (done with its PDF, or being made now). Left «working» by a restart → marked stopped (it starts over)
+function existingGuide(o) { ensure(); const w = o.lfile_id ? ['lfile_id=?', o.lfile_id] : o.lecture_id ? ['(lecture_id=? OR lfile_id IN (SELECT id FROM lfiles WHERE lecture_id=?))', o.lecture_id, o.lecture_id] : null; if (!w) return null;
+  let ex = null; try { ex = one(`SELECT * FROM guides WHERE ${w[0]} AND status IN ('working','batch','done') ORDER BY id DESC`, ...w.slice(1)); } catch { return null; }
+  if (ex && ex.status === 'done' && !(ex.pub_path && fs.existsSync(ex.pub_path))) return null;
+  if (ex && ex.status === 'working' && !BUILDING.has(ex.id)) { run("UPDATE guides SET status='error', error='وقف في النص، اتعمل من تاني', updated_at=? WHERE id=?", Date.now(), ex.id); return null; }
+  return ex; }
+const BUILDING = new Set(); // v2.46.10 guides being made right now in this process (one «working» left from before a restart is stuck, not busy)
+async function build(opts) { try { return await build0(opts); } finally { if (opts && opts._gid) BUILDING.delete(opts._gid); } }
+async function build0(opts) {
   ensure(); const CL = require('./claude'); if (!CL.enabled()) throw err('مفتاح الـ AI مش متظبط');
   if (CL.blocked()) throw err('مفتاح الـ AI واقف', 503, { held: true });
   if (CL.kindBlocked && CL.kindBlocked('guide')) throw err('حد ملفات المحاضرات للشهر ده خلص (الإعدادات ← الذكاء الاصطناعي)', 503, { held: true });
   const buf = opts.buf; if (!buf || !buf.length) throw err('مفيش ملف للمحاضرة');
   const cfg = cfgOf(opts.batch_id, opts.uni_id, opts.model ? String(opts.model).slice(0, 60) : null), kind = MODES.includes(opts.mode) ? opts.mode : cfg.mode;
   if (kind === 'clean') throw err('الدفعة دي متظبطة على «تنظيف بس»: مفيش دليل يتعمل', 400, { cleanOnly: true });
+  // v2.46.10 one guide per lecture: one already done / being made → that one (a second one only with opts.again: a reason, approved)
+  if (!opts.again) { const ex = existingGuide(opts); if (ex) return { ...ex, existing: true, busy: ex.status !== 'done' }; }
   const fresh = !!(opts.fresh || opts.model); // v2.45 «جرّب بموديل تاني» really makes it again (no old guide, no saved slide notes)
   const h = sha(buf), T = Date.now(), old = fresh ? null : one("SELECT * FROM guides WHERE sha=? AND status='done' AND doc_path IS NOT NULL AND COALESCE(kind,'full')=? ORDER BY id DESC", h, kind);
   if (old && fs.existsSync(old.doc_path) && fs.existsSync(old.pub_path)) { // same lecture file as before: reuse it (no cost)
     const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,slides,json,dir,doc_path,pub_path,cost,reused_from,created_at,updated_at) VALUES(?,?,?,?,'done',?,?,?,?,?,0,?,?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || old.title, old.slides, old.json, old.dir, old.doc_path, old.pub_path, old.id, T, T).lastInsertRowid);
     return { ...get(id), reused: true };
   }
-  const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,kind,created_at,updated_at) VALUES(?,?,?,?,'working',?,?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || '', kind, T, T).lastInsertRowid);
+  const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,kind,created_at,updated_at) VALUES(?,?,?,?,'working',?,?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || '', kind, T, T).lastInsertRowid); BUILDING.add(id); opts._gid = id;
   const dir = path.join(dataDir(), `a${D.aid()}-g${id}`); fs.mkdirSync(dir, { recursive: true }); run('UPDATE guides SET dir=? WHERE id=?', dir, id);
   const meter = { ref: opts.title || '' }, mq = { ref: opts.title || '' }, uni = cfg.uni, em = cfg.model, qm = cfg.qmodel,
     main = (CL.aiCfg() || {}).model, stats = { lib: 0, text: 0 };
@@ -346,7 +369,7 @@ async function build(opts) {
     const title = opts.title || 'Lecture';
     if (kind === 'questions') { // v2.41 questions only: text of the slides → MCQs + new cases (cheap: one call, no pictures)
       if (opts.batch && CL.canBatch()) { const ctx = { qonly: true, mix: mixFor(uni), title, text: pagesText(sl).slice(0, 150000), pages: sl.pages.map(p => ({ n: p.n })), opts: { chips: opts.chips, lecture_id: opts.lecture_id } };
-        const bid = await CL.batchSubmit([{ id: 'wrap', system: sysOf(SYS_Q), content: [{ type: 'text', text: qOnlyPrompt(title, ctx.text, sl.pages.length, ctx.mix) }], maxTokens: 9000 }]);
+        const bid = await CL.batchSubmit([{ id: 'wrap', system: sysOf(SYS_Q), content: [{ type: 'text', text: qOnlyPrompt(title, ctx.text, sl.pages.length, ctx.mix) }], maxTokens: 16000 }]);
         run("UPDATE guides SET status='batch', mode='batch', phase='wrap', batch_id=?, ctx=?, updated_at=? WHERE id=?", bid, JSON.stringify(ctx), Date.now(), id); return { ...get(id), batch: true }; }
       const j = await qOnly(title, pagesText(sl), sl.pages.length, mq, mixFor(uni), qm); j.title = j.title || title; polish(j); require('./autocoord').scrub(j);
       j.slides = sl.pages.map(p => ({ n: p.n })); // the clean slides as they are, the questions after them (doctor: clean copy · platform: our logo)
@@ -384,9 +407,9 @@ async function batchStart(id, sl, title, opts, o) {
 function wrapPrompt(title, slides, text, nPages, mix = mixFor(null)) { // same words as wrapUp (kept in one place)
   const [q, c] = counts(nPages || Math.ceil((text || '').length / 1200));
   const notes = slides.map(s => `#${s.n} ${s.heading || ''}: ${[s.text, ...(s.points || [])].filter(Boolean).join(' | ')}`).join('\n').slice(0, 60000);
-  return `Lecture: «${title}».\n\nExplanation of the slides:\n${notes}\n\nText of the lecture file:\n${String(text || '').slice(0, 60000)}\n\n${RULES}\n${slides.length ? '' : 'There are no slide pictures: also write the explanation itself as 4 to 10 sections.\n'}${STYLE}\nWrite about ${q} MCQs (answer clearly stated in the lecture, a short "why") and ${c} clinical case${c > 1 ? 's' : ''} with 2-4 questions each and their answers.\n${MCQ_RULES}\n${mixText(q, mix)}\nfocus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page.\nReturn JSON only: {"title":"lecture title","intro_ar":"..","high_yield":[".."],"focus_ar":[".."],${slides.length ? '' : '"sections":[{"heading":"..","text":"..","points":[".."]}],'}"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}]}`;
+  return `Lecture: «${title}».\n\nExplanation of the slides:\n${notes}\n\nText of the lecture file:\n${String(text || '').slice(0, 60000)}\n\n${RULES}\n${slides.length ? '' : 'There are no slide pictures: also write the explanation itself as 4 to 10 sections.\n'}${STYLE}\nWrite about ${q} MCQs (answer clearly stated in the lecture, a short "why") and ${c} clinical case${c > 1 ? 's' : ''} with 2-4 questions each and their answers.\n${MCQ_RULES}\n${mixText(q, mix)}\n${CHECKS(nPages || slides.length)}\nfocus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page.\nReturn JSON only: {"title":"lecture title","intro_ar":"..","high_yield":[".."],"focus_ar":[".."],${slides.length ? '' : '"sections":[{"heading":"..","text":"..","points":[".."]}],'}"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}],${CHECKS_JSON}}`;
 }
-const wrapReq = ctx => ({ id: 'wrap', system: sysOf(SYS_Q), content: [{ type: 'text', text: wrapPrompt(ctx.title, ctx.slides || [], ctx.text, ctx.pages.length, ctx.mix || mixFor(null)) }], maxTokens: 9000 });
+const wrapReq = ctx => ({ id: 'wrap', system: sysOf(SYS_Q), content: [{ type: 'text', text: wrapPrompt(ctx.title, ctx.slides || [], ctx.text, ctx.pages.length, ctx.mix || mixFor(null)) }], maxTokens: 16000 });
 async function batchTick() {
   ensure(); const CL = require('./claude');
   // v2.40 platform copies made before the lighter watermark were 5-15 MB: make them again (no AI, one per run)
@@ -405,9 +428,9 @@ async function batchTick() {
         run("UPDATE guides SET phase='wrap', batch_id=?, ctx=?, cost_explain=COALESCE(cost_explain,0)+?, updated_at=? WHERE id=?", bid, JSON.stringify(ctx), meter.cost || 0, Date.now(), g.id); continue;
       }
       let j = r.results.wrap && parse(r.results.wrap.text);
-      if (ctx.qonly) { j = j ? cleanQs(j, ctx.title) : await qOnly(ctx.title, ctx.text, ctx.pages.length, meter, ctx.mix); j.slides = (ctx.pages || []).map(p => ({ n: p.n })); }
+      if (ctx.qonly) { j = j ? cleanChecks(cleanQs(j, ctx.title), (ctx.pages || []).length) : await qOnly(ctx.title, ctx.text, ctx.pages.length, meter, ctx.mix); j.slides = (ctx.pages || []).map(p => ({ n: p.n })); }
       else if (!j) j = await wrapUp(ctx.title, ctx.slides || [], ctx.text, ctx.pages.length, meter, ctx.mix);
-      else if (!ctx.qonly) { j.mcqs = balance(gradeQs(j.mcqs || []).filter(x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim())).map(x => ({ ...x, answer: String(x.answer).trim().toUpperCase() })), ctx.title); j.cases = (j.cases || []).filter(x => x && x.scenario && (x.questions || []).length); }
+      else if (!ctx.qonly) { j.mcqs = balance(gradeQs(j.mcqs || []).filter(x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim())).map(x => ({ ...x, answer: String(x.answer).trim().toUpperCase() })), ctx.title); j.cases = (j.cases || []).filter(x => x && x.scenario && (x.questions || []).length); cleanChecks(j, (ctx.pages || []).length); }
       if (!ctx.qonly) j.slides = ctx.slides || []; j.title = j.title || ctx.title; polish(j); require('./autocoord').scrub(j);
       const paths = await render(g, j, ctx.opts || {});
       run("UPDATE guides SET status='done', json=?, doc_path=?, pub_path=?, cost_q=?, lib_hits=?, text_slides=?, title=?, ctx=NULL, error=NULL, updated_at=? WHERE id=?", JSON.stringify(j), paths.doc_path, paths.pub_path, meter.cost || 0, (ctx.stats || {}).lib || 0, (ctx.stats || {}).text || 0, j.title, Date.now(), g.id);
@@ -454,7 +477,7 @@ function attach(gid, lid) {
   run('UPDATE guides SET lecture_id=COALESCE(lecture_id,?) WHERE id=?', lid, gid);
   run('UPDATE lectures SET guide_id=?, ai_sum=?, sum_path=? WHERE id=?', gid, g.json, g.pub_path, lid);
   let hasQ = true; try { hasQ = (JSON.parse(g.json || '{}').mcqs || []).length > 0; } catch { /* */ } // v2.45 «تنظيف + تلخيص» has no questions → the doctor still sends the questions file
-  try { if (hasQ && (!l.q_at || !l.q_file)) run('UPDATE lectures SET no_q=1, q_at=COALESCE(q_at,sent_at), q_ok_at=COALESCE(q_ok_at,?) WHERE id=? AND settlement_id IS NULL', Date.now(), lid); } catch (e) { console.error('guide noq', e.message); } // v2.43 its questions are in the guide
+  try { if (hasQ && setting('notes_on') === '0' && (!l.q_at || !l.q_file)) run('UPDATE lectures SET no_q=1, q_at=COALESCE(q_at,sent_at), q_ok_at=COALESCE(q_ok_at,?) WHERE id=? AND settlement_id IS NULL', Date.now(), lid); } catch (e) { console.error('guide noq', e.message); } // v2.43 its questions are in the guide
   bankAdd(g, l); return g;
 }
 function bankAdd(g, l) {
@@ -512,4 +535,4 @@ async function askQuestions(ids) { const bot = require('./bot'), L = require('./
 // v2.46 the clean file was fixed (a missed logo): the slide pictures of the guide are made again from it, no AI (the explanations stay)
 async function reslide(gid, buf, name, mime) { ensure(); const g = get(gid); if (!g || g.status !== 'done' || !g.dir) return null; fs.mkdirSync(g.dir, { recursive: true });
   for (const f of fs.readdirSync(g.dir).filter(f => /^s-\d+\.(jpg|png)$/.test(f))) fs.unlinkSync(path.join(g.dir, f)); await slidesOf(buf, name, mime, g.dir); return rerender(gid); }
-module.exports = { reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };
+module.exports = { qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };

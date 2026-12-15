@@ -141,7 +141,7 @@ async function pushMcp(j, l, p, fail, forceCourse) {
     // v2.42 a lecture on several videos → one Nerdio video per part, in order («… - جزء 1 من 3»)
     const pts = l.parts > 1 ? all('SELECT n, file_id FROM lecture_parts WHERE lecture_id=? ORDER BY n', l.id) : [];
     const items = pts.length ? pts.map(x => [x.n === 1 ? 'video' : `video${x.n}`, 'VIDEO', `${p.title} - جزء ${x.n} من ${l.parts}`, () => NX().tgToFile(x.file_id, '.mp4'), 'video/mp4', `part${x.n}.mp4`]) : [['video', 'VIDEO', p.title, () => NX().tgToFile(l.video_file, '.mp4'), 'video/mp4', 'lecture.mp4']];
-    if (p.has.questions) items.push(['questions', 'PDF', `MCQ ${p.title}`, () => NX().tgToFile(l.q_file, '.pdf'), 'application/pdf', 'mcq.pdf']);
+    if (p.has.questions) { const nt = require('./logic').notesOn() && (l.q_at || 0) >= Number(setting('notes_from') || 0); items.push(['questions', 'PDF', nt ? `Notes - ${p.title}` : `MCQ ${p.title}`, () => NX().tgToFile(l.q_file, '.pdf'), 'application/pdf', nt ? 'notes.pdf' : 'mcq.pdf']); } // v2.46.10 the doctor's notes
     if (p.has.summary && require('node:fs').existsSync(l.sum_path)) items.push(['summary', 'PDF', p.guide ? `${p.gkind === 'questions' ? 'Lecture + Questions' : 'Lecture Guide'} - ${p.title}` : `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', p.guide ? 'guide.pdf' : 'notes.pdf']);
     for (const [k, type, title, get, mime, fname] of items) {
       if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] || 'exists'; continue; }
@@ -150,10 +150,28 @@ async function pushMcp(j, l, p, fail, forceCourse) {
       done[k] = await NX().uploadContent({ courseId, sectionId: section.id, title, type, file: f, mime, shareable: dlOn('lectures'), filename: `${p.title.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - ${fname}` }); save();
     }
     if (done.video_skipped) run('UPDATE nerdio_jobs SET error=? WHERE id=?', '⚠️ ' + done.video_skipped, j.id);
+    await quizFor(j, l, done, save, p.title).catch(e => { done.quiz_err = String(e.message).slice(0, 200); save(); }); // v2.46.10 the quiz goes up with it (never stops the lecture)
     j._done = done; return true;
   } catch (e) { return fail(e.message); } finally { for (const f of tmp) try { require('node:fs').unlinkSync(f); } catch { /* gone */ } }
 }
 const ensureSec = (...a) => NX().ensureSection(...a);
+// v2.46.10 the end MCQs (+ the cases as written questions) of the lecture's guide → a quiz in the same Nerdio section, published at once. Once per lecture
+function quizQs(g) { let j = {}; try { j = JSON.parse(g.json || '{}'); } catch { return []; }
+  const L8 = 'ABCDEFGH', qs = (j.mcqs || []).filter(m => m && m.q && (m.options || []).length >= 2).map(m => ({ type: 'MCQ', text: String(m.q), options: m.options.map(String), correctOptionIndex: Math.max(0, L8.indexOf(String(m.answer || 'A').toUpperCase())), explanation: m.why ? String(m.why) : null }));
+  for (const c of j.cases || []) (c.questions || []).forEach((q, i) => qs.push({ type: 'WRITTEN', text: `${String(c.scenario || '')}\n\n${String(q)}`, modelAnswer: (c.answers || [])[i] ? String(c.answers[i]) : null }));
+  return qs; }
+async function quizFor(j, l, done, save, title) {
+  if (done.quiz || setting('nx_quiz_on') === '0' || !done.section || (done.quiz_tries || 0) >= 3) return false; done.quiz_tries = (done.quiz_tries || 0) + (done.quiz_err ? 1 : 0);
+  const lg = one('SELECT guide_id FROM lectures WHERE id=?', l.id) || {}, g = lg.guide_id ? one("SELECT * FROM guides WHERE id=? AND status='done'", lg.guide_id) : null; if (!g) return false; // the guide comes later → the tick tries again
+  const qs = quizQs(g); if (!qs.length) { done.quiz = 'no-questions'; save(); return false; }
+  const settings = { title: `Quiz · ${title || l.name}`.slice(0, 180), type: 'ORDINARY', timeZone: 'Africa/Cairo', isHidden: false, publishedAt: new Date().toISOString(), questions: qs };
+  let r; try { r = await NX().tool('change_dashboard', { action: 'post:sections/[id]/quizzes', parameters: { id: done.section }, form: { fields: { settings: JSON.stringify(settings) } } }); }
+  catch (e) { if (!/form|multipart|settings/i.test(e.message)) throw e; r = await NX().change('post:sections/[id]/quizzes', { id: done.section }, settings); }
+  done.quiz = (r && (r.id || (r.quiz && r.quiz.id) || (r.data && r.data.id))) || 'created'; delete done.quiz_err; save(); D.audit && D.audit(null, 'nerdio_quiz', { lecture: l.id, n: qs.length }); return true; }
+// the guide arrived after the lecture went up: its quiz now
+async function quizLate() { for (const j of all("SELECT * FROM nerdio_jobs WHERE status='sent' AND sent_at>? AND msg_ids LIKE '%section%' AND msg_ids NOT LIKE '%\"quiz\"%' ORDER BY id DESC LIMIT 5", Date.now() - 14 * 864e5)) {
+  const l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) continue; const done = (() => { try { return JSON.parse(j.msg_ids || '{}') || {}; } catch { return {}; } })();
+  await quizFor(j, l, done, () => run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(done), j.id), require('./clean').cleanTitle(l.name)).catch(e => { done.quiz_err = String(e.message).slice(0, 200); run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(done), j.id); }); } }
 // v2.39 «شيت نيرديو» for Claude's report: every course (= module) with its students, price, pending payments and how much content it has.
 //  read once every 6 hours at most (cached), linked to our modules by nerdio_course_id
 async function sheet({ fresh = false } = {}) {
@@ -267,6 +285,7 @@ async function tick() {
   for (const l of all(`SELECT l.* FROM lectures l LEFT JOIN nerdio_jobs j ON j.lecture_id=l.id WHERE j.id IS NULL AND l.video_ok_at IS NOT NULL AND l.video_ok_at>=? AND l.video_file IS NOT NULL AND (COALESCE(l.no_q,0)=1 OR l.q_ok_at IS NOT NULL) LIMIT 20`, c.since || 0)) queue(l);
   run("UPDATE nerdio_jobs SET status='error', error='اتقطع في النص، هيتعاد' WHERE status='working' AND created_at<?", Date.now() - 6 * 3600e3);
   for (const j of all("SELECT * FROM nerdio_jobs WHERE status IN ('pending','error') AND tries<6 ORDER BY id LIMIT 10")) await push(j).catch(e => run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", e.message, j.id));
+  if (c.mcp && NX().connected()) await quizLate().catch(e => console.error('nerdio quiz', e.message)); // v2.46.10
   } finally { busy.delete(a); }
 }
 function overview(bids) {
@@ -303,4 +322,4 @@ function startTest(lid, courseId, by, subject) {
 async function copyInto(contentId, moduleId, kind, subject) { ensure(); const m = one('SELECT * FROM modules WHERE id=?', moduleId); const courseId = await courseFor(m); const { section } = await ensureSec(courseId, kind === 'practical' ? 'practical' : kind === 'revision' ? 'review' : 'theory', subject || 'Lectures'); const r = await NX().change('post:contents/[id]/copy', { id: contentId }, { sectionId: section.id }); D.audit && D.audit(null, 'nerdio_copy', { content: contentId, module: moduleId }); return { ok: true, id: (r && (r.id || (r.content && r.content.id))) || null }; }
 async function unhide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: false }); try { run('UPDATE nx_contents SET hidden=0 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_unhide', { content: contentId }); return { ok: true }; }
 async function hide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: true }); try { run('UPDATE nx_contents SET hidden=1 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_hide', { content: contentId }); return { ok: true }; } // v2.46.5 «محتاجة شرح جديد» after an automatic show
-module.exports = { hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };

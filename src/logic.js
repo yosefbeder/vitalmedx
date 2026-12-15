@@ -102,7 +102,7 @@ function ticketHolder(t) {
 }
 /* ---------- score weights (admin-editable), meetings, manual adjustment ---------- */
 const DEF_W = { doctor: { dl: 30, video: 35, q: 10, instr: 10, comm: 5, vol: 10, meet: 0 }, coordinator: { tasks: 40, reviews: 10, accuracy: 20, meet: 10, ideas: 5, subs: 10, complaints: 5 }, supervisor: { tasks: 40, team: 25, problems: 15, reports: 10, meet: 10 }, cs: { ontime: 100, meet: 0 } };
-const W_LABELS = { tasks: 'المهام اليومية', accuracy: 'دقة القرارات', ideas: 'جودة الأفكار', complaints: 'شكاوى الطلبة', dl: 'الالتزام بالمهلة', video: 'جودة الفيديو', q: 'ملف الأسئلة', instr: 'الالتزام بالتعليمات', comm: 'التواصل', subs: 'الاشتراكات مقابل المتوقع', deadlines: 'المهل', problems: 'المشاكل', checklist: 'مهام اليوم', delays: 'التأخيرات', reports: 'التقرير اليومي', ontime: 'الردود في معادها', vol: 'حجم الشغل (عدد المحاضرات)', meet: 'الالتزام بالميتينج' };
+const W_LABELS = { tasks: 'المهام اليومية', accuracy: 'دقة القرارات', ideas: 'جودة الأفكار', complaints: 'شكاوى الطلبة', dl: 'الالتزام بالمهلة', video: 'جودة الفيديو', q: 'النوتس', instr: 'الالتزام بالتعليمات', comm: 'التواصل', subs: 'الاشتراكات مقابل المتوقع', deadlines: 'المهل', problems: 'المشاكل', checklist: 'مهام اليوم', delays: 'التأخيرات', reports: 'التقرير اليومي', ontime: 'الردود في معادها', vol: 'حجم الشغل (عدد المحاضرات)', meet: 'الالتزام بالميتينج' };
 // v2.39 the batch followers' score is off (their work is light now); the owner can turn it back on
 const coordScoresOn = () => { try { return setting('coord_scores') === '1'; } catch { return false; } };
 const qReq2 = () => { try { return setting('q_required') === '1'; } catch { return false; } };
@@ -483,7 +483,7 @@ function dailyReport(u, t = now()) {
   for (const l of all(`SELECT * FROM lectures WHERE ${bw} AND sent_at<? AND excused=0`, T - D)) {
     const vMiss = !l.video_at || l.video_at > T, qMiss = !l.no_q && (!l.q_at || l.q_at > T);
     if (!vMiss && !qMiss) continue;
-    late.push({ id: l.id, name: l.name, type: l.type, priority: l.priority, since: l.sent_at + D, late_ms: T - l.sent_at - D, missing: [vMiss && 'الفيديو', qMiss && 'ملف الأسئلة'].filter(Boolean), doctor: names[l.doctor_id] || '—', ...who(l.batch_id) });
+    late.push({ id: l.id, name: l.name, type: l.type, priority: l.priority, since: l.sent_at + D, late_ms: T - l.sent_at - D, missing: [vMiss && 'الفيديو', qMiss && fileLbl()].filter(Boolean), doctor: names[l.doctor_id] || '—', ...who(l.batch_id) });
   }
   late.sort((a, b) => a.since - b.since);
   const lim = num('coord_reply_minutes') * 60e3, csLim = num('cs_reply_minutes') * 60e3, before = x => x && x < T;
@@ -619,5 +619,9 @@ function docAvail(did, t = now()) {
   return { day, suspended: d.suspended ? { reason: d.suspend_reason } : null, leave, reduced: red, cap, baseCap: d.capacity, today, open: open.length, late: open.filter(x => t - x.sent_at > D).length, full: today >= cap };
 }
 const availNote = (a, name) => (a.leave ? `${name} في إجازة النهارده (لحد ${a.leave.to_day}${a.leave.reason ? ` · ${a.leave.reason}` : ''})` : a.full ? `${name} مش باقي له محاضرات النهارده${a.late ? ` (ومتأخر عنده ${a.late})` : ''}` : null); // v2.19: the daily rate itself is shown only to the main owner
-module.exports = { SUP_ITEMS_V1, SUP_V1_W, coordItems, COORD_ITEMS_V1, V1_W, coordV1, v2From, coordScoresOn, SCORE_LV, strictN, SUP_DAILY, NOTE_MIN, checklistItems, supervisorChecklist, uniRank, queueSort, updateDeferrals, followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+// v2.46.10 notes instead of the doctor's questions file: may this doctor say «مفيش نوتس» himself? (academy setting, a doctor can be opened / closed)
+const notesOn = () => setting('notes_on') !== '0';
+function notesSelf(docId) { const d = one('SELECT notes_self FROM users WHERE id=?', docId) || {}; return d.notes_self === 1 || (d.notes_self == null && setting('notes_self') === '1'); }
+const fileLbl = () => (notesOn() ? 'النوتس' : 'ملف الأسئلة');
+module.exports = { notesOn, notesSelf, fileLbl, SUP_ITEMS_V1, SUP_V1_W, coordItems, COORD_ITEMS_V1, V1_W, coordV1, v2From, coordScoresOn, SCORE_LV, strictN, SUP_DAILY, NOTE_MIN, checklistItems, supervisorChecklist, uniRank, queueSort, updateDeferrals, followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

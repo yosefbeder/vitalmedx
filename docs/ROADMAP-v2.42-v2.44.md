@@ -191,6 +191,16 @@ Waiting: Nerdio installments API body (to write installments / payments directly
 - The follower's daily tasks are measured by themselves (12 tasks, work hours only, a warning an hour before); the new score: tasks 40 · decisions' accuracy 20 · reviews 10 · meeting 10 · subscriptions 10 · ideas 5 (the supervisor rates) · complaints 5. Months before the update keep the old score.
 - «مين يقرر في المقارنة» defaults to both; periodic revisions go to the follower and the supervisor (either sends).
 
+## v2.46.10 delivered
+- Colors: 🔴 90%+ · 🟢 below · ⚪ unread pages (no orange). This year's similar files (90%+): the first one 🟢, the later ones 🔴 «شبه ملف X» (with %, when, state); «أيوه شبهه» closes it and it leaves the inbox.
+- The suggested doctor: the batch's main doctor, then the backups in order (labelled), else the subject's doctors by rank; nobody set → no suggestion (no random doctor). The one the team picked twice is only marked.
+- One guide per lecture: a second press shows where it is; a second guide needs a reason and the supervisor (admin / supervisor go ahead); a guide left «working» by a restart starts over. The file shows «⏳ بيتجهز الدليل…» → «📘 الدليل جاهز · مستني الاعتماد».
+- Guides: more MCQs / cases (settings «عدد الأسئلة»), and «✍️ اختبر نفسك» after each part inside the lecture (answer on the page). The Nerdio quiz is made from the end MCQs + cases and published with the lecture.
+- Notes replace the doctor's questions file: required for new lectures, approved on arrival, late = like the video, published with the lecture (Nerdio «Notes - …», the channel). Per doctor: exempted · may say «مفيش نوتس» himself (default / allowed / blocked; the follower and supervisor can refuse). Per lecture: «📝 مفيش نوتس» with who / why. Open lectures from before: nothing more asked.
+- Group messages: only the first reply gets the short thanks; the rest waits for customer service.
+- The Nerdio support bot: a number → a teacher card (courses, paid / free / waiting students, money) or a student's data with what he paid / owes.
+- Speed: the dashboard / decisions / files / checklist are kept 15 s per person (any change clears it; 🔄 asks fresh); slow pages listed at /api/slow.
+
 ## v2.46.9 delivered
 - The exact same file sent twice: the newer one shows «🔁 مكرر: نفس ملف X بالظبط» with when X was sent and its state (list + compare + the bot message), with a button to file it as a duplicate; the first one lists the copies sent after it. If the first is cancelled, the copy isn't «مكرر» any more.
 - «📄 قارن الصفحات» opens a PowerPoint / Word file from its PDF copy (it used to say no pages).

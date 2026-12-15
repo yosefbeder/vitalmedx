@@ -235,7 +235,7 @@ async function tgb(method, params) {
 const staffChats = () => J(getS('staff_chats'), []);
 const kb = rows => ({ reply_markup: { inline_keyboard: rows } });
 const escH = s => String(s ?? '').replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
-const MENU = { reply_markup: { keyboard: [[{ text: '📱 ريست جهاز' }, { text: '🔐 باسورد جديد' }], [{ text: '🔎 بيانات طالب' }, { text: '🆕 دكتور جديد' }]], resize_keyboard: true, is_persistent: true } };
+const MENU = { reply_markup: { keyboard: [[{ text: '📱 ريست جهاز' }, { text: '🔐 باسورد جديد' }], [{ text: '🔎 بيانات رقم (دكتور أو طالب)' }, { text: '🆕 دكتور جديد' }]], resize_keyboard: true, is_persistent: true } };
 const botSay = (chat, text, extra) => tgb('sendMessage', { chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(extra || {}) });
 async function toStaff(text, rows) { for (const ch of staffChats()) await botSay(ch, text, rows ? kb(rows) : null); }
 // the owner's own alerts come on the team bot (he is already linked there)
@@ -261,8 +261,8 @@ async function onBotUpdate(u) {
     if (m && m[1] === getS('bot_code')) { const l = staffChats(); if (!l.includes(chat)) setS('staff_chats', JSON.stringify([...l, chat])); return botSay(chat, 'تمام ✅ الحساب ده اتربط.\nمن الزراير تحت تقدر تعمل ريست جهاز، باسورد جديد، تشوف بيانات طالب، أو تسجل دكتور جديد. ولو رسالة على حساب Nerdio عدّى عليها ساعة من غير رد هيوصلك تنبيه هنا.', MENU); }
     if (!staffChats().includes(chat)) { if (/^\/start/.test(t)) return botSay(chat, 'البوت ده خاص بفريق Nerdio.'); return; }
     if (/^\/(start|menu)|^(القايمة|القائمة|إلغاء|الغاء)$/.test(t)) { setBotState(chat, {}); return botSay(chat, 'اختار من الزراير تحت 👇', MENU); }
-    const modes = { '📱 ريست جهاز': 'device', '🔐 باسورد جديد': 'password', '🔎 بيانات طالب': 'info' };
-    if (modes[t]) { setBotState(chat, { mode: modes[t] }); return botSay(chat, 'ابعت رقم موبايل الطالب اللي متسجل بيه على Nerdio'); }
+    const modes = { '📱 ريست جهاز': 'device', '🔐 باسورد جديد': 'password', '🔎 بيانات طالب': 'info', '🔎 بيانات رقم (دكتور أو طالب)': 'info' };
+    if (modes[t]) { setBotState(chat, { mode: modes[t] }); return botSay(chat, modes[t] === 'info' ? 'ابعت رقم الموبايل (دكتور أو طالب) اللي متسجل بيه على Nerdio' : 'ابعت رقم موبايل الطالب اللي متسجل بيه على Nerdio'); }
     if (t === '🆕 دكتور جديد') { setBotState(chat, { mode: 'lead', step: 'name' }); return botSay(chat, 'اكتب اسم الدكتور'); }
     const s = botState(chat);
     if (s.mode === 'lead') {
@@ -323,11 +323,29 @@ async function studentCard(chat, raw, mode) {
   setS('bs_cand_' + chat, JSON.stringify(L.map(u => ({ id: u.id, fullName: u.fullName, mobileNumber: u.mobileNumber, role: u.role, enrollments: u.enrollments || [] }))));
   return botSay(chat, r.exact.length ? 'فيه أكتر من حساب بالرقم ده، أنهي واحد؟' : `مش لاقي الرقم ده بالظبط. قصدك مين؟`, kb(L.map((u, i) => [{ text: `${(u.fullName || '').trim().slice(0, 28)} · ${u.mobileNumber || ''}`, callback_data: `su:${i}:${mode}` }])));
 }
+// v2.46.10 a teacher's number: his account, his courses with paid / free / waiting students, money; a student's: what he paid and what he owes (customer service only, in this bot)
+const mny = (n, c) => `${Math.round(Number(n) || 0).toLocaleString('en-US')} ${c || 'EGP'}`;
+function teacherCard(u) {
+  const tc = one('SELECT * FROM teachers WHERE id=?', u.id) || all('SELECT * FROM teachers WHERE deleted=0').find(x => samePhone(x.phone, u.mobileNumber));
+  const lines = [`👨‍⚕️ <b>د. ${escH((u.fullName || (tc || {}).name || '').trim())}</b> (حساب دكتور)`, `📞 <code>${escH(u.mobileNumber || '')}</code>${u.email ? ` · ✉️ ${escH(u.email)}` : ''}`];
+  if (!tc) { lines.push('ملفه لسه ما اتسحبش من Nerdio (بيتحدّث كل شوية). جرّب كمان شوية.'); return lines.join('\n'); }
+  const cs = J(tc.courses, []), fin = J(tc.finance, {});
+  lines.push(`👥 الطلبة: <b>${tc.paid || 0}</b> دافع · <b>${tc.free || 0}</b> مجاني${cs.reduce((a, c) => a + (c.pending || 0), 0) ? ` · ${cs.reduce((a, c) => a + (c.pending || 0), 0)} مستني يدفع` : ''}`);
+  if (fin && fin.gross != null) lines.push(`💰 اللي اتحصّل: ${mny(fin.gross)} · عمولة Nerdio: ${mny(fin.commission)}${fin.bal != null ? ` · الرصيد: ${mny(fin.bal)}${fin.bal < 0 ? ' (عليه)' : fin.bal > 0 ? ' (ليه)' : ''}` : ''}`);
+  lines.push(cs.length ? `📚 كورساته (${cs.length}):\n${cs.slice(0, 12).map(c => `• ${escH(c.title || '')}: ${c.paid || 0} دافع · ${c.free || 0} مجاني${c.pending ? ` · ${c.pending} مستني` : ''} · السعر ${mny(c.base, c.currency)}`).join('\n')}${cs.length > 12 ? `\n… و${cs.length - 12} كمان` : ''}` : '📚 مالوش كورسات لسه');
+  if (tc.synced_at) lines.push(`<i>آخر تحديث من Nerdio: ${new Date(tc.synced_at + 2 * 36e5).toISOString().slice(0, 16).replace('T', ' ')}</i>`);
+  return lines.join('\n'); }
+function payLines(u) { const enr = (u.enrollments || []).filter(e => !e.isExpired && (e.totalAmountCent != null || e.isFree != null)), out = []; let owe = 0, cur = null;
+  for (const e of enr.slice(0, 8)) { cur = cur || e.currency; const paid = (e.amountPaidCent || 0) / 100, tot = (e.totalAmountCent || 0) / 100, rem = (e.remainingAmountCent || 0) / 100, late = (e.installments || []).some(i => i && i.status === 'OVERDUE');
+    if (!(e.isFree || e.forgivenAt)) owe += rem; out.push(`• ${escH((e.course && e.course.title) || 'كورس')}: ${e.isFree || e.forgivenAt ? 'مجاني' : `دفع ${mny(paid, e.currency)} من ${mny(tot, e.currency)}${rem > 0 ? ` · باقي ${mny(rem, e.currency)}` : ''}`}${late ? ' ⚠️ قسط متأخر' : ''}`); }
+  return { text: out.length ? `💳 الفلوس:\n${out.join('\n')}\n${owe > 0 ? `⚠️ <b>عليه ${mny(owe, cur)}</b>` : '✅ مفيش عليه فلوس'}` : '', owe }; }
 async function studentCardFor(chat, u, mode) {
+  if (u.role === 'TEACHER' && (mode || 'info') === 'info') return botSay(chat, teacherCard(u)); // v2.46.10
   const enr = u.enrollments || [], courses = enr.slice(0, 8).map(e => { const tid = e.course && e.course.author && e.course.author.id, tn = tid && (one('SELECT name FROM teachers WHERE id=?', tid) || {}).name; return `• ${escH((e.course && e.course.title) || 'كورس')}${tn ? ` (د. ${escH(tn)})` : ''}${e.isExpired ? ' · منتهي' : ''}`; });
   const lines = [`👤 <b>${escH((u.fullName || '').trim())}</b>`, `📞 <code>${escH(u.mobileNumber || '')}</code>${isSaudi(u.mobileNumber) ? ' 🇸🇦' : ''}`];
   if (u.role && u.role !== 'STUDENT') lines.push(`⚠️ الحساب ده ${u.role === 'TEACHER' ? 'معلم' : u.role} مش طالب`);
   lines.push(courses.length ? `📚 كورساته:\n${courses.join('\n')}${enr.length > 8 ? `\n… و${enr.length - 8} كمان` : ''}` : '📚 مش مشترك في كورسات');
+  { const p = payLines(u); if (p.text) lines.push(p.text); } // v2.46.10 what he paid / owes
   const ts = await resetsOf(u.id), days = num('dev_days') || 30, recent = ts.filter(x => now() - x < days * 864e5).length;
   lines.push(`📱 غيّر جهازه ${recent} مرة آخر ${days} يوم. ${fmtAgo(ts[0])}`);
   if (recent >= (num('dev_limit') || 2)) lines.push(`⚠️ <b>بيغيّر جهازه كتير</b> (${recent} مرات آخر ${days} يوم). اتأكدوا قبل الريست.`);
@@ -979,6 +997,6 @@ async function status() {
 const requests = () => all("SELECT * FROM requests WHERE status='done' ORDER BY decided_at DESC LIMIT 300");
 function setKind(id, kind) { if (!['student', 'teacher', 'lead', 'unknown'].includes(kind)) throw err('نوع غلط'); run("UPDATE contacts SET kind=?, lead_stage=CASE WHEN ?='lead' THEN COALESCE(lead_stage,'talking') ELSE lead_stage END, lead_since=CASE WHEN ?='lead' THEN COALESCE(lead_since,?) ELSE lead_since END WHERE id=?", kind, kind, kind, now(), id); return { ok: true }; }
 
-module.exports = { chats, linkChat, syncFolder, sendToTeacher, draftFor, ownerTask, allStatements, tasksList, closeTask, addReminder, remindersList, doneReminder, problems, runProblems, recs, recDone, suspend, restore, suspendedList, excludedList, setExcluded, setCommission, closeAccount, start, sync, status, summary, teachers, teacher, leads, addLead, delLead,
+module.exports = { teacherCard, payLines, chats, linkChat, syncFolder, sendToTeacher, draftFor, ownerTask, allStatements, tasksList, closeTask, addReminder, remindersList, doneReminder, problems, runProblems, recs, recDone, suspend, restore, suspendedList, excludedList, setExcluded, setCommission, closeAccount, start, sync, status, summary, teachers, teacher, leads, addLead, delLead,
   waiting, doneWaiting, feedbackList, campaign, campaignPreview, requests, reports, buildMonth, analyze, prevMonth, settingsGet, settingsSet, sentLog,
   _fail: m => { throw err(m); }, TU, NX, _run: { readInbox, flushQueue, slowTick, taskTick, onBotUpdate, readDms, db }, _t: { isChat, normPhone, findPhone, parseRating, pick, variants, samePhone } };

@@ -37,9 +37,11 @@ async function createLecture(u, body, files = {}) {
   if (warn && !(body.force === true || body.force === '1' || body.force === 1)) { const e = new HttpError(409, warn + '. تبعت المحاضرة برضه؟'); e.warn = true; throw e; }
   const subj = int(body.subject_id) || null; if (subj && !one('SELECT 1 FROM subjects WHERE id=?', subj)) fail(400, 'المادة مش موجودة');
   // v2.43 a theory lecture always needs a questions file from the doctor, UNLESS its file came with the questions already under the slides (the automatic guide) or someone exempted it on purpose
-  const noq = body.no_q === true || body.no_q === '1' || body.no_q === 'on' || (type !== 'theory' && require('./db').setting('q_required') !== '1'), t0 = Date.now(), pr = Math.max(0, Math.min(3, int(body.priority) ?? 1));
+  // v2.46.10 notes mode: every lecture needs the doctor's notes, unless the doctor is exempted or the lecture is (with who)
+  const NO = L.notesOn(), noq = NO ? (!!doc.notes_exempt || body.no_notes === true || body.no_notes === '1') : body.no_q === true || body.no_q === '1' || body.no_q === 'on' || (type !== 'theory' && require('./db').setting('q_required') !== '1'), t0 = Date.now(), pr = Math.max(0, Math.min(3, int(body.priority) ?? 1));
   const r = run('INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,q_at,q_ok_at,priority,covers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
     bid, did, coord, type, kind, name, price, t0, noq ? 1 : 0, noq ? t0 : null, noq ? t0 : null, pr, covers.length ? JSON.stringify(covers) : null);
+  if (NO && noq) run('UPDATE lectures SET no_notes_by=?, no_notes_at=?, no_notes_why=? WHERE id=?', u.id, t0, doc.notes_exempt ? 'الدكتور معفي من النوتس' : str(body.no_notes_why, 300) || 'من غير نوتس', Number(r.lastInsertRowid));
   const mid = int(body.module_id) || null;
   if (mid) { require('./modules').ensure(); const m = one("SELECT * FROM modules WHERE id=? AND batch_id=? AND status='open'", mid, bid); if (!m) fail(400, 'الموديول ده مش في الدفعة دي أو اتقفل'); run('UPDATE lectures SET module_id=?, show_module=? WHERE id=?', mid, (body.show_module === true || body.show_module === '1' || body.show_module === 'on' || body.show_module === 1) ? 1 : 0, Number(r.lastInsertRowid)); }
   const l = one('SELECT * FROM lectures WHERE id=?', Number(r.lastInsertRowid));

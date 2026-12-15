@@ -37,7 +37,7 @@ const tg = http.createServer((req, res) => {
   });
 });
 
-const env = { ...process.env, VMX_MANUAL_PREP: '0', VMX_LEC_FILE_OPTIONAL: '1', PUBLIC_URL: 'https://team.test', DATA_DIR: DATA, PORT: String(PORT), TG_API: `http://127.0.0.1:${TGP}`, BOT_TOKEN: 'TEST', WEBHOOK_SECRET: SECRET, SESSION_SECRET: 'x'.repeat(32), COOKIE_SECURE: '0', NO_JOBS: '1', ADMIN_EMAIL: 'admin@vitalmedx.app', ADMIN_PASSWORD: 'admin-pass-123', ADMIN_CHAT_ID: '999', BACKUP_CHAT_ID: '998' };
+const env = { ...process.env, VMX_NOTES: '0', VMX_FAST_MS: '0', VMX_MANUAL_PREP: '0', VMX_LEC_FILE_OPTIONAL: '1', PUBLIC_URL: 'https://team.test', DATA_DIR: DATA, PORT: String(PORT), TG_API: `http://127.0.0.1:${TGP}`, BOT_TOKEN: 'TEST', WEBHOOK_SECRET: SECRET, SESSION_SECRET: 'x'.repeat(32), COOKIE_SECURE: '0', NO_JOBS: '1', ADMIN_EMAIL: 'admin@vitalmedx.app', ADMIN_PASSWORD: 'admin-pass-123', ADMIN_CHAT_ID: '999', BACKUP_CHAT_ID: '998' };
 const root = path.join(__dirname, '..');
 function runSync(file) { return new Promise((ok, no) => { const p = spawn(process.execPath, ['--no-warnings', file], { env, cwd: root }); let out = ''; p.stdout.on('data', d => (out += d)); p.stderr.on('data', d => (out += d)); p.on('exit', c => (c ? no(new Error(out)) : ok(out))); }); }
 
@@ -2186,7 +2186,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         // colors from a compare result
         const R = (o) => ({ ok: true, th: { same: 90, review: 75 }, current: [], old: [], nerdio: [], ...o });
         ok(A1(() => LDm.cmpColor(R({ old: [{ ref: 'o1', kind: 'old', title: 'Old A', content: 96, module: 'M1', batch: { code: '1-1' } }] }))).level === 'red', 'v2.46.7 ≥ 90% → 🔴');
-        ok(A1(() => LDm.cmpColor(R({ current: [{ ref: 'f9', kind: 'file', file_id: 9, title: 'F', content: 80, batch: { code: '1-1' } }] }))).level === 'orange', 'v2.46.7 75–89% → 🟠');
+        ok(A1(() => LDm.cmpColor(R({ current: [{ ref: 'f9', kind: 'file', file_id: 9, title: 'F', content: 80, batch: { code: '1-1' } }] }))).level === 'green', 'v2.46.10 no orange: 75–89% → 🟢'); ok(A1(() => LDm.cmpColor(R({ unread: true }))).level === 'unread', 'v2.46.10 pages it could not read → ⚪ (never green)');
         ok(A1(() => LDm.cmpColor(R({ current: [{ ref: 'f9', kind: 'file', file_id: 9, title: 'F', content: 40 }], nerdio: [{ title: 'V', name: 99, content: null }] }))).level === 'green', 'v2.46.7 a Nerdio name alone never colors (only what was said) → 🟢');
         const cc = A1(() => LDm.cmpColor(R({ old: [{ ref: 'o1', kind: 'old', title: 'Old A', content: 96, module: 'M1', batch: { code: '1-1' } }] })));
         ok(/ملفات السنة اللي فاتت › دفعة 1-1 › مديول M1/.test(cc.top.where), 'v2.46.7 the match says WHERE it is');
@@ -2305,6 +2305,71 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
             const srcA = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8'), srcC = fs.readFileSync(path.join(root, 'src/autocoord.js'), 'utf8');
             ok(!/data-a="orig"/.test(srcA) && !/ac:co:\$\{/.test(srcC), 'v2.46.9 no «ابعت الأصلي» button on the dashboard or the bot'); }
         }
+        { // ===== v2.46.10 =====
+          const ACx = require(path.join(root, 'src/autocoord')), LDx = require(path.join(root, 'src/leaders')), Gx = require(path.join(root, 'src/guide')), Hx = require(path.join(root, 'src/htmlpdf')), NXx = require(path.join(root, 'src/nerdio')), NCx = require(path.join(root, 'src/ncare')), Lx = require(path.join(root, 'src/logic'));
+          // 1) the doctor suggested: the main one, then the backups in order (never a random doctor)
+          const docs = A1(() => DB.all("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY id")).map(x => x.id), sj = A1(() => DB.one('SELECT id FROM subjects ORDER BY id')).id;
+          if (docs.length >= 2) { A1(() => ACx.setMapping(b11.id, sj, [docs[1], docs[0]])); const cd = A1(() => ACx.candidates(b11.id, sj));
+            ok(cd.main && cd.main.id === docs[1] && cd.main.role === 'الأساسي' && cd.rest[0].id === docs[0] && cd.rest[0].role === 'احتياطي 1', 'v2.46.10 the main doctor of the subject first, then the backup (labelled)');
+            const sj2 = Number(A1(() => DB.run("INSERT INTO subjects(name,active,created_at) VALUES('Nobody Set 2610',1,?)", Date.now()).lastInsertRowid)); const c2 = A1(() => ACx.candidates(b11.id, sj2)); ok(!c2.main, 'v2.46.10 nobody set for a subject → no suggested doctor (the team picks)'); }
+          // 2) this year's copies: the first one 🟢, the later ones 🔴 «شبه ملف X»; confirming closes it and it leaves the inbox
+          const mk2 = (t, at) => Number(A1(() => DB.run("INSERT INTO lfiles(batch_id,title,file_name,path,status,received_at,arrived_at) VALUES(?,?,?,?,'new',?,?)", b11.id, t, 'b.pdf', '/nonexistent/b.pdf', at, at).lastInsertRowid));
+          const g1 = mk2('Sim Lec', Date.now() - 5 * 36e5), g2 = mk2('Sim Lec v2', Date.now() - 2 * 36e5), rowx = id => A1(() => DB.one('SELECT * FROM lfiles WHERE id=?', id));
+          A1(() => { DB.run('INSERT INTO cmp_results(ref,data,at) VALUES(?,?,?)', 'f' + g1, JSON.stringify({ th: { same: 90, review: 75 }, current: [{ ref: 'f' + g2, kind: 'file', file_id: g2, content: 95, title: 'Sim Lec v2' }], old: [], nerdio: [] }), Date.now());
+            DB.run('INSERT INTO cmp_results(ref,data,at) VALUES(?,?,?)', 'f' + g2, JSON.stringify({ th: { same: 90, review: 75 }, current: [{ ref: 'f' + g1, kind: 'file', file_id: g1, content: 95, title: 'Sim Lec' }], old: [], nerdio: [] }), Date.now()); });
+          ok(A1(() => LDx.cmpOf(rowx(g1), true)).level === 'green', 'v2.46.10 the first of this year\'s similar files is 🟢 (it is the original)');
+          const cg2 = A1(() => LDx.cmpOf(rowx(g2), true)); ok(cg2.level === 'dup' && cg2.dup.file_id === g1 && /شبه ملف/.test(cg2.label) && cg2.dup.pct === 95, 'v2.46.10 a later one 90%+ is 🔴 «شبه ملف X» with how much');
+          await admin.req('POST', `/api/lfiles/${g2}/act`, { act: 'dup', dup_of: String(g1) }); const op = await admin.req('GET', '/api/lfiles?status=open');
+          ok(!(op.rows || op).some(x => x.id === g2) && rowx(g2).status === 'dup', 'v2.46.10 «أيوه شبهه» closes it and it leaves the open files');
+          // 3) one guide per lecture
+          const gpdf = path.join(root, 'data', 'g-test.pdf'); fs.writeFileSync(gpdf, '%PDF-1.4\n%%EOF\n');
+          const gid = Number(A1(() => { Gx.ensure(); return DB.run("INSERT INTO guides(sha,lfile_id,title,status,json,pub_path,doc_path,created_at,updated_at) VALUES('x',?,?,'done','{}',?,?,?,?)", g1, 'Sim Lec', gpdf, gpdf, Date.now(), Date.now()).lastInsertRowid; }));
+          ok(A1(() => Gx.existingGuide({ lfile_id: g1 })).id === gid, 'v2.46.10 the file\'s guide is found');
+          const tm = await admin.req('GET', `/api/lfiles/${g1}/team`); ok(/اتعملها دليل قبل كده/.test(tm.guide_msg || ''), 'v2.46.10 «كمّل تلقائي» says the guide was made already');
+          await walaa.req('POST', `/api/lfiles/${g1}/team`, { subject_id: sj, doctor_id: docs[0] }).then(() => ok(false, 'second guide'), e => ok(e.status === 409, 'v2.46.10 pressing again does not make a second guide'));
+          const ag = await walaa.req('POST', `/api/lfiles/${g1}/team`, { again: true, reason: 'الدكتور اتغير' }); const gj = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='gagain' AND lfile_id=? AND status='pending'", g1));
+          ok(ag.pending && gj && JSON.parse(gj.data).reason === 'الدكتور اتغير', 'v2.46.10 the follower asks for a second guide with the reason → it waits for the supervisor');
+          await walaa.req('POST', '/api/ac/jobs/' + gj.id, { action: 'ok' }).then(() => ok(false, 'follower approves'), e => ok(e.status === 403, 'v2.46.10 the follower cannot approve his own second guide'));
+          A1(() => DB.run("UPDATE guides SET status='working' WHERE id=?", gid)); ok(!A1(() => Gx.existingGuide({ lfile_id: g1 })) && A1(() => DB.one('SELECT status FROM guides WHERE id=?', gid)).status === 'error', 'v2.46.10 a guide left «working» by a restart is not «busy»: it starts over');
+          A1(() => { DB.run('DELETE FROM guides WHERE id=?', gid); DB.run('UPDATE lfiles SET team_go_at=?, team_go_by=? WHERE id=?', Date.now(), 1, g1); }); ok(/بيتجهز الدليل/.test(A1(() => LDx.row(rowx(g1))).status_label) && A1(() => LDx.row(rowx(g1))).go.k === 'making', 'v2.46.10 the file shows «⏳ بيتجهز الدليل…»');
+          A1(() => DB.run("INSERT INTO ac_jobs(kind,batch_id,lfile_id,status,data,key,created_at) VALUES('clean',?,?,'pending','{}',?,?)", b11.id, g1, 'clean:g' + g1, Date.now())); ok(A1(() => LDx.row(rowx(g1))).go.k === 'review' && /مستني الاعتماد/.test(A1(() => LDx.row(rowx(g1))).status_label), 'v2.46.10 then «📘 الدليل جاهز · مستني الاعتماد»');
+          // 4) more questions, set in the settings · questions inside the lecture after each part
+          ok(A1(() => JSON.stringify(Gx.counts(10)) === '[12,2]' && JSON.stringify(Gx.counts(40)) === '[25,3]' && JSON.stringify(Gx.counts(90)) === '[30,4]'), 'v2.46.10 more MCQs and cases by the lecture size');
+          await admin.req('PUT', '/api/work-settings', { q_counts: [[20, 14, 2], [9999, 22, 3]] }); ok(JSON.stringify(A1(() => Gx.counts(15))) === '[14,2]' && (await admin.req('GET', '/api/work-settings')).q_counts.length === 2, 'v2.46.10 the numbers change from the settings');
+          await admin.req('PUT', '/api/work-settings', { q_counts: [[10, 200, 2]] }).then(() => ok(false, 'bad counts'), e => ok(e.status === 400, 'v2.46.10 wrong numbers refused')); A1(() => DB.run("DELETE FROM settings WHERE key='q_counts'"));
+          const ck = Gx.cleanChecks({ mcqs: [{ q: 'End Q?' }], checks: [{ after: 3, part: 'P', mcqs: [{ q: 'In Q?', options: ['a', 'b'], answer: 'b', why: 'w' }, { q: 'End Q?', options: ['a', 'b'], answer: 'A' }] }, { after: 99, mcqs: [{ q: 'X?', options: ['a', 'b'], answer: 'A' }] }] }, 20);
+          ok(ck.checks.length === 1 && ck.checks[0].mcqs.length === 1 && ck.checks[0].mcqs[0].answer === 'B', 'v2.46.10 the in-lecture questions are checked (inside the lecture, not the end questions again)');
+          const bh = Hx.bookHtml({ qonly: true, slides: [{ n: 1, img: 'x' }, { n: 2, img: 'x' }, { n: 3, img: 'x' }], checks: [{ after: 2, part: 'Part A', mcqs: [{ q: 'Q in?', options: ['a', 'b'], answer: 'B', why: 'because' }] }], mcqs: [], cases: [] }, { title: 'T', chips: [] });
+          ok(bh.indexOf('Slide 2') < bh.indexOf('Check yourself') && bh.indexOf('Check yourself') < bh.indexOf('Slide 3') && /because/.test(bh), 'v2.46.10 the questions page comes right after its part, with the answer');
+          // 5) the quiz on Nerdio: the end MCQs + the cases, not the in-lecture ones
+          const qz = NXx.quizQs({ json: JSON.stringify({ mcqs: [{ q: 'M1?', options: ['a', 'b', 'c'], answer: 'C', why: 'w' }], cases: [{ scenario: 'S', questions: ['c1?'], answers: ['a1'] }], checks: [{ after: 1, mcqs: [{ q: 'IN?', options: ['a', 'b'], answer: 'A' }] }] }) });
+          ok(qz.length === 2 && qz[0].type === 'MCQ' && qz[0].correctOptionIndex === 2 && qz[1].type === 'WRITTEN' && qz[1].modelAnswer === 'a1' && !qz.some(x => /IN\?/.test(x.text)), 'v2.46.10 the Nerdio quiz = the end MCQs + the cases');
+          // 6) the Nerdio support bot: a teacher's / a student's data by phone
+          ok(/مفيش عليه فلوس/.test(NCx.payLines({ enrollments: [{ course: { title: 'C' }, amountPaidCent: 500, totalAmountCent: 500, remainingAmountCent: 0, currency: 'EGP' }] }).text) && /عليه 200 SAR/.test(NCx.payLines({ enrollments: [{ course: { title: 'C' }, amountPaidCent: 100, totalAmountCent: 300, remainingAmountCent: 20000, currency: 'SAR' }] }).text.replace(/<\/?b>/g, '')) || ok(false, 'pay'), 'v2.46.10 a student: what he paid and what he owes');
+          ok(/حساب دكتور/.test(NCx.teacherCard({ id: 'tX', fullName: 'Dr Test', mobileNumber: '0100' })), 'v2.46.10 a teacher\'s number shows a teacher card');
+          // 7) the notes instead of the doctor's questions file
+          A1(() => DB.run("INSERT INTO settings(key,value) VALUES('notes_on','1') ON CONFLICT(key) DO UPDATE SET value='1'"));
+          const dd = A1(() => DB.one("SELECT id, tg_id FROM users WHERE role='doctor' AND active=1 AND tg_id IS NOT NULL ORDER BY id"));
+          const mkL = async (x = {}) => { const r = await admin.req('POST', '/api/lectures', { batch_id: b11.id, doctor_id: dd.id, type: 'theory', kind: 'new', name: 'Notes Lec ' + Math.random().toString(36).slice(2, 6), force: true, ...x }); return A1(() => DB.one('SELECT * FROM lectures WHERE id=?', r.id || (r.lecture && r.lecture.id))); };
+          const n1 = await mkL(); ok(n1 && n1.no_q === 0, 'v2.46.10 a new lecture needs the doctor\'s notes');
+          ok((await admin.req('GET', '/api/me')).notes === true, 'v2.46.10 the dashboard knows it is notes now');
+          await admin.req('PATCH', `/api/doctors/${dd.id}/notes`, { exempt: true }); const n2 = await mkL(); ok(n2.no_q === 1 && /معفي من النوتس/.test(n2.no_notes_why || ''), 'v2.46.10 a doctor exempted from the notes → his new lectures need none (with why)');
+          await admin.req('PATCH', `/api/doctors/${dd.id}/notes`, { exempt: false });
+          await admin.req('PATCH', '/api/lectures/' + n1.id, { action: 'exempt_q', reason: 'محاضرة عملي' }); const n1b = A1(() => DB.one('SELECT * FROM lectures WHERE id=?', n1.id)); ok(n1b.no_q === 1 && n1b.no_notes_why === 'محاضرة عملي' && n1b.no_notes_by, 'v2.46.10 «مفيش نوتس» on one lecture by the staff: who and why kept');
+          const n3 = await mkL(); tgCalls.length = 0; await hook({ update_id: upd++, callback_query: { id: 'nn1', from: { id: Number(dd.tg_id) }, data: 'nn:' + n3.id, message: { message_id: 5, chat: { id: Number(dd.tg_id) } } } }); await sleep(200);
+          ok(A1(() => DB.one('SELECT no_q FROM lectures WHERE id=?', n3.id)).no_q === 0, 'v2.46.10 «مفيش نوتس» is closed for the doctor by default');
+          await admin.req('PATCH', `/api/doctors/${dd.id}/notes`, { self: 'allow' }); await hook({ update_id: upd++, callback_query: { id: 'nn2', from: { id: Number(dd.tg_id) }, data: 'nn:' + n3.id, message: { message_id: 6, chat: { id: Number(dd.tg_id) } } } }); await sleep(250);
+          const n3b = A1(() => DB.one('SELECT * FROM lectures WHERE id=?', n3.id)); ok(n3b.no_q === 1 && n3b.no_notes_by === dd.id, 'v2.46.10 opened for him: the doctor says «مفيش نوتس» himself');
+          ok(tgCalls.some(c => /مالهاش نوتس/.test((c.body && c.body.text) || '') && JSON.stringify(c.body.reply_markup || {}).includes('nr:' + n3.id)), 'v2.46.10 the follower / supervisor are told and can refuse');
+          await admin.req('PATCH', `/api/doctors/${dd.id}/notes`, { self: 'block' }); ok(!A1(() => Lx.notesSelf(dd.id)), 'v2.46.10 closed on one doctor');
+          const n4 = await mkL(); const np = Number(A1(() => DB.run("INSERT INTO bot_pending(tg_id,file_id,kind,created_at) VALUES(?,?,?,?)", String(dd.tg_id), 'NOTESFILE', 'q', Date.now()).lastInsertRowid));
+          await hook({ update_id: upd++, callback_query: { id: 'pp1', from: { id: Number(dd.tg_id) }, data: `p:${np}:${n4.id}`, message: { message_id: 8, chat: { id: Number(dd.tg_id) } } } }); await sleep(250);
+          const n4b = A1(() => DB.one('SELECT * FROM lectures WHERE id=?', n4.id)); ok(n4b.q_file === 'NOTESFILE' && n4b.q_at && n4b.q_ok_at, 'v2.46.10 the notes from the doctor are taken as they are (no AI review)');
+          ok(A1(() => Lx.fileLbl()) === 'النوتس', 'v2.46.10 the doctor\'s second file is called «النوتس»');
+          A1(() => DB.run("UPDATE settings SET value='0' WHERE key='notes_on'"));
+          // 8) speed: the slow pages are listed for the admin
+          ok(Array.isArray(await admin.req('GET', '/api/slow')), 'v2.46.10 /api/slow lists the slow pages');
+        }
       }
       await admin.req('PUT', '/api/settings', { guide_review: 'bad' }).then(() => ok(false), e => ok(e.status === 400, 'review option validated')); await admin.req('PUT', '/api/settings', { guide_review: 'supervisor' });
       // --- guide: human rules, balanced answers, slide library, text-only slides, cost split, instructions learned from fixes
@@ -2332,7 +2397,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const qm = await admin.req('GET', '/api/guide/qmix'); ok(qm.academy.hard === 40 && qm.unis.find(x => x.id === ga.uni_id).mix.easy === 60, 'difficulty mix saved for the academy and one university');
       const gq = G.gradeQs([{ q: 'a', level: 'hard' }, { q: 'b', level: 'easy' }, { q: 'c' }, { q: 'd', level: 'easy' }]); ok(gq.map(x => x.q).join('') === 'bdca' && gq[2].level === 'medium', 'questions ordered easy → medium → hard');
       const c4 = claudeCalls.length; await A1(() => G.build({ buf: Buffer.concat([deckA, Buffer.from('\n%q')]), name: 'q.pdf', title: 'Mix deck', batch_id: b11.id }));
-      ok(claudeCalls.slice(c4).some(q => /exam questions/.test(q.system || '') && /Difficulty: 5 easy .* 2 medium .* 1 hard/.test(JSON.stringify(q.messages))), 'the university\'s mix goes into the request (8 MCQs → 5 easy, 2 medium, 1 hard)');
+      ok(claudeCalls.slice(c4).some(q => /exam questions/.test(q.system || '') && /Difficulty: 7 easy .* 4 medium .* 1 hard/.test(JSON.stringify(q.messages))), 'the university\'s mix goes into the request (v2.46.10: 12 MCQs → 7 easy, 4 medium, 1 hard)');
       const lvH = H.bookHtml({ title: 'x', slides: [], mcqs: [{ q: 'e1', options: ['a', 'b'], answer: 'A', level: 'easy' }, { q: 'h1', options: ['a', 'b'], answer: 'B', level: 'hard' }] }, { title: 'x' }); ok(/Easy · 1/.test(lvH) && /Hard · 1/.test(lvH), 'the file shows the levels');
       await admin.req('PUT', '/api/guide/qmix', { uni_id: ga.uni_id }); await admin.req('PUT', '/api/guide/qmix', { mix: { easy: 30, medium: 50, hard: 20 } });
       const est = A1(() => G.estimate(40, 'gpt-4.1')); ok(est.explain_model === 'gpt-4.1' && est.explain_usd < A1(() => G.estimate(40, 'gpt-6.3-astra')).explain_usd && est.questions_usd > 0, 'cost of a 40-slide file per model (explanation) + questions on the academy model');
@@ -2380,10 +2445,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       tgCalls.length = 0; await A1(() => OR.readInbox());
       await sleep(600); const ib = A1(() => DB.all('SELECT * FROM tg_inbox ORDER BY id')); ok(ib.length === 2 && ib[0].kind === 'paid' && ib[1].kind === 'other' && !ib[1].auto && A1(() => DB.one('SELECT 1 x FROM stu_follow WHERE inbox_id=?', ib[0].id)), 'v2.44 «دفعت» is checked on Nerdio and goes to «طلبات تحتاج متابعة» with a suggested reply; asking for a new plan goes to customer service');
       ok(!said(/رسالة على حساب تليجرام الأكاديمية/), 'v2.41 no team-bot notice for messages on the academy account (dashboard only)');
+      { inboxRows = [{ id: 3, user_id: 777002, name: 'Sara', text: 'تمام', at: Date.now(), msg_id: 5 }, { id: 4, user_id: 777002, name: 'Sara', text: 'طب والكورس الجديد امتى؟', at: Date.now(), msg_id: 6 }]; await A1(() => OR.readInbox()); await sleep(300);
+        const ib2 = A1(() => DB.all('SELECT * FROM tg_inbox WHERE tg_user=777002 ORDER BY id')); ok(ib2.length === 3 && ib2.slice(1).every(x => !x.auto) && ib2[2].status === 'new' && ib2[1].status === 'auto', 'v2.46.10 a group message: only the first reply may get the short thanks; later replies get nothing from the platform and wait for customer service'); }
       ok(!/هاي|👋|🙏|🤍/.test(sends.map(x => x.b.text).join(' ') + ib.map(x => x.auto || '').join(' ')), 'v2.41 messages to students are formal (no «هاي», no emoji)');
       inboxRows = [{ id: 3, user_id: 777000, name: 'Telegram', text: 'Login code: 12345', at: Date.now(), msg_id: 9 }]; await A1(() => OR.readInbox());
       ok(!A1(() => DB.one("SELECT 1 FROM tg_inbox WHERE text LIKE '%Login code%'")), 'v2.41 Telegram service messages (login codes) are never kept');
-      const csIn = await cs.req('GET', '/api/tg-inbox'); ok(csIn.length === 2 && csIn.every(x => x.tg_user === undefined), 'customer service sees the replies');
+      const csIn = await cs.req('GET', '/api/tg-inbox'); ok(csIn.length === 3 && csIn.every(x => x.tg_user === undefined), 'customer service sees the replies (v2.46.10: and the later question on a group message)');
       await A1(() => OR.answer(A1(() => DB.one("SELECT * FROM users WHERE role='cs' ORDER BY id")), ib[1].id, 'هنكلمك حالًا')); ok(TGU.some(x => x.p === '/reply' && x.b.text === 'هنكلمك حالًا'), 'customer service answers from the dashboard → sent from the academy account');
       const nc = await cs.req('GET', `/api/outreach/${cp.id}/no-contact`); ok(nc.length === 1 && nc[0].name === 'Omar Z', 'students without Telegram listed for a call');
       ok(!(await admin.req('GET', `/api/outreach/${cp.id}`)).msgs.some(m => /500000/.test(m.phone || '')), 'phones masked in the campaign details');
@@ -2838,7 +2905,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
           ok(fe.title === 'Right name' && fe.doc_ok === d.id, 'v2.45.1 the batch follower fixes the name and the doctor in the first review');
           const chg = await walaa.req('GET', '/api/lfiles-changes'); ok(chg.list.some(c => c.lfile_id === lfE && c.kind === 'doctor' && /مسافر/.test(c.reason)), 'v2.46 the change and its reason are kept (📒 التغييرات وأسبابها)');
           const AC6 = require('../src/autocoord'); A1(() => { AC6.ensure(); const lfx = DB.one('SELECT * FROM lfiles WHERE id=?', lfE), u0 = DB.one("SELECT * FROM users WHERE role='admin' ORDER BY id"), sid = lfx.subject_id || null; for (let i = 0; i < 2; i++) DB.run('INSERT INTO ld_changes(lfile_id,kind,from_id,to_id,reason,by_id,at,batch_id,subject_id) VALUES(?,?,?,?,?,?,?,?,?)', lfE, 'doctor', null, d.id, 'test', u0.id, Date.now(), lfx.batch_id, sid); });
-          const tdx = await walaa.req('GET', `/api/lfiles/${lfE}/team`); ok(tdx.doctors[0].id === d.id && tdx.doctors[0].main && tdx.doctors[0].learned >= 2, 'v2.46 a doctor the team keeps choosing becomes the suggestion');
+          const tdx = await walaa.req('GET', `/api/lfiles/${lfE}/team`); const mn = tdx.doctors.find(x => x.main), dd = tdx.doctors.find(x => x.id === d.id); ok((!mn || tdx.doctors[0] === mn) && dd && (dd.main || dd.learned >= 2), 'v2.46.10 the main doctor stays the suggestion; the one the team keeps choosing is only marked');
           A1(() => DB.run('DELETE FROM lfiles WHERE id=?', lfE)); }
         // v2.46.5 «كمّل تلقائي»: the subject is chosen first, the doctors follow from it
         { const lfS = Number(A1(() => DB.run("INSERT INTO lfiles(batch_id,title,file_name,mime,status,arrived_at,received_at,path) VALUES(?,?,?,?,'new',?,?,?)", b11.id, 'No subject file', 'x.pdf', 'application/pdf', Date.now(), Date.now(), '/tmp/none.pdf').lastInsertRowid));

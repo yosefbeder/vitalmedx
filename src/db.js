@@ -9,6 +9,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'vitalmedx.db'); // academy #1 keeps the original file
 
 const DEFAULTS = {
+  notes_on: process.env.VMX_NOTES === '0' ? '0' : '1', notes_self: '0', // v2.46.10 the notes replace the doctors' questions file · may a doctor say «مفيش نوتس» himself (off by default)
   cmp_review_by: 'both', // v2.46.7 the compare decisions go to the follower and the supervisor (either decides)
   deadline_hours: '24', remind_hours: '6', upload_minutes: '30', coord_reply_minutes: '60', cs_reply_minutes: '30',
   exam_alert_days: '10', report_time: '23:00', backup_time: '03:00', repeat_ratio: '0.5', brand: 'VitalMedX',
@@ -167,6 +168,11 @@ db.exec(`CREATE TABLE IF NOT EXISTS task_defs(id INTEGER PRIMARY KEY, role TEXT 
 // v2.42 parts of a lecture, the doctor's own status, the reason of a price, price requests from doctors, same-video check
 for (const [c, d] of [['parts', 'INTEGER'], ['prep_state', 'TEXT'], ['prep_at', 'INTEGER'], ['video_uid', 'TEXT'], ['price_reason', 'TEXT'], ['quick_alert', 'INTEGER']]) addCol('lectures', c, d);
 addCol('price_log', 'reason', 'TEXT'); addCol('bot_pending', 'uid', 'TEXT');
+// v2.46.10 the doctor's second file is the NOTES (no more questions file from doctors): who exempted a lecture, a doctor exempted, a doctor allowed / not allowed to say «مفيش نوتس»
+for (const [c, d] of [['no_notes_by', 'INTEGER'], ['no_notes_at', 'INTEGER'], ['no_notes_why', 'TEXT']]) addCol('lectures', c, d);
+for (const [c, d] of [['notes_exempt', 'INTEGER NOT NULL DEFAULT 0'], ['notes_self', 'INTEGER']]) addCol('users', c, d);
+if (!db.prepare("SELECT 1 FROM settings WHERE key='notes_from'").get()) { const T = Date.now(); db.prepare("INSERT INTO settings(key,value) VALUES('notes_from',?)").run(String(T));
+  try { db.prepare("UPDATE lectures SET no_q=1, q_at=COALESCE(q_at,sent_at), q_ok_at=COALESCE(q_ok_at,?), no_notes_why='قبل النوتس (الأسئلة اتلغت من على الدكاترة)' WHERE no_q=0 AND q_at IS NULL AND settlement_id IS NULL").run(T); } catch (e) { console.error('notes from', e.message); } } // the open lectures sent before: nothing more is asked
 db.exec(`CREATE TABLE IF NOT EXISTS lecture_parts(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL, n INTEGER NOT NULL, file_id TEXT NOT NULL, uid TEXT, at INTEGER NOT NULL, UNIQUE(lecture_id, n));
   CREATE TABLE IF NOT EXISTS price_req(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL, doctor_id INTEGER NOT NULL, price REAL NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', decided_by INTEGER, decided_at INTEGER, final_price REAL, final_reason TEXT, at INTEGER NOT NULL);`);
 for (const r of db.prepare("SELECT id FROM users WHERE link_code LIKE 'OW-%'").all()) db.prepare('UPDATE users SET link_code=? WHERE id=?').run(vmCode(), r.id); // owners link to the bot like everyone
