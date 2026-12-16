@@ -22,7 +22,11 @@ function ensure() {
   }
   db.exec(`CREATE TABLE IF NOT EXISTS nerdio_subj(module_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, nerdio_subject TEXT NOT NULL, PRIMARY KEY(module_id, subject_id));
     CREATE TABLE IF NOT EXISTS nerdio_jobs(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'pending', tries INTEGER NOT NULL DEFAULT 0, error TEXT, payload TEXT, msg_ids TEXT, created_at INTEGER NOT NULL, sent_at INTEGER);`);
-  try { db.exec('ALTER TABLE nerdio_jobs ADD COLUMN place TEXT'); } catch { /* there */ } // v2.46.15 where it went up (course ← part ← folder)
+  try { db.exec('ALTER TABLE nerdio_jobs ADD COLUMN place TEXT'); } catch { /* there */ }
+  try { db.exec('ALTER TABLE nerdio_jobs ADD COLUMN claim_at INTEGER'); } catch { /* there */ }
+  // v2.46.17 once: lectures the platform put on Nerdio by itself before «up = uploaded» (#239, #249) still showed «ماترفعتش»
+  try { if (!(one("SELECT value FROM settings WHERE key='v24617_up'") || {}).value) { db.exec("INSERT INTO settings(key,value) VALUES('v24617_up','1') ON CONFLICT(key) DO UPDATE SET value='1'");
+    for (const j of all("SELECT lecture_id, sent_at, msg_ids FROM nerdio_jobs WHERE status='sent' AND msg_ids LIKE '%\"video\":\"%'")) run('UPDATE lectures SET uploaded_at=COALESCE(uploaded_at,?), up_dash=1 WHERE id=? AND uploaded_at IS NULL', j.sent_at || Date.now(), j.lecture_id); } } catch (e) { console.error('v24617 up', e.message); } // v2.46.17 one upload at a time per lecture, even across two processes // v2.46.15 where it went up (course ← part ← folder)
 }
 const NX = () => require('./nerdiomcp');
 const cfg = () => ({ on: setting('nerdio_on') === '1', chan: setting('nerdio_chan') || '', url: process.env.NERDIO_URL || setting('nerdio_url') || '', since: Number(setting('nerdio_since') || 0), mcp: NX().connected() });
@@ -162,6 +166,10 @@ async function pushMcp(j, l, p, fail, forceCourse) {
     if (sumOk) items.push(['summary', 'PDF', p.guide ? `${p.gkind === 'questions' ? 'Lecture + Questions' : 'Lecture Guide'} - ${p.title}` : `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', p.guide ? 'guide.pdf' : 'notes.pdf']);
     for (const [k, type, title, get, mime, fname] of items) {
       if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] && done[k] !== 'exists' ? done[k] : haveId.get(`${type}:${title}`) || done[k] || 'exists'; continue; } // v2.46.14 its real id (the quiz is made from it)
+      { // v2.46.17 look again right before uploading: the same lecture already there (same video title, or its file under any of our names) → never a second copy
+        const fresh = await NX().placeSection(courseId, kind, p.subject).then(r => (r.section && r.section.content) || []).catch(() => []), base = String(p.title).trim();
+        const same = fresh.find(x => x.type === type && (x.title === title || (type === 'PDF' && k === 'summary' && [`Notes ${base}`, `Lecture + Questions - ${base}`, `Lecture Guide - ${base}`].includes(String(x.title).trim()))));
+        if (same) { done[k] = same.id || 'exists'; save(); continue; } }
       let f; try { f = await get(); } catch (e) { if (/^video/.test(k) && (e.status === 413 || /20 ميجا|too big/i.test(e.message))) { done.video_skipped = 'الفيديو أكبر من 20 ميجا: يترفع بإيدك لحد ما سيرفر تليجرام المحلي يشتغل'; save(); continue; } throw e; }
       if (f !== l.sum_path) tmp.push(f);
       done[k] = await NX().uploadContent({ courseId, sectionId: section.id, title, type, file: f, mime, shareable: dlOn('lectures'), filename: `${p.title.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - ${fname}` }); save();
@@ -249,7 +257,8 @@ const PUSHING = new Set();
 async function push(j, opts = {}) {
   if (!j) return false; const key = `${D.aid()}:${j.lecture_id}`; if (PUSHING.has(key)) return false;
   const cur = one('SELECT status FROM nerdio_jobs WHERE id=?', j.id); if (cur && cur.status === 'sent' && !opts.again) return true; /* already up */
-  PUSHING.add(key); try { return await push0(one('SELECT * FROM nerdio_jobs WHERE id=?', j.id) || j, opts); } finally { PUSHING.delete(key); }
+  ensure(); const now = Date.now(); if (!run('UPDATE nerdio_jobs SET claim_at=? WHERE id=? AND (claim_at IS NULL OR claim_at<?)', now, j.id, now - 20 * 60e3).changes) return false; // v2.46.17 #239: two uploads at once → two videos
+  PUSHING.add(key); try { return await push0(one('SELECT * FROM nerdio_jobs WHERE id=?', j.id) || j, opts); } finally { PUSHING.delete(key); run('UPDATE nerdio_jobs SET claim_at=NULL WHERE id=? AND claim_at=?', j.id, now); }
 }
 async function push0(j, opts = {}) {
   ensure(); const c = cfg(), l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) return run("UPDATE nerdio_jobs SET status='error', error=? WHERE id=?", 'المحاضرة اتمسحت', j.id);

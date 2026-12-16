@@ -74,7 +74,7 @@ module.exports = function register(route) {
     const f = one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) || fail(404, 'الملف مش موجود'), fs = require('node:fs');
     let buf = null, name = f.file_name || 'file', mime = f.mime || 'application/octet-stream';
     let gd = null; try { gd = JSON.parse(j.data || '{}').guide_id; } catch { /* */ } const gg = q.which === 'guide' && gd ? require('./guide').get(gd) : null;
-    if (gg && gg.doc_path && fs.existsSync(gg.doc_path)) { buf = fs.readFileSync(gg.doc_path); name = 'Lecture Guide.pdf'; mime = 'application/pdf'; } else if (q.which === 'clean' && f.clean_path && fs.existsSync(f.clean_path)) { buf = fs.readFileSync(f.clean_path); name = f.clean_name || name; mime = f.clean_mime || mime; } else buf = await require('./leaders').fileBuf(f);
+    const dO = gg && require('./guide').docOut(gg, f.clean_title || f.title); if (dO) { buf = dO.buf; name = dO.name; mime = dO.mime; } else if (q.which === 'clean' && f.clean_path && fs.existsSync(f.clean_path)) { buf = fs.readFileSync(f.clean_path); name = f.clean_name || name; mime = f.clean_mime || mime; } else buf = await require('./leaders').fileBuf(f);
     if (!buf) fail(404, 'الملف مش متاح'); res.writeHead(200, { 'content-type': mime, 'content-disposition': `attachment; filename="file"; filename*=UTF-8''${encodeURIComponent(name)}`, 'cache-control': 'no-store' }); res.end(buf);
   });
   route('POST', '/api/ac/jobs/:id/file', async ({ u, p, files }) => {
@@ -131,7 +131,8 @@ module.exports = function register(route) {
     const to = body.to === 'doctor' ? (one('SELECT tg_id FROM users WHERE id=?', l.doctor_id) || {}).tg_id : body.to === 'chan' ? (boss(u), AC.privChan(l)) : (one('SELECT tg_id FROM users WHERE id=?', u.id) || {}).tg_id;
     if (!to) fail(400, body.to === 'doctor' ? 'الدكتور مش رابط البوت' : body.to === 'chan' ? 'اكتب رقم القناة الخاصة للموديول أو الدفعة الأول' : 'اربط حسابك بالبوت الأول');
     const doc = body.to === 'doctor', name = `${require('./clean').cleanTitle(l.name).replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} - Lecture Guide.pdf`;
-    await require('./bot').sendFile('sendDocument', 'document', to, fs.readFileSync(doc ? g.doc_path : g.pub_path), name, doc ? `📘 دليل المحاضرة #${l.id}: اشرح منه 🙏` : `📘 دليل المحاضرة: ${require('./clean').cleanTitle(l.name)}`, 'application/pdf', null, doc ? { inline_keyboard: [[{ text: '🧾 فيه غلطة في الدليل', callback_data: `gx:${l.id}` }]] } : undefined);
+    const dO = doc ? G.docOut(g, require('./clean').cleanTitle(l.name)) : null; // v2.46.17 PowerPoint stays PowerPoint for the doctor
+    await require('./bot').sendFile('sendDocument', 'document', to, dO ? dO.buf : fs.readFileSync(doc ? g.doc_path : g.pub_path), dO ? dO.name : name, doc ? `📘 دليل المحاضرة #${l.id}: اشرح منه 🙏` : `📘 دليل المحاضرة: ${require('./clean').cleanTitle(l.name)}`, dO ? dO.mime : 'application/pdf', null, doc ? { inline_keyboard: [[{ text: '🧾 فيه غلطة في الدليل', callback_data: `gx:${l.id}` }]] } : undefined);
     return { ok: true };
   });
   route('POST', '/api/ac/guides/:id/fix', async ({ u, p: params, body }) => { const l = lecOf(u, params.id); if (!str(body.note, 1500)) fail(400, 'اكتب الغلطة'); return wrap(() => G.reportFix(u, l.id, str(body.note, 1500))); });

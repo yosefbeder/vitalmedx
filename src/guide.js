@@ -73,7 +73,8 @@ async function slidesOf(buf, name, mime, dir) {
   const files = fs.readdirSync(dir).filter(f => /^s-\d+\.jpg$/.test(f)).sort((a, b) => parseInt(a.slice(2)) - parseInt(b.slice(2)));
   // v2.40 which pages carry pictures: a page with only text is sent to the AI as text (much cheaper than a picture)
   const imgPages = new Set(); try { const li = await sh('pdfimages', ['-list', src]); for (const ln of li.split('\n').slice(2)) { const m = /^\s*(\d+)\s+\d+\s+(\w+)\s+(\d+)\s+(\d+)/.exec(ln); if (m && m[2] !== 'smask' && Number(m[3]) * Number(m[4]) >= 120 * 120) imgPages.add(Number(m[1])); } } catch { for (let i = 1; i <= n; i++) imgPages.add(i); }
-  fs.unlinkSync(src);
+  // v2.46.17 the doctor's own file is kept (as PDF; a PowerPoint as the PDF of its own slides): «Lecture + Questions» = this file as it is + question pages
+  try { fs.renameSync(src, path.join(dir, 'orig.pdf')); } catch { fs.unlinkSync(src); }
   return { pages: files.map((f, i) => { const file = path.join(dir, f), text = String(per[i] || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 2500);
     return { n: i + 1, file, text, textOnly: !imgPages.has(i + 1) && text.length >= 80 && fs.statSync(file).size < 90 * 1024 }; }), text: txt.slice(0, 150000) };
 }
@@ -297,10 +298,13 @@ ${MCQ_RULES}
 ${mixText(q, mix)}
 ${CHECKS(nPages)}
 focus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page: the most important things and the common confusions of THIS lecture.
+If the file has NO medical teaching content to ask about (only a timetable / list of sessions or lectures, an index, a schedule, an announcement, or empty / unreadable pages), do not invent questions about it: return only {"no_content":true,"why":"short reason in English"}.
 Return JSON only: {"title":"lecture title","intro_ar":"one Egyptian Arabic sentence about the lecture","focus_ar":[".."],"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}],${CHECKS_JSON}}`;
 }
+const NO_CONTENT = 'الملف مفيهوش محتوى علمي يتعمل عليه أسئلة (جدول أو فهرس أو صفحات ماتقريتش). اتبعت من غير أسئلة';
 async function qOnly(title, text, nPages, meter, mix, qm = null) {
   const j = await ask(SYS_Q, [{ type: 'text', text: qOnlyPrompt(title, text, nPages, mix) }], 16000, meter, qm);
+  if (j && j.no_content) throw err(NO_CONTENT, 422, { nocontent: true }); // v2.46.17 no questions about a timetable (#274)
   return cleanChecks(cleanQs(j, title), nPages);
 }
 function cleanQs(j, title) {
@@ -337,6 +341,14 @@ async function render(g, j, meta) {
   const byN = new Map(files.map(f => [parseInt(f.slice(2)), path.join(g.dir, f)]));
   for (const f of g.dir && fs.existsSync(g.dir) ? fs.readdirSync(g.dir).filter(f => /^h-\d+\.jpg$/.test(f)) : []) byN.set(parseInt(f.slice(2)), path.join(g.dir, f)); // v2.46.16 full quality when we have it
   const doc = { ...j, slides: (j.slides || []).map(s => ({ ...s, img: byN.has(s.n) ? imgData(byN.get(s.n)) : null })).filter(s => s.img) };
+  const stem0 = path.join(dataDir(), `a${D.aid()}-g${g.id}`), orig = g.dir && path.join(g.dir, 'orig.pdf');
+  try { if (fs.existsSync(stem0 + '-doctor.pptx')) fs.unlinkSync(stem0 + '-doctor.pptx'); } catch { /* */ }
+  // v2.46.17 «Lecture + Questions»: the doctor's file exactly as it is (same pages, same size), the questions added as pages of the same size
+  let qok = false; if (j.qonly && orig && fs.existsSync(orig)) { const Q = require('./qfile');
+    try { await Q.buildPdf(orig, j, stem0 + '-doctor.pdf'); fs.copyFileSync(stem0 + '-doctor.pdf', stem0 + '-platform.pdf'); qok = true; } catch (e) { console.error('guide q-pages', e.message); } } // a locked / broken PDF → the old way below
+  if (qok) {
+    // the owner chose the PDF way for every file (a PowerPoint comes back as a PDF of its own slides + the question pages)
+    return { doc_path: stem0 + '-doctor.pdf', pub_path: stem0 + '-platform.pdf' }; }
   const base = { ...AC.brandOf(), title: require('./clean').cleanTitle(j.title || g.title || ''), chips: meta.chips || [], seed: String(g.id) };
   const docPdf = await H.render(H.bookHtml(doc, { ...base, clean: true })), pubPdf = await H.render(H.bookHtml(doc, base));
   const stem = path.join(dataDir(), `a${D.aid()}-g${g.id}`); fs.writeFileSync(stem + '-doctor.pdf', docPdf); fs.writeFileSync(stem + '-platform.pdf', pubPdf);
@@ -385,6 +397,7 @@ async function build0(opts) {
   if (!fresh && !opts.again && one("SELECT id FROM guides WHERE sha=? AND status='unread' AND COALESCE(kind,'full')=?", h, kind)) throw err('الملف ده ماتقراش قبل كده (صفحاته صور). ابعت نسخة تانية تتقري: PDF من الباوربوينت نفسه', 422, { unread: true, known: true }); // v2.46.14 never paid twice for a file nobody can read
   // v2.46.16 the AI didn't answer this same file a few minutes ago: no new try (and no new guide) every minute, it's tried again after 20 minutes
   if (!fresh && !opts.again) { const lastErr = one("SELECT error FROM guides WHERE sha=? AND status='error' AND COALESCE(kind,'full')=? AND updated_at>? AND error LIKE '%مش بيرد%' ORDER BY id DESC", h, kind, T - 20 * 60e3); if (lastErr) throw err(lastErr.error, 503); }
+  if (!fresh && !opts.again && one("SELECT id FROM guides WHERE sha=? AND status='error' AND COALESCE(kind,'full')=? AND error=?", h, kind, NO_CONTENT)) throw err(NO_CONTENT, 422, { nocontent: true }); // v2.46.17 never paid twice
   const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,kind,created_at,updated_at) VALUES(?,?,?,?,'working',?,?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || '', kind, T, T).lastInsertRowid); BUILDING.add(id); opts._gid = id;
   const dir = path.join(dataDir(), `a${D.aid()}-g${id}`); fs.mkdirSync(dir, { recursive: true }); run('UPDATE guides SET dir=? WHERE id=?', dir, id);
   const meter = { ref: opts.title || '' }, mq = { ref: opts.title || '' }, uni = cfg.uni, em = cfg.model, qm = cfg.qmodel,
@@ -461,6 +474,7 @@ async function batchTick() {
         run("UPDATE guides SET phase='wrap', batch_id=?, ctx=?, cost_explain=COALESCE(cost_explain,0)+?, updated_at=? WHERE id=?", bid, JSON.stringify(ctx), meter.cost || 0, Date.now(), g.id); continue;
       }
       let j = r.results.wrap && parse(r.results.wrap.text);
+      if (ctx.qonly && j && j.no_content) { run("UPDATE guides SET status='error', error=?, ctx=NULL, updated_at=? WHERE id=?", NO_CONTENT, Date.now(), g.id); continue; }
       if (ctx.qonly) { j = j ? cleanChecks(cleanQs(j, ctx.title), (ctx.pages || []).length) : await qOnly(ctx.title, ctx.text, ctx.pages.length, meter, ctx.mix); j.slides = (ctx.pages || []).map(p => ({ n: p.n })); }
       else if (!j) j = await wrapUp(ctx.title, ctx.slides || [], ctx.text, ctx.pages.length, meter, ctx.mix);
       else if (!ctx.qonly) { j.mcqs = balance(gradeQs(j.mcqs || []).filter(x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim())).map(x => ({ ...x, answer: String(x.answer).trim().toUpperCase() })), ctx.title); j.cases = (j.cases || []).filter(x => x && x.scenario && (x.questions || []).length); cleanChecks(j, (ctx.pages || []).length); }
@@ -564,6 +578,12 @@ function closeFix(u, id) { ensure(); const f = one('SELECT * FROM guide_fixes WH
 // storage: keep the slide pictures of the last 120 days only (PDFs stay)
 function cleanup() { ensure(); let n = 0; for (const g of all("SELECT id, dir FROM guides WHERE dir IS NOT NULL AND updated_at<? AND reused_from IS NULL", Date.now() - 120 * 86400e3)) { try { if (fs.existsSync(g.dir)) { fs.rmSync(g.dir, { recursive: true, force: true }); n++; } } catch { /* busy */ } } return n; }
 
+// v2.46.17 what the doctor gets: the PowerPoint with the question slides when the lecture came as PowerPoint, else the PDF
+function docOut(g, title) {
+  if (!g || !g.doc_path) return null; const x = g.doc_path.replace(/\.pdf$/, '.pptx'), t = String(title || g.title || 'Lecture').replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80);
+  if (isQ(g) && x !== g.doc_path && fs.existsSync(x)) return { path: x, buf: fs.readFileSync(x), name: `${t} - ${fileLabel(g)}.pptx`, mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+  return fs.existsSync(g.doc_path) ? { path: g.doc_path, buf: fs.readFileSync(g.doc_path), name: `${t} - ${fileLabel(g)}.pdf`, mime: 'application/pdf' } : null;
+}
 // v2.41 names of the file: «Lecture + Questions» (questions only) or «Lecture Guide»
 const isQ = g => !!g && g.kind === 'questions';
 const fileLabel = g => (isQ(g) ? 'Lecture + Questions' : 'Lecture Guide');
@@ -575,4 +595,4 @@ async function askQuestions(ids) { const bot = require('./bot'), L = require('./
 // v2.46 the clean file was fixed (a missed logo): the slide pictures of the guide are made again from it, no AI (the explanations stay)
 async function reslide(gid, buf, name, mime) { ensure(); const g = get(gid); if (!g || g.status !== 'done' || !g.dir) return null; fs.mkdirSync(g.dir, { recursive: true });
   for (const f of fs.readdirSync(g.dir).filter(f => /^[sh]-\d+\.(jpg|png)$/.test(f))) fs.unlinkSync(path.join(g.dir, f)); await slidesOf(buf, name, mime, g.dir); return rerender(gid); }
-module.exports = { guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };
+module.exports = { docOut, guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };

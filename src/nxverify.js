@@ -15,6 +15,7 @@ const since = () => { let v = D.setting('nxv_from'); if (!v) { v = String(Date.n
 const FOL_MIN = 60, SUP_MIN = 30; // work minutes (the follower's hours: 10 am → midnight by default)
 const PART = { theory: 'نظري', practical: 'عملي' }, KIND = { main: 'أساسي', review: 'مراجعة' };
 function whereOf(j) { let p = {}; try { p = JSON.parse(j.payload || '{}'); } catch { /* */ } if (!p.module) { try { const l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (l) p = require('./nerdio').payload ? require('./nerdio').payload(l) : {}; } catch { /* */ } }
+  if (j.place) return { title: p.title || '', where: `${j.place} (تحت آخر محاضرة)` }; // v2.46.17 where it really went (#239: the course has no review part, it went to the theory part)
   return { title: p.title || '', where: [p.module && `كورس ${p.module}`, p.kind === 'review' ? 'قسم المراجعة' : p.part === 'practical' ? 'القسم العملي' : 'القسم النظري'].filter(Boolean).join(' ← ') + ' (تحت آخر محاضرة)' }; }
 const batchOf = lid => (one('SELECT b.* FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.id=?', lid) || {});
 function row(j) { const l = one('SELECT id, name, batch_id FROM lectures WHERE id=?', j.lecture_id) || {}, b = batchOf(j.lecture_id), w = whereOf(j), by = j.chk_by ? (one('SELECT name FROM users WHERE id=?', j.chk_by) || {}).name : null;

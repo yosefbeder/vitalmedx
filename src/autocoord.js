@@ -317,7 +317,8 @@ async function reviewSend(f, j, g, title, report, who, as) {
   const fs = require('node:fs'), b = batch(f.batch_id);
   const gname = `${title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} - ${require('./guide').fileLabel(g)}.pdf`;
   for (const u of who) {
-    if (g && fs.existsSync(g.doc_path)) await bot().sendFile('sendDocument', 'document', u.tg_id, fs.readFileSync(g.doc_path), gname, `${require('./guide').fileAr(g)} (نسخة الدكتور، نضيفة): «${title}»`, 'application/pdf').catch(() => null);
+    const dO = g && require('./guide').docOut(g, title); // v2.46.17 PowerPoint stays PowerPoint
+    if (dO) await bot().sendFile('sendDocument', 'document', u.tg_id, dO.buf, dO.name || gname, `${require('./guide').fileAr(g)} (نسخة الدكتور، نضيفة): «${title}»`, dO.mime).catch(() => null);
     else { const send = await cleanBuf(f); if (send) await bot().sendFile('sendDocument', 'document', u.tg_id, send, (f.clean_path && f.clean_name) || f.file_name || 'file', `🧽 ${f.clean_path ? 'النسخة النضيفة' : 'الملف (مكانش فيه حاجة تتشال)'}: «${title}»`, (f.clean_path && f.clean_mime) || f.mime).catch(() => null); else if (f.link) await bot().send(u.tg_id, `🔗 «${title}»\n${f.link}`).catch(() => null); }
   }
   const msg = `${as ? `👀 مراجعة ${as} قبل الدكتور\n` : ''}🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, kb = { inline_keyboard: [[{ text: `✅ تمام، ابعت${g ? ' الدليل' : 'ها'} للدكتور`, callback_data: `ac:cl:${j.id}` }], [{ text: '🧽 فيه لوجو أو اختصار فاتك', callback_data: `ac:lm:${j.id}` }], ...(g ? [[{ text: '📄 ابعت الملف النضيف من غير دليل', callback_data: `ac:cg:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] };
@@ -372,8 +373,9 @@ async function sendTo(f, did, x = {}) {
   const LD = require('./leaders'), A = require('./actions'), u = actor(f.batch_id), fs = require('node:fs'); f = one('SELECT * FROM lfiles WHERE id=?', f.id) || f;
   const G = require('./guide'), g = f.guide_id ? G.get(f.guide_id) : null, useG = g && g.status === 'done' && g.doc_path && fs.existsSync(g.doc_path);
   const title = f.clean_title || require('./clean').cleanTitle(f.title || f.file_name);
-  const buf = useG ? fs.readFileSync(g.doc_path) : f.clean_path && fs.existsSync(f.clean_path) ? fs.readFileSync(f.clean_path) : f.file_id || f.path ? await LD.fileBuf(f) : null;
-  const lec = !buf ? null : useG ? { buf, name: `${title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} - ${G.fileLabel(g)}.pdf`, mime: 'application/pdf' } : { buf, name: (f.clean_path && f.clean_name) || f.file_name || 'lecture', mime: (f.clean_path && f.clean_mime) || f.mime };
+  const dO = useG ? G.docOut(g, title) : null; // v2.46.17 the doctor's own file + the questions (PowerPoint stays PowerPoint)
+  const buf = dO ? dO.buf : f.clean_path && fs.existsSync(f.clean_path) ? fs.readFileSync(f.clean_path) : f.file_id || f.path ? await LD.fileBuf(f) : null;
+  const lec = !buf ? null : dO ? { buf, name: dO.name, mime: dO.mime } : { buf, name: (f.clean_path && f.clean_name) || f.file_name || 'lecture', mime: (f.clean_path && f.clean_mime) || f.mime };
   const sid = f.subject_id || null;
   const r = await A.createLecture(u, { batch_id: f.batch_id, doctor_id: did, lfile_id: f.id, type: lectureType(f), name: title, subject_id: sid, module_id: f.module_id || null, no_module: true, force: true, ...(f.guide_id ? { no_q: true } : {}), ...(f.prio != null ? { priority: f.prio } : {}) }, lec ? { lec } : {}); // v2.43 the questions are already under the slides → no questions file
   if (useG) { G.attach(g.id, r.id); const du = one('SELECT tg_id FROM users WHERE id=?', did); if (du && du.tg_id) await bot().send(du.tg_id, G.isQ(g) ? `📝 ملف المحاضرة #${r.id}: السلايدات زي ما هي، والأسئلة في الآخر. اشرح من السلايدات، وراجع الأسئلة والإجابات في آخر الملف.\nلو لقيت أي غلطة في الأسئلة دوس الزرار وابعتها.` : `📘 ده دليل المحاضرة #${r.id}: السلايدات على الشمال وشرحها قصادها، والأسئلة في الآخر. اشرح منه على طول 🙏
@@ -940,7 +942,7 @@ async function prepManual(lid, files, uid) {
   const cf = G.cfgOf(l.batch_id);
   if (cf.mode !== 'clean' && guideOn() && !aiHeld()) { try { const chips = [(one('SELECT name FROM subjects WHERE id=?', l.subject_id) || {}).name, l.type === 'practical' ? 'Practical' : l.type === 'revision' ? 'Revision' : null].filter(Boolean);
       g = await G.build({ buf, name: out.name, mime, title, chips, lecture_id: l.id, batch_id: l.batch_id, bigOk: true }); if (!g || g.big || g.batch || g.status !== 'done') g = null; } catch (e) { notes.push('⚠️ الملف اتبعت نضيف من غير أسئلة/شرح: ' + e.message); } }
-  if (g && fs.existsSync(g.doc_path)) { out = { buf: fs.readFileSync(g.doc_path), name: `${title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} - ${G.fileLabel(g)}.pdf`, mime: 'application/pdf', field: 'lec_file', label: G.fileAr(g) }; G.attach(g.id, l.id); }
+  const dO = g && G.docOut(g, title); if (dO) { out = { buf: dO.buf, name: dO.name, mime: dO.mime, field: 'lec_file', label: G.fileAr(g) }; G.attach(g.id, l.id); }
   try { if (l.lec_path) { fs.writeFileSync(l.lec_path, out.buf); run('UPDATE lectures SET lec_name=?, lec_mime=? WHERE id=?', out.name, out.mime, l.id); } } catch { /* keep the original */ }
   l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l) return null; // deleted meanwhile
   const fl = [out]; if (files.qsrc) fl.push({ ...files.qsrc, field: 'src_q_file', label: 'مرجع ملف الأسئلة' });
