@@ -66,7 +66,9 @@ async function slidesOf(buf, name, mime, dir) {
   const src = path.join(dir, 'in.pdf'); fs.writeFileSync(src, pdf);
   const info = await sh('pdfinfo', [src]).catch(() => ''), n = Number((/Pages:\s+(\d+)/.exec(info) || [])[1] || 0); if (!n) throw err('مقدرتش أقرا ملف المحاضرة');
   if (n > 250) throw err(`الملف ${n} صفحة، أكبر من الحد (250)`);
-  await sh('pdftoppm', ['-jpeg', '-jpegopt', 'quality=78', '-scale-to', '1100', src, path.join(dir, 's')], { timeout: 600e3 });
+  await sh('pdftoppm', ['-jpeg', '-jpegopt', 'quality=78', '-scale-to', '1100', src, path.join(dir, 's')], { timeout: 600e3 }); // for the AI (small = cheap)
+  // v2.46.16 the PDF gets the slides in full quality (h-N.jpg, ~200 dpi on the page; a very long lecture a bit less so the file stays light), the AI keeps the small ones
+  await sh('pdftoppm', ['-jpeg', '-jpegopt', 'quality=85', '-scale-to', n > 90 ? '1450' : '1700', src, path.join(dir, 'h')], { timeout: 900e3 }).catch(e => console.error('hd slides', e.message));
   const txt = await sh('pdftotext', ['-layout', '-enc', 'UTF-8', src, '-']).catch(() => ''), per = txt.split('\f');
   const files = fs.readdirSync(dir).filter(f => /^s-\d+\.jpg$/.test(f)).sort((a, b) => parseInt(a.slice(2)) - parseInt(b.slice(2)));
   // v2.40 which pages carry pictures: a page with only text is sent to the AI as text (much cheaper than a picture)
@@ -230,7 +232,7 @@ const Q_COUNTS_DEF = [[12, 12, 2], [30, 18, 2], [50, 25, 3], [9999, 30, 4]];
 function qCounts() { try { const v = JSON.parse(setting('q_counts') || 'null'); if (Array.isArray(v) && v.length && v.every(r => Array.isArray(r) && r.length === 3 && r.every(x => Number(x) >= 0))) return v.map(r => r.map(Number)).sort((a, b) => a[0] - b[0]); } catch { /* default */ } return Q_COUNTS_DEF; }
 const counts = n => { const t = qCounts(), r = t.find(x => n <= x[0]) || t[t.length - 1]; return [r[1], r[2]]; };
 // v2.46.10 questions INSIDE the lecture: after each part (a topic, a few slides), 1-2 MCQs on that part only, to tie it together while the doctor explains
-const CHECKS = nPages => `checks: split the lecture into its natural parts (by topic, about every ${nPages > 40 ? '6-8' : '4-6'} slides; never cut a topic in the middle). After the LAST slide of each part put 1 or 2 MCQs (or one short clinical mini-case question when the part is clinical) about THAT part only, testing understanding in the exam's style. "after" is the number of the last slide of the part. These are different from the end MCQs (never the same question). Each with the answer letter and a one-line "why".`;
+const CHECKS = nPages => `checks: split the lecture into its natural parts (by topic, about every ${nPages > 40 ? '6-8' : '4-6'} slides; never cut a topic in the middle: \"after\" must be the slide right before a NEW topic starts, never between two slides that explain the same thing). After the LAST slide of each part put 1 or 2 MCQs (or one short clinical mini-case question when the part is clinical) about THAT part only, testing understanding in the exam's style. "after" is the number of the last slide of the part. These are different from the end MCQs (never the same question). Each with the answer letter and a one-line "why".`;
 const CHECKS_JSON = `"checks":[{"after":5,"part":"short topic name","mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":".."}]}]`;
 function cleanChecks(j, nPages) { const okQ = x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim()) && 'ABCDEFGH'.indexOf(String(x.answer).trim().toUpperCase()) < x.options.length;
   const seen = new Set((j.mcqs || []).map(m => String(m.q || '').trim().toLowerCase()));
@@ -333,6 +335,7 @@ const imgData = f => `data:${/\.png$/.test(f) ? 'image/png' : 'image/jpeg'};base
 async function render(g, j, meta) {
   const H = require('./htmlpdf'), AC = require('./autocoord'), files = g.dir && fs.existsSync(g.dir) ? fs.readdirSync(g.dir).filter(f => /^s-\d+\.(jpg|png)$/.test(f)) : [];
   const byN = new Map(files.map(f => [parseInt(f.slice(2)), path.join(g.dir, f)]));
+  for (const f of g.dir && fs.existsSync(g.dir) ? fs.readdirSync(g.dir).filter(f => /^h-\d+\.jpg$/.test(f)) : []) byN.set(parseInt(f.slice(2)), path.join(g.dir, f)); // v2.46.16 full quality when we have it
   const doc = { ...j, slides: (j.slides || []).map(s => ({ ...s, img: byN.has(s.n) ? imgData(byN.get(s.n)) : null })).filter(s => s.img) };
   const base = { ...AC.brandOf(), title: require('./clean').cleanTitle(j.title || g.title || ''), chips: meta.chips || [], seed: String(g.id) };
   const docPdf = await H.render(H.bookHtml(doc, { ...base, clean: true })), pubPdf = await H.render(H.bookHtml(doc, base));
@@ -380,6 +383,8 @@ async function build0(opts) {
     return { ...get(id), reused: true };
   }
   if (!fresh && !opts.again && one("SELECT id FROM guides WHERE sha=? AND status='unread' AND COALESCE(kind,'full')=?", h, kind)) throw err('الملف ده ماتقراش قبل كده (صفحاته صور). ابعت نسخة تانية تتقري: PDF من الباوربوينت نفسه', 422, { unread: true, known: true }); // v2.46.14 never paid twice for a file nobody can read
+  // v2.46.16 the AI didn't answer this same file a few minutes ago: no new try (and no new guide) every minute, it's tried again after 20 minutes
+  if (!fresh && !opts.again) { const lastErr = one("SELECT error FROM guides WHERE sha=? AND status='error' AND COALESCE(kind,'full')=? AND updated_at>? AND error LIKE '%مش بيرد%' ORDER BY id DESC", h, kind, T - 20 * 60e3); if (lastErr) throw err(lastErr.error, 503); }
   const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,kind,created_at,updated_at) VALUES(?,?,?,?,'working',?,?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || '', kind, T, T).lastInsertRowid); BUILDING.add(id); opts._gid = id;
   const dir = path.join(dataDir(), `a${D.aid()}-g${id}`); fs.mkdirSync(dir, { recursive: true }); run('UPDATE guides SET dir=? WHERE id=?', dir, id);
   const meter = { ref: opts.title || '' }, mq = { ref: opts.title || '' }, uni = cfg.uni, em = cfg.model, qm = cfg.qmodel,
@@ -569,5 +574,5 @@ async function askQuestions(ids) { const bot = require('./bot'), L = require('./
     await bot.send(l.tg_id, `📝 محاضرة #${l.id} «${l.name}»\nمحتاجين منك كمان ملف الأسئلة بتاعها مع الفيديو. ابعته هنا رد على رسالة المحاضرة.`).catch(() => null); } }
 // v2.46 the clean file was fixed (a missed logo): the slide pictures of the guide are made again from it, no AI (the explanations stay)
 async function reslide(gid, buf, name, mime) { ensure(); const g = get(gid); if (!g || g.status !== 'done' || !g.dir) return null; fs.mkdirSync(g.dir, { recursive: true });
-  for (const f of fs.readdirSync(g.dir).filter(f => /^s-\d+\.(jpg|png)$/.test(f))) fs.unlinkSync(path.join(g.dir, f)); await slidesOf(buf, name, mime, g.dir); return rerender(gid); }
+  for (const f of fs.readdirSync(g.dir).filter(f => /^[sh]-\d+\.(jpg|png)$/.test(f))) fs.unlinkSync(path.join(g.dir, f)); await slidesOf(buf, name, mime, g.dir); return rerender(gid); }
 module.exports = { guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };

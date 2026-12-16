@@ -74,11 +74,11 @@ function openFor(u) {
 }
 
 /* ---------- Telegram reply keyboard ---------- */
-const NEW = '➕ جديد', MENU = '📋 القايمة', MORE = '📂 كل المفتوح';
+const NEW = '➕ جديد', MENU = '📋 القايمة', MORE = '📂 كل المفتوح', SEARCH = '🔎 بحث بالكود'; // v2.46.16 the search by code has its own button
 function keyboardFor(u) {
   const items = openFor(u), shown = items.slice(0, MAX_BTNS), rows = [];
   for (let i = 0; i < shown.length; i += 2) rows.push(shown.slice(i, i + 2).map(x => ({ text: x.label })));
-  rows.push([{ text: NEW }, { text: items.length > MAX_BTNS ? MORE : MENU }]);
+  rows.push([{ text: NEW }, { text: SEARCH }, { text: items.length > MAX_BTNS ? MORE : MENU }]);
   const map = Object.fromEntries(items.map(x => [x.label, x.key]));
   return { markup: { keyboard: rows, resize_keyboard: true, is_persistent: true, input_field_placeholder: items.length ? 'اختار من تحت، أو اكتب في اللي فاتحه' : 'اكتب أو اختار ➕ جديد' }, map, sig: JSON.stringify(rows), items };
 }
@@ -114,7 +114,8 @@ const touchTicket = t => refreshIds(peopleOf(typeof t === 'number' ? one('SELECT
 async function sync() {
   // once after v2.15.3: everyone with open items gets the keyboard back (the old silent messages were deleted, which hid it)
   const first = run("INSERT OR IGNORE INTO alert_log(key,at) VALUES('kb_v2',?)", Date.now()).changes > 0;
-  for (const u of all('SELECT * FROM users WHERE active=1 AND tg_id IS NOT NULL')) await refresh(u, { force: first && openFor(u).length > 0 }).catch(() => null);
+  const srch = run("INSERT OR IGNORE INTO alert_log(key,at) VALUES('kb_v24616',?)", Date.now()).changes > 0; // v2.46.16 once: everyone gets the keyboard with «🔎 بحث بالكود»
+  for (const u of all('SELECT * FROM users WHERE active=1 AND tg_id IS NOT NULL')) await refresh(u, { force: srch || (first && openFor(u).length > 0) }).catch(() => null);
 }
 function keyFromText(tg, text) {
   const r = one('SELECT map FROM thread_kb WHERE tg_id=?', String(tg)); if (!r) return null;
@@ -145,4 +146,4 @@ async function tick(t = Date.now()) {
   await sync();
 }
 
-module.exports = { markupFor, openFor, keyboardFor, refresh, refreshIds, touchTicket, peopleOf, sync, keyFromText, markSeen, closeChat, tick, holderName, NEW, MENU, MORE, CHAT_IDLE };
+module.exports = { markupFor, openFor, keyboardFor, refresh, refreshIds, touchTicket, peopleOf, sync, keyFromText, markSeen, closeChat, tick, holderName, NEW, MENU, MORE, SEARCH, CHAT_IDLE };

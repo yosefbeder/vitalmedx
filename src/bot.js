@@ -64,7 +64,7 @@ function tagAcademy(chat, text) {
 }
 // every ordinary private message carries the open-threads keyboard (so it never disappears)
 // v2.46.11 every step of a command can go back one step or be cancelled: the step's question is kept, «⬅️ رجوع» shows the one before
-const NAV_KINDS = new Set(['new', 'nfp', 'nvn', 'gapn', 'prq', 'rtq', 'leave', 'lvedit', 'rev', 'lst', 'addto', 'oldy', 'qe', 'swhy', 'cwhy', 'lmiss', 'gfx', 'frn', 'dfp', 'tkq']);
+const NAV_KINDS = new Set(['tsr', 'new', 'nfp', 'nvn', 'gapn', 'prq', 'rtq', 'leave', 'lvedit', 'rev', 'lst', 'addto', 'oldy', 'qe', 'swhy', 'cwhy', 'lmiss', 'gfx', 'frn', 'dfp', 'tkq']);
 const NAV_ROW = [{ text: '⬅️ رجوع', callback_data: 'fl:b' }, { text: '✖️ إلغاء', callback_data: 'fl:x' }];
 function flowNow(tg) { try { return one('SELECT * FROM bot_flows WHERE tg_id=? AND at>?', String(tg), Date.now() - 20 * 60e3); } catch { return null; } }
 const send = (chat_id, text, extra = {}) => {
@@ -382,6 +382,9 @@ async function handleUpdate(u) {
     if (text === TH().NEW) return newThing(chat, user, from);
     if (text === TH().MENU) return showMenu(chat, user);
     if (text === TH().MORE) return allOpen(chat, user);
+    if (text === TH().SEARCH) { setFlow(from, 'tsr', 'code', {}); return send(chat, '🔎 اكتب كود السؤال أو المشكلة (الرقم بس، مثلاً 245):'); } // v2.46.16
+    { const f = flowNow(from); if (f && f.kind === 'tsr' && !/^\/|^(إلغاء|الغاء|رجوع)$/.test(text.trim())) { const c = codeOf(text); if (!c) return send(chat, 'اكتب رقم الكود بس (مثلاً 245)، أو دوس «✖️ إلغاء».');
+      endFlow(from); const r = ticketCard(user, c); return r ? send(chat, r.text, r.kb) : send(chat, `مفيش سؤال أو مشكلة بالكود #${c} في شغلك.`); } }
     { const tc = codeOf(text), fl0 = tc && one('SELECT kind FROM bot_flows WHERE tg_id=? AND at>?', from, Date.now() - 20 * 60e3); if (tc && (!fl0 || fl0.kind === 'th')) { const r = ticketCard(user, tc); if (r) return send(chat, r.text, r.kb); } } // v2.46.2 «#200» / «200» / «سؤال 200» → that question or problem from the start
     if (/^(🔴 |✅ )?(#\d+|💬 )/.test(text) && !one("SELECT 1 FROM bot_flows WHERE tg_id=? AND kind IN ('chat','th','tkq','addto')", from)) return TH().refresh(user, { text: 'الحاجة دي اتقفلت أو اتغيرت. دي الحاجات المفتوحة عندك دلوقتي 👇' });
   }

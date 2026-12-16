@@ -518,6 +518,13 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && new RegExp(`الرد على السؤال #${tq.id}`).test(c.body.text || '') && /tn:/.test(JSON.stringify(c.body.reply_markup || {}))), 'typing in the thread = the answer, CS gets it with close / not-clear buttons');
       ok(!lab('6002', tq.id), 'answered question leaves the coordinator buttons');
       await hook(msg(6001, { text: '/start' })); await sleep(100); const csl = lab('6001', tq.id); ok(csl && /^✅|^🔴/.test(csl), 'CS sees it marked as answered');
+      // v2.46.16 «🔎 بحث بالكود»: a button of its own under the chat
+      ok((kbOf('6001') || []).includes(THm.SEARCH), 'v2.46.16 the search by code button is under the chat');
+      tgCalls.length = 0; await hook(msg(6002, { text: THm.SEARCH })); await sleep(80); ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /اكتب كود السؤال/.test(c.body.text || '')), 'v2.46.16 the button asks for the code');
+      tgCalls.length = 0; await hook(msg(6002, { text: 'ازاي' })); await sleep(80); ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /رقم الكود بس/.test(c.body.text || '')), 'v2.46.16 words instead of a number → asks for the number again');
+      tgCalls.length = 0; await hook(msg(6002, { text: String(tq.id) })); await sleep(100); ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && new RegExp(`سؤال #${tq.id}`).test(c.body.text || '') && /venous return/.test(c.body.text || '')), 'v2.46.16 the code → the whole question with its reply');
+      tgCalls.length = 0; await hook(msg(6002, { text: THm.SEARCH })); await hook(msg(6002, { text: '99999' })); await sleep(100); ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /مفيش سؤال أو مشكلة بالكود #99999/.test(c.body.text || '')), 'v2.46.16 a code that is not there says so');
+      { const DBx = require('../src/db'); ok(!DBx.withAcademy(1, () => DBx.one("SELECT 1 FROM bot_flows WHERE tg_id='6002' AND kind='tsr'")), 'v2.46.16 the search ends after the answer'); }
       tgCalls.length = 0; await hook(msg(6001, { text: csl })); await sleep(120);
       ok(tgCalls.some(c => String(c.body.chat_id) === '6001' && /tc:/.test(JSON.stringify(c.body.reply_markup || {})) && /venous return/.test(c.body.text || '')), 'CS card: question + answer + buttons');
       await cbq(6001, 'tn:' + tq.id); tgCalls.length = 0; await hook(msg(6001, { text: 'مش فاهم يعني إيه venous return' })); await sleep(150);
@@ -2102,6 +2109,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     {
       const http = require('http'); let mode = 'ok'; const seen = [];
       const OS = http.createServer((req, res) => { const ch = []; req.on('data', d => ch.push(d)); req.on('end', () => { const b = JSON.parse(Buffer.concat(ch).toString() || '{}'); seen.push({ auth: req.headers.authorization, model: b.model });
+        if (mode === 'spend') { res.writeHead(429, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { code: 'api_key_spend_limit_exceeded', message: 'Your API key has reached its configured spend limit.' } })); }
         if (mode === 'quota') { res.writeHead(429, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } })); }
         res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }], usage: { input_tokens: 1000000, output_tokens: 100000 } })); }); });
       await new Promise(r => OS.listen(0, '127.0.0.1', r)); process.env.OPENAI_API_URL = `http://127.0.0.1:${OS.address().port}`;
@@ -2123,6 +2131,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       DB.withAcademy(1, () => DB.run("UPDATE settings SET value='0' WHERE key='ai_wait_reminded'")); await DB.withAcademy(1, () => AC.aiWaitTick()); ok(tgCalls.some(c => /الشغل واقف/.test(c.body.text || '')), 'reminded again after 2 hours');
       const adminU = DB.withAcademy(1, () => DB.one("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1")); const rt = await inA(() => AC.aiWaitAction(adminU, 'retry')); ok(!rt.ok, 'retry while still out of credit → still stopped');
       mode = 'ok'; const rt2 = await inA(() => AC.aiWaitAction(adminU, 'retry')); ok(rt2.ok && !(await admin.req('GET', '/api/ai/config')).blocked, 'credit back → «جرّب تاني» resumes');
+      // v2.46.16 the spend limit set on the key (OpenAI «api_key_spend_limit_exceeded") stops the work too; raised on the site → back by itself
+      mode = 'spend'; tgCalls.length = 0; await inA(() => CLm.test()); const cs2 = await admin.req('GET', '/api/ai/config'); ok(cs2.blocked && cs2.blocked.kind === 'credit', 'v2.46.16 the key\'s spend limit = stopped (waits, not sent without its guide)');
+      DB.withAcademy(1, () => DB.run("INSERT INTO settings(key,value) VALUES('ai_probe_at','0') ON CONFLICT(key) DO UPDATE SET value='0'")); tgCalls.length = 0; await inA(() => AC.aiWaitTick());
+      ok((await admin.req('GET', '/api/ai/config')).blocked && !tgCalls.some(c => /مفتاح الـ AI ·/.test(c.body.text || '')), 'v2.46.16 a quiet try while still stopped: no second «⛔» message');
+      mode = 'ok'; DB.withAcademy(1, () => DB.run("UPDATE settings SET value='0' WHERE key='ai_probe_at'")); tgCalls.length = 0; await inA(() => AC.aiWaitTick());
+      { const cfgN = await admin.req('GET', '/api/ai/config'); ok(!cfgN.blocked && tgCalls.some(c => /مفتاح الـ AI رجع يشتغل/.test(c.body.text || '')), 'v2.46.16 the limit raised → the next try works, the work goes on and the admin is told ' + JSON.stringify({ b: cfgN.blocked, budget: cfgN.budget, spend: cfgN.usage && cfgN.usage.month, tg: tgCalls.map(c => String(c.body.text || '').slice(0, 60)) })); }
       await walaa.req('POST', '/api/ai/waiting/manual').then(() => ok(false), e => ok(e.status === 403, 'only the owner decides'));
       await admin.req('PUT', '/api/ai/config', { key: '' }); delete process.env.OPENAI_API_URL; OS.close();
       DB.withAcademy(1, () => { DB.run("DELETE FROM settings WHERE key IN ('ai_budget','ai_price_in','ai_price_out','ai_model','ai_blocked')"); DB.run('DELETE FROM ai_wait'); });
@@ -2425,6 +2439,22 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
           ok(ck.checks.length === 1 && ck.checks[0].mcqs.length === 1 && ck.checks[0].mcqs[0].answer === 'B', 'v2.46.10 the in-lecture questions are checked (inside the lecture, not the end questions again)');
           const bh = Hx.bookHtml({ qonly: true, slides: [{ n: 1, img: 'x' }, { n: 2, img: 'x' }, { n: 3, img: 'x' }], checks: [{ after: 2, part: 'Part A', mcqs: [{ q: 'Q in?', options: ['a', 'b'], answer: 'B', why: 'because' }] }], mcqs: [], cases: [] }, { title: 'T', chips: [] });
           ok(bh.indexOf('Slide 2') < bh.indexOf('Check yourself') && bh.indexOf('Check yourself') < bh.indexOf('Slide 3') && /because/.test(bh), 'v2.46.10 the questions page comes right after its part, with the answer');
+          { const kOld = process.env.ANTHROPIC_API_KEY; process.env.ANTHROPIC_API_KEY = kOld || 'sk-ant-test-guard'; const bufG = Buffer.from('%PDF-1.4 guard ' + Date.now()), hG = require('crypto').createHash('sha1').update(bufG).digest('hex');
+            A1(() => { Gx.ensure(); DB.run("INSERT INTO guides(sha,title,status,kind,error,created_at,updated_at) VALUES(?,?,'error',?,?,?,?)", hG, 'G', 'questions', 'مفتاح الـ AI واقف أو مش بيرد', Date.now(), Date.now()); });
+            const nG = A1(() => DB.one('SELECT COUNT(*) n FROM guides').n); const rG = await A1(() => Gx.build({ buf: bufG, name: 'g.pdf', mime: 'application/pdf', batch_id: b11.id, mode: 'questions' })).then(() => null, e => e);
+            ok(rG && rG.status === 503 && A1(() => DB.one('SELECT COUNT(*) n FROM guides').n) === nG, 'v2.46.16 the AI did not answer this file minutes ago → no new guide every minute');
+            if (kOld) process.env.ANTHROPIC_API_KEY = kOld; else delete process.env.ANTHROPIC_API_KEY; }
+          // v2.46.16 A4 portrait, the slides full width, the questions never in the middle of a topic
+          const bk = Hx.bookHtml({ qonly: false, slides: [{ n: 1, img: 'x', heading: 'Shoulder joint' }, { n: 2, img: 'x', heading: 'Shoulder joint (cont.)' }, { n: 3, img: 'x', heading: 'Elbow' }], checks: [{ after: 1, part: 'Shoulder', mcqs: [{ q: 'Q?', options: ['a', 'b'], answer: 'A' }] }], mcqs: [{ q: 'End?', options: ['a', 'b'], answer: 'B' }], cases: [] }, { title: 'T', chips: [] });
+          ok(/@page\{size:A4;/.test(bk) && !/size:A4 landscape/.test(bk), 'v2.46.16 the guide is A4 portrait');
+          ok(bk.indexOf('Slide 2') < bk.indexOf('Check yourself') && bk.indexOf('Check yourself') < bk.indexOf('Slide 3'), 'v2.46.16 the questions wait until the topic ends (not between two slides of the same topic)');
+          ok(/class="blk ck"/.test(bk) && /class="qs big"/.test(bk) && /class="blk"><div class="slide">/.test(bk), 'v2.46.16 slide blocks, check blocks the size of a slide, big end questions');
+          if (Hx.available()) { const fsx = require('fs'), osx = require('os'), pathx = require('path'), dx = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'hd-'));
+            const pdf2 = await Hx.render('<html><body style="margin:0"><div style="height:100vh">Slide one</div><div style="break-before:page">Slide two</div></body></html>');
+            const sl2 = await Gx.slidesOf(pdf2, 'x.pdf', 'application/pdf', dx).catch(e => ({ err: e.message }));
+            const hs = fsx.readdirSync(dx).filter(f => /^h-\d+\.jpg$/.test(f)), ss = fsx.readdirSync(dx).filter(f => /^s-\d+\.jpg$/.test(f));
+            ok(sl2.pages && sl2.pages.length === 2 && hs.length === 2 && ss.length === 2 && fsx.statSync(pathx.join(dx, hs[0])).size > fsx.statSync(pathx.join(dx, ss[0])).size && sl2.pages.every(p => /\/s-\d+\.jpg$/.test(p.file)), 'v2.46.16 the PDF gets full-quality slides, the AI keeps the small ones');
+            fsx.rmSync(dx, { recursive: true, force: true }); }
           // 5) the quiz on Nerdio: the end MCQs + the cases, not the in-lecture ones
           const qz = NXx.quizQs({ json: JSON.stringify({ mcqs: [{ q: 'M1?', options: ['a', 'b', 'c'], answer: 'C', why: 'w' }], cases: [{ scenario: 'S', questions: ['c1?'], answers: ['a1'] }], checks: [{ after: 1, mcqs: [{ q: 'IN?', options: ['a', 'b'], answer: 'A' }] }] }) });
           ok(qz.length === 2 && qz[0].type === 'MCQ' && qz[0].correctOptionIndex === 2 && qz[1].type === 'WRITTEN' && qz[1].modelAnswer === 'a1' && !qz.some(x => /IN\?/.test(x.text)), 'v2.46.10 the Nerdio quiz = the end MCQs + the cases');

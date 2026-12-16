@@ -194,12 +194,13 @@ function block(kind, msg) {
   let name = ''; try { name = (D.academy(D.aid()) || {}).name || ''; } catch { /* single academy */ }
   const why = kind === 'budget' ? 'وصلنا الحد الشهري اللي انت محدده' : kind === 'key' ? 'المفتاح اترفض (غلط أو اتلغى)' : 'رصيد المفتاح خلص';
   const text = `⛔ مفتاح الـ AI · ${name}\n${why}.\n${msg ? `(${String(msg).slice(0, 160)})\n` : ''}\nكل الشغل اللي محتاجه (التنضيف، ومراجعة الأسئلة، والملخصات، والتجميعات، والجداول) واقف ومستني، ومفيش ملف هيعدّي من غير ما يتعمل.\nزوّد الرصيد أو الحد، أو غيّر المفتاح من الداشبورد، والشغل يكمّل لوحده.`;
+  if (getS('ai_probe') === '1') return; // v2.46.16 a quiet try of the key that failed again: no second message
   try { require('./bot').sendAdmin(text).catch(() => null); } catch { /* bot off */ }
 }
 function unblock() { setS('ai_blocked', null); }
 // unblock by itself once the key or the limit changed
 function autoUnblock() { const b = blockedInfo(); if (!b) return; const c = aiCfg(); if (!c) return; if (c.key && String(c.key).slice(-4) !== b.key4) return unblock(); if (b.kind === 'budget') { const lim = Number(getS('ai_budget') || 0); if (!lim || lim > monthSpend()) unblock(); } }
-const outOfCredit = (status, msg) => status === 402 || /insufficient_quota|exceeded your current quota|credit balance|billing|payment required|quota/i.test(msg || '');
+const outOfCredit = (status, msg) => status === 402 || /insufficient_quota|exceeded your current quota|credit balance|billing|payment required|quota|spend[_ ]limit|limit_exceeded|usage limit|hard limit/i.test(msg || ''); // v2.46.16 + «api_key_spend_limit_exceeded» (the limit set on the key)
 const badKey = (status, msg) => status === 401 || /invalid[_ ]api[_ ]key|incorrect api key|authentication/i.test(msg || '');
 async function askAnthropic(c, system, messages, maxTokens, tmo = 180e3) {
   const r = await fetch((process.env.ANTHROPIC_API_URL || 'https://api.anthropic.com') + '/v1/messages', {

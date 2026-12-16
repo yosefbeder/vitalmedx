@@ -677,6 +677,11 @@ async function runWaiting(kind, ref, force) {
 async function aiWaitTick(forceRemind) {
   ensure(); const w = waiting(), CL = require('./claude'); const total = w.reduce((a, x) => a + x.n, 0);
   if (!aiHeld()) { if (!total) return; for (const r of all('SELECT * FROM ai_wait ORDER BY at LIMIT 10')) { run('DELETE FROM ai_wait WHERE kind=? AND ref=?', r.kind, r.ref); await runWaiting(r.kind, r.ref, false).catch(e => console.error('ai resume', e.message)); } return; }
+  { const b0 = CL.blockedInfo() || {}; // v2.46.16 the credit / the limit was raised on the provider's site: a quiet try every 15 minutes, and the work goes on by itself
+    if (b0.kind !== 'budget' && Date.now() - Number(setting('ai_probe_at') || 0) > 15 * 60e3) { set('ai_probe_at', Date.now()); set('ai_probe', '1'); let ok = false;
+      try { ok = (await CL.test()).ok; } catch { /* still down */ } finally { set('ai_probe', '0'); }
+      if (ok) { set('ai_wait_reminded', 0); const chats = new Set(all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL").map(x => String(x.tg_id))); if (process.env.ADMIN_CHAT_ID) chats.add(String(process.env.ADMIN_CHAT_ID));
+        for (const c of chats) await bot().send(c, `✅ مفتاح الـ AI رجع يشتغل${total ? `، و${total} حاجة كانت مستنية بتكمّل دلوقتي` : ''}.`).catch(() => null); return aiWaitTick(); } } }
   const last = Number(setting('ai_wait_reminded') || 0); if (!forceRemind && Date.now() - last < 2 * 3600e3) return; set('ai_wait_reminded', Date.now());
   const b = CL.blockedInfo() || {}, why = b.kind === 'budget' ? 'وصلنا الحد الشهري اللي انت محدده' : b.kind === 'key' ? 'المفتاح اترفض (غلط أو اتلغى)' : 'رصيد المفتاح خلص';
   const ac = (() => { try { return (D.academy(D.aid()) || {}).name || ''; } catch { return ''; } })();
