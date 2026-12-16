@@ -66,7 +66,7 @@ module.exports = function register(route) {
   route('POST', '/api/ac/jobs/:id', async ({ u, p: params, body }) => {
     staff(u); AC.ensure(); // v2.40 the batch follower decides the first look / review when the settings say so (decide() checks)
     const j = one('SELECT * FROM ac_jobs WHERE id=?', int(params.id)) || fail(404, 'مش موجود');
-    return wrap(() => AC.decide(u, j, String(body.action || ''), { doctor_id: int(body.doctor_id), note: body.note, reason: typeof body.reason === 'string' ? body.reason.slice(0, 500) : undefined, i: body.i != null ? int(body.i) : undefined, price: body.price != null && body.price !== '' ? Number(body.price) : undefined }));
+    return wrap(() => AC.decide(u, j, String(body.action || ''), { doctor_id: int(body.doctor_id), note: body.note, reason: typeof body.reason === 'string' ? body.reason.slice(0, 500) : undefined, i: body.i != null ? int(body.i) : undefined, price: body.price != null && body.price !== '' ? Number(body.price) : undefined, subject_id: int(body.subject_id) || undefined, module_id: int(body.module_id) || undefined, type: typeof body.type === 'string' ? body.type : undefined }));
   });
   // v2.34 the file before / after cleaning, and the supervisor's own edited copy
   route('GET', '/api/ac/jobs/:id/file', async ({ u, p, q, res }) => {

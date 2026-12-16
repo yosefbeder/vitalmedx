@@ -68,7 +68,7 @@ function guideNow(o) { try { const G = require('./guide'); return G.existingGuid
 // where the team's «كمّل تلقائي» stands: a guide made / being made, a review waiting, or pressed a moment ago → no second press (a guide that stopped → it works again)
 function teamState(f) { const g = guideNow({ lfile_id: f.id }), jw = one("SELECT 1 x FROM ac_jobs WHERE lfile_id=? AND kind IN ('clean','gbig') AND status='pending'", f.id), gl = one('SELECT status FROM guides WHERE lfile_id=? ORDER BY id DESC', f.id);
   const going = !!f.team_go_at && ['new', 'sup'].includes(f.status) && !(gl && gl.status === 'error') && Date.now() - f.team_go_at < 30 * 60e3;
-  if (!g && !jw && !going) return null;
+  if (!jw && !going && (!g || g.status === 'done')) return null; // v2.46.15 a ready guide with nothing waiting: «كمّل تلقائي» goes again and uses it (no new guide, no cost)
   return { g, msg: g ? guideBusyMsg(g) : jw ? 'الدليل جاهز ومستني الاعتماد في «🗳 القرارات».' : `الملف ده بيكمّل لوحده خلاص (${uname(f.team_go_by) || ''} ${L.dayStr(f.team_go_at)} ${L.localHM(f.team_go_at)}): الدليل بيتجهز.` }; }
 function guideBusyMsg(g) { const when = g ? `${L.dayStr(g.created_at)} ${L.localHM(g.created_at)}` : ''; return g && g.status !== 'done' ? `الدليل بتاع المحاضرة دي بيتجهز دلوقتي (من ${when}). استنى لحد ما يخلص، وهتلاقيه في «🗳 القرارات» مستني الاعتماد.` : `المحاضرة دي اتعملها دليل قبل كده (${when}). لو لسه ما اتعتمدش هتلاقيه في «🗳 القرارات» مستني الاعتماد، أو راجعه من «📘 الدليل» وسجل القرارات. لو محتاج دليل تاني اكتب السبب، والمشرف يوافق.`; }
 async function guideAgain(u, o, reason, approved = false) {
@@ -213,6 +213,9 @@ async function cmpStep(f, opts = {}) {
     await LD.tellSender(f.id, LD.prevStatus(null, { nerdio: 1, module: r.nx_same.module, title: r.nx_same.title }));
     for (const u of cmpWho(f.batch_id)) await bot().send(u.tg_id, `♻️ مسؤول تنظيم الملفات · دفعة ${b.code} · الملف ${f.id}\n«${title}» موجودة على نيرديو في نفس المديول («${r.nx_same.title}» · تطابق الكلام ${r.nx_same.content}%)، فمش هتتشرح تاني.${shown}`, j ? { reply_markup: { inline_keyboard: [[{ text: '🆕 لأ، تتشرح برضو', callback_data: `ac:cf:${j.id}` }]] } } : {}).catch(() => null);
     return; }
+  // v2.46.15 the same lecture (≥ 90%) already explained for ANOTHER batch / university this year: the follower can clone it (Nerdio copy, no doctor, no cost)
+  { const cross = best && !r.unread && best.section === 'current' && best.ref && best.ref[0] !== 'o' && !best.cancelled && best.batch && best.batch.id !== f.batch_id && (best.same_file || (best.content || 0) >= ((r.th || {}).same || 90));
+    if (cross && require('./nxclone').srcOf(best, f)) { const jc = await require('./nxclone').propose(f, best, best.same_file ? 100 : best.content || 90); if (jc) return; } }
   // v2.46.12 ≥ the «same» % (90) like a file / lecture of THIS batch this year → closed by itself whatever the level, and listed in «اتقفلت لوحدها · محتاجة متابعة» until someone looks
   const thisYear = best && !r.unread && best.section === 'current' && best.ref[0] !== 'o' && !best.cancelled && best.batch && best.batch.id === f.batch_id && (best.same_file || (best.content || 0) >= ((r.th || {}).same || 90));
   if (r.level === 'same' && best && !r.unread && (lv === 'auto' || (thisYear && setting('dup_autoclose') !== '0'))) { // ≥ the «same» %: closed as explained before, the reviewer can still say «explain it again»
@@ -349,6 +352,7 @@ async function askDoctor(f) {
 }
 async function assign(f, opts = {}) {
   ensure(); f = one('SELECT * FROM lfiles WHERE id=?', f.id) || f;
+  if (f.type === 'unknown') { run('UPDATE lfiles SET team_go_at=NULL, team_go_by=NULL WHERE id=?', f.id); return tellAll(f.batch_id, `❓ الملف ${f.id} «${f.clean_title || f.title || ''}» جاهز بس نوعه «مش عارف». افتحه من الملفات الواردة ← ✏️ تعديل ← اختار النوع (نظري / عملي / مراجعة)، وبعدين «كمّل تلقائي».`); } // v2.46.15 never a guessed kind
   if (f.doc_ok) { run('UPDATE lfiles SET wait_doc=NULL WHERE id=?', f.id); const d = one("SELECT id FROM users WHERE id=? AND role='doctor' AND active=1", f.doc_ok); if (d) return sendTo(f, d.id, { why: 'الدكتور اللي اتأكد في الأول' }); }
   else if (confirmOn() && !opts.direct) { run('UPDATE lfiles SET wait_doc=1 WHERE id=?', f.id); if (!one("SELECT 1 FROM ac_jobs WHERE kind='docpick' AND lfile_id=? AND status='pending'", f.id)) await askDoctor(f); return; } // waits for the confirmation
   const b = batch(f.batch_id), sid = f.subject_id || (f.subject_name ? (one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id : null);
@@ -383,7 +387,7 @@ async function sendTo(f, did, x = {}) {
 
 /* ---------------- team-bot buttons + dashboard decisions ---------------- */
 function canDecide(u, j) { // v2.46.5 one place: who may take a decision (the dashboard list and the buttons agree)
-  const folOk = u.role === 'coordinator' && (L.batchIds(u) || []).includes(j.batch_id) && (j.kind === 'pre' || j.kind === 'docpick' || j.kind === 'nxshow' || j.kind === 'gap' || j.kind === 'rev' || (j.kind === 'cmp' && ['follower', 'both'].includes(setting('cmp_review_by'))) || (j.kind === 'clean' && (() => { try { return ['follower', 'both'].includes(JSON.parse(j.data || '{}').to); } catch { return false; } })()));
+  const folOk = u.role === 'coordinator' && (L.batchIds(u) || []).includes(j.batch_id) && (j.kind === 'pre' || j.kind === 'docpick' || j.kind === 'nxshow' || j.kind === 'gap' || j.kind === 'rev' || j.kind === 'clone' || (j.kind === 'cmp' && ['follower', 'both'].includes(setting('cmp_review_by'))) || (j.kind === 'clean' && (() => { try { return ['follower', 'both'].includes(JSON.parse(j.data || '{}').to); } catch { return false; } })()));
   return !!(folOk || u.role === 'admin' || (u.role === 'supervisor' && (L.batchIds(u) || []).includes(j.batch_id)));
 }
 // v2.46.5 sending to the doctor without the guide / the original file / a big file without a guide: the reason is required
@@ -408,6 +412,10 @@ async function decide(u, j, a, x = {}) {
     if (a === 'go') { close(j, 'done', u.id, 'كمّل'); await onFile(f, { pre: true }); return { ok: true, msg: 'تمام، الملف بيتنضّف ويتعمله الدليل' }; }
     if (a === 'cancel') { LD.act(u, f, 'cancel', { note_kind: 'cancelled', note: 'اتلغت في المراجعة الأولية' }); close(j, 'done', u.id, 'ملغية'); return { ok: true, msg: 'اتقفلت: ملغية (من غير أي تكلفة)' }; }
     if (a === 'same') { const c = (d.cand || [])[0]; if (!c) throw Object.assign(new Error('مفيش محاضرة قديمة شبهها'), { status: 400 }); dupOf(u, f, c.key); close(j, 'done', u.id, 'نفس القديمة'); return { ok: true, msg: 'اتقفلت: نفس القديمة' }; }
+  }
+  if (j.kind === 'clone') { // v2.46.15 ♻️ a lecture of another batch: cloned on Nerdio, or explained here after all
+    if (a === 'clone') { const r = await require('./nxclone').approve(u, j, x); close(j, 'done', u.id, 'اتنسخت من دفعة تانية'); return r; }
+    if (a === 'new') { close(j, 'done', u.id, 'تتشرح للدفعة دي'); try { require('./docindex').decide('f' + f.id, null, 'new', u.id); } catch { /* */ } await onFile(one('SELECT * FROM lfiles WHERE id=?', f.id), { cmpDone: true, old: true }); return { ok: true, msg: 'تمام، هتكمّل عادي وتتشرح للدفعة دي' }; }
   }
   if (j.kind === 'cmp') { const X = require('./docindex'), ref = 'f' + f.id;
     if (a === 'same') { if (!d.best) throw Object.assign(new Error('مفيش محاضرة قديمة'), { status: 400 }); dupOf(u, f, d.best[0] === 'o' ? 'n' : d.best); X.decide(ref, d.best, 'same', u.id); close(j, 'done', u.id, 'نفس القديمة'); const LD = require('./leaders'), ps = LD.prevStatus(d.best); if (ps) await LD.tellSender(f.id, ps); return { ok: true, msg: `اتقفلت: نفس القديمة، مش هتتشرح تاني${ps ? `\n📌 حالة القديمة: ${ps.st} · والجديدة واخدة نفس الحالة` : ''}` }; }
@@ -634,6 +642,7 @@ async function tryUpload(l, opts = {}) {
   if (l && !opts.force && aiHeld() && l.video_ok_at && (l.no_q || l.q_ok_at)) { aiHold('upload', l.id); return false; } // the summary is part of the upload
   if (l && !opts.force) { try { if (require('./guide').openFixes(l.id).length) return false; } catch { /* no guides */ } } // v2.39 a reported mistake in the guide: nothing goes to students until it's fixed
   if (l) await require('./nerdio').onApproved(l).catch(e => console.error('nerdio', e.message)); // v2.35: every academy, auto or not
+  if (setting('priv_chan_on') !== '1') return false; // v2.46.15 no more posting to the Telegram channels: the lecture goes to Nerdio only
   if (!l || l.up_chan) return false; const b = batch(l.batch_id); if (!b || !(b.auto || okOn(b.id))) return false; const chan = privChan(l); if (!chan) return false;
   if (!(l.video_ok_at && (l.no_q || l.q_ok_at) && l.video_file)) return false;
   run('UPDATE lectures SET up_chan=1 WHERE id=? AND COALESCE(up_chan,0)=0', l.id); // claim it (no double posting)
@@ -914,7 +923,7 @@ async function tick() {
     const r = retention([bid])[0]; if (r && r.risk === 'high') { const j = job('subs', bid, r, { key: `subs:${bid}:${L.dayStr().slice(0, 7)}:${r.day}` }); if (j) await tell(bid, `⚠️ مسؤول الاشتراكات: الاشتراكات في خطر · دفعة ${b.code}\nدلوقتي ${r.now}${r.week != null ? ` · الأسبوع ده ${r.week >= 0 ? '+' : ''}${r.week}` : ''}${r.month != null ? ` · الشهر ده ${r.month >= 0 ? '+' : ''}${r.month}` : ''}\nمحاضرات متأخرة ${r.late}/${r.lectures} · مشاكل ${r.problems}${r.negative ? ` · فيدباك سلبي ${r.negative}` : ''}\nالاقتراحات في الداشبورد ← فريق المتابعة ← الاشتراكات.`); }
   }
 }
-const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).filter(j => u.role !== 'coordinator' || canDecide(u, j)).map(j => ({ ...j, data: JSON.parse(j.data || '{}'), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };
+const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).filter(j => u.role !== 'coordinator' || canDecide(u, j)).map(j => ({ ...j, data: JSON.parse(j.data || '{}'), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link, module_id, type FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };
 const history = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.id, j.kind, j.status, j.result, j.created_at, j.decided_at, j.decided_by, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status<>'pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 100`).map(j => ({ ...j, by: j.decided_by ? uname(j.decided_by) : 'تلقائي' })); };
 // v2.45 a lecture added by hand with «فريق المتابعة يجهّزه»: clean → questions / explanation (batch settings) → to the doctor. Never blocks: any problem → the file goes as it is
 async function prepManual(lid, files, uid) {
@@ -964,7 +973,8 @@ async function teamGo(u, fid, did, x = {}) {
   if (!(u.role === 'admin' || ['supervisor', 'coordinator'].includes(u.role) && (L.batchIds(u) || []).includes(f.batch_id))) throw Object.assign(new Error('مش مسموح'), { status: 403 });
   if (!f.file_id && !f.path) throw Object.assign(new Error('ده لينك مش ملف: ابعته يدوي'), { status: 400 });
   { const st = teamState(f), g0 = st && st.g;
-    if (st) { if (x.again) return guideAgain(u, { lfile_id: f.id }, x.reason); // v2.46.10 pressed again: no second guide without a reason (+ the supervisor)
+    if (x.again && (st || guideNow({ lfile_id: f.id }))) return guideAgain(u, { lfile_id: f.id }, x.reason); // v2.46.10 a second guide: only with a reason (+ the supervisor)
+    if (st) {
       throw Object.assign(new Error(st.msg), { status: 409, guide_exists: true }); } }
   // v2.46 another batch / not the suggested doctor → the reason is required and kept
   const reason = String(x.reason || '').trim();
@@ -973,6 +983,8 @@ async function teamGo(u, fid, did, x = {}) {
   { const sid = Number(x.subject_id) || sidOf(f); // v2.46.5 the subject is chosen first: the doctor follows from it
     if (!sid) throw Object.assign(new Error('اختار المادة الأول'), { status: 400, need_subject: true });
     if (Number(x.subject_id) && Number(x.subject_id) !== sidOf(f)) { const sn = one('SELECT name FROM subjects WHERE id=?', sid); if (!sn) throw Object.assign(new Error('المادة مش موجودة'), { status: 400 }); run('UPDATE lfiles SET subject_id=?, subject_name=? WHERE id=?', sid, sn.name, f.id); Object.assign(f, { subject_id: sid, subject_name: sn.name }); } }
+  { const TY = require('./leaders').TYPES; if (x.type && TY[x.type] && x.type !== 'unknown' && x.type !== f.type) { run('UPDATE lfiles SET type=? WHERE id=?', x.type, f.id); f.type = x.type; } // v2.46.15 «مش عارف» → the team picks the kind before it goes on
+    if (f.type === 'unknown') throw Object.assign(new Error('اختار نوع المحاضرة الأول (نظري / عملي / مراجعة)'), { status: 400, need_type: true }); }
   { const sug = teamDoctors(f).find(d => d.main); if (did && sug && Number(did) !== sug.id) { if (reason.length < 3) throw Object.assign(new Error(`اكتب سبب اختيار دكتور غير المقترح (${sug.name})`), { status: 400, need_reason: true }); logChange(u, f, 'doctor', sug.id, Number(did), reason); } }
   const ds = teamDoctors(f), d = did ? ds.find(x => x.id === Number(did)) || (one("SELECT id, name FROM users WHERE id=? AND role='doctor' AND active=1", did)) : ds.find(x => x.main && x.ok) || (ds.some(x => x.main) ? ds.find(x => x.ok) || ds[0] : null); // v2.46.10 nobody set for the subject → the team picks
   if (!d) throw Object.assign(new Error('مفيش دكتور أساسي للمادة دي: اختار الدكتور'), { status: 400 });

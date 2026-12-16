@@ -1030,7 +1030,7 @@ async function createFromDraft(q, chat, user, dr) {
   const gdoc = (dr.kind || 'question') !== 'question' ? null : !lec && dr.doctor_id ? one("SELECT id, name, tg_id FROM users WHERE id=? AND role='doctor'", dr.doctor_id)
     : lec && dr.route !== 'coord' ? one('SELECT id, name, tg_id FROM users WHERE id=?', lec.doctor_id) : null;
   const body = dr.body || (dr.file_kind === 'voice' || dr.file_kind === 'audio' ? '[سؤال صوتي]' : '[سؤال مرفق]');
-  const r = run('INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,att_file_id,att_kind,att_mime,att_name,priority,due_at,direct,sent_doctor_at,sent_by,to_sup) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  const r = run('INSERT INTO tickets(id,kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,att_file_id,att_kind,att_mime,att_name,priority,due_at,direct,sent_doctor_at,sent_by,to_sup) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', D.nextId('tickets'),
     dr.kind || 'question', dr.batch_id, lec ? lec.id : null, lec ? lec.doctor_id : gdoc ? gdoc.id : null, body, dr.student ? String(dr.student).slice(0, 120) : null, user.id, n, dr.file_id, dr.file_kind, dr.file_kind ? KIND_MIME[dr.file_kind] : null, dr.file_kind ? `${dr.file_kind}` : null,
     dr.priority ?? 1, dr.due_hours ? n + dr.due_hours * L.H : null, gdoc ? 1 : 0, gdoc ? n : null, gdoc ? user.id : null, dr.kind === 'problem' && dr.to_sup ? 1 : 0);
   run('DELETE FROM bot_drafts WHERE id=?', dr.id);

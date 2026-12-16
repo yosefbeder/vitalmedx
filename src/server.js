@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.14';
+const VERSION = '2.46.15';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -475,7 +475,7 @@ route('POST', '/api/lfiles', async ({ u, body, files }) => {
   one('SELECT 1 FROM batches WHERE id=? AND active=1', bid) || fail(404, 'الدفعة مش موجودة'); const title = str(body.title, 200) || fail(400, 'اكتب اسم المحاضرة');
   const type = LD.TYPES[body.type] ? body.type : fail(400, 'اختار نظري ولا عملي ولا مراجعة'), sid = int(body.subject_id) || null, sname = sid ? (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name : str(body.subject_name, 80);
   const fl = files.file || null; if (fl && fl.buf.length > 50e6) fail(400, 'الملف أكبر من 50 ميجا'); const n = Date.now(), lk = /^https?:\/\/\S+$/i.test(str(body.link, 500) || '') ? str(body.link, 500) : null;
-  const id = Number(run("INSERT INTO lfiles(batch_id,module_id,by_user,title,norm,subject_id,subject_name,type,file_name,mime,size,sha1,status,arrived_at,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?)",
+  const id = Number(run("INSERT INTO lfiles(id,batch_id,module_id,by_user,title,norm,subject_id,subject_name,type,file_name,mime,size,sha1,status,arrived_at,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?)", D.nextId('lfiles'),
     bid, int(body.module_id) || null, u.id, title, LD.tokens(title).join(' '), sid, sname || null, type, fl ? fl.name : null, fl ? fl.mime : null, fl ? fl.buf.length : null, fl ? require('node:crypto').createHash('sha1').update(fl.buf).digest('hex') : null, n, n).lastInsertRowid);
   if (fl) run('UPDATE lfiles SET path=? WHERE id=?', LD.storeBuf(id, fl.name, fl.buf), id); if (lk) run('UPDATE lfiles SET link=? WHERE id=?', lk, id);
   { const src = ['student', 'leader'].includes(body.src) ? body.src : null, sl = src === 'leader' && int(body.src_leader) ? (one('SELECT id FROM leaders WHERE id=? AND batch_id=?', int(body.src_leader), bid) || {}).id || null : null; if (src) run('UPDATE lfiles SET src=?, src_leader=? WHERE id=?', src, sl, id); } // v2.40 where it came from
@@ -617,6 +617,22 @@ route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
     case 'exempt_q': if (l.q_at && !l.no_q) fail(400, `${L.fileLbl()} اتسلم خلاص`); run('UPDATE lectures SET no_q=1, q_at=sent_at, q_ok_at=?, q_file=NULL, no_notes_by=?, no_notes_at=?, no_notes_why=? WHERE id=?', t, u.id, t, String(body.reason || '').trim().slice(0, 300) || null, l.id); break; // v2.46.10 who exempted it, when, why
     case 'unexempt_q': if (!l.no_q) fail(400, 'المحاضرة مش معفية'); if (l.settlement_id) fail(400, 'المحاضرة اتحاسبت'); run('UPDATE lectures SET no_q=0, q_at=NULL, q_ok_at=NULL, no_notes_by=NULL, no_notes_at=NULL, no_notes_why=NULL WHERE id=?', l.id); break;
     case 'cancel': return ACT_.cancelLecture(u, l, { force: !!body.force });
+    case 'edit': { // v2.46.15 anything of the lecture, as long as the doctor hasn't delivered it yet
+      if (l.video_at) fail(400, 'الدكتور سلّم الفيديو خلاص، التعديل بعد كده من المحاضرة نفسها (السعر / الموديول)'); if (l.settlement_id) fail(400, 'المحاضرة دخلت في حساب اتقفل');
+      const ch = [], nm = str(body.name, 200); if (nm && nm !== l.name) { run('UPDATE lectures SET name=? WHERE id=?', nm, l.id); ch.push(`الاسم: «${nm}»`); }
+      if (body.type && L.TYPES[body.type] && body.type !== l.type) { run('UPDATE lectures SET type=? WHERE id=?', body.type, l.id); ch.push(`النوع: ${L.TYPES[body.type]}`); }
+      if ('subject_id' in body) { const sid = int(body.subject_id) || null; if (sid !== (l.subject_id || null)) { if (sid && !one('SELECT 1 FROM subjects WHERE id=?', sid)) fail(400, 'المادة مش موجودة'); run('UPDATE lectures SET subject_id=? WHERE id=?', sid, l.id); ch.push(`المادة: ${sid ? one('SELECT name FROM subjects WHERE id=?', sid).name : 'من غير مادة'}`); } }
+      if (body.module_id && int(body.module_id) !== l.module_id) { MOD.placeLecture(u, l.id, int(body.module_id)); ch.push('الموديول اتغير'); }
+      if (body.priority != null && body.priority !== '' && int(body.priority) !== l.priority) run('UPDATE lectures SET priority=? WHERE id=?', Math.max(0, Math.min(3, int(body.priority))), l.id);
+      let newDoc = null; if (body.doctor_id && int(body.doctor_id) !== l.doctor_id) { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'تغيير الدكتور للمشرف والأدمن بس'); if (l.q_at && !l.no_q) fail(400, 'الدكتور سلّم ملف فيها، مينفعش تتنقل لدكتور تاني');
+        newDoc = one("SELECT id, name, tg_id FROM users WHERE id=? AND role='doctor' AND active=1", int(body.doctor_id)) || fail(400, 'الدكتور مش موجود'); run('UPDATE lectures SET doctor_id=? WHERE id=?', newDoc.id, l.id); ch.push(`الدكتور: ${newDoc.name}`); }
+      if (!ch.length && body.priority == null) fail(400, 'مفيش حاجة اتغيرت');
+      audit(u.id, 'lecture_edit', { lecture: l.id, changes: ch });
+      const old = one('SELECT tg_id FROM users WHERE id=?', l.doctor_id) || {}, nl = one('SELECT * FROM lectures WHERE id=?', l.id);
+      if (newDoc) { if (old.tg_id) bot.send(old.tg_id, `↩️ المحاضرة #${l.id} «${l.name}» اتنقلت لدكتور تاني. مش مطلوبة منك.`).catch(() => null);
+        if (newDoc.tg_id) { bot.send(newDoc.tg_id, `📥 محاضرة جديدة #${l.id} «${nl.name}» (${L.TYPES[nl.type] || ''}). الملف جاي في الرسالة اللي بعدها.`).then(() => bot.sendLecFile(newDoc.tg_id, nl)).catch(() => null); } }
+      else if (ch.length && old.tg_id) bot.send(old.tg_id, `✏️ المحاضرة #${l.id} اتعدلت: ${ch.join(' · ')}`).catch(() => null);
+      break; }
     default: fail(400, 'إجراء غير معروف');
   }
   return { ok: true };
@@ -657,7 +673,7 @@ route('POST', '/api/tickets', async ({ u, body, files }) => {
   const att = files.att; const text = str(body.body) || (att ? (/^audio|ogg|opus/.test(att.mime || '') ? '[سؤال صوتي]' : '[سؤال مرفق]') : null);
   const n0 = Date.now();
   const toSup = kind === 'problem' && body.to === 'sup' ? 1 : 0;
-  const r = run('INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,priority,due_at,direct,sent_doctor_at,sent_by,to_sup) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', kind, bid, lec ? lec.id : null, lec ? lec.doctor_id : gdoc ? gdoc.id : null,
+  const r = run('INSERT INTO tickets(id,kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,priority,due_at,direct,sent_doctor_at,sent_by,to_sup) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', D.nextId('tickets'), kind, bid, lec ? lec.id : null, lec ? lec.doctor_id : gdoc ? gdoc.id : null,
     req1(text, 'النص أو الريكورد'), str(body.student, 200), u.id, n0, PRI(body.priority), dueFrom(body), gdoc ? 1 : 0, gdoc ? n0 : null, gdoc ? u.id : null, toSup);
   const id = Number(r.lastInsertRowid);
   if (att) { const f = path.join(attDir(), `${id}-${att.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(f, att.buf); run('UPDATE tickets SET att_path=?, att_name=?, att_mime=? WHERE id=?', f, att.name, att.mime || 'application/octet-stream', id); }

@@ -45,7 +45,7 @@ async function check({ fix = true } = {}) {
     for (const j of bad) { if (fix && j.tries < 5 && !/مش مربوط|مالهاش مادة|مش متسجلة على موديول/.test(j.error || '')) { run("UPDATE nerdio_jobs SET status='pending', error=NULL WHERE id=?", j.id); fixed.push(`⬆️ «${j.name}» اترجّعت لطابور الرفع على نيرديو`); } else problems.push(`⬆️ «${j.name}» مارفعتش على نيرديو: ${j.error || '—'}`); }
     if (!bad.length) ok.push('الرفع على نيرديو مفيهوش أخطاء'); });
   // 5. approved lectures of auto batches never posted to their private channel
-  await safe('القنوات', async () => { const AC = require('./autocoord');
+  if (D.setting('priv_chan_on') === '1') await safe('القنوات', async () => { const AC = require('./autocoord'); // v2.46.15 the Telegram channels are off (Nerdio only)
     const ls = all(`SELECT l.* FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE b.auto=1 AND COALESCE(l.up_chan,0)=0 AND l.video_file IS NOT NULL AND l.video_ok_at IS NOT NULL AND l.video_ok_at<? AND (l.no_q=1 OR l.q_ok_at IS NOT NULL) AND l.video_ok_at>?`, T - 3 * H, T - 30 * 24 * H);
     for (const l of ls.slice(0, 15)) { if (!AC.privChan(l)) { problems.push(`📢 «${l.name}» معتمدة ومفيش قناة خاصة للموديول/الدفعة تتنشر فيها`); continue; } if (fix) { const r = await AC.tryUpload(l).catch(() => false); (r ? fixed : problems).push(r ? `📢 «${l.name}» اتنشرت في القناة (كانت واقفة)` : `📢 «${l.name}» مش راضية تتنشر في القناة`); } } });
   // 6. storage

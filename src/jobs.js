@@ -77,9 +77,12 @@ async function remindersInner() {
   // coordinator: files approved but not uploaded
   const upLim = num('upload_minutes') * M, upList = L.numList('upload_alert_minutes');
   for (const l of all('SELECT * FROM lectures WHERE video_ok_at IS NOT NULL AND q_ok_at IS NOT NULL AND uploaded_at IS NULL')) {
+    const nj = (() => { try { return one('SELECT status, error, created_at FROM nerdio_jobs WHERE lecture_id=?', l.id); } catch { return null; } })(); // v2.46.15 the automatic upload is on it: no alarm while it works
+    if (nj && ['pending', 'working'].includes(nj.status) && !nj.error && now - nj.created_at < 90 * M) continue;
     const el = now - Math.max(l.video_ok_at, l.q_ok_at), m = stepHit(`up:${l.id}`, el, upList, M); if (m == null) continue;
     const b = bInfo(l.batch_id), late = L.uploadLate(l);
-    await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰ متأخر: ' : '⏳ تذكير: '}محاضرة #${l.id} ${l.name} (دفعة ${b.code}) اتعتمدت من ${L.fmtDur(el)} ولسه مااترفعتش على Nerdio وقناة تليجرام.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يسجّل الرفع بنفسه من اللوحة.` : ''}`);
+    const why = nj && nj.error ? `\n⚠️ الرفع التلقائي وقف: ${String(nj.error).slice(0, 160)}` : '';
+    await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰ متأخر: ' : '⏳ تذكير: '}محاضرة #${l.id} ${l.name} (دفعة ${b.code}) اتعتمدت من ${L.fmtDur(el)} ولسه مااترفعتش على Nerdio.${why}${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يسجّل الرفع بنفسه من اللوحة.` : ''}`);
   }
   // v2.16 supervisor didn't confirm a lecture file in time → remind him once, tell the admin once
   for (const l of all('SELECT l.*, b.supervisor_id, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.fr_sent_at IS NOT NULL AND l.fr_at IS NULL AND l.fr_sent_at>?', now - 7 * L.DAY)) {

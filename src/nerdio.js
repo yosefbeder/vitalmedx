@@ -22,6 +22,7 @@ function ensure() {
   }
   db.exec(`CREATE TABLE IF NOT EXISTS nerdio_subj(module_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, nerdio_subject TEXT NOT NULL, PRIMARY KEY(module_id, subject_id));
     CREATE TABLE IF NOT EXISTS nerdio_jobs(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'pending', tries INTEGER NOT NULL DEFAULT 0, error TEXT, payload TEXT, msg_ids TEXT, created_at INTEGER NOT NULL, sent_at INTEGER);`);
+  try { db.exec('ALTER TABLE nerdio_jobs ADD COLUMN place TEXT'); } catch { /* there */ } // v2.46.15 where it went up (course ← part ← folder)
 }
 const NX = () => require('./nerdiomcp');
 const cfg = () => ({ on: setting('nerdio_on') === '1', chan: setting('nerdio_chan') || '', url: process.env.NERDIO_URL || setting('nerdio_url') || '', since: Number(setting('nerdio_since') || 0), mcp: NX().connected() });
@@ -186,7 +187,7 @@ async function quizFor(j, l, done, save, title) {
   if (cur && !/FAIL|ERROR|CANCEL/i.test(cur.status || '')) { done.quiz_gen = cur.id; save(); return false; } // Nerdio is still making it
   if ((done.quiz_tries || 0) >= 3) { if (!done.quiz_told) { done.quiz_told = 1; save(); await require('./autocoord').tell(l.batch_id, `⚠️ الكويز التفاعلي بتاع «${l.name}» (#${l.id}) ماتعملش على نيرديو${cur && cur.lastError ? ` (${String(cur.lastError).slice(0, 120)})` : ''}. اعمله بإيدك: افتح ملف الـ Notes على نيرديو ← «تحويل لاختبار».`).catch(() => null); } return false; }
   const name = (title ? `Notes ${title}` : `Notes ${l.name}`).slice(0, 180);
-  await NX().change('post:contents/[id]/quiz-generation', { id: cid }, { title: name, type: 'ORDINARY', timeZone: 'Africa/Cairo', isHidden: false, publishedAt: new Date().toISOString() });
+  try {await NX().change('post:contents/[id]/quiz-generation', { id: cid }, { title: name, type: 'ORDINARY', timeZone: 'Africa/Cairo', isHidden: false } /* v2.46.15 no publishedAt: Nerdio refuses a scheduled publish on a visible quiz («يجب إخفاء الاختبار قبل جدولة نشره») */); } catch (e) { done.quiz_tries = (done.quiz_tries || 0) + 1; save(); throw e; } // v2.46.15 a refusal counts as a try (no endless retries)
   done.quiz_tries = (done.quiz_tries || 0) + 1; done.quiz_gen = 'started'; delete done.quiz_err; save(); return false;
 }
 // the guide arrived after the lecture went up: its quiz now
@@ -234,7 +235,23 @@ async function testUpload(lid, courseId, subject) {
   let msg = null; const jj = { id: null, msg_ids: '{}' }; const ok = await pushMcp(jj, l, p, async m => { msg = m; return false; }, courseId);
   if (!ok) throw Object.assign(new Error(msg || 'الرفع فشل'), { status: 502 }); return { ok: true, payload: p, done: jj._done || {} };
 }
+// v2.46.15 the follower is told exactly where the lecture went up: course ← part ← folder, and what went up
+async function tellPlaced(l, done) {
+  if (!done || !done.course || !done.section) return; let c = null; try { c = await NX().course(done.course); } catch { /* the message still goes, without the names */ }
+  const secs = (c && c.sections) || [], sec = secs.find(x => x.id === done.section), par = sec && sec.parentSectionId ? secs.find(x => x.id === sec.parentSectionId) : null;
+  const where = [c && c.title, par && par.title, sec && sec.title].filter(Boolean).map(x => require('./nerdiomcp').cleanName(x)).join(' ← ') || 'نيرديو';
+  const what = [done.video || done.video2 ? '🎬 الفيديو' : null, done.summary || done.questions ? '📄 الملف' : null].filter(Boolean).join(' + ');
+  run('UPDATE nerdio_jobs SET place=? WHERE lecture_id=?', where, l.id);
+  await require('./autocoord').tellAll(l.batch_id, `✅ اترفعت على نيرديو لوحدها: #${l.id} «${require('./clean').cleanTitle(l.name)}»\n📍 ${where}${what ? `\n${what}` : ''}\nاتأكد منها من «📋 مراجعة الرفع».`);
+}
+// v2.46.15 one push per lecture at a time: the approval and the tick used to push the same lecture together → 2-3 copies on Nerdio
+const PUSHING = new Set();
 async function push(j, opts = {}) {
+  if (!j) return false; const key = `${D.aid()}:${j.lecture_id}`; if (PUSHING.has(key)) return false;
+  const cur = one('SELECT status FROM nerdio_jobs WHERE id=?', j.id); if (cur && cur.status === 'sent' && !opts.again) return true; /* already up */
+  PUSHING.add(key); try { return await push0(one('SELECT * FROM nerdio_jobs WHERE id=?', j.id) || j, opts); } finally { PUSHING.delete(key); }
+}
+async function push0(j, opts = {}) {
   ensure(); const c = cfg(), l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) return run("UPDATE nerdio_jobs SET status='error', error=? WHERE id=?", 'المحاضرة اتمسحت', j.id);
   const fail = async msg => { run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", msg, j.id); if (j.tries + 1 === 3) await require('./autocoord').tell(l.batch_id, `⚠️ مسؤول رفع الملفات: «${l.name}» مارفعتش (${msg}). صلّحها من «🔗 نيرديو» في فريق المتابعة وهتترفع لوحدها.`).catch(() => null); return false; };
   try { if (!opts.force && require('./guide').openFixes(l.id).length) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية تصليح غلطة في دليل المحاضرة', j.id); return false; } } catch { /* no guides */ }
@@ -259,7 +276,9 @@ async function push(j, opts = {}) {
   }
   Object.assign(p, payload(l));
   run("UPDATE nerdio_jobs SET status='working', payload=? WHERE id=?", JSON.stringify(p), j.id);
-  if (c.mcp) { if (!(await pushMcp(j, l, p, fail))) return false; run("UPDATE nerdio_jobs SET status='sent', sent_at=?, error=? WHERE id=?", Date.now(), j._done && j._done.video_skipped ? '⚠️ ' + j._done.video_skipped : null, j.id); D.audit && D.audit(null, 'nerdio_push', { lecture: l.id, via: 'mcp' }); return true; }
+  if (c.mcp) { if (!(await pushMcp(j, l, p, fail))) return false; run("UPDATE nerdio_jobs SET status='sent', sent_at=?, error=? WHERE id=?", Date.now(), j._done && j._done.video_skipped ? '⚠️ ' + j._done.video_skipped : null, j.id); D.audit && D.audit(null, 'nerdio_push', { lecture: l.id, via: 'mcp' });
+    if (!(j._done && j._done.video_skipped)) { run('UPDATE lectures SET uploaded_at=COALESCE(uploaded_at,?), up_dash=1, up_chan=1 WHERE id=?', Date.now(), l.id); await tellPlaced(l, j._done).catch(e => console.error('nx placed', e.message)); } // v2.46.15 up on Nerdio = «اترفعت» (no Telegram channel any more) + the follower sees exactly where
+    return true; }
   const ids = [];
   if (c.chan) {
     const v = await bot().forwardFile(c.chan, l.video_file, 'video', caption(p)); if (!v) return fail('البوت مقدرش ينشر في قناة نيرديو (اتأكد إنه أدمن)');
@@ -314,6 +333,7 @@ async function tick() {
   if (new Date().getUTCHours() >= 3) await subsSync().catch(e => console.error('nerdio subs', e.message)); // v2.46.11 once a day
   if (c.mcp && NX().connected()) await quizLate().catch(e => console.error('nerdio quiz', e.message)); // v2.46.14 also for lectures sent by hand («ارفعها»)
   try { await require('./nxreview').tick(); } catch (e) { console.error('nx review', e.message); } // v2.46.14 «📋 مراجعة الرفع»
+  try { await require('./nxclone').tick(); } catch (e) { console.error('nx clone', e.message); } // v2.46.15 ♻️ copies for another batch
   try { await cleanEmpty(); } catch (e) { console.error('nx clean', e.message); } // v2.46.14 once
   if (!c.on) return;
   requeueSkippedVideos();

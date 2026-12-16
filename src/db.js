@@ -265,4 +265,9 @@ function emailOwner(email, skip = {}) {
   return null;
 }
 
-module.exports = { emailAccounts, emailTaken, one, all, run, setting, num, audit, tx, DB_PATH, DATA_DIR, DEFAULTS, core, als, ctx, aid, cur, open, academy, academies, withAcademy, enterAcademy, createAcademy, owner, ensureOwner, syncOwner, createOwner, emailOwner, promoteIfNeeded };
+// v2.46.15 a number is never given twice: SQLite gives a deleted last row's number to the next one (#249 protein → #249 histology).
+//   The highest number ever given is kept per table; new rows of lectures / leader files / tickets take the next one.
+const ID_T = new Set(['lectures', 'lfiles', 'tickets']);
+function nextId(t) { if (!ID_T.has(t)) throw new Error('nextId: ' + t); const k = 'idhw_' + t, hw = Number((one('SELECT value FROM settings WHERE key=?', k) || {}).value || 0), mx = Number((one(`SELECT MAX(id) m FROM ${t}`) || {}).m || 0), n = Math.max(hw, mx) + 1;
+  run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(n)); return n; }
+module.exports = { nextId, emailAccounts, emailTaken, one, all, run, setting, num, audit, tx, DB_PATH, DATA_DIR, DEFAULTS, core, als, ctx, aid, cur, open, academy, academies, withAcademy, enterAcademy, createAcademy, owner, ensureOwner, syncOwner, createOwner, emailOwner, promoteIfNeeded };

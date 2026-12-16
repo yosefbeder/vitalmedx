@@ -9,7 +9,7 @@ const path = require('node:path');
 const D = require('./db');
 const L = require('./logic');
 
-const TYPES = { theory: 'نظري', practical: 'عملي', revision: 'مراجعة', collection: 'تجميعات' };
+const TYPES = { theory: 'نظري', practical: 'عملي', revision: 'مراجعة', collection: 'تجميعات', unknown: 'مش عارف النوع' }; // v2.46.15 the sender may not know: the team picks it in the first review
 const ST = { draft: 'لسه الليدر بيكمّل بياناته', new: 'وصل · مستني تعديل', sup: 'اتعدلت واتبعتت للمشرف', doctor: 'اتبعتت للدكتور', done: 'اتشرحت ✅', dup: 'اتبعتت قبل كده', cancel: 'ملغية', reused: 'مش متغيرة عن السنة اللي فاتت' };
 // v2.46.5 «اترفعت» only once it's really shown on Nerdio
 const nxLabel = f => { let st = null; try { st = f.nx_show ? JSON.parse(f.nx_show) : null; } catch { /* */ } return !st || st.state === 'none' ? '' : st.state === 'done' ? ' · 👁 ظاهرة على نيرديو ✅' : ' · ⏳ مستنية إظهار على نيرديو'; };
@@ -17,6 +17,7 @@ const nxLabel = f => { let st = null; try { st = f.nx_show ? JSON.parse(f.nx_sho
 function goStage(f) { if (!f.team_go_at || !['new', 'sup'].includes(f.status)) return null;
   try { if (one("SELECT 1 x FROM ac_jobs WHERE lfile_id=? AND kind IN ('clean','gbig') AND status='pending'", f.id)) return { k: 'review', label: '📘 الدليل جاهز · مستني الاعتماد' };
     const g = one("SELECT status FROM guides WHERE lfile_id=? ORDER BY id DESC", f.id); if (g && g.status === 'error') return { k: 'error', label: '⚠️ الدليل وقف: افتح الملف' };
+    if (g && g.status === 'done' && Date.now() - f.team_go_at > 30 * 60e3) return null; // v2.46.15 the guide is ready and nothing waits: not «being made» (shows its real state)
     return { k: 'making', label: '⏳ بيتجهز الدليل…' }; } catch { return null; } }
 const stLabel = f => { const g = goStage(f); return g ? g.label : (ST[f.status] || f.status) + (f.status === 'reused' ? nxLabel(f) : ''); };
 const NOTE_KINDS = { cancelled: 'المحاضرة اتلغت', not_ours: 'مش علينا نشرحها', done_before: 'اتشرحت قبل كده', other: 'ملاحظة' };
@@ -126,7 +127,9 @@ const isDone = t => /^(لا\s+)?(خلصت|خلصنا|خلاص|خلص|تم|done|f
 const STOPW = new Set(['وقف', 'اوقف', 'أوقف', 'وقفه', 'الغي', 'ألغي', 'الغى', 'الغيه', 'إلغاء', 'الغاء', 'امسح', 'امسحه', 'شيل', 'شيله', 'cancel', 'stop', 'delete', 'خلاص', 'خلص', 'خلصت', 'خلصنا', 'تم', 'done', 'الملف', 'ملف', 'المحاضره', 'المحاضرة', 'محاضره', 'محاضرة', 'هذا', 'هذه', 'ده', 'دي', 'دا', 'ديه', 'دول', 'كده', 'كدا', 'بس', 'مش', 'عايز', 'عايزه', 'عاوز', 'عاوزه', 'لا', 'لأ', 'يا', 'معلش', 'غلط', 'بالغلط', 'the', 'file', 'this', 'it', 'please', 'لو', 'سمحت', 'تمام', 'اوك', 'ok']);
 const STOPV = /^(وقف|اوقف|أوقف|وقفه|الغي|ألغي|الغى|الغيه|إلغاء|الغاء|امسح|امسحه|شيل|شيله|cancel|stop|delete|غلط|بالغلط|خلاص|خلص|خلصت|تم|done)$/i;
 const stopSentence = t => { const ws = String(t || '').replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim().split(/\s+/).filter(Boolean); return ws.length > 0 && ws.length <= 8 && ws.every(w => STOPW.has(w.toLowerCase())) && ws.some(w => STOPV.test(w)); };
-const isJunkTitle = t => isDone(t) || stopSentence(t) || /^(تمام|اوك|أوك|ok|okay|شكرا|شكرًا|لا|ايوه|أيوه|اه|آه|\.|\?)$/i.test(String(t || '').replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim()) || String(t || '').replace(/[^\p{L}\p{N}]+/gu, '').length < 2;
+// v2.46.15 a forwarded system message as the caption («⏰ متأخر: محاضرة #247 … دفعة 1 → N1 … 31د») is no lecture name: the bot asks for the name
+const sysText = t => { const x = String(t || ''); return x.length > 90 || (x.match(/\n/g) || []).length >= 2 || /#\d{2,}|دفعة\s*\S*\s*\d|\d+\s*(د|دقيقة|دقايق|ساعة)\b|متأخر|اتعتمدت|ماترفعتش|مااترفعتش|المسؤول:|كود الملف|📍|⏰|⚠️|✅|📥/.test(x); };
+const isJunkTitle = t => isDone(t) || sysText(t) || stopSentence(t) || /^(تمام|اوك|أوك|ok|okay|شكرا|شكرًا|لا|ايوه|أيوه|اه|آه|\.|\?)$/i.test(String(t || '').replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim()) || String(t || '').replace(/[^\p{L}\p{N}]+/gu, '').length < 2;
 const fileTitle = f => String(f.file_name || 'file').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 function linkOf(m) {
   const t = L.toEn(m.text || m.caption || ''), ents = m.entities || m.caption_entities || [];
@@ -191,8 +194,8 @@ async function onUpdate(aid, u) {
     const st = state(chat);
     const link = !file && st.step !== 'msg' && st.step !== 'fb' ? linkOf(m) : null;
     // a message / feedback for the admin (text or media)
-    if (['msg', 'fb', 'tt', 'note', 'newsubj'].includes(st.step) && /^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel)$/i.test(text)) { setState(chat, 'idle'); return say(chat, '✖️ اتلغى. مفيش حاجة اتبعتت.', menuKb()); } // v2.46.11
-    if ((st.step === 'msg' || st.step === 'fb') && !isMenu(text)) {
+    if (['msg', 'fb', 'tt', 'note', 'newsubj'].includes(st.step) && /^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel)(@\w+)?$/i.test(text)) { setState(chat, 'idle'); return say(chat, '✖️ اتلغى. مفيش حاجة اتبعتت.', menuKb()); } // v2.46.11
+    if ((st.step === 'msg' || st.step === 'fb') && !isMenu(text) && !/^(\/cancel|\/back|إلغاء|الغاء|رجوع|✖️ ?إلغاء|⬅️ ?رجوع)(@\w+)?$/i.test(String(text || '').trim())) { // v2.46.15 /cancel is a cancel, never a message
       const body = text || m.caption || ''; if (!body && !file) return say(chat, 'اكتب رسالتك أو ابعتها صورة/فويس.');
       const media = file || (m.voice ? { file_id: m.voice.file_id, name: 'voice.ogg', mime: 'audio/ogg' } : null);
       const id = Number(run('INSERT INTO leader_msgs(leader_id,batch_id,kind,text,file_id,media,at) VALUES(?,?,?,?,?,?,?)', ld.id, ld.batch_id, st.step, body, media && media.file_id, media ? JSON.stringify(media) : null, Date.now()).lastInsertRowid);
@@ -208,23 +211,23 @@ async function onUpdate(aid, u) {
       const busy = one("SELECT id, step FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat);
       {
         const cap = L.toEn(link.rest).slice(0, 200);
-        const id = Number(run("INSERT INTO lfiles(batch_id,module_id,leader_id,title,file_name,mime,status,step,chat,arrived_at,link) VALUES(?,?,?,?,?,'text/uri-list','draft',?,?,?,?)",
+        const id = Number(run("INSERT INTO lfiles(id,batch_id,module_id,leader_id,title,file_name,mime,status,step,chat,arrived_at,link) VALUES(?,?,?,?,?,?,'text/uri-list','draft',?,?,?,?)", D.nextId('lfiles'),
           ld.batch_id, curModule(ld), ld.id, cap || null, link.url.slice(0, 120), cap ? 'subject' : 'title', chat, Date.now(), link.url).lastInsertRowid);
-        if (busy) return say(chat, `استلمت اللينك ✓ هنكمّل بياناته بعد الملف اللي قبله.`, { reply_to_message_id: m.message_id });
+        if (busy) { await say(chat, `استلمت اللينك ✓ هنكمّل بياناته بعد الملف اللي قبله.`, { reply_to_message_id: m.message_id }); return pendingAsk(chat); }
         return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', id));
       }
     }
     if (file) {
       const pending = one("SELECT id FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat), cap0 = L.toEn((m.caption || '').trim()).slice(0, 200), cap = isJunkTitle(cap0) ? '' : cap0; // v2.46.11 «خلصت» as a caption isn't a name
-      const id = Number(run("INSERT INTO lfiles(batch_id,module_id,leader_id,title,file_id,file_name,mime,size,status,step,chat,arrived_at) VALUES(?,?,?,?,?,?,?,?,'draft',?,?,?)",
+      const id = Number(run("INSERT INTO lfiles(id,batch_id,module_id,leader_id,title,file_id,file_name,mime,size,status,step,chat,arrived_at) VALUES(?,?,?,?,?,?,?,?,?,'draft',?,?,?)", D.nextId('lfiles'),
         ld.batch_id, curModule(ld), ld.id, cap || null, file.file_id, file.name, file.mime || null, file.size || null, cap ? 'subject' : 'title', chat, Date.now()).lastInsertRowid);
-      if (pending) await say(chat, `استلمت «${file.name}» ✓ هنكمّل بياناته بعد الملف اللي قبله.`, { reply_to_message_id: m.message_id });
+      if (pending) { await say(chat, `استلمت «${file.name}» ✓ هنكمّل بياناته بعد الملف اللي قبله.`, { reply_to_message_id: m.message_id }); await pendingAsk(chat); }
       else await prompt(chat, one('SELECT * FROM lfiles WHERE id=?', id));
       const buf = await download(file.file_id); // keep a copy on the server: the coordinator gets it on the team bot and the dashboard can open it
       if (buf) run('UPDATE lfiles SET path=?, size=COALESCE(size,?), sha1=? WHERE id=?', storeBuf(id, file.name, buf), buf.length, crypto.createHash('sha1').update(buf).digest('hex'), id);
       return null;
     }
-    { const dx = /^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel|رجوع|⬅️ ?رجوع|\/back)$/i.test(text) ? one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat) : null; if (dx) return /رجوع|back/i.test(text) ? draftBack(chat, dx) : draftCancel(chat, dx); if (/^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel)$/i.test(text)) { setState(chat, 'idle'); return say(chat, '✖️ اتلغى.', menuKb()); } } // v2.46.11
+    { const dx = /^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel|رجوع|⬅️ ?رجوع|\/back)(@\w+)?$/i.test(text) ? one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat) : null; if (dx) return /رجوع|back/i.test(text) ? draftBack(chat, dx) : draftCancel(chat, dx); if (/^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel)(@\w+)?$/i.test(text)) { setState(chat, 'idle'); return say(chat, '✖️ اتلغى.', menuKb()); } } // v2.46.11
     if (st.step === 'note' && text && !isMenu(text) && !isDone(text)) return saveNote(chat, st.data.fid, text, `الليدر ${ld.name}`);
     if (isDone(text)) { const dr0 = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat); if (dr0 && dr0.step === 'title') { await say(chat, `قبل ما تخلص: «${dr0.file_name || 'الملف'}» لسه محتاج اسم المحاضرة.`); return prompt(chat, dr0); } return finish(chat, ld); } // v2.46.11 never the lecture's name
     const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat);
@@ -238,7 +241,7 @@ async function onUpdate(aid, u) {
         setState(chat, 'idle', { raw: text.slice(0, 80) });
         return say(chat, hits.length ? `تقصد أنهي مادة؟` : 'مش لاقي المادة دي في القايمة.', ik([...hits.map(h => [{ text: h.name, callback_data: `ld:s:${h.id}` }]), [{ text: `➕ ضيف «${text.slice(0, 30)}» مادة جديدة`, callback_data: 'ld:sa' }]]));
       }
-      if (d.step === 'type') { const t = /عملي|prac/i.test(text) ? 'practical' : /مراجع|rev/i.test(text) ? 'revision' : /نظري|theo/i.test(text) ? 'theory' : null; if (t) return pickType(chat, d, t); return prompt(chat, d); }
+      if (d.step === 'type') { const t = /مش عارف|معرفش|مش متأكد|unknown/i.test(text) ? 'unknown' : /عملي|prac/i.test(text) ? 'practical' : /مراجع|rev/i.test(text) ? 'revision' : /نظري|theo/i.test(text) ? 'theory' : null; if (t) return pickType(chat, d, t); return prompt(chat, d); }
     }
     return say(chat, `${HOWTO}`, menuKb());
   });
@@ -264,7 +267,7 @@ async function onStaff(chat, sf, m, text) {
   if (/^\/start/.test(text)) { setState(chat, 'idle'); return say(chat, `أهلًا يا ${sf.name} 👋 (${STAFF_ROLES[sf.role]})\n\n${STAFF_HOWTO}`, menuKb()); }
   if (text === MENU.send) { setState(chat, 'idle'); return say(chat, STAFF_HOWTO); }
   const st0 = state(chat);
-  if ((st0.step === 'msg' || st0.step === 'fb') && !isMenu(text)) { const body = text || m.caption || ''; const media0 = m.document || m.photo || m.voice ? (m.voice ? { file_id: m.voice.file_id, name: 'voice.ogg', mime: 'audio/ogg' } : m.document ? { file_id: m.document.file_id, name: m.document.file_name, mime: m.document.mime_type } : { file_id: m.photo[m.photo.length - 1].file_id, name: 'photo.jpg', mime: 'image/jpeg' }) : null;
+  if ((st0.step === 'msg' || st0.step === 'fb') && !isMenu(text) && !/^(\/cancel|\/back|إلغاء|الغاء|رجوع|✖️ ?إلغاء|⬅️ ?رجوع)(@\w+)?$/i.test(String(text || '').trim())) { /* v2.46.15 /cancel is a cancel, never a message to the admin */ const body = text || m.caption || ''; const media0 = m.document || m.photo || m.voice ? (m.voice ? { file_id: m.voice.file_id, name: 'voice.ogg', mime: 'audio/ogg' } : m.document ? { file_id: m.document.file_id, name: m.document.file_name, mime: m.document.mime_type } : { file_id: m.photo[m.photo.length - 1].file_id, name: 'photo.jpg', mime: 'image/jpeg' }) : null;
     if (!body && !media0) return say(chat, 'اكتب رسالتك أو ابعتها صورة/فويس.');
     const id = Number(run('INSERT INTO leader_msgs(leader_id,by_user,batch_id,kind,text,file_id,media,at) VALUES(NULL,?,?,?,?,?,?,?)', sf.id, st0.data.bid || null, st0.step, body, media0 && media0.file_id, media0 ? JSON.stringify(media0) : null, Date.now()).lastInsertRowid);
     setState(chat, 'idle'); await notifyMsg({ id: null, name: `${STAFF_ROLES[sf.role]} ${sf.name}`, batch_id: st0.data.bid || null }, id, st0.step, body, !!media0);
@@ -283,15 +286,15 @@ async function onStaff(chat, sf, m, text) {
     const bs = staffBatches(sf); if (!bs.length) return say(chat, 'مفيش دفعات متاحة ليك على السيستم.');
     const one_ = bs.length === 1 ? bs[0].id : null, cap0 = L.toEn(file ? (m.caption || '').trim() : link.rest).slice(0, 200), cap = isJunkTitle(cap0) ? '' : cap0;
     const pending = one("SELECT id FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat);
-    const id = Number(run("INSERT INTO lfiles(batch_id,module_id,by_user,title,file_id,file_name,mime,size,status,step,chat,arrived_at,link) VALUES(?,?,?,?,?,?,?,?,'draft',?,?,?,?)",
+    const id = Number(run("INSERT INTO lfiles(id,batch_id,module_id,by_user,title,file_id,file_name,mime,size,status,step,chat,arrived_at,link) VALUES(?,?,?,?,?,?,?,?,?,'draft',?,?,?,?)", D.nextId('lfiles'),
       one_, one_ ? curModule({ batch_id: one_, module_id: null }) : null, sf.id, cap || null, file ? file.file_id : null, file ? file.name : link.url.slice(0, 120), file ? file.mime || null : 'text/uri-list', file ? file.size || null : null, one_ ? 'src' : 'batch', chat, Date.now(), link ? link.url : null).lastInsertRowid);
-    if (pending) await say(chat, `استلمت ${file ? `«${file.name}»` : 'اللينك'} ✓ هنكمّل بياناته بعد اللي قبله.`, { reply_to_message_id: m.message_id });
+    if (pending) { await say(chat, `استلمت ${file ? `«${file.name}»` : 'اللينك'} ✓ هنكمّل بياناته بعد اللي قبله.`, { reply_to_message_id: m.message_id }); await pendingAsk(chat); }
     else await prompt(chat, one('SELECT * FROM lfiles WHERE id=?', id));
     if (file) { const buf = await download(file.file_id); if (buf) run('UPDATE lfiles SET path=?, size=COALESCE(size,?), sha1=? WHERE id=?', storeBuf(id, file.name, buf), buf.length, crypto.createHash('sha1').update(buf).digest('hex'), id); }
     return null;
   }
   const actor = { id: null, name: sf.name, batch_id: null };
-  { const dx = /^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel|رجوع|⬅️ ?رجوع|\/back)$/i.test(text) ? one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat) : null; if (dx) return /رجوع|back/i.test(text) ? draftBack(chat, dx) : draftCancel(chat, dx); if (/^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel)$/i.test(text)) { setState(chat, 'idle'); return say(chat, '✖️ اتلغى.'); } } // v2.46.11
+  { const dx = /^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel|رجوع|⬅️ ?رجوع|\/back)(@\w+)?$/i.test(text) ? one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat) : null; if (dx) return /رجوع|back/i.test(text) ? draftBack(chat, dx) : draftCancel(chat, dx); if (/^(إلغاء|الغاء|✖️ ?إلغاء|\/cancel)(@\w+)?$/i.test(text)) { setState(chat, 'idle'); return say(chat, '✖️ اتلغى.'); } } // v2.46.11
   if (st.step === 'note' && text && !isMenu(text) && !isDone(text)) return saveNote(chat, st.data.fid, text, `${STAFF_ROLES[sf.role]} ${sf.name}`);
   if (isDone(text)) { const dr0 = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat); if (dr0 && dr0.step === 'title') { await say(chat, `قبل ما تخلص: «${dr0.file_name || 'الملف'}» لسه محتاج اسم المحاضرة.`); return prompt(chat, dr0); } return finish(chat, actor); }
   const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat);
@@ -302,7 +305,7 @@ async function onStaff(chat, sf, m, text) {
     if (d.step === 'subject' && !d.mod_pick && parallelModules(d).length >= 2) return prompt(chat, d);
     if (d.step === 'subject') { const hits = rank(text, subjectsAll(), s_ => s_.name, 0.3).slice(0, 5); const exact = hits.find(h => normText(h.name) === normText(text)); if (exact) return pickSubject(chat, d, exact.id);
       setState(chat, 'idle', { raw: text.slice(0, 80) }); return say(chat, hits.length ? 'تقصد أنهي مادة؟' : 'مش لاقي المادة دي في القايمة.', ik([...hits.map(h => [{ text: h.name, callback_data: `ld:s:${h.id}` }]), [{ text: `➕ ضيف «${text.slice(0, 30)}» مادة جديدة`, callback_data: 'ld:sa' }]])); }
-    if (d.step === 'type') { const t = /عملي|prac/i.test(text) ? 'practical' : /مراجع|rev/i.test(text) ? 'revision' : /نظري|theo/i.test(text) ? 'theory' : null; if (t) return pickType(chat, d, t); return prompt(chat, d); }
+    if (d.step === 'type') { const t = /مش عارف|معرفش|مش متأكد|unknown/i.test(text) ? 'unknown' : /عملي|prac/i.test(text) ? 'practical' : /مراجع|rev/i.test(text) ? 'revision' : /نظري|theo/i.test(text) ? 'theory' : null; if (t) return pickType(chat, d, t); return prompt(chat, d); }
   }
   return say(chat, STAFF_HOWTO);
 }
@@ -311,6 +314,9 @@ const navKb = (x, d) => { const rows = ((x && x.reply_markup && x.reply_markup.i
 const STEPS = f => [...(f.leader_id ? [] : ['batch', 'src']), 'title', 'subject', 'type'];
 async function draftBack(chat, d) { const st = STEPS(d), i = st.indexOf(d.step); if (i <= 0) { await say0(chat, 'دي أول خطوة للملف ده. لو بعته بالغلط دوس «✖️ إلغاء الملف ده».'); return prompt(chat, d); }
   const prev = st[i - 1]; run('UPDATE lfiles SET step=?' + (prev === 'subject' ? ', subject_id=NULL, subject_name=NULL, mod_pick=NULL' : '') + ' WHERE id=?', prev, d.id); return prompt(chat, one('SELECT * FROM lfiles WHERE id=?', d.id)); }
+// v2.46.15 the file waiting before the new one: shown again with its question (it was silent, so everything after it looked stuck)
+async function pendingAsk(chat) { const d = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat); if (!d) return null;
+  await say(chat, `⏳ قبله الملف «${d.title || d.file_name || 'من غير اسم'}» لسه ناقصه بيانات (من ${L.dayStr(d.arrived_at)} ${L.localHM(d.arrived_at)}). كمّله الأول، أو ابعت /cancel لو مش محتاجه.`); return prompt(chat, d); }
 async function draftCancel(chat, d) { run("DELETE FROM lfiles WHERE id=? AND status='draft'", d.id); setState(chat, 'idle');
   const nx = one("SELECT * FROM lfiles WHERE chat=? AND status='draft' ORDER BY id LIMIT 1", chat); await say0(chat, `✖️ اتلغى «${d.title || d.file_name || 'الملف'}» ومش هيتسجل.${nx ? '\nنكمّل الملف اللي بعده:' : ''}`); return nx ? prompt(chat, nx) : null; }
 async function prompt(chat, d) {
@@ -324,7 +330,7 @@ async function prompt(chat, d) {
   if (d.step === 'subject' && !d.mod_pick) { const par = parallelModules(d); if (par.length >= 2) return say(chat, `«${d.title || d.file_name}»\nفيه ${par.length} مديولات شغالين مع بعض دلوقتي. المحاضرة دي تبع أنهي مديول؟`, ik(par.slice(0, 10).map(m => [{ text: `${m.name}${m.code ? ' · ' + m.code : ''}`.slice(0, 60), callback_data: `ld:md:${m.id}` }]))); }
   if (d.step === 'subject') { let ms_ = []; try { if (d.module_id) ms_ = require('./modules').modSubjects(d.module_id); } catch {} let ss = [...ms_, ...batchSubjects(d.batch_id).filter(x => !ms_.some(y => y.id === x.id))].slice(0, Math.max(8, ms_.length)); if (ss.length < 2) { const all_ = subjectsAll(); ss = [...ss, ...all_.filter(x => !ss.some(y => y.id === x.id))].slice(0, all_.length <= 12 ? 12 : 8); } const rows = []; for (let i = 0; i < ss.length; i += 2) rows.push(ss.slice(i, i + 2).map(s => ({ text: s.name.slice(0, 30), callback_data: `ld:s:${s.id}` })));
     rows.push([{ text: '🔎 مادة تانية (اكتب اسمها)', callback_data: 'ld:so' }], [{ text: '➕ ضيف مادة جديدة مش موجودة', callback_data: 'ld:sn' }], [{ text: '❔ مش عارف المادة (كمّل من غيرها)', callback_data: 'ld:sx' }]); return say(chat, `📚 «${d.title}» تبع أنهي مادة؟${ss.length ? '' : '\nاكتب اسم المادة:'}`, ik(rows)); }
-  if (d.step === 'type') return say(chat, `«${d.title}» · ${subjLabel(d)}\nنوعها إيه؟`, ik([[{ text: '📘 نظري', callback_data: 'ld:y:theory' }, { text: '🔬 عملي', callback_data: 'ld:y:practical' }, { text: '🔁 مراجعة', callback_data: 'ld:y:revision' }], [{ text: '📚 تجميعات (أسئلة سنين فاتت)', callback_data: 'ld:y:collection' }]]));
+  if (d.step === 'type') return say(chat, `«${d.title}» · ${subjLabel(d)}\nنوعها إيه؟`, ik([[{ text: '📘 نظري', callback_data: 'ld:y:theory' }, { text: '🔬 عملي', callback_data: 'ld:y:practical' }, { text: '🔁 مراجعة', callback_data: 'ld:y:revision' }], [{ text: '📚 تجميعات (أسئلة سنين فاتت)', callback_data: 'ld:y:collection' }], [{ text: '❓ مش عارف', callback_data: 'ld:y:unknown' }]]));
   return null;
 }
 // v2.28 the leader adds a subject that isn't in the list yet: checked against the list first, then added for everyone
@@ -475,20 +481,22 @@ function act(u, f, a, x = {}) {
   if (!canAct(u, f)) throw Object.assign(new Error('مش مسموح'), { status: 403 });
   const n = Date.now();
   if (a === 'sup') run("UPDATE lfiles SET status=CASE WHEN status='new' THEN 'sup' ELSE status END, sup_at=COALESCE(sup_at,?), sup_by=COALESCE(sup_by,?) WHERE id=?", n, u.id, f.id);
+  else if (a === 'doctor' && x.lecture_id && !one('SELECT 1 x FROM lectures WHERE id=? AND batch_id=?', x.lecture_id, f.batch_id)) throw Object.assign(new Error('المحاضرة دي مش من نفس دفعة الملف'), { status: 400 }); // v2.46.15 never linked across batches
   else if (a === 'doctor') run("UPDATE lfiles SET status='doctor', doc_at=COALESCE(doc_at,?), doc_by=COALESCE(doc_by,?), lecture_id=COALESCE(?, lecture_id) WHERE id=?", n, u.id, x.lecture_id || null, f.id);
   else if (a === 'done') run("UPDATE lfiles SET status='done', doc_at=COALESCE(doc_at,?), done_at=COALESCE(done_at,?), done_by=COALESCE(done_by,?) WHERE id=?", n, n, u.id, f.id);
   else if (a === 'reused') { if (!['new', 'sup'].includes(f.status)) throw Object.assign(new Error('الملف ده اتقفل أو اتبعت للدكتور خلاص'), { status: 400 });
     run("UPDATE lfiles SET status='reused', closed_at=?, closed_by=? WHERE id=?", n, u.id, f.id);
     if (x.nx_show) run('UPDATE lfiles SET nx_show=? WHERE id=?', JSON.stringify(x.nx_show), f.id); /* v2.46.5 already shown on Nerdio */
     else { const aid = D.aid(); setImmediate(() => D.withAcademy(aid, () => require('./autocoord').nxShowStart(f.id, u).catch(e => console.error('nx show', e.message)))); } } // v2.46.5 the follower + the supervisor show it on Nerdio
-  else if (a === 'dup') { if (!x.dup_of && !x.dup_lecture) throw Object.assign(new Error('اختار المحاضرة اللي اتبعتت قبل كده'), { status: 400 });
+  else if (a === 'dup') { if (!x.dup_of && !x.dup_lecture) { const m = bestSame(f); if (m) { if (m.lecture_id) x.dup_lecture = m.lecture_id; else x.dup_of = m.file_id; } } // v2.46.15 «اتبعتت قبل كده» with no pick: linked to its ≥ 90% match in the same batch by itself
+    if (!x.dup_of && !x.dup_lecture) throw Object.assign(new Error('اختار المحاضرة اللي اتبعتت قبل كده'), { status: 400 });
     run("UPDATE lfiles SET status='dup', dup_of=?, dup_lecture=?, closed_at=?, closed_by=? WHERE id=?", x.dup_of || null, x.dup_lecture || null, n, u.id, f.id);
     { const ps = prevStatus(x.dup_lecture ? 'l' + x.dup_lecture : 'f' + x.dup_of), aid = D.aid(); if (ps) setImmediate(() => D.withAcademy(aid, () => tellSender(f.id, ps).catch(() => null))); } } // v2.43 the sender hears what happened to it
   else if (a === 'cancel' || a === 'note') { const note = String(x.note || '').trim().slice(0, 1000), kind = NOTE_KINDS[x.note_kind] ? x.note_kind : 'other'; if (!note && kind === 'other') throw Object.assign(new Error('اكتب الملاحظة'), { status: 400 });
     run(`UPDATE lfiles SET note=?, note_kind=?, note_by=?, note_at=?${a === 'cancel' ? ", status='cancel', closed_at=?, closed_by=?" : ''} WHERE id=?`, note || null, kind, u.id, n, ...(a === 'cancel' ? [n, u.id] : []), f.id);
     if (f.by_user && f.by_user !== u.id) { const cs = one('SELECT tg_id FROM users WHERE id=?', f.by_user); if (cs && cs.tg_id) require('./bot').send(cs.tg_id, `📝 ملاحظة على المحاضرة اللي بعتّها «${f.title}» (دفعة ${batchOf(f.batch_id).code}):\n${NOTE_KINDS[kind]}${note ? `: ${note}` : ''}${a === 'cancel' ? '\n(اتقفلت ومش هتتشرح)' : ''}\n— ${u.name}`).catch(() => null); } }
   else if (a === 'undo') { const back = { done: ['doctor', 'done_at=NULL, done_by=NULL'], doctor: [f.sup_at ? 'sup' : 'new', 'doc_at=NULL, doc_by=NULL, lecture_id=NULL'], sup: ['new', 'sup_at=NULL, sup_by=NULL'], dup: ['new', 'dup_of=NULL, dup_lecture=NULL, closed_at=NULL, closed_by=NULL'], cancel: ['new', 'closed_at=NULL, closed_by=NULL'], reused: ['new', 'closed_at=NULL, closed_by=NULL, nx_show=NULL'] }[f.status]; if (f.status === 'reused') { try { run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result='اترجعت' WHERE kind='nxshow' AND lfile_id=? AND status='pending'", n, u.id, f.id); } catch { /* */ } } // v2.46.5 nothing left to show
-    if (!back) throw Object.assign(new Error('مفيش خطوة ترجعها'), { status: 400 }); run(`UPDATE lfiles SET status=?, ${back[1]} WHERE id=?`, back[0], f.id); }
+    if (!back) throw Object.assign(new Error('مفيش خطوة ترجعها'), { status: 400 }); run(`UPDATE lfiles SET status=?, ${back[1]}, team_go_at=NULL, team_go_by=NULL WHERE id=?`, back[0], f.id); } // v2.46.15 «كمّل تلقائي» is forgotten too: no endless «⏳ بيتجهز الدليل…», and it can be pressed again
   else if (a === 'edit') { // v2.41 supervisor/admin fix anything about the file: title, subject, module, type
     if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) throw Object.assign(new Error('مش مسموح'), { status: 403 }); // v2.45.1 the batch follower fixes it too (first review)
     const AC = require('./autocoord'), why = String(x.reason || '').trim(), chB = x.batch_id && Number(x.batch_id) !== f.batch_id, chD = x.doctor_id !== undefined && x.doctor_id !== '' && Number(x.doctor_id) !== f.doc_ok; // v2.46 a change needs its reason
@@ -602,6 +610,12 @@ const sameFiles = (f, r) => { const T = (r.th || {}).same || 90; return (r.curre
 function dupInfo(f, r) { const me = f.received_at || f.arrived_at || 0, older = sameFiles(f, r).filter(x => (x.at || 0) < me || ((x.at || 0) === me && x.file_id < f.id)).sort((a, b) => (a.status === 'dup') - (b.status === 'dup') || (a.at || 0) - (b.at || 0)); return older[0] || null; }
 function twinsOf(f, r) { const me = f.received_at || f.arrived_at || 0; return sameFiles(f, r).filter(x => (x.at || 0) > me || ((x.at || 0) === me && x.file_id > f.id)).sort((a, b) => (a.at || 0) - (b.at || 0)); }
 const CMP_CACHE = new Map();
+// v2.46.15 the comparison's best match of the same batch at ≥ 90% (a lecture first, else a file): what a «اتبعتت قبل كده» file is linked to
+function bestSame(f, min = 90) { let c = null; try { c = cmpOf(f, true); } catch { return null; } const out = [];
+  for (const g of (c && c.groups) || []) for (const it of g.items || []) { if ((it.pct || 0) < min) continue;
+    if (it.lecture_id) { const l = one('SELECT id, batch_id FROM lectures WHERE id=?', it.lecture_id); if (l && l.batch_id === f.batch_id) out.push({ lecture_id: l.id, pct: it.pct }); }
+    else if (it.file_id && it.file_id !== f.id) { const x = one('SELECT id, batch_id, lecture_id FROM lfiles WHERE id=?', it.file_id); if (x && x.batch_id === f.batch_id) out.push(x.lecture_id && one('SELECT 1 FROM lectures WHERE id=? AND batch_id=?', x.lecture_id, f.batch_id) ? { lecture_id: x.lecture_id, pct: it.pct } : { file_id: x.id, pct: it.pct }); } }
+  return out.sort((p, q) => q.pct - p.pct || (q.lecture_id ? 1 : 0) - (p.lecture_id ? 1 : 0))[0] || null; }
 function cmpOf(f, full) {
   if (!f.file_id && !f.path) return full ? { level: 'nofile', label: 'مفيش ملف يتقارن', groups: [] } : { level: 'nofile', label: 'مفيش ملف' };
   const ck = `${D.aid()}:f${f.id}`; let atCol = null; if (!full) { try { const a = one('SELECT at FROM cmp_results WHERE ref=?', 'f' + f.id); atCol = a ? a.at : null; if (a && CMP_CACHE.has(ck) && CMP_CACHE.get(ck).at === a.at) return CMP_CACHE.get(ck).v; } catch { /* */ } } // the list: one small read per file, the big result only when it changed
@@ -626,7 +640,7 @@ function list(u, q = {}) {
   if (q.batch_id) { w.push('batch_id=?'); a.push(Number(q.batch_id)); } if (q.module_id) { w.push('module_id=?'); a.push(Number(q.module_id)); }
   const days = Number(q.days) || 60; w.push('received_at>?'); a.push(Date.now() - days * L.DAY);
   let rows = all(`SELECT * FROM lfiles WHERE ${w.join(' AND ')} ORDER BY received_at DESC LIMIT 1500`, ...a).map(f => row(f, c));
-  if (q.status === 'autodup') rows = rows.filter(r => r.auto_dup); else if (q.status === 'open') rows = rows.filter(r => ['new', 'sup', 'doctor'].includes(r.status)); else if (q.status === 'late') rows = rows.filter(r => (r.sup_open && r.sup_late) || (r.doc_open && r.doc_late)); else if (q.status && q.status !== 'all') rows = rows.filter(r => r.status === q.status);
+  if (q.status === 'autodup') rows = rows.filter(r => r.auto_dup); else if (q.status === 'open') rows = rows.filter(r => ['new', 'sup'].includes(r.status)); /* v2.46.15 at the doctor / explained / sent before = closed: out of «المفتوحة» */ else if (q.status === 'late') rows = rows.filter(r => (r.sup_open && r.sup_late) || (r.doc_open && r.doc_late)); else if (q.status && q.status !== 'all') rows = rows.filter(r => r.status === q.status);
   if (q.q) { const sc = Object.fromEntries(rows.map(r => [r.id, Math.max(similarity(q.q, r.title), r.link ? 0 : similarity(q.q, r.file_name || ''))]).filter(([, v]) => v >= 0.25)); rows = rows.filter(r => sc[r.id]).sort((x, y) => sc[y.id] - sc[x.id]).map(r => ({ ...r, score: sc[r.id] })); }
   return rows;
 }
@@ -733,6 +747,12 @@ const archiveRedo = bid => { ensure(); return run("UPDATE lfiles SET arch_at=NUL
 async function tick() {
   ensure(); const bot = require('./bot'), c = cfg(), T = Date.now();
   try { await archiveTick(); } catch (e) { console.error('archive', e.message); }
+  // v2.46.15 once: leader files linked to a lecture of another batch, or to a lecture with a very different name (a reused number) → the supervisor checks them (nothing is changed)
+  try { if (!one("SELECT 1 x FROM settings WHERE key='v24615_links'")) { run("INSERT INTO settings(key,value) VALUES('v24615_links', ?) ON CONFLICT(key) DO NOTHING", String(T)); const by = new Map();
+    for (const f of all("SELECT f.id, f.title, f.batch_id, l.id lid, l.name, l.batch_id lb FROM lfiles f JOIN lectures l ON l.id=f.lecture_id WHERE f.lecture_id IS NOT NULL")) { if (f.lb === f.batch_id && similarity(f.title || '', f.name || '') >= 0.3) continue; if (!by.has(f.batch_id)) by.set(f.batch_id, []); by.get(f.batch_id).push(`• ملف ${f.id} «${f.title || ''}» ← محاضرة #${f.lid} «${f.name}»${f.lb !== f.batch_id ? ' (دفعة تانية)' : ''}`); }
+    for (const [bid, xs] of by) await require('./autocoord').tellAll(bid, `🔎 مراجعة لمرة واحدة: الملفات دي مربوطة بمحاضرة شكلها مش بتاعتها (غالبًا رقم محاضرة اتمسحت واتاخد تاني). افتح كل ملف واتأكد، ولو غلط دوس ↩️ وابعته تاني:\n${xs.slice(0, 25).join('\n')}`).catch(() => null); } } catch (e) { console.error('links check', e.message); }
+  // v2.46.15 a file left half-sent for 6 hours: its chat is reminded once (with the question), so nothing waits behind it silently
+  try { for (const d of all("SELECT chat, MIN(id) id, MIN(arrived_at) at FROM lfiles WHERE status='draft' AND chat IS NOT NULL AND arrived_at<? AND arrived_at>? GROUP BY chat", T - 6 * 3600e3, T - 6 * L.DAY)) { const k = `drrem:${d.id}`; if (one('SELECT 1 x FROM settings WHERE key=?', k)) continue; run("INSERT INTO settings(key,value) VALUES(?, '1') ON CONFLICT(key) DO NOTHING", k); await pendingAsk(d.chat).catch(() => null); } } catch (e) { console.error('draft remind', e.message); }
   for (const f of all("SELECT f.* FROM lfiles f JOIN lectures l ON l.id=f.lecture_id WHERE f.status='doctor' AND l.video_at IS NOT NULL")) run("UPDATE lfiles SET status='done', done_at=COALESCE(done_at,(SELECT video_at FROM lectures WHERE id=?)) WHERE id=?", f.lecture_id, f.id);
   for (const f of all("SELECT * FROM lfiles WHERE status IN ('new','sup') AND received_at>? AND (alert_sup IS NULL OR alert_doc IS NULL OR alert_esc IS NULL)", T - 7 * L.DAY)) {
     const lt = lateOf(f, c, T), b = batchOf(f.batch_id), co = one('SELECT tg_id FROM users WHERE id=? AND active=1', b.coordinator_id || b.supervisor_id), sp = one('SELECT tg_id FROM users WHERE id=? AND active=1', b.supervisor_id);
@@ -843,4 +863,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { lifeOf, csFind, isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { bestSame, lifeOf, csFind, isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };

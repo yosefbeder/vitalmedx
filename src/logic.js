@@ -10,7 +10,7 @@ const KINDS = { new: 'محاضرة جديدة', continue: 'استكمال شرح
 const typeLabel = l => `${TYPES[l.type] || l.type}${l.self_rev ? ' (من الدكتور)' : ''}${l.kind && l.kind !== 'new' ? ' · ' + KINDS[l.kind] : ''}`;
 const numList = k => String(setting(k) || '').split(/[,،\s]+/).map(Number).filter(x => x > 0).sort((a, b) => a - b);
 const supGrace = () => num('sup_grace_minutes') * 60e3;
-const DAILY = { new_data: 'الداتا الجديدة اتبعتت للدكاترة', changed: 'المحاضرات المتغيرة اتراجعت واتبعتت', uploaded: 'اللي اتسلم اترفع على Nerdio وقناة تليجرام',
+const DAILY = { new_data: 'الداتا الجديدة اتبعتت للدكاترة', changed: 'المحاضرات المتغيرة اتراجعت واتبعتت', uploaded: 'اللي اتسلم اترفع على Nerdio',
   questions: 'أسئلة الطلبة اتوصّلت وردودها رجعت', post: 'بوست في القناة العامة', remind: 'تذكير الدكاترة بالمحاضرات المتأخرة' };
 // v2.29 the supervisor's daily list: an item counts only with a written note of what was done
 const SUP_DAILY = { priv: 'مراجعة القنوات الخاصة', nerdio: 'مراجعة ترتيب محاضرات Nerdio', pub: 'مراجعة القنوات العامة لكل الدفعات (البوستات والتنشيط)', new_docs: 'تقييم الدكاترة الجداد', old_doc: 'تقييم دكتور من الدكاترة القدام',

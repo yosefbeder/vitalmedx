@@ -137,9 +137,13 @@ function pickParent(c, kind) {
   const headed = tops.some(s => Object.values(KIND_RE).some(re => re.test(s.title)) && (c.sections || []).some(x => x.parentSectionId === s.id));
   return headed ? { create: KIND_TITLE[kind] } : { parent: null }; // flat course: subjects at the top level
 }
+// v2.46.15 «Anatomy Rev», «Biochemistry revision», «قسم مراجعه anatomy» → the subject itself (anatomy): the folder of the main subject
+const PART_WORDS = /\b(rev|revs|revision|revisions|review|reviews|revesion|theory|theoretical|practical|lab|part|section)\b|(^|\s)(ال)?(قسم|مراجعة|مراجعه|مراجعات|نظري|النظري|عملي|العملي)(?=\s|$)/giu;
+const baseSubj = s => { const n = norm(s).replace(PART_WORDS, ' ').replace(/\s+/g, ' ').trim(); return n ? canon(n) : ''; };
 function findSubject(c, parentId, subject) {
   const xs = (c.sections || []).filter(s => (s.parentSectionId || null) === (parentId || null)), n = canon(subject);
-  return xs.find(s => canon(s.title) === n) || null; // exact (after language/emoji folding) only: never a «close enough» subject
+  const ex = xs.find(s => canon(s.title) === n); if (ex) return ex; // exact (after language/emoji folding) first: never a «close enough» subject
+  const b = baseSubj(subject); return b ? xs.find(s => baseSubj(s.title) === b) || null : null; // then the same subject without «Rev / مراجعة / قسم …»
 }
 function subjectSections(c) {
   const secs = c.sections || [], tops = secs.filter(s => !s.parentSectionId), heads = tops.filter(s => Object.values(KIND_RE).some(re => re.test(s.title)));
@@ -216,4 +220,4 @@ async function uploadContent({ courseId, sectionId, title, type, file, mime, fil
   const c = await change('post:sections/[id]/contents', { id: sectionId }, { title, type, key, isHidden: false, hideUntilProcessed: true, fileSize: size, ...(type === 'PDF' ? { isShareable: !!shareable } : {}) });
   return idOf(c) || true;
 }
-module.exports = { canon, cleanName, subjectSections, courseFromLink, KIND_TITLE, KIND_RE, mcpUrl, redirectUri, connected, start, finish, token, disconnect, tool, read, change, identity, courses, course, ensureSection, placeSection, uploadContent, tgToFile, putFile, norm, pickParent, findSubject, _reset: () => { sess = null; } };
+module.exports = { baseSubj, canon, cleanName, subjectSections, courseFromLink, KIND_TITLE, KIND_RE, mcpUrl, redirectUri, connected, start, finish, token, disconnect, tool, read, change, identity, courses, course, ensureSection, placeSection, uploadContent, tgToFile, putFile, norm, pickParent, findSubject, _reset: () => { sess = null; } };

@@ -1,6 +1,6 @@
 'use strict';
 // Actions shared by the dashboard (server.js) and the Telegram bot (bot.js).
-const { one, all, run, audit } = require('./db');
+const { one, all, run, audit } = require('./db'); const D = require('./db');
 const L = require('./logic');
 
 class HttpError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
@@ -51,7 +51,7 @@ async function createLecture(u, body, files = {}) {
     const other = lsha ? one('SELECT l.id, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.lec_sha=? AND l.batch_id<>? ORDER BY l.id DESC LIMIT 1', lsha, bid) : null; if (other) body._other = `اتشرح قبل كده لدفعة ${other.code} (#${other.id})`; }
   // v2.46.11 every lecture gets its module: the one running for the batch (by the subject when several run together); several → the follower / supervisor picks
   let autoMid = null; if (!int(body.module_id)) { const MR = require('./modules').moduleFor(bid, subj, Date.now(), true); if (MR.id) autoMid = MR.id; else if (MR.choices.length > 1 && !body.no_module) { const e = new HttpError(409, `فيه ${MR.choices.length} موديولات شغالين للدفعة دي: اختار المحاضرة تبع أنهي موديول (${MR.choices.map(m => m.name).join('، ')})`); e.need_module = true; e.choices = MR.choices; throw e; } }
-  const r = run('INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,q_at,q_ok_at,priority,covers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  const r = run('INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,q_at,q_ok_at,priority,covers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', D.nextId('lectures'),
     bid, did, coord, type, kind, name, price, t0, noq ? 1 : 0, noq ? t0 : null, noq ? t0 : null, pr, covers.length ? JSON.stringify(covers) : null);
   if (NO && noq) run('UPDATE lectures SET no_notes_by=?, no_notes_at=?, no_notes_why=? WHERE id=?', u.id, t0, doc.notes_exempt ? 'الدكتور معفي من النوتس' : str(body.no_notes_why, 300) || 'من غير نوتس', Number(r.lastInsertRowid));
   const mid = int(body.module_id) || autoMid || null;
@@ -112,6 +112,10 @@ async function cancelLecture(u, l, opts = {}) {
   run('UPDATE tickets SET lecture_id=NULL WHERE lecture_id=?', l.id); require('./autopen').cancelAuto('lecture_id=? AND ticket_id IS NULL', l.id);
   run('DELETE FROM price_log WHERE lecture_id=?', l.id); run('DELETE FROM lecture_msgs WHERE lecture_id=?', l.id); run('DELETE FROM lectures WHERE id=?', l.id);
   audit(u.id, 'lecture_cancel', { lecture: l.id, name: l.name, doctor: l.doctor_id });
+  // v2.46.15 its leader file goes back to the team (it was left «اتبعتت للدكتور» pointing at a lecture that is gone)
+  try { require('./leaders').ensure(); for (const f of all("SELECT id, title, batch_id, sup_at FROM lfiles WHERE lecture_id=?", l.id)) { run("UPDATE lfiles SET status=?, lecture_id=NULL, doc_at=NULL, doc_by=NULL, team_go_at=NULL, team_go_by=NULL WHERE id=?", f.sup_at ? 'sup' : 'new', f.id);
+      require('./autocoord').tellAll(f.batch_id, `↩️ المحاضرة #${l.id} «${l.name}» اتمسحت، فالملف ${f.id} «${f.title || ''}» رجع للملفات الواردة. ابعته تاني أو اقفله.`).catch(() => null); } } catch (e) { console.error('cancel lfile', e.message); }
+  try { run('DELETE FROM nerdio_jobs WHERE lecture_id=?', l.id); } catch { /* no table */ } try { run('DELETE FROM nx_check WHERE lecture_id=?', l.id); } catch { /* no table */ }
   require('./bot').lectureCancelled(l, msgs).catch(e => console.error('cancel notify', e));
   return { ok: true };
 }
@@ -128,7 +132,7 @@ async function doctorRevision(u, body) {
   const last = one(`SELECT batch_id FROM lectures WHERE doctor_id=? AND batch_id IN (${bs.map(b => b.id).join(',')}) ORDER BY sent_at DESC`, u.id);
   const bid = last ? last.batch_id : bs[0].id, doc = one('SELECT * FROM doctors WHERE user_id=?', u.id) || {};
   const name = str(body.name, 200) || 'مراجعة', t0 = Date.now();
-  const r = run("INSERT INTO lectures(batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,priority,self_rev,created_by) VALUES(?,?,?,'revision','new',?,?,?,0,1,1,?)", bid, u.id, c.id, name, doc.price_revision || 0, t0, u.id);
+  const r = run("INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,priority,self_rev,created_by) VALUES(?,?,?,?,'revision','new',?,?,?,0,1,1,?)", D.nextId('lectures'), bid, u.id, c.id, name, doc.price_revision || 0, t0, u.id);
   const l = one('SELECT * FROM lectures WHERE id=?', Number(r.lastInsertRowid));
   audit(u.id, 'self_revision', { lecture: l.id, coordinator: c.id });
   await require('./bot').notifySelfRev(l).catch(e => console.error('selfrev', e));

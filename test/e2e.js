@@ -1717,6 +1717,8 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       ok(!l22.q_at && !l22.q_file && tgCalls.some(c => /محتاج تعديل/.test(c.body.text || '') && /اسم جامعة/.test(c.body.text || '')), 'sent back to the doctor with the notes');
       // approved lecture → posted to the private channel
       DB.run('UPDATE lectures SET video_file=?, video_at=?, video_ok_at=? WHERE id=?', 'VID21', Date.now(), Date.now(), L21.id); tgCalls.length = 0;
+      ok(!(await DB.withAcademy(1, () => AC.tryUpload(DB.one('SELECT * FROM lectures WHERE id=?', L21.id)))) && !tgCalls.some(c => c.method === 'sendVideo' && c.body.chat_id === '-1001234567890'), 'v2.46.15 the Telegram channels are off by default: nothing posted');
+      DB.withAcademy(1, () => DB.run("INSERT INTO settings(key,value) VALUES('priv_chan_on','1') ON CONFLICT(key) DO UPDATE SET value='1'")); // the old posting still works when turned on
       ok(await DB.withAcademy(1, () => AC.tryUpload(DB.one('SELECT * FROM lectures WHERE id=?', L21.id))), 'upload ran');
       ok(tgCalls.some(c => c.method === 'sendVideo' && c.body.chat_id === '-1001234567890') && tgCalls.some(c => c.method === 'sendDocument' && (c.body.chat_id === '-1001234567890' || (c.body.multipart && /-1001234567890/.test(c.body.text) && /Lecture Guide/.test(c.body.text)))), 'video + lecture guide posted to the batch channel');
       ok(DB.one('SELECT up_chan FROM lectures WHERE id=?', L21.id).up_chan === 1, 'marked uploaded to the channel');
@@ -1856,6 +1858,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
             if (a.action === 'post:sections/[id]/contents') { const sec = [...C1.sections, ...C3.sections].find(x => x.id === a.parameters.id); const cid = 'ct' + (NXS.contents.length + 1); sec.content.push({ id: cid, title: a.body.title, type: a.body.type, createdAt: new Date().toISOString() }); NXS.contents.push({ sec: sec.title, ...a.body }); return out({ status: 201, body: { id: cid } }); }
             if (a.action === 'post:contents/[id]/quiz-generation') { NXS.qgen = NXS.qgen || {}; NXS.qgen[a.parameters.id] = { id: 'qg' + a.parameters.id, status: 'COMPLETED', quizId: 'qz-' + a.parameters.id, questionCount: 12 }; NXS.qgenPosts = (NXS.qgenPosts || []).concat({ id: a.parameters.id, ...a.body }); return out({ status: 201, body: { id: 'qg' + a.parameters.id, status: 'PENDING' } }); }
             if (a.action === 'get:contents/[id]/quiz-generation') { const g = (NXS.qgen || {})[a.parameters.id]; return out({ status: 200, body: { current: g || null, attempts: g ? [g] : [] } }); }
+            if (a.action === 'post:contents/[id]/copy') { const all0 = [...C1.sections, ...C3.sections], src = all0.flatMap(x => x.content).find(x => x.id === a.parameters.id), sec = all0.find(x => x.id === a.body.sectionId); if (!src || !sec) return out({ status: 404, body: { error: 'nf' } }); const cid = 'cp' + (NXS.contents.length + 1); sec.content.push({ ...src, id: cid, createdAt: new Date().toISOString() }); NXS.contents.push({ sec: sec.title, title: src.title, type: src.type, copied: src.id }); NXS.copies = (NXS.copies || []).concat({ from: src.id, to: sec.title }); return out({ status: 201, body: { id: cid } }); }
             if (a.action === 'delete:sections/[id]') { for (const CC of [C1, C3]) { const i = CC.sections.findIndex(x => x.id === a.parameters.id); if (i >= 0) { NXS.deleted = (NXS.deleted || []).concat(CC.sections[i].title); CC.sections.splice(i, 1); } } return out({ status: 200, body: {} }); }
             return out({ status: 404, body: { error: 'unknown action ' + a.action } });
           }
@@ -1925,7 +1928,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
           ok(jr.status === 'sent' && C3.sections.find(x => x.id === 'h1' || x.title === 'Physiology 🩸') && NXS.contents.slice(-1)[0].sec === 'Physiology 🩸', 'after linking: uploaded into the existing «Physiology 🩸» (no new section) ' + JSON.stringify({ st: jr.status, e: jr.error, last: NXS.contents.slice(-2), secs: C3.sections.map(x => x.title) }));
           { // ===== v2.46.14 the quiz is Nerdio's «تحويل لاختبار» on our Notes · «📋 مراجعة الرفع» · the empty folders clean-up =====
             const NXR = require('../src/nxreview'), jq = DB.withAcademy(1, () => DB.one('SELECT * FROM nerdio_jobs WHERE id=?', jr.id)), posts = NXS.qgenPosts || [];
-            ok(posts.length >= 1 && posts.every(x => /^ct\d+$/.test(x.id) && /^Notes /.test(x.title) && x.type === 'ORDINARY' && x.isHidden === false), 'v2.46.14 the quiz is asked from Nerdio on the uploaded Notes (تحويل لاختبار), never on a made-up id ' + JSON.stringify(posts.map(x => [x.id, x.title])));
+            ok(posts.length >= 1 && posts.every(x => /^ct\d+$/.test(x.id) && /^Notes /.test(x.title) && x.type === 'ORDINARY' && x.isHidden === false && !('publishedAt' in x)), 'v2.46.15 (no publishedAt: Nerdio refuses it on a visible quiz) · v2.46.14 the quiz is asked from Nerdio on the uploaded Notes (تحويل لاختبار), never on a made-up id ' + JSON.stringify(posts.map(x => [x.id, x.title])));
             ok(!NXS.calls.some(c => /post:sections\/\[id\]\/quizzes/.test(c)), 'v2.46.14 no hand-made quiz any more');
             const lq = DB.withAcademy(1, () => DB.one('SELECT * FROM lectures WHERE id=?', ML.id)), src = posts[0].id; let saved = 0; const dn2 = { section: 'h', summary: src };
             await DB.withAcademy(1, () => NERm.quizFor(jq, lq, dn2, () => saved++, 'X')); ok(dn2.quiz === 'qz-' + src && dn2.quiz_n === 12 && saved >= 1, 'v2.46.14 Nerdio finished → the quiz is kept on the lecture (12 questions)');
@@ -1941,7 +1944,8 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
             tgCalls.length = 0; await DB.withAcademy(1, () => NXR.alert(DB.one('SELECT * FROM lectures WHERE id=?', ML.id))); ok(tgCalls.some(c => /مراجعة الرفع على نيرديو/.test(c.body.text || '') && /مش لاقيها/.test(c.body.text || '')), 'v2.46.14 a 🔴 tells the follower / supervisor');
             tgCalls.length = 0; await DB.withAcademy(1, () => NXR.alert(DB.one('SELECT * FROM lectures WHERE id=?', ML.id))); ok(!tgCalls.some(c => /مراجعة الرفع على نيرديو/.test(c.body.text || '')), 'v2.46.14 …not again within 3 hours');
             const rv = await admin.req('GET', '/api/nerdio/upload-review'); const rr = rv.rows.find(x => x.id === ML.id); ok(rr && rr.state === 'missing' && rv.sum.missing >= 1 && rv.sum.all >= 1, 'v2.46.14 the page lists today\'s uploads with their check');
-            await walaa.req('GET', '/api/nerdio/upload-review').then(() => ok(false, 'rv'), e => ok(e.status === 403, 'v2.46.14 the page is for the admin only'));
+            { const wv = await walaa.req('GET', '/api/nerdio/upload-review'), wb = DB.withAcademy(1, () => DB.all('SELECT id FROM batches WHERE coordinator_id=(SELECT id FROM users WHERE email=?)', 'walaa@vitalmedx.app').map(x => x.id)); ok(Array.isArray(wv.rows) && wv.rows.every(x => wb.includes(x.batch_id)), 'v2.46.15 the follower sees «📋 مراجعة الرفع» of his own batches only'); }
+            { const sv = await salah.req('GET', '/api/nerdio/upload-review'), sb = DB.withAcademy(1, () => DB.all('SELECT id FROM batches WHERE coordinator_id=(SELECT id FROM users WHERE email=?)', 'salah@vitalmedx.app').map(y => y.id)); ok(sv.rows.every(x => sb.includes(x.batch_id)), 'v2.46.15 …and another follower only his'); }
             await admin.req('POST', `/api/nerdio/upload-review/${ML.id}/ok`); ok((await admin.req('GET', '/api/nerdio/upload-review')).rows.find(x => x.id === ML.id).state === 'ok', 'v2.46.14 «✅ موجودة (اتأكدت بنفسي)»');
             DB.withAcademy(1, () => DB.run('UPDATE lectures SET name=? WHERE id=?', nm0, ML.id)); const rc = await admin.req('POST', `/api/nerdio/upload-review/${ML.id}/check`); ok(rc.state === 'ok', 'v2.46.14 «🔄 راجع دلوقتي» checks again (' + rc.state + ')');
             const yd = await admin.req('GET', '/api/nerdio/upload-review?day=2020-01-01'); ok(yd.day === '2020-01-01' && !yd.rows.length, 'v2.46.14 another day');
@@ -1953,6 +1957,47 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
             ok(Array.isArray(del) && JSON.parse(DB.withAcademy(1, () => DB.setting('nx_clean_done'))).deleted.length === del.length, 'v2.46.14 the clean-up is written down');
             const again2 = await DB.withAcademy(1, () => NERm.cleanEmpty()); ok(again2 === undefined, 'v2.46.14 …and runs only once');
           }
+          { // ===== v2.46.15 one upload per lecture · «Rev» goes to its subject · the exact place told · copies found · clone for another batch =====
+            const NXm = require('../src/nerdiomcp'), NXR = require('../src/nxreview'), NXC = require('../src/nxclone'), A1n = fn => DB.withAcademy(1, fn);
+            ok(['Anatomy Rev', 'Biochemistry revision', 'قسم مراجعه anatomy', 'مراجعه pharma'].map(NXm.baseSubj).join() === 'anatomy,biochemistry,anatomy,pharmacology' && NXm.baseSubj('Problem solving') === 'problem solving', 'v2.46.15 «Anatomy Rev / revision / قسم مراجعه» → the subject itself');
+            const c3now = C3; ok((NXm.findSubject(c3now, 'h', 'Physiology Rev') || {}).id === 'h1' && (NXm.findSubject(c3now, 'h', 'Physiology') || {}).id === 'h1' && !NXm.findSubject(c3now, 'h', 'Surgery Rev'), 'v2.46.15 «Physiology Rev» uses the «Physiology 🩸» folder (and never a made-up one)');
+            // two pushes of the same lecture at the same time (approval + tick) → ONE copy on Nerdio
+            A1n(() => { DB.run("UPDATE nerdio_jobs SET status='pending', msg_ids='{}', tries=0, error=NULL WHERE id=?", jr.id); DB.run('UPDATE lectures SET uploaded_at=NULL, up_chan=0, up_dash=0 WHERE id=?', ML.id); });
+            C3.sections.forEach(x => (x.content = x.id === 'h1' ? x.content.filter(c => c.id === 'old1') : [])); const nc0 = NXS.contents.length; tgCalls.length = 0;
+            const j2 = A1n(() => DB.one('SELECT * FROM nerdio_jobs WHERE id=?', jr.id)); const pr = await DB.withAcademy(1, () => Promise.all([NERm.push(j2), NERm.push(j2), NERm.push(j2)]));
+            const added15 = NXS.contents.slice(nc0); ok(pr.filter(Boolean).length >= 1 && added15.filter(c => c.type === 'VIDEO').length === 1 && added15.filter(c => c.type === 'PDF').length === 1, 'v2.46.15 the same lecture pushed 3 times together → ONE video + ONE file on Nerdio ' + JSON.stringify(added15.map(c => c.type)));
+            const ml2 = A1n(() => DB.one('SELECT uploaded_at, up_chan, up_dash FROM lectures WHERE id=?', ML.id)); ok(ml2.uploaded_at && ml2.up_dash === 1 && ml2.up_chan === 1, 'v2.46.15 up on Nerdio by itself = «اترفعت» (no Telegram channel step)');
+            const pm = tgCalls.find(c => /اترفعت على نيرديو لوحدها/.test(c.body.text || '')); ok(pm && /📍 Endo 1\.3\.6 ← القسم النظري ← Physiology/.test(pm.body.text) && /🎬 الفيديو \+ 📄 الملف/.test(pm.body.text), 'v2.46.15 the follower is told exactly where it went up ' + (pm ? pm.body.text : ''));
+            ok(/القسم النظري ← Physiology/.test(A1n(() => DB.one('SELECT place FROM nerdio_jobs WHERE id=?', jr.id)).place || ''), 'v2.46.15 …and the place is kept on the job');
+            // a copy too many on Nerdio → ⚠️ in the review
+            A1n(() => DB.run('UPDATE lectures SET sent_at=? WHERE id=?', Date.now() - 3600e3, ML.id)); const st0 = await A1n(() => NXR.check(DB.one('SELECT * FROM lectures WHERE id=?', ML.id))); const it0 = JSON.parse(A1n(() => DB.one('SELECT items FROM nx_check WHERE lecture_id=?', ML.id)).items || '{}');
+            ok(st0 === 'ok' && it0.v === 1 && it0.p === 1, 'v2.46.15 one video + one file → ✅ with what is up there ' + JSON.stringify(it0));
+            const h1 = C3.sections.find(x => x.id === 'h1'), vv = h1.content.find(c => c.type === 'VIDEO' && c.id !== 'old1'); h1.content.push({ ...vv, id: 'dupv1' });
+            const st1b = await A1n(() => NXR.check(DB.one('SELECT * FROM lectures WHERE id=?', ML.id))), ck15 = A1n(() => DB.one('SELECT * FROM nx_check WHERE lecture_id=?', ML.id)); ok(st1b === 'wrong' && /متكررة: 2 فيديو/.test(ck15.note || ''), 'v2.46.15 two copies of the video → ⚠️ «متكررة» ' + ck15.note);
+            h1.content = h1.content.filter(c => c.id !== 'dupv1');
+            const rvw = await admin.req('GET', '/api/nerdio/upload-review'), rw = rvw.rows.find(x => x.id === ML.id); ok(rw && rw.auto && rw.place && /Physiology/.test(rw.place), 'v2.46.15 the review row: «اترفعت لوحدها» + its exact place');
+            // ♻️ the same lecture explained for ANOTHER batch → cloned on Nerdio into this batch (no doctor, no cost)
+            const ob = A1n(() => DB.one('SELECT id FROM batches WHERE id<>? AND active=1 ORDER BY id LIMIT 1', ML.batch_id)).id;
+            const srcId = A1n(() => { const id = DB.nextId('lectures'); DB.run("INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,video_file,video_at,video_ok_at,no_q,q_at,q_ok_at) VALUES(?,?,?,(SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1),'theory','new','Clone Source Lecture 2615',0,?,'VIDCL',?,?,1,?,?)", id, ob, d.id, Date.now() - 864e5, Date.now() - 3600e3, Date.now() - 3600e3, Date.now(), Date.now()); return id; });
+            const v0 = h1.content.find(c => c.type === 'VIDEO' && c.id !== 'old1'), p0 = h1.content.find(c => c.type === 'PDF'); A1n(() => DB.run("INSERT INTO nerdio_jobs(lecture_id,status,msg_ids,created_at,sent_at) VALUES(?, 'sent', ?, ?, ?)", srcId, JSON.stringify({ video: v0.id, summary: p0.id, questions: 'exists' }), Date.now(), Date.now()));
+            const fC = A1n(() => { const id = DB.nextId('lfiles'); DB.run("INSERT INTO lfiles(id,batch_id,title,file_name,status,type,received_at,arrived_at) VALUES(?,?,?,?, 'new', 'unknown', ?, ?)", id, ML.batch_id, 'Clone Source Lecture 2615', 'cl.pdf', Date.now(), Date.now()); return DB.one('SELECT * FROM lfiles WHERE id=?', id); });
+            ok(!A1n(() => NXC.srcOf({ ref: 'l' + ML.id }, fC)) && !!A1n(() => NXC.srcOf({ ref: 'l' + srcId }, fC)), 'v2.46.15 a match in the same batch is not a clone; another batch is');
+            tgCalls.length = 0; const jc = await A1n(() => NXC.propose(fC, { ref: 'l' + srcId }, 96)); ok(jc && jc.kind === 'clone' && tgCalls.some(c => /تقدر تستنسخها/.test(c.body.text || '') && /Clone Source Lecture 2615/.test(c.body.text || '')), 'v2.46.15 the follower is asked: clone it?');
+            ok(!(await A1n(() => NXC.propose(fC, { ref: 'l' + srcId }, 96))), 'v2.46.15 …once');
+            const dv = await walaa.req('GET', '/api/ac/overview'); ok(dv.pending.some(x => x.id === jc.id && x.kind === 'clone') || !DB.withAcademy(1, () => DB.one('SELECT 1 x FROM batches WHERE id=? AND coordinator_id=(SELECT id FROM users WHERE email=?)', ML.batch_id, 'walaa@vitalmedx.app')), 'v2.46.15 it is in «🗳 القرارات» of the follower');
+            await admin.req('POST', '/api/ac/jobs/' + jc.id, { action: 'clone' }).then(() => ok(false, 'clone w/o module'), e => ok(e.status === 400 && /الموديول|النوع/.test(e.message), 'v2.46.15 clone needs the module and the kind (the sender didn\'t know it): ' + e.message));
+            const ncp = (NXS.copies || []).length; const rcl = await admin.req('POST', '/api/ac/jobs/' + jc.id, { action: 'clone', module_id: LE.module_id === mE ? mE : mE, type: 'theory' });
+            ok(/هتتنسخ/.test(rcl.msg), 'v2.46.15 clone approved');
+            let cr = null; for (let i = 0; i < 40; i++) { cr = A1n(() => DB.one('SELECT * FROM nx_clone WHERE lfile_id=?', fC.id)); if (cr && cr.status === 'done') break; await sleep(100); }
+            ok(cr && cr.status === 'done' && (NXS.copies || []).length - ncp === 2 && /Endo 1\.3\.6/.test(cr.place || ''), 'v2.46.15 the video + the file are COPIED on Nerdio into this batch\'s course ' + JSON.stringify({ cr, cp: (NXS.copies || []).slice(ncp) }));
+            const fC2 = A1n(() => DB.one('SELECT * FROM lfiles WHERE id=?', fC.id)); ok(fC2.status === 'dup' && fC2.dup_lecture === srcId && fC2.type === 'theory' && fC2.module_id === mE, 'v2.46.15 the file closes by itself (no doctor, nothing paid), with its kind and module');
+            ok(!A1n(() => DB.one("SELECT 1 x FROM lectures WHERE name='Clone Source Lecture 2615' AND batch_id=?", ML.batch_id)), 'v2.46.15 no lecture made for a doctor');
+            ok((await admin.req('GET', '/api/nerdio/upload-review')).rows.some(x => x.clone && x.state === 'ok' && /Endo/.test(x.place || '')), 'v2.46.15 the copy shows in «📋 مراجعة الرفع»');
+            // the original isn't on Nerdio yet → the copy waits
+            const srcW = A1n(() => { const id = DB.nextId('lectures'); DB.run("INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q) VALUES(?,?,?,(SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1),'theory','new','Clone Waiting 2615',0,?,1)", id, ob, d.id, Date.now()); return id; });
+            A1n(() => { DB.run('INSERT INTO nx_clone(lfile_id,src_lecture,batch_id,module_id,kind,subject,title,created_at) VALUES(?,?,?,?,?,?,?,?)', fC.id, srcW, ML.batch_id, mE, 'theory', null, 'Clone Waiting 2615', Date.now()); });
+            await A1n(() => NXC.tick(true)); ok(A1n(() => DB.one("SELECT status, error FROM nx_clone WHERE src_lecture=?", srcW)).status === 'wait', 'v2.46.15 the original not on Nerdio yet → the copy waits for it');
+          }
           DB.withAcademy(1, () => DB.run('UPDATE lectures SET module_id=? WHERE id=?', LE.module_id === mE ? ML.module_id : ML.module_id, ML.id));
         }
         // v2.37.1 videos skipped as too big go up by themselves once the local Telegram server is on (TG_API)
@@ -1963,8 +2008,10 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         process.env.PUBLIC_URL = oldPub || ''; if (!oldPub) delete process.env.PUBLIC_URL; NS.close();
       }
       // doctors: one reminder with all waiting questions, repeated; CS can remind now
-      const Q1 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال مستني الدكتور 1', student: 'ط1' });
-      const Q2 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: L1.id, body: 'سؤال مستني الدكتور 2', student: 'ط2' });
+      // v2.46.15 lecture numbers are never given again (even after «🗑 امسح المحاضرات»): L1 was wiped above, so a live lecture of the same doctor is used
+      const LQ = DB.one("SELECT l.id FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.batch_id=? AND u.tg_id='5551' ORDER BY l.id LIMIT 1", b11.id); ok(!!LQ, 'a lecture of the doctor for the questions');
+      const Q1 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: LQ.id, body: 'سؤال مستني الدكتور 1', student: 'ط1' });
+      const Q2 = await cs.req('POST', '/api/tickets', { kind: 'question', batch_id: b11.id, lecture_id: LQ.id, body: 'سؤال مستني الدكتور 2', student: 'ط2' });
       DB.run('UPDATE tickets SET sent_doctor_at=? WHERE id IN (?,?)', Date.now() - 4 * 3600e3, Q1.id, Q2.id);
       tgCalls.length = 0; const rr = await cs.req('POST', '/api/tickets/remind-doctors'); const dm = tgCalls.find(c => String(c.body.chat_id) === '5551' && /أسئلة مستنية ردك/.test(c.body.text || ''));
       ok(rr.sent >= 1 && dm && dm.body.text.includes('#' + Q1.id) && dm.body.text.includes('#' + Q2.id), 'doctor gets one message with all waiting questions');
@@ -2359,11 +2406,14 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
           const gpdf = path.join(root, 'data', 'g-test.pdf'); fs.writeFileSync(gpdf, '%PDF-1.4\n%%EOF\n');
           const gid = Number(A1(() => { Gx.ensure(); return DB.run("INSERT INTO guides(sha,lfile_id,title,status,json,pub_path,doc_path,created_at,updated_at) VALUES('x',?,?,'done','{}',?,?,?,?)", g1, 'Sim Lec', gpdf, gpdf, Date.now(), Date.now()).lastInsertRowid; }));
           ok(A1(() => Gx.existingGuide({ lfile_id: g1 })).id === gid, 'v2.46.10 the file\'s guide is found');
-          const tm = await admin.req('GET', `/api/lfiles/${g1}/team`); ok(/اتعملها دليل قبل كده/.test(tm.guide_msg || ''), 'v2.46.10 «كمّل تلقائي» says the guide was made already');
-          await walaa.req('POST', `/api/lfiles/${g1}/team`, { subject_id: sj, doctor_id: docs[0] }).then(() => ok(false, 'second guide'), e => ok(e.status === 409, 'v2.46.10 pressing again does not make a second guide'));
+          const tm = await admin.req('GET', `/api/lfiles/${g1}/team`); ok(!tm.guide_msg, 'v2.46.15 a ready guide with nothing waiting: «كمّل تلقائي» goes on and uses it (no question)');
+          const ng0 = A1(() => DB.one('SELECT COUNT(*) n FROM guides WHERE lfile_id=?', g1)).n; A1(() => DB.run("UPDATE lfiles SET type=COALESCE(NULLIF(type,'unknown'),'theory') WHERE id=?", g1));
+          await walaa.req('POST', `/api/lfiles/${g1}/team`, { subject_id: sj, doctor_id: docs[0], reason: 'تجربة الدليل الموجود' }); await sleep(400); ok(A1(() => DB.one('SELECT COUNT(*) n FROM guides WHERE lfile_id=?', g1)).n === ng0, 'v2.46.15 …with the SAME guide (no second guide, no cost)');
+          await walaa.req('POST', `/api/lfiles/${g1}/team`, { subject_id: sj, doctor_id: docs[0], reason: 'تجربة الدليل الموجود' }).then(() => ok(false, 'second press'), e => ok(e.status === 409, 'v2.46.10 pressing again while it works does not make a second guide'));
           const ag = await walaa.req('POST', `/api/lfiles/${g1}/team`, { again: true, reason: 'الدكتور اتغير' }); const gj = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='gagain' AND lfile_id=? AND status='pending'", g1));
           ok(ag.pending && gj && JSON.parse(gj.data).reason === 'الدكتور اتغير', 'v2.46.10 the follower asks for a second guide with the reason → it waits for the supervisor');
           await walaa.req('POST', '/api/ac/jobs/' + gj.id, { action: 'ok' }).then(() => ok(false, 'follower approves'), e => ok(e.status === 403, 'v2.46.10 the follower cannot approve his own second guide'));
+          A1(() => DB.run("DELETE FROM ac_jobs WHERE lfile_id=? AND kind IN ('clean','gbig')", g1)); // (the review my «كمّل تلقائي» above made with the ready guide)
           A1(() => DB.run("UPDATE guides SET status='working' WHERE id=?", gid)); ok(!A1(() => Gx.existingGuide({ lfile_id: g1 })) && A1(() => DB.one('SELECT status FROM guides WHERE id=?', gid)).status === 'error', 'v2.46.10 a guide left «working» by a restart is not «busy»: it starts over');
           A1(() => { DB.run('DELETE FROM guides WHERE id=?', gid); DB.run('UPDATE lfiles SET team_go_at=?, team_go_by=? WHERE id=?', Date.now(), 1, g1); }); ok(/بيتجهز الدليل/.test(A1(() => LDx.row(rowx(g1))).status_label) && A1(() => LDx.row(rowx(g1))).go.k === 'making', 'v2.46.10 the file shows «⏳ بيتجهز الدليل…»');
           A1(() => DB.run("INSERT INTO ac_jobs(kind,batch_id,lfile_id,status,data,key,created_at) VALUES('clean',?,?,'pending','{}',?,?)", b11.id, g1, 'clean:g' + g1, Date.now())); ok(A1(() => LDx.row(rowx(g1))).go.k === 'review' && /مستني الاعتماد/.test(A1(() => LDx.row(rowx(g1))).status_label), 'v2.46.10 then «📘 الدليل جاهز · مستني الاعتماد»');
@@ -2595,6 +2645,50 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
           const nxs = fs.readFileSync(path.join(root, 'src/nerdio.js'), 'utf8');
           ok(/placeSection\(courseId, kind, p\.subject\)/.test(nxs) && /p\.has\.questions && !sumOk/.test(nxs) && /quiz-generation/.test(nxs) && !/ensureSection\(m\.nerdio_course_id, 'theory'/.test(nxs), 'v2.46.14 upload: straight into the part, Notes only, quiz by «تحويل لاختبار», no folders from the sync');
           ok(/nxrev/.test(fs.readFileSync(path.join(root, 'public/app.js'), 'utf8')), 'v2.46.14 «📋 مراجعة الرفع» on the Nerdio page + the home card');
+        }
+        { // ===== v2.46.15 =====
+          const LDq = require(path.join(root, 'src/leaders')), R3 = require(path.join(root, 'src/rev3')), ACq = require(path.join(root, 'src/autocoord'));
+          const dq = A1(() => DB.one("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY id"));
+          // 1) a lecture number is never given twice (the deleted last one's number used to go to the next lecture)
+          const La = await admin.req('POST', '/api/lectures', { no_module: 1, batch_id: b11.id, doctor_id: dq.id, type: 'theory', name: 'IdReuse A 2615', price: 100, price_reason: 'تجربة', force: true });
+          const fL = A1(() => { const id = DB.nextId('lfiles'); DB.run("INSERT INTO lfiles(id,batch_id,title,file_name,status,type,lecture_id,doc_at,team_go_at,received_at,arrived_at,sup_at) VALUES(?,?,?,?, 'doctor', 'theory', ?, ?, ?, ?, ?, ?)", id, b11.id, 'IdReuse A 2615', 'a.pdf', La.id, Date.now(), Date.now(), Date.now(), Date.now(), Date.now()); return id; });
+          tgCalls.length = 0; await admin.req('PATCH', '/api/lectures/' + La.id, { action: 'cancel', force: true }); const Lb = await admin.req('POST', '/api/lectures', { no_module: 1, batch_id: b11.id, doctor_id: dq.id, type: 'theory', name: 'Kidney transport Zq 2615', price: 100, price_reason: 'تجربة', force: true });
+          ok(Lb.id > La.id, `v2.46.15 the next lecture never takes a deleted lecture's number (${La.id} deleted → new #${Lb.id})`);
+          const fLa = A1(() => DB.one('SELECT * FROM lfiles WHERE id=?', fL)); ok(fLa.status === 'sup' && !fLa.lecture_id && !fLa.team_go_at, 'v2.46.15 the deleted lecture\'s leader file goes back to the team (no dangling «اتبعتت للدكتور») ' + JSON.stringify(fLa));
+          ok(tgCalls.some(c => /اتمسحت، فالملف/.test(c.body.text || '')), 'v2.46.15 …and the follower is told');
+          const n1 = A1(() => DB.nextId('tickets')), n2 = A1(() => DB.nextId('tickets')); ok(n2 === n1 + 1, 'v2.46.15 the highest number is kept per table');
+          for (const f of ['src/actions.js', 'src/leaders.js', 'src/server.js', 'src/csbot.js', 'src/bot.js']) { const t = fs.readFileSync(path.join(root, f), 'utf8'); ok(!/INSERT INTO (lectures|lfiles|tickets)\((?!id,)/.test(t), `v2.46.15 ${f}: every new lecture / file / ticket takes a fresh number`); }
+          // 2) edit a lecture already at the doctor (until he delivers)
+          tgCalls.length = 0; await walaa.req('PATCH', '/api/lectures/' + Lb.id, { action: 'edit', name: 'IdReuse B renamed 2615', type: 'practical' }); await sleep(300); const lbx = A1(() => DB.one('SELECT name, type FROM lectures WHERE id=?', Lb.id));
+          ok(lbx.name === 'IdReuse B renamed 2615' && lbx.type === 'practical', 'v2.46.15 the follower edits the name and the kind while the doctor has it');
+          ok(tgCalls.some(c => /اتعدلت/.test(c.body.text || '')) || !A1(() => DB.one('SELECT tg_id FROM users WHERE id=?', dq.id)).tg_id, 'v2.46.15 …the doctor is told');
+          const dOt = A1(() => DB.one("SELECT id FROM users WHERE role='doctor' AND active=1 AND id<>? ORDER BY id", dq.id));
+          await walaa.req('PATCH', '/api/lectures/' + Lb.id, { action: 'edit', doctor_id: dOt.id }).then(() => ok(false), e => ok(e.status === 403, 'v2.46.15 changing the doctor: the supervisor / admin'));
+          await admin.req('PATCH', '/api/lectures/' + Lb.id, { action: 'edit', doctor_id: dOt.id }); ok(A1(() => DB.one('SELECT doctor_id FROM lectures WHERE id=?', Lb.id)).doctor_id === dOt.id, 'v2.46.15 the admin moves it to another doctor');
+          A1(() => DB.run('UPDATE lectures SET video_at=? WHERE id=?', Date.now(), Lb.id)); await admin.req('PATCH', '/api/lectures/' + Lb.id, { action: 'edit', name: 'late' }).then(() => ok(false), e => ok(e.status === 400, 'v2.46.15 …not after the video is delivered'));
+          // 3) «رجوع» forgets «كمّل تلقائي» · «مش عارف» the kind
+          const fU = A1(() => { const id = DB.nextId('lfiles'); DB.run("INSERT INTO lfiles(id,batch_id,title,file_name,file_id,status,type,team_go_at,team_go_by,received_at,arrived_at,sup_at) VALUES(?,?,?,?,?, 'sup', 'unknown', ?, 1, ?, ?, ?)", id, b11.id, 'Unknown kind 2615', 'u.pdf', 'FILEU1', Date.now(), Date.now(), Date.now(), Date.now()); return id; });
+          ok(A1(() => LDq.row(DB.one('SELECT * FROM lfiles WHERE id=?', fU))).go, 'the file shows «كمّل تلقائي» at work');
+          await walaa.req('POST', `/api/lfiles/${fU}/act`, { act: 'undo' }); ok(!A1(() => DB.one('SELECT team_go_at FROM lfiles WHERE id=?', fU)).team_go_at, 'v2.46.15 «رجوع» clears «⏳ بيتجهز الدليل…» (it never stays stuck)');
+          ok(LDq.TYPES.unknown && LDq.isJunkTitle('⏰ متأخر: محاضرة #247 revesion of upper limb\n(دفعة 1 → N1) اتعتمدت من 31د') && !LDq.isJunkTitle('Revision of upper limb'), 'v2.46.15 «مش عارف» is a kind · a forwarded system message is never a lecture name');
+          const tu5 = await walaa.req('GET', `/api/lfiles/${fU}/team`), sj5 = tu5.subjects[0]; ok(tu5.type === 'unknown', 'v2.46.15 the team window knows the kind is missing');
+          if (sj5) { const t5 = await walaa.req('GET', `/api/lfiles/${fU}/team?subject_id=${sj5.id}`), dd5 = (t5.doctors[0] || {}).id; if (dd5) await walaa.req('POST', `/api/lfiles/${fU}/team`, { subject_id: sj5.id, doctor_id: dd5, reason: 'تجربة' }).then(() => ok(false, 'unknown kind went on'), e => ok(e.status === 400 && /نوع/.test(e.message), 'v2.46.15 «مش عارف» → the kind is picked before it goes on: ' + e.message)); }
+          A1(() => { DB.run('DELETE FROM ac_jobs WHERE lfile_id=?', fU); DB.run('DELETE FROM lfiles WHERE id IN (?,?)', fU, fL); });
+          // 4) «المفتوحة» = waiting for the team only (at the doctor / explained / sent before are closed)
+          const op = await admin.req('GET', '/api/lfiles?status=open'); ok(op.rows.every(r => ['new', 'sup'].includes(r.status)), 'v2.46.15 files at the doctor / explained / sent before are out of «المفتوحة»');
+          // 5) revisions: send from the page, link a hand-made one to its lectures
+          await walaa.req('POST', '/api/revisions/send', { batch_id: b11.id, gk: 'mx', doctor_id: dq.id }).then(() => ok(false), e => ok(e.status === 400, 'v2.46.15 nothing due → refused'));
+          const rvId = A1(() => { const id = DB.nextId('lectures'); DB.run("INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q) VALUES(?,?,?,(SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1),'revision','new','Hand revision 2615',0,?,1)", id, b11.id, dq.id, Date.now()); return id; });
+          const cc = await walaa.req('GET', `/api/revisions/${rvId}/covers`); ok(cc.lectures.length && cc.covers.length === 0, 'v2.46.15 the lectures a hand-made revision can cover');
+          const pick = cc.lectures.slice(0, 2).map(x => x.id); const lr5 = await walaa.req('PUT', `/api/revisions/${rvId}/covers`, { covers: pick }); ok(lr5.covers === pick.length && JSON.parse(A1(() => DB.one('SELECT covers FROM lectures WHERE id=?', rvId)).covers).length === pick.length, 'v2.46.15 «🔗 اربط المحاضرات» (no more «0 محاضرات»)');
+          ok((await walaa.req('GET', '/api/revisions/plan')).batches !== undefined, 'v2.46.15 the follower opens «🔁 المراجعات»');
+          A1(() => DB.run('DELETE FROM lectures WHERE id=?', rvId));
+          // 6) the code: the bot shows the file waiting before, /cancel is never a message, no channel posting, the daily code closed, the clone in the decisions
+          const ldx = fs.readFileSync(path.join(root, 'src/leaders.js'), 'utf8'), apx = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+          ok((ldx.match(/pendingAsk\(chat\)/g) || []).length >= 3, 'v2.46.15 the bot shows the file waiting before (it was silent)');
+          ok((ldx.match(/v2\.46\.15 \/cancel is a cancel/g) || []).length === 2, 'v2.46.15 /cancel in «رسالة للإدارة» / «فيدباك» cancels (never sent as a message)');
+          ok(/priv_chan_on/.test(fs.readFileSync(path.join(root, 'src/autocoord.js'), 'utf8')) && /tfa_off15/.test(fs.readFileSync(path.join(root, 'src/v244.js'), 'utf8')), 'v2.46.15 Telegram channels off · the daily code closed');
+          ok(/data-a="clone"/.test(apx) && /data-rvsend/.test(apx) && /data-rvcov/.test(apx) && /lecEdit/.test(apx) && /'nxrevp'/.test(apx) && /'unknown', '❓ مش عارف'/.test(apx), 'v2.46.15 the pages: clone · send / link revisions · edit a lecture · «📋 مراجعة الرفع» for the team · «مش عارف»');
         }
       }
       await admin.req('PUT', '/api/settings', { guide_review: 'bad' }).then(() => ok(false), e => ok(e.status === 400, 'review option validated')); await admin.req('PUT', '/api/settings', { guide_review: 'supervisor' });
@@ -3037,6 +3131,8 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         // 🔐 a Telegram code at login
         let sv4 = A1(() => DB.one("SELECT id, email, tg_id FROM users WHERE role='supervisor' AND active=1 ORDER BY id")); if (sv4 && !sv4.tg_id) { A1(() => DB.run("UPDATE users SET tg_id='99044' WHERE id=?", sv4.id)); sv4 = { ...sv4, tg_id: '99044' }; }
         ok(!!(sv4 && pw[sv4.email]), 'a supervisor to test the login code');
+        if (sv4) { const c0 = new Client(); tgCalls.length = 0; const lr0 = await c0.req('POST', '/api/login', { email: sv4.email, pass: pw[sv4.email] }); ok(lr0.ok && !lr0.code && !tgCalls.some(c => /كود الدخول/.test(c.body.text || '')), 'v2.46.15 the daily Telegram code is closed for every academy');
+          A1(() => DB.run("INSERT INTO settings(key,value) VALUES('tfa_on','1') ON CONFLICT(key) DO UPDATE SET value='1'")); } // turned on again from the settings → it still works
         if (sv4) { const c4 = new Client(), pw4 = pw[sv4.email]; tgCalls.length = 0; const lr = await c4.req('POST', '/api/login', { email: sv4.email, pass: pw4 });
           ok(lr.code && lr.token && tgCalls.some(c => String(c.body.chat_id) === String(sv4.tg_id) && /كود الدخول/.test(c.body.text || '')), 'v2.44 a supervisor gets a login code on Telegram');
           const code = /(\d{6})/.exec(tgCalls.find(c => /كود الدخول/.test(c.body.text || '')).body.text)[1];

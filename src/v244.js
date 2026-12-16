@@ -196,7 +196,7 @@ async function morning(force) {
 const pend = new Map(); // token → { aid, uid, list, code, exp, tries }
 const TFA_ROLES = ['admin', 'supervisor'];
 function tfaNeeded(aid, uid, trusted) {
-  return D.withAcademy(aid, () => { if (setting('tfa_on') === '0') return null; const u = one('SELECT id, role, tg_id, owner_id FROM users WHERE id=? AND active=1', uid); if (!u || !TFA_ROLES.includes(u.role) || !u.tg_id) return null;
+  return D.withAcademy(aid, () => { if (setting('tfa_off15') !== '1') { D.run("INSERT INTO settings(key,value) VALUES('tfa_on','0') ON CONFLICT(key) DO UPDATE SET value='0'"); D.run("INSERT INTO settings(key,value) VALUES('tfa_off15','1') ON CONFLICT(key) DO UPDATE SET value='1'"); } /* v2.46.15 the owner closed the daily Telegram code for every academy (it can be turned on again from the settings) */ if (setting('tfa_on') === '0') return null; const u = one('SELECT id, role, tg_id, owner_id FROM users WHERE id=? AND active=1', uid); if (!u || !TFA_ROLES.includes(u.role) || !u.tg_id) return null;
     if (u.owner_id && setting('tfa_owner') !== '1') return null; if (trusted && String(trusted).split('_').includes(`${aid}u${uid}`)) return null;
     // v2.45 at most once a day: a code entered in the last 24 hours (on any device) is enough
     if (Date.now() - Number(setting('tfa_last_' + uid) || 0) < 24 * 3600e3) return null; return u; });

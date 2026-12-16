@@ -10,6 +10,7 @@ let ready = 0;
 function ensure() {
   if (ready === D.aid()) return; ready = D.aid();
   D.cur().exec(`CREATE TABLE IF NOT EXISTS nx_check(lecture_id INTEGER PRIMARY KEY, state TEXT NOT NULL, course_id TEXT, course TEXT, path TEXT, content_id TEXT, quiz INTEGER, note TEXT, at INTEGER, alert_at INTEGER, alerts INTEGER NOT NULL DEFAULT 0, manual_by INTEGER, manual_at INTEGER)`);
+  try { D.cur().exec('ALTER TABLE nx_check ADD COLUMN items TEXT'); } catch { /* there */ } // v2.46.15 what is up there: videos / files / quiz (2 of the same = a copy too many)
 }
 const KIND_OF = l => (l.type === 'revision' ? 'review' : l.type === 'practical' ? 'practical' : 'theory');
 const STOP = new Set(['revision', 'revesion', 'rev', 'review', 'part', 'lecture', 'lec', 'the', 'and', 'of', 'in', 'to', 'a', 'an', 'for', 'with', 'on', 'mcq', 'notes', 'quiz', 'جزء', 'من', 'مراجعة', 'محاضرة']);
@@ -31,10 +32,11 @@ function findIn(c, l) {
   if (!hits.length) return null;
   const v = hits.find(h => h.x.type === 'VIDEO') || hits[0], sec = v.s;
   const quiz = (sec.quizzes || []).some(q => (q.generatedBy && q.generatedBy.content && hits.some(h => h.x.id === q.generatedBy.content.id)) || same(l.name, q.title));
-  return { section: sec, content: v.x, video: !!hits.find(h => h.x.type === 'VIDEO'), quiz };
+  const vids = hits.filter(h => h.x.type === 'VIDEO').length, pdfs = hits.filter(h => h.x.type !== 'VIDEO').length, places = new Set(hits.map(h => h.s.id)).size;
+  return { section: sec, content: v.x, video: vids > 0, quiz, vids, pdfs, places };
 }
-const set = (lid, o) => run(`INSERT INTO nx_check(lecture_id,state,course_id,course,path,content_id,quiz,note,at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(lecture_id) DO UPDATE SET state=excluded.state, course_id=excluded.course_id, course=excluded.course, path=excluded.path, content_id=excluded.content_id, quiz=excluded.quiz, note=excluded.note, at=excluded.at`,
-  lid, o.state, o.course_id || null, o.course || null, o.path || null, o.content_id || null, o.quiz ? 1 : 0, o.note || null, Date.now());
+const set = (lid, o) => run(`INSERT INTO nx_check(lecture_id,state,course_id,course,path,content_id,quiz,note,at,items) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(lecture_id) DO UPDATE SET state=excluded.state, course_id=excluded.course_id, course=excluded.course, path=excluded.path, content_id=excluded.content_id, quiz=excluded.quiz, note=excluded.note, at=excluded.at, items=excluded.items`,
+  lid, o.state, o.course_id || null, o.course || null, o.path || null, o.content_id || null, o.quiz ? 1 : 0, o.note || null, Date.now(), o.items || null);
 // check one lecture (courses: a cache for this pass)
 async function check(l, cache = new Map()) {
   ensure(); const get = async id => { if (!cache.has(id)) cache.set(id, await NX().course(id).catch(() => null)); return cache.get(id); };
@@ -45,9 +47,11 @@ async function check(l, cache = new Map()) {
   const f = findIn(c, l), kind = KIND_OF(l), KR = NX().KIND_RE;
   if (f) {
     const top = topOf(c, f.section.id), okPart = !top || !Object.values(KR).some(re => re.test(top.title)) || KR[kind].test(top.title);
-    const note = !f.video ? 'ملفاتها موجودة بس الفيديو مش لاقيه' : !okPart ? `في «${top.title}» والمفروض ${kind === 'practical' ? 'العملي' : kind === 'review' ? 'المراجعة' : 'النظري'}` : null;
-    set(l.id, { state: !f.video || !okPart ? 'wrong' : 'ok', course_id: c.id, course: c.title, path: where(c, f.section.id), content_id: f.content.id, quiz: f.quiz, note });
-    return !f.video || !okPart ? 'wrong' : 'ok';
+    const maxV = Math.max(1, Number(l.parts) || 1), extra = f.vids > maxV || f.pdfs > 1 ? `متكررة: ${f.vids} فيديو و${f.pdfs} ملف (المفروض ${maxV} فيديو وملف واحد)` : null; // v2.46.15 a copy too many is a problem too
+    const note = !f.video ? 'ملفاتها موجودة بس الفيديو مش لاقيه' : !okPart ? `في «${top.title}» والمفروض ${kind === 'practical' ? 'العملي' : kind === 'review' ? 'المراجعة' : 'النظري'}` : extra;
+    const bad = !f.video || !okPart || !!extra;
+    set(l.id, { state: bad ? 'wrong' : 'ok', course_id: c.id, course: c.title, path: where(c, f.section.id), content_id: f.content.id, quiz: f.quiz, note, items: JSON.stringify({ v: f.vids, p: f.pdfs, q: f.quiz ? 1 : 0 }) });
+    return bad ? 'wrong' : 'ok';
   }
   // not in its course: the batch's other courses (uploaded to the wrong module?)
   for (const o of all('SELECT id, nerdio_course_id FROM modules WHERE batch_id=? AND id<>? AND nerdio_ok=1 AND nerdio_course_id IS NOT NULL', l.batch_id, m.id)) {
@@ -69,18 +73,19 @@ async function alert(l) {
   const c = one('SELECT * FROM nx_check WHERE lecture_id=?', l.id); if (!c || c.manual_at || (c.alert_at && Date.now() - c.alert_at < 3 * 3600e3)) return;
   run('UPDATE nx_check SET alert_at=?, alerts=alerts+1 WHERE lecture_id=?', Date.now(), l.id);
   const b = one('SELECT code FROM batches WHERE id=?', l.batch_id) || {}, by = l.uploaded_by ? (one('SELECT name FROM users WHERE id=?', l.uploaded_by) || {}).name : null;
-  const t = `${c.state === 'missing' ? '🔴' : '⚠️'} مراجعة الرفع على نيرديو: محاضرة #${l.id} «${l.name}» (${b.code || ''})\nاتعلّم عليها «اترفعت»${by ? ` (${by})` : ''} الساعة ${L().localHM(l.uploaded_at)}، بس ${c.state === 'missing' ? 'مش لاقيها على نيرديو' : c.note || 'مش في مكانها'}.${c.path ? `\nلقيتها في: ${c.course} ← ${c.path}` : ''}\nارفعها/انقلها لمكانها، أو من الداشبورد: 🎓 الجامعات والدفعات ← 🔗 المديولات ونيرديو ← «📋 مراجعة الرفع».`;
+  const t = `${c.state === 'missing' ? '🔴' : '⚠️'} مراجعة الرفع على نيرديو: محاضرة #${l.id} «${l.name}» (${b.code || ''})\n${l.uploaded_by ? `اتعلّم عليها «اترفعت»${by ? ` (${by})` : ''}` : 'اترفعت لوحدها'} الساعة ${L().localHM(l.uploaded_at)}، بس ${c.state === 'missing' ? 'مش لاقيها على نيرديو' : c.note || 'مش في مكانها'}.${c.path ? `\nلقيتها في: ${c.course} ← ${c.path}` : ''}\nارفعها/انقلها لمكانها، أو من الداشبورد: 🎓 الجامعات والدفعات ← 🔗 المديولات ونيرديو ← «📋 مراجعة الرفع».`;
   try { await require('./autocoord').tellAll(l.batch_id, t); } catch { /* */ }
   if (l.uploaded_by) { const u = one('SELECT tg_id FROM users WHERE id=? AND active=1', l.uploaded_by); const b2 = one('SELECT supervisor_id, coordinator_id FROM batches WHERE id=?', l.batch_id) || {};
     if (u && u.tg_id && ![b2.supervisor_id, b2.coordinator_id].includes(l.uploaded_by)) await require('./bot').send(u.tg_id, t).catch(() => null); }
 }
 // the page: one day (Cairo), every lecture marked «اترفعت» that day with its check
-function view(day) {
+function view(day, bids = null) {
   ensure(); const d = /^\d{4}-\d{2}-\d{2}$/.test(String(day || '')) ? day : L().dayStr(), from = L().dayStart(Date.parse(d + 'T12:00:00Z')), to = from + 864e5;
-  const rows = all(`SELECT l.id, l.name, l.type, l.batch_id, l.module_id, l.uploaded_at, l.uploaded_by, b.code batch, m.name module, s.name subject, u.name by_name, c.state, c.course, c.path, c.quiz, c.note, c.at checked_at, c.manual_at, j.status job
+  const rows = all(`SELECT l.id, l.name, l.type, l.batch_id, l.module_id, l.uploaded_at, l.uploaded_by, b.code batch, m.name module, s.name subject, u.name by_name, c.state, c.course, c.path, c.quiz, c.note, c.items, c.at checked_at, c.manual_at, j.status job, j.place
     FROM lectures l LEFT JOIN batches b ON b.id=l.batch_id LEFT JOIN modules m ON m.id=l.module_id LEFT JOIN subjects s ON s.id=l.subject_id LEFT JOIN users u ON u.id=l.uploaded_by LEFT JOIN nx_check c ON c.lecture_id=l.id LEFT JOIN nerdio_jobs j ON j.lecture_id=l.id
-    WHERE l.uploaded_at>=? AND l.uploaded_at<? ORDER BY l.uploaded_at DESC`, from, to);
-  for (const r of rows) { r.state = r.manual_at ? 'ok' : r.state || 'pending'; r.auto = r.job === 'sent'; }
+    WHERE l.uploaded_at>=? AND l.uploaded_at<? ${bids ? `AND l.batch_id IN (${bids.map(Number).join(',') || 0})` : ''} ORDER BY l.uploaded_at DESC`, from, to);
+  for (const r of rows) { r.state = r.manual_at ? 'ok' : r.state || 'pending'; r.auto = r.job === 'sent' && !r.uploaded_by; try { r.items = r.items ? JSON.parse(r.items) : null; } catch { r.items = null; } }
+  try { for (const c of require('./nxclone').dayRows(from, to, bids)) rows.push({ id: c.src_lecture, clone: c.id, name: c.title, batch: c.batch, module: c.module, subject: c.subject, uploaded_at: c.done_at || c.created_at, by_name: '♻️ استنساخ', auto: true, state: c.status === 'done' ? 'ok' : c.status === 'error' ? 'missing' : 'pending', place: c.place, note: c.status === 'done' ? `نسخة من محاضرة #${c.src_lecture}` : c.error || 'مستنية المحاضرة الأصلية تترفع' }); } catch (e) { console.error('nx clone rows', e.message); } // v2.46.15 the copies for another batch
   const n = k => rows.filter(r => r.state === k).length;
   return { day: d, connected: NX().connected(), rows, sum: { all: rows.length, ok: n('ok'), wrong: n('wrong'), missing: n('missing'), pending: n('pending'), other: n('nomodule') + n('nocourse') } };
 }

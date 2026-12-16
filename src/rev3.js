@@ -43,7 +43,29 @@ async function tick() {
 }
 function view(u) { const ids = L.batchIds(u), bs = all('SELECT id, code FROM batches WHERE active=1 ORDER BY code').filter(b => !ids || ids.includes(b.id));
   return { every: EVERY(), since: since(), on: on(), batches: bs.map(b => { const p = plan(b.id), m = made(b.id), subj = new Map();
-    for (const g of p) for (const s of g.subjects) { if (!subj.has(s)) subj.set(s, { subject: s, doctors: [], revisions: [] }); subj.get(s).doctors.push({ doctor: g.doctor, module: g.module, explained: g.done.length + g.wait.length, waiting: g.wait.length, left: g.left, due: g.due }); }
-    for (const r of m) { const s = r.subject || '—'; if (!subj.has(s)) subj.set(s, { subject: s, doctors: [], revisions: [] }); subj.get(s).revisions.push({ id: r.id, name: r.name, doctor: r.doctor, module: r.module, sent_at: r.sent_at, done: !!r.video_at, covers: r.covers.length }); }
+    for (const g of p) for (const s of g.subjects) { if (!subj.has(s)) subj.set(s, { subject: s, doctors: [], revisions: [] }); subj.get(s).doctors.push({ doctor: g.doctor, doctor_id: g.doctor_id, gk: g.gk, module: g.module, explained: g.done.length + g.wait.length, waiting: g.wait.length, left: g.left, due: g.due, next: g.due ? g.wait.slice(0, EVERY()).map(l => l.name) : [] }); }
+    for (const r of m) { const s = r.subject || '—'; if (!subj.has(s)) subj.set(s, { subject: s, doctors: [], revisions: [] }); subj.get(s).revisions.push({ id: r.id, name: r.name, doctor: r.doctor, module: r.module, sent_at: r.sent_at, done: !!r.video_at, covers: r.covers.length, covers_names: r.covers.length ? all(`SELECT name FROM lectures WHERE id IN (${r.covers.map(Number).filter(Boolean).join(',') || 0})`).map(x => x.name) : [] }); }
     return { id: b.id, code: b.code, subjects: [...subj.values()] }; }).filter(b => b.subjects.length) }; }
-module.exports = { since, plan, made, tick, view, covered, EVERY };
+// v2.46.15 «✅ ابعت المراجعة» from the page itself (even after «⏭ مش دلوقتي» on the bot): the next 3 waiting lectures of that doctor
+async function sendNow(u, bid, gk, did) {
+  const ids = L.batchIds(u); if (ids && !ids.includes(bid)) throw Object.assign(new Error('مش مسموح'), { status: 403 });
+  const g = plan(bid).find(x => x.gk === gk && x.doctor_id === did); if (!g || !g.due) throw Object.assign(new Error('مفيش مراجعة مستحقة للدكتور ده دلوقتي'), { status: 400 });
+  const N = EVERY(), part = g.wait.slice(0, N), subj = [...new Set(part.map(l => l.subject).filter(Boolean))].join(' + '), name = `مراجعة ${subj || g.module || ''} (${part.length} محاضرات)`.replace(/\s+/g, ' ').trim();
+  const AC = require('./autocoord'), A = require('./actions'), b = one('SELECT id, supervisor_id FROM batches WHERE id=?', bid);
+  const r = await A.createLecture({ id: (b && b.supervisor_id) || u.id, role: 'admin', name: u.name, ac: true }, { batch_id: bid, doctor_id: did, type: 'revision', name, covers: part.map(l => l.id), module_id: g.module_id, subject_id: part[0].subject_id || null, no_module: true, force: true });
+  try { for (const j of all("SELECT id, data FROM ac_jobs WHERE batch_id=? AND kind='rev' AND status IN ('pending','skipped')", bid)) { const d = JSON.parse(j.data || '{}'); if ((d.covers || []).some(x => part.some(l => l.id === Number(x)))) run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result=? WHERE id=?", Date.now(), u.id, `اتبعتت #${r.id} من صفحة المراجعات`, j.id); } } catch { /* */ }
+  D.audit && D.audit(u.id, 'rev_send', { lecture: r.id, covers: part.map(l => l.id) }); return { ok: true, id: r.id, doctor: r.doctor };
+}
+// v2.46.15 a revision sent by hand without its lectures («0 محاضرات»): link them now
+function linkCovers(u, rid, covers) {
+  const r = one("SELECT id, batch_id FROM lectures WHERE id=? AND type='revision'", rid); if (!r) throw Object.assign(new Error('المراجعة مش موجودة'), { status: 404 });
+  const ids = L.batchIds(u); if (ids && !ids.includes(r.batch_id)) throw Object.assign(new Error('مش مسموح'), { status: 403 });
+  const cv = [...new Set((covers || []).map(Number).filter(Boolean))]; if (!cv.length) throw Object.assign(new Error('اختار المحاضرات اللي المراجعة بتغطيها'), { status: 400 });
+  const ok = all(`SELECT id FROM lectures WHERE batch_id=? AND type<>'revision' AND id IN (${cv.join(',')})`, r.batch_id).map(x => x.id); if (!ok.length) throw Object.assign(new Error('المحاضرات دي مش من نفس الدفعة'), { status: 400 });
+  run('UPDATE lectures SET covers=? WHERE id=?', JSON.stringify(ok), rid); D.audit && D.audit(u.id, 'rev_covers', { lecture: rid, covers: ok }); return { ok: true, covers: ok.length };
+}
+// the lectures a revision can cover (its batch, not revisions, newest first)
+function coverChoices(u, rid) { const r = one("SELECT id, batch_id, doctor_id, subject_id, module_id, covers FROM lectures WHERE id=? AND type='revision'", rid); if (!r) throw Object.assign(new Error('المراجعة مش موجودة'), { status: 404 });
+  const ids = L.batchIds(u); if (ids && !ids.includes(r.batch_id)) throw Object.assign(new Error('مش مسموح'), { status: 403 }); let cur = []; try { cur = JSON.parse(r.covers || '[]'); } catch { /* */ }
+  return { covers: cur, lectures: all("SELECT l.id, l.name, l.doctor_id, s.name subject, l.sent_at FROM lectures l LEFT JOIN subjects s ON s.id=l.subject_id WHERE l.batch_id=? AND l.type<>'revision' ORDER BY (l.doctor_id=?) DESC, (l.subject_id IS ?) DESC, l.sent_at DESC LIMIT 80", r.batch_id, r.doctor_id, r.subject_id) }; }
+module.exports = { since, plan, made, tick, view, covered, EVERY, sendNow, linkCovers, coverChoices };

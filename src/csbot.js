@@ -195,7 +195,7 @@ async function lectureAnswer(chat, u, d, text) { // v2.46.12 the lecture's life 
 async function questionSave(chat, u, d, body) {
   setStep(chat, null); if (!d.batch_id) return say(chat, 'اختار الدفعة الأول.', menu());
   const LD = require('./leaders'), lec = LD.search({ role: 'admin' }, { batch_id: d.batch_id, module_id: d.module_id || undefined, q: body }).find(x => x.kind === 'lecture' && x.score >= 0.55);
-  const r = run('INSERT INTO tickets(kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,priority) VALUES(?,?,?,?,?,?,?,?,?)', 'question', d.batch_id, lec ? lec.id : null, null, String(body).slice(0, 3000), null, u.id, Date.now(), 1);
+  const r = run('INSERT INTO tickets(id,kind,batch_id,lecture_id,doctor_id,body,student,created_by,created_at,priority) VALUES(?,?,?,?,?,?,?,?,?,?)', D.nextId('tickets'), 'question', d.batch_id, lec ? lec.id : null, null, String(body).slice(0, 3000), null, u.id, Date.now(), 1);
   const t = one('SELECT * FROM tickets WHERE id=?', Number(r.lastInsertRowid)); logAct(u, 'question', null, `#${t.id}`, true);
   try { await require('./bot').notifyCoordNew(t); } catch (e) { console.error('cs ticket', e.message); }
   return say(chat, `السؤال اتسجل ✅ (#${t.id}) وراح لمتابع الدفعة. الرد هيوصلك على بوت الفريق زي أي سؤال.`, menu());
