@@ -29,6 +29,7 @@ function scan(T = Date.now()) {
   const issues = [], events = [];
   const issue = (key, kind, user_id, batch_id, text, sev = 1) => issues.push({ key, kind, user_id, batch_id, sup_id: sup(batch_id), text, sev });
   const ev = (user_id, role, at, text, late_ms, ref) => { if (user_id) events.push({ user_id, role, at, text, late_ms, ref }); };
+  { const ex = Number(setting('nerdio_expired')) || 0; if (ex) issue('nerdio:link', 'nerdio', null, null, `🔴 الربط مع نيرديو واقع من ${L.localHM(ex)} (${L.dayStr(ex)}): مفيش رفع ولا كويزات ولا مشتركين لحد ما الأدمن يعمل «🔄 اربط تاني» (🎓 الجامعات والدفعات ← 🔗 المديولات ونيرديو)`, 3); } // v2.46.13 never silent about it
   const lim = num('coord_reply_minutes') * 60e3, csLim = num('cs_reply_minutes') * 60e3, upLim = num('upload_minutes') * 60e3, g = L.supGrace();
   const drH = (L.numList(setting('doctor_reply_alert_hours'))[0] || 3) * H;
 

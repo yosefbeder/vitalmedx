@@ -2485,6 +2485,34 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
           const cl = A1(() => require(path.join(root, 'src/cleanup')).academy()); ok(cl.flows >= 1 && cl.drafts >= 1 && A1(() => DB.one('SELECT COUNT(*) n FROM lectures WHERE id=?', lid)).n === 1, 'v2.46.12 the nightly cleanup: old bot steps + unfinished drafts, never lectures');
           A1(() => { DB.run('DELETE FROM lfiles WHERE id=?', fid); DB.run('DELETE FROM lectures WHERE id=?', lid); DB.run('DELETE FROM module_exams WHERE module_id IN (?,?,?)', mI, mM, mH); DB.run('DELETE FROM module_subs WHERE module_id=?', mI); DB.run('DELETE FROM modules WHERE id IN (?,?,?)', mI, mM, mH); });
         }
+        { // ===== v2.46.13 =====
+          const NXM = require(path.join(root, 'src/nerdiomcp')), NXz = require(path.join(root, 'src/nerdio')), Lq = require(path.join(root, 'src/logic'));
+          // 1) Nerdio saying «no» never logs the dashboard out: 424, not 401
+          await admin.req('GET', '/api/nerdio/courses').then(() => ok(true, 'nx courses'), e => ok(e.status !== 401, 'v2.46.13 a Nerdio error is not 401 (status ' + e.status + ')'));
+          ok(/!\/نيرديو\|nerdio\/i\.test/.test(fs.readFileSync(path.join(root, 'public/app.js'), 'utf8')) && !/, 401\)/.test(fs.readFileSync(path.join(root, 'src/nerdiomcp.js'), 'utf8')), 'v2.46.13 only our own session logs out');
+          // 2) one refresh at a time: three calls together → one refresh; a refused refresh marks the link broken (424)
+          const realFetch = global.fetch; let n = 0, mode = 'ok';
+          global.fetch = async (u, o) => { if (String(u).includes('tok2613')) { n++; await sleep(50); return mode === 'ok' ? new Response(JSON.stringify({ access_token: 'new' + n, refresh_token: 'r' + (n + 1), expires_in: 3600 }), { status: 200 }) : new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 }); } return realFetch(u, o); };
+          try {
+            A1(() => { DB.run("INSERT INTO settings(key,value) VALUES('nerdio_oauth',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify({ access_token: 'old', refresh_token: 'r1', expires_at: 0, token_endpoint: 'http://127.0.0.1:9/tok2613', client_id: 'c', resource: 'x' })); DB.run("DELETE FROM settings WHERE key IN ('nerdio_expired','nerdio_expired_alert','nerdio_alert_at','nerdio_was_down')"); });
+            const toks = await A1(() => Promise.all([NXM.token(), NXM.token(), NXM.token()])); ok(n === 1 && toks.every(t => t === 'new1'), 'v2.46.13 three parts asking together → one refresh only (' + n + ')');
+            mode = 'bad'; await A1(() => NXM.token(true)).then(() => ok(false, 'grant'), e => ok(e.status === 424 && /اربط تاني/.test(e.message) && !!A1(() => DB.setting('nerdio_expired')), 'v2.46.13 a refused refresh → «اربط تاني», marked broken, no logout'));
+          } finally { global.fetch = realFetch; }
+          ok(A1(() => NXM.connected()) === false, 'v2.46.13 a broken link counts as not linked: no more calls to Nerdio');
+          { const sc = A1(() => require(path.join(root, 'src/overseer')).scan()); ok(((sc && sc.issues) || []).some(i => i.key === 'nerdio:link'), 'v2.46.13 the overseer report says «الربط مع نيرديو واقع»'); }
+          // 3) the broken link is told to the admin / supervisors once
+          { const sv0 = A1(() => DB.one("SELECT id, tg_id FROM users WHERE role IN ('admin','supervisor') AND active=1 AND tg_id IS NOT NULL")); if (!sv0) A1(() => DB.run("UPDATE users SET tg_id='99613' WHERE id=(SELECT id FROM users WHERE role='supervisor' AND active=1 AND tg_id IS NULL ORDER BY id LIMIT 1)")); } /* someone with Telegram must be there to be told */ A1(() => DB.run("DELETE FROM settings WHERE key='nerdio_alert_at'")); tgCalls.length = 0; await A1(() => NXz.linkAlert()); const al1 = tgCalls.filter(c => /الربط مع نيرديو واقع/.test(c.body.text || '')).length;
+          tgCalls.length = 0; await A1(() => NXz.linkAlert()); const al2 = tgCalls.filter(c => /الربط مع نيرديو واقع/.test(c.body.text || '')).length;
+          ok(al1 >= 1 && al2 === 0, 'v2.46.13 «الربط مع نيرديو واقع» goes to the admin / supervisors at once, not again within 10 minutes (' + al1 + '/' + al2 + ')');
+          A1(() => DB.run("UPDATE settings SET value=? WHERE key='nerdio_alert_at'", String(Date.now() - 11 * 60e3))); tgCalls.length = 0; await A1(() => NXz.linkAlert()); ok(tgCalls.some(c => /الربط مع نيرديو واقع/.test(c.body.text || '') && /كل 10 دقايق/.test(c.body.text || '')), 'v2.46.13 …and again every 10 minutes while it is down');
+          A1(() => DB.run("DELETE FROM settings WHERE key='nerdio_expired'")); tgCalls.length = 0; await A1(() => NXz.linkAlert()); ok(tgCalls.some(c => /نيرديو رجع شغال/.test(c.body.text || '')), 'v2.46.13 linked again → «✅ نيرديو رجع شغال», the alerts stop');
+          A1(() => DB.run("DELETE FROM settings WHERE key IN ('nerdio_oauth','nerdio_expired','nerdio_expired_alert','nerdio_health_at','nerdio_alert_at','nerdio_was_down')")); A1(() => DB.run("UPDATE users SET tg_id=NULL WHERE tg_id='99613'"));
+          // 4) the batches page keeps the last numbers when the last try failed
+          const mZ = Number(A1(() => DB.run("INSERT INTO modules(batch_id,name,track,term,ord,parallel,start_date,end_date,status,nerdio_ok,nerdio_course_id,created_at) VALUES(?,?,?,?,?,1,?,?,'open',1,'c2613',?)", b11.id, 'Zeta 2613', 'human', 'first', 47, Lq.dayStr(Date.now() - 5 * 864e5), Lq.dayStr(Date.now() + 30 * 864e5), Date.now()).lastInsertRowid));
+          A1(() => { NXz.subsEnsure(); DB.run("INSERT OR REPLACE INTO module_subs(module_id,course_id,subs,paid,free,new_y,overdue,at,error) VALUES(?,'c2613',33,30,3,0,1,?,'نيرديو رفض الدخول')", mZ, Date.now()); });
+          const adQ = A1(() => DB.one("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1")), bq = A1(() => Lq.batchRows(adQ)).find(b => b.id === b11.id); ok(bq && bq.subs >= 33 && bq.subs_src === 'nerdio', 'v2.46.13 the batches page keeps the last Nerdio numbers when the last try failed');
+          A1(() => { DB.run('DELETE FROM module_subs WHERE module_id=?', mZ); DB.run('DELETE FROM modules WHERE id=?', mZ); });
+        }
       }
       await admin.req('PUT', '/api/settings', { guide_review: 'bad' }).then(() => ok(false), e => ok(e.status === 400, 'review option validated')); await admin.req('PUT', '/api/settings', { guide_review: 'supervisor' });
       // --- guide: human rules, balanced answers, slide library, text-only slides, cost split, instructions learned from fixes

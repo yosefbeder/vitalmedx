@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.12';
+const VERSION = '2.46.13';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1679,7 +1679,7 @@ const server = http.createServer(async (req, res) => {
       const CSB = require('./csbot'), b = CSB.botOf(Number(csm[1]));
       if (!b.token || csm[2] !== b.secret || req.headers['x-telegram-bot-api-secret-token'] !== b.secret) return send(res, 404, 'not found');
       const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}'); send(res, 200, { ok: true });
-      return CSB.onUpdate(Number(csm[1]), upd).catch(e => console.error('cs update', e));
+      return timed('🤖 بوت خدمة العملاء', CSB.onUpdate(Number(csm[1]), upd)).catch(e => console.error('cs update', e));
     }
     const ab = /^\/tg\/a(\d+)\/([A-Za-z0-9_-]{16,})$/.exec(pathname);
     if (ab) {
@@ -1687,13 +1687,13 @@ const server = http.createServer(async (req, res) => {
       if (!a || !a.bot_token || !a.active || ab[2] !== a.bot_secret || req.headers['x-telegram-bot-api-secret-token'] !== a.bot_secret) return send(res, 404, 'not found');
       const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}');
       send(res, 200, { ok: true });
-      return bot.handleAcademyUpdate(a.id, upd).catch(e => console.error('update', e));
+      return timed(upd.callback_query ? '🤖 بوت الفريق (زرار)' : '🤖 بوت الفريق (رسالة)', bot.handleAcademyUpdate(a.id, upd)).catch(e => console.error('update', e));
     }
     if (pathname.startsWith('/tg/')) {
       if (!WEBHOOK || pathname !== '/tg/' + WEBHOOK || req.headers['x-telegram-bot-api-secret-token'] !== WEBHOOK) return send(res, 404, 'not found');
       const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}');
       send(res, 200, { ok: true });
-      return bot.handleUpdate(upd).catch(e => console.error('update', e));
+      return timed('🤖 البوت', bot.handleUpdate(upd)).catch(e => console.error('update', e));
     }
     const mo = /^\/m\/(\d+)\/(\d+)\/(\d+)\/([A-Za-z0-9_-]{20})$/.exec(pathname);
     if (mo && req.method === 'GET') {
@@ -1740,6 +1740,9 @@ async function handle(req, res, r, url, pathname) {
   finally { const ms = Date.now() - t0; if (ms > 1500 && !/\/(file|pdf|pages|download|upload)/.test(pathname)) { SLOW.push({ at: Date.now(), path: r.pattern, ms }); if (SLOW.length > 200) SLOW.shift(); } }
 }
 route('GET', '/api/slow', async ({ u }) => { need(u, 'admin'); const by = {}; for (const x of SLOW) { const b = by[x.path] || (by[x.path] = { path: x.path, n: 0, max: 0, sum: 0 }); b.n++; b.max = Math.max(b.max, x.ms); b.sum += x.ms; } return Object.values(by).map(b => ({ path: b.path, n: b.n, max_ms: b.max, avg_ms: Math.round(b.sum / b.n) })).sort((a, b) => b.max_ms - a.max_ms); });
+// v2.46.13 how long the bots take to answer, and when the server itself is busy (a blocked event loop slows every bot and page)
+function timed(name, pr) { const t0 = Date.now(); return Promise.resolve(pr).finally(() => { const ms = Date.now() - t0; if (ms > 1500) { SLOW.push({ at: Date.now(), path: name, ms }); if (SLOW.length > 200) SLOW.shift(); } }); }
+{ let last = Date.now(); setInterval(() => { const now = Date.now(), lag = now - last - 1000; last = now; if (lag > 400) { SLOW.push({ at: now, path: '⏳ السيرفر كان مشغول (كل حاجة استنت)', ms: lag }); if (SLOW.length > 200) SLOW.shift(); } }, 1000).unref(); }
 function fail500(res, e) {
   {
     if (res.headersSent) return;

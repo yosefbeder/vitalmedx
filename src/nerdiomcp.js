@@ -15,7 +15,7 @@ const b64u = b => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(
 const mcpUrl = () => (setting('nerdio_mcp_url') || process.env.NERDIO_MCP_URL || '').trim();
 // the address the admin is actually using (team.vitalmedx.app or another domain of the same server), so he is still logged in when Nerdio sends him back
 const redirectUri = base => String(base || process.env.PUBLIC_URL || '').replace(/\/$/, '') + '/api/nerdio/oauth/cb';
-const connected = () => { const o = getJ('nerdio_oauth'); return !!(mcpUrl() && o && o.refresh_token || o && o.access_token); };
+const connected = () => { if (D.setting('nerdio_expired')) return false; const o = getJ('nerdio_oauth'); return !!(mcpUrl() && o && o.refresh_token || o && o.access_token); }; // v2.46.13 a broken link counts as not linked: nothing calls Nerdio (and fails) until «اربط تاني»
 
 /* ---------------- OAuth (RFC 9728 / 8414 / 7591 / PKCE) ---------------- */
 async function getJson(u, opts) { const r = await fetch(u, { ...opts, signal: AbortSignal.timeout(20000) }); if (!r.ok) throw err(`${u} → ${r.status}`, 502); return r.json(); }
@@ -48,7 +48,7 @@ async function start(base) {
 }
 async function tokenReq(o, params) {
   const r = await fetch(o.token_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams({ client_id: o.client_id, ...(o.client_secret ? { client_secret: o.client_secret } : {}), resource: o.resource, ...params }), signal: AbortSignal.timeout(20000) });
-  const j = await r.json().catch(() => ({})); if (!r.ok || !j.access_token) throw err('نيرديو رفض الدخول: ' + (j.error_description || j.error || r.status), 401);
+  const j = await r.json().catch(() => ({})); if (!r.ok || !j.access_token) throw err('نيرديو رفض الدخول: ' + (j.error_description || j.error || r.status), 424); // v2.46.13 Nerdio's «no» is not the user's session: 424, never 401 (401 logs the dashboard out)
   Object.assign(o, { access_token: j.access_token, refresh_token: j.refresh_token || o.refresh_token, expires_at: Date.now() + (Number(j.expires_in) || 3600) * 1000 - 60e3 }); delete o.pending; set('nerdio_oauth', o); return o;
 }
 // Nerdio sends the browser back here; the state says which academy started it (no login needed on this step)
@@ -60,13 +60,22 @@ async function finish(code, state) {
   const aid = academyOfState(state); if (aid && aid !== D.aid()) return D.withAcademy(aid, () => finish(code, state));
   const o = getJ('nerdio_oauth'); if (!o || !o.pending || o.pending.state !== state || Date.now() - o.pending.at > 15 * 60e3) throw err('رابط الدخول انتهى، دوس «ربط نيرديو» تاني');
   await tokenReq(o, { grant_type: 'authorization_code', code, redirect_uri: o.redirect_uri, code_verifier: o.pending.verifier });
-  sess = null; const me = await identity().catch(() => null); if (me) set('nerdio_account', me); return me;
+  sess = null; set('nerdio_expired', ''); set('nerdio_expired_alert', ''); const me = await identity().catch(() => null); if (me) set('nerdio_account', me); return me; // v2.46.13 linked again
 }
+// v2.46.13 one refresh at a time per academy: Nerdio gives a new refresh token each time and refuses the old one (invalid_grant),
+// so two parts of the system refreshing together used to break the link
+const REFRESHING = new Map(), RELINK = 'الدخول على نيرديو انتهى. من حساب الأدمن: 🎓 الجامعات والدفعات ← 🔗 المديولات ونيرديو ← أي دفعة ← «🔄 اربط تاني»';
 async function token(force) {
-  const o = getJ('nerdio_oauth'); if (!o || !o.access_token) throw err('نيرديو مش مربوط. دوس «ربط نيرديو» من المنسق الذكي ← 🔗 نيرديو');
+  const o = getJ('nerdio_oauth'); if (!o || !o.access_token) throw err('نيرديو مش مربوط. من حساب الأدمن: 🎓 الجامعات والدفعات ← 🔗 المديولات ونيرديو ← «🔐 ربط نيرديو»', 424);
+  if (D.setting('nerdio_expired')) throw err(RELINK, 424); // v2.46.13 broken: no more tries (each one used to wait on Nerdio and slow everything) until «اربط تاني»
   if (!force && o.expires_at > Date.now()) return o.access_token;
-  if (!o.refresh_token) throw err('الدخول على نيرديو انتهى. دوس «ربط نيرديو» تاني', 401);
-  return (await tokenReq(o, { grant_type: 'refresh_token', refresh_token: o.refresh_token })).access_token;
+  const aid = D.aid();
+  if (!REFRESHING.has(aid)) { const used = o.access_token;
+    REFRESHING.set(aid, (async () => { const cur = getJ('nerdio_oauth') || o; if (cur.access_token && cur.access_token !== used && cur.expires_at > Date.now()) return cur; // someone else already refreshed
+      if (!cur.refresh_token) { if (!D.setting('nerdio_expired')) set('nerdio_expired', String(Date.now())); throw err(RELINK, 424); }
+      try { return await tokenReq(cur, { grant_type: 'refresh_token', refresh_token: cur.refresh_token }); }
+      catch (e) { if (/invalid_grant/.test(e.message)) { if (!D.setting('nerdio_expired')) set('nerdio_expired', String(Date.now())); throw err(RELINK, 424); } throw e; } })().finally(() => REFRESHING.delete(aid))); }
+  return (await REFRESHING.get(aid)).access_token;
 }
 function disconnect() { set('nerdio_oauth', 'null'); set('nerdio_account', 'null'); sess = null; }
 

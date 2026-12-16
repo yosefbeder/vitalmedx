@@ -422,7 +422,7 @@ function batchRows(u) {
       const ls = all('SELECT * FROM lectures WHERE batch_id=?', b.id), sb = latestSubs(b.id);
       const days = b.exam_date ? Math.ceil((Date.parse(b.exam_date + 'T00:00:00Z') - Date.parse(dayStr() + 'T00:00:00Z')) / DAY) : null;
       const revisions = ls.filter(l => l.type === 'revision' && delivered(l)).length;
-      const nxs = (() => { try { return one("SELECT SUM(s.subs) n, MAX(s.at) at FROM module_subs s JOIN modules m ON m.id=s.module_id WHERE m.batch_id=? AND m.status='open' AND m.nerdio_ok=1 AND s.course_id=m.nerdio_course_id AND s.error IS NULL", b.id); } catch { return null; } })(); // v2.46.12 from Nerdio every day (the running modules)
+      const nxs = (() => { try { return one("SELECT SUM(s.subs) n, MAX(s.at) at FROM module_subs s JOIN modules m ON m.id=s.module_id WHERE m.batch_id=? AND m.status='open' AND m.nerdio_ok=1 AND s.course_id=m.nerdio_course_id AND s.subs IS NOT NULL", b.id) /* v2.46.13 the last numbers we have, even if the last try failed */; } catch { return null; } })(); // v2.46.12 from Nerdio every day (the running modules)
       return { ...b, subs: nxs && nxs.n != null ? nxs.n : sb[0]?.count ?? null, subs_src: nxs && nxs.n != null ? 'nerdio' : 'hand', subs_prev: nxs && nxs.n != null ? null : sb[1]?.count ?? null, subs_day: nxs && nxs.n != null ? dayStr(nxs.at) : sb[0]?.day ?? null, lectures: ls.filter(l => delivered(l) && l.type !== 'revision').length,
         revisions, qfiles: ls.filter(l => l.q_at && !l.no_q).length, lateNow: ls.filter(l => lectureState(l) === 'late').length,
         problems: (one("SELECT COUNT(*) n FROM tickets WHERE kind='problem' AND batch_id=? AND closed_at IS NULL", b.id) || {}).n,

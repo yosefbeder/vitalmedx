@@ -40,7 +40,9 @@ function itemsOf(m) {
 }
 // a stable number for a Nerdio content id (tg_posts.ref_id is a number)
 const nxRef = id => parseInt(require('node:crypto').createHash('sha1').update(String(id)).digest('hex').slice(0, 12), 16);
-function backlog() { ensure(); let n = 0; for (const m of modulesAll()) { const done = new Set(all('SELECT kind, ref_id FROM tg_posts WHERE module_id=?', m.id).map(x => x.kind + x.ref_id)); n += itemsOf(m).filter(x => !done.has(x.kind + x.ref)).length; } return n; }
+const BL = new Map(); // v2.46.13 the backlog count is heavy (every lecture of every module): kept 10 minutes
+function backlog() { const k = D.aid(), h = BL.get(k); if (h && Date.now() - h.at < 600e3) return h.n; const n = backlog0(); BL.set(k, { at: Date.now(), n }); return n; }
+function backlog0() { ensure(); let n = 0; for (const m of modulesAll()) { const done = new Set(all('SELECT kind, ref_id FROM tg_posts WHERE module_id=?', m.id).map(x => x.kind + x.ref_id)); n += itemsOf(m).filter(x => !done.has(x.kind + x.ref)).length; } return n; }
 async function ensureChannel(m) {
   ensure(); const c = one('SELECT * FROM tg_chans WHERE module_id=?', m.id); if (c) return c.channel_id;
   const title = `${cleanT(m.name)}${m.code ? ' · ' + m.code : ''}`.slice(0, 120), r = await TU.channelCreate(title, 'نسخة احتياطية للموديول');
@@ -95,7 +97,7 @@ async function tick() {
   // v2.41 new lectures go up within the hour (checked hourly; nothing new → nothing sent); the full check stays daily at tgf_time
   const due = T - c.last > 23.5 * 3600e3 ? L.localHM(T) >= c.time : (T - c.last > 3600e3 && (setting('tgf_backlog') === '1' || backlog() > 0));
   if (!due) return;
-  try { const r = await sync(); set('tgf_backlog', r.left ? '1' : '0'); } catch (e) { set('tgf_last', T); try { require('./health').log('tgfolder', e.message); } catch { /* */ } }
+  try { const r = await sync(); BL.delete(D.aid()); set('tgf_backlog', r.left ? '1' : '0'); } catch (e) { set('tgf_last', T); try { require('./health').log('tgfolder', e.message); } catch { /* */ } }
 }
 function view() {
   ensure(); const ms = modulesAll(), ch = Object.fromEntries(all('SELECT * FROM tg_chans').map(x => [x.module_id, x]));

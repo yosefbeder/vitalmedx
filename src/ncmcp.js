@@ -47,7 +47,7 @@ async function start(base) {
 }
 async function tokenReq(o, params) {
   const r = await fetch(o.token_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams({ client_id: o.client_id, ...(o.client_secret ? { client_secret: o.client_secret } : {}), resource: o.resource, ...params }), signal: AbortSignal.timeout(20000) });
-  const j = await r.json().catch(() => ({})); if (!r.ok || !j.access_token) throw err('نيرديو رفض الدخول: ' + (j.error_description || j.error || r.status), 401);
+  const j = await r.json().catch(() => ({})); if (!r.ok || !j.access_token) throw err('نيرديو رفض الدخول: ' + (j.error_description || j.error || r.status), 424);
   Object.assign(o, { access_token: j.access_token, refresh_token: j.refresh_token || o.refresh_token, expires_at: Date.now() + (Number(j.expires_in) || 3600) * 1000 - 60e3 }); delete o.pending; pset('nc_oauth', o); return o;
 }
 async function finish(code, state) {
@@ -65,9 +65,9 @@ async function token(force) {
     const used = o.access_token;
     refreshing = (async () => {
       const cur = pget('nc_oauth') || o; if (cur.access_token !== used && cur.expires_at > Date.now()) return cur; // someone else already refreshed
-      if (!cur.refresh_token) throw err('الدخول على نيرديو انتهى. من «الربط والإعدادات» دوس «فصل» وبعدين «ربط نيرديو» تاني', 401);
+      if (!cur.refresh_token) throw err('الدخول على نيرديو انتهى. من «الربط والإعدادات» دوس «فصل» وبعدين «ربط نيرديو» تاني', 424);
       try { return await tokenReq(cur, { grant_type: 'refresh_token', refresh_token: cur.refresh_token }); }
-      catch (e) { if (/invalid_grant/.test(e.message)) { pset('nc_expired', Date.now()); throw err('الدخول على نيرديو انتهى. من «الربط والإعدادات» دوس «فصل» وبعدين «ربط نيرديو» تاني', 401); } throw e; }
+      catch (e) { if (/invalid_grant/.test(e.message)) { pset('nc_expired', Date.now()); throw err('الدخول على نيرديو انتهى. من «الربط والإعدادات» دوس «فصل» وبعدين «ربط نيرديو» تاني', 424); } throw e; }
     })().finally(() => { refreshing = null; });
   }
   return (await refreshing).access_token;

@@ -22,6 +22,7 @@ function sections(a, w, P, hooks = {}) {
   const out = [];
   D.withAcademy(a.id, () => {
     const one = (s, ...x) => D.one(s, ...x), all = (s, ...x) => D.all(s, ...x);
+    { const ex = Number(D.setting('nerdio_expired')) || 0; if (ex) out.push(`[🔴 تنبيه مهم] الربط مع نيرديو واقع من ${new Date(ex + 2 * 3600e3).toISOString().slice(0, 16).replace('T', ' ')} (بتوقيت مصر): مفيش رفع ولا كويزات ولا أرقام مشتركين جديدة لحد ما الأدمن يعمل «🔄 اربط تاني».`); } // v2.46.13
     const users = Object.fromEntries(all('SELECT id, name, role FROM users').map(u => [u.id, u]));
     const nm = id => (users[id] ? users[id].name : id ? '#' + id : '—');
     const batches = Object.fromEntries(all('SELECT b.*, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id').map(b => [b.id, b]));

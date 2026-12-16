@@ -128,7 +128,7 @@ async function api(method, url, body) {
   const o = { method, headers: { 'x-requested-with': 'vm', ...(FRESH && method === 'GET' ? { 'x-fresh': '1' } : {}) } }; if (lbl && !(body && JSON.stringify(body).length > 60000)) o.keepalive = true;
   if (body instanceof FormData) o.body = body; else if (body) { o.headers['content-type'] = 'application/json'; o.body = JSON.stringify(body); }
   const r = await fetch(url, o); let j = {}; try { j = await r.json(); } catch {}
-  if (r.status === 401 && url !== '/api/login') { showLogin(); throw new Error(j.error || 'سجل دخول'); }
+  if (r.status === 401 && url !== '/api/login' && !/نيرديو|nerdio/i.test(j.error || '')) { showLogin(); throw new Error(j.error || 'سجل دخول'); } /* v2.46.13 only our own session logs out, never a «no» from Nerdio */
   if (!r.ok) { if (r.status !== 409) toast(j.error || 'حصل خطأ'); throw Object.assign(new Error(j.error || 'error'), { status: r.status, dup: j.dup, need_module: j.need_module, choices: j.choices }); }
   if (method !== 'GET' && !/\/(seen|login|logout)$|\/api\/threads\//.test(url)) afterSave();
   return j;
@@ -323,7 +323,7 @@ async function boot() {
   const lecH = /^#lec\/(\d+)/.exec(location.hash); if (lecH && ME.role !== 'bankonly') setTimeout(() => openLecture(Number(lecH[1])), 400); // v2.42 a lecture link from the bot
   let ib = document.getElementById('impbar'); if (ib) ib.remove();
   if (ME.impersonated_by) { ib = document.createElement('div'); ib.id = 'impbar'; ib.style.cssText = 'z-index:20;background:#9a6408;color:#fff;padding:8px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap'; ib.innerHTML = `<span>إنت داخل على حساب <b>${esc(ME.name)}</b> (${ROLE[ME.role]}) بصلاحياته. أي حاجة تعملها هتتسجل باسمه.</span><button class="btn sm" style="background:#fff;color:#000;border-color:#fff" id="impstop">رجوع لحسابي</button>`; document.querySelector('.content').prepend(ib); $('#impstop').onclick = async () => { await api('POST', '/api/impersonate-stop'); location.hash = 'settings'; await boot(); }; }
-  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.46.12</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
+  $('#mebox').innerHTML = `<b>${esc(ME.name)}</b><small>${ME.role === 'bankonly' ? 'بنك الدكاترة' : ROLE[ME.role]} · إصدار 2.46.13</small>${ME.accounts ? `<button class="btn g sm" data-swa style="margin-top:6px">🔄 تبديل الأكاديمية</button>` : ''}`; $('#upill').innerHTML = `<i>${esc((ME.name.replace(/^د\.?\s*/, '')[0] || '?'))}</i><b>${esc(ME.name)}</b>`;
   render();
 }
 addEventListener('hashchange', () => { if (!ME) return; const st = /^#student\/([\w-]+)/.exec(location.hash); if (st) return openStudent(st[1]); const lh = /^#lec\/(\d+)/.exec(location.hash); if (lh) return openLecture(Number(lh[1])); const h = location.hash.slice(1); if (!['doctor', 'bankonly'].includes(ME.role)) { const r = resolveHash(h); if (r) { goTab(r.s, r.t, r.old); render(); } return; } if (nav().some(n => n[0] === h)) { view = h; render(); } });
@@ -569,7 +569,7 @@ function sendLectureForm() {
   };
 }
 // v2.46.11 Nerdio subscribers of a module (updated every day)
-function subsLine(x) { if (x && x.error) return `<div class="red" style="margin-top:4px">⚠️ مش قادر أقرأ مشتركين الكورس المربوط على نيرديو (${esc(x.error)}). غالبًا الموديول مربوط بكورس غلط: راجع الربط.</div>`; if (!x || x.subs == null) return '';
+function subsLine(x) { if (x && x.error && x.subs != null) return subsLine({ ...x, error: null }).replace('</div>', ` <span class="red">⚠️ آخر تحديث فشل: ${esc(x.error)}</span></div>`); /* v2.46.13 last good numbers + why they are old */ if (x && x.error) return `<div class="red" style="margin-top:4px">⚠️ مش قادر أقرأ مشتركين الكورس المربوط على نيرديو (${esc(x.error)}). غالبًا الموديول مربوط بكورس غلط: راجع الربط.</div>`; if (!x || x.subs == null) return '';
   if (!x.subs && !x.expired) return `<div class="red" style="margin-top:4px">⚠️ الكورس المربوط على نيرديو مفيهوش ولا طالب. لو الموديول ده شغال وفيه طلبة، غالبًا مربوط بكورس غلط: راجع الربط.</div>`; /* v2.46.12 */ return `<div class="mut" style="margin-top:4px">👥 مشتركين Nerdio: <b>${x.subs}</b> · مدفوع ${x.paid} · مجاني ${x.free} · جديد امبارح ${x.new_y}${x.overdue ? ` · <span class="red">⏰ قسط متأخر: ${x.overdue}</span>` : ''} <span class="mut">(${new Date(x.at).toLocaleDateString('ar-EG')})</span></div>`; }
 async function openLecture(id) {
   const l = await api('GET', '/api/lectures/' + id), coord = ['admin', 'coordinator', 'supervisor'].includes(ME.role), staff = coord, boss = ['admin', 'supervisor'].includes(ME.role), canPri = staff || ME.role === 'supervisor';

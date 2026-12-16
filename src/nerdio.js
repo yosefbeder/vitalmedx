@@ -275,8 +275,18 @@ function requeueSkippedVideos() {
   return n;
 }
 const busy = new Set();
+// v2.46.13 the link broke → tell the admin and the supervisors once, at once
+async function linkAlert() {
+  if (NX().connected() && Date.now() - (Number(setting('nerdio_health_at')) || 0) > 3 * 3600e3) { set('nerdio_health_at', Date.now()); try { await NX().identity(); } catch { /* a broken link marks itself (nerdio_expired) */ } } // every 3 hours: is the link still alive?
+  try { const ex = Number(setting('nerdio_expired')) || 0, last = Number(setting('nerdio_alert_at')) || 0, who = all("SELECT tg_id FROM users WHERE active=1 AND tg_id IS NOT NULL AND role IN ('admin','supervisor')");
+    if (ex && Date.now() - last >= 10 * 60e3) { set('nerdio_alert_at', Date.now()); set('nerdio_was_down', '1'); // v2.46.13 at once, then every 10 minutes until it is linked again
+      const t = `🔴 الربط مع نيرديو واقع من ${require('./logic').localHM(ex)} (نيرديو رفض الدخول).\nلحد ما يترجع: المحاضرات مش هتترفع لوحدها، ولا الكويزات، ولا أرقام المشتركين.\n\nالحل (من حساب الأدمن): 🎓 الجامعات والدفعات ← 🔗 المديولات ونيرديو ← أي دفعة ← «🔄 اربط تاني» ← سجّل دخول نيرديو ووافق.\n\nالرسالة دي هتتكرر كل 10 دقايق لحد ما يترجع.`;
+      for (const x of who) await bot().send(x.tg_id, t).catch(() => null); }
+    else if (!ex && setting('nerdio_was_down') === '1') { set('nerdio_was_down', ''); set('nerdio_alert_at', ''); for (const x of who) await bot().send(x.tg_id, '✅ نيرديو رجع شغال، والرفع رجع لوحده.').catch(() => null); } } catch (e) { console.error('nerdio alert', e.message); }
+}
 async function tick() {
   try { const c = cachedSheet(); if (NX().connected() && (!c || Date.now() - c.at > 6 * 3600e3)) await sheet({ fresh: true }); } catch (e) { console.error('nerdio sheet', e.message); }
+  await linkAlert();
   ensure(); const c = cfg(); const a = D.aid(); if (busy.has(a)) return; busy.add(a);
   try {
   await syncAll().catch(e => console.error('nerdio sync', e.message));
@@ -343,4 +353,4 @@ async function subsSync({ force = false } = {}) { ensure(); subsEnsure(); const 
   return { ok: true, modules: n }; }
 function subsList() { subsEnsure(); return Object.fromEntries(all('SELECT * FROM module_subs').map(r => [r.module_id, r])); }
 
-module.exports = { subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };

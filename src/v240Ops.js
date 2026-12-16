@@ -21,20 +21,21 @@ module.exports = function register(route) {
   const modOk = (u, mid) => { const m = one('SELECT * FROM modules WHERE id=?', mid) || fail(404, 'المديول مش موجود'); const ids = L.batchIds(u); if (ids && !ids.includes(m.batch_id)) fail(403, 'مش مسموح'); return m; };
 
   /* ---------- the academy's own Telegram account ---------- */
-  route('GET', '/api/tgu/status', async ({ u }) => { admin(u); return { ...(await TU.status()), folder: TF.cfg(), out: OR.cfg() }; });
-  route('POST', '/api/tgu/login', async ({ u, body }) => { owner(u); return wrap(async () => {
+  const MEMO = new Map(), memo = async (k, ms, f) => { const key = D.aid() + '|' + k, h = MEMO.get(key); if (h && Date.now() - h.at < ms) return h.v; const v = await f(); MEMO.set(key, { at: Date.now(), v }); return v; }; // v2.46.13 Telegram account pages: kept 2 minutes
+  route('GET', '/api/tgu/status', async ({ u, q }) => { admin(u); if (q.fresh) MEMO.clear(); return { ...(await memo('tgu', 120e3, () => TU.status())), folder: TF.cfg(), out: OR.cfg() }; });
+  route('POST', '/api/tgu/login', async ({ u, body }) => { owner(u); MEMO.clear(); return wrap(async () => {
     if (body.step === 'phone') return TU.loginStart(str(body.phone, 30));
     if (body.step === 'code') return TU.loginCode(str(body.code, 12));
     if (body.step === 'password') return TU.loginPassword(String(body.password || '').slice(0, 200));
     fail(400, 'خطوة غلط'); }).then(r => { D.audit(u.id, 'tgu_login', { step: body.step }); return r; }); });
-  route('POST', '/api/tgu/logout', async ({ u }) => { owner(u); D.audit(u.id, 'tgu_logout'); return wrap(() => TU.logout()); });
+  route('POST', '/api/tgu/logout', async ({ u }) => { owner(u); MEMO.clear(); D.audit(u.id, 'tgu_logout'); return wrap(() => TU.logout()); });
 
   /* ---------- «Nerdio» folder ---------- */
   route('GET', '/api/tgfolder', async ({ u }) => { admin(u); return TF.view(); });
-  route('PUT', '/api/tgfolder', async ({ u, body }) => { owner(u);
+  route('PUT', '/api/tgfolder', async ({ u, body }) => { owner(u); MEMO.clear();
     if ('on' in body) setS('tgf_on', body.on ? '1' : '0'); if (body.name !== undefined) setS('tgf_name', str(body.name, 12) || 'Nerdio');
     if (body.time !== undefined) { if (!HM.test(body.time)) fail(400, 'الميعاد لازم HH:MM'); setS('tgf_time', body.time); } return TF.view(); });
-  route('POST', '/api/tgfolder/sync', async ({ u }) => { admin(u); const a = D.aid(); setImmediate(() => D.withAcademy(a, async () => { try { require('./modules').linkLectures(); } catch { /* */ } try { await OY.syncNerdio(); } catch (e) { console.error('nx pull', e.message); } return TF.sync(true); }).then(r => run("INSERT INTO settings(key,value) VALUES('tgf_backlog',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", r.left ? '1' : '0')).catch(e => console.error('tgf sync', e.message))); return { started: true }; });
+  route('POST', '/api/tgfolder/sync', async ({ u }) => { admin(u); MEMO.clear(); const a = D.aid(); setImmediate(() => D.withAcademy(a, async () => { try { require('./modules').linkLectures(); } catch { /* */ } try { await OY.syncNerdio(); } catch (e) { console.error('nx pull', e.message); } return TF.sync(true); }).then(r => run("INSERT INTO settings(key,value) VALUES('tgf_backlog',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", r.left ? '1' : '0')).catch(e => console.error('tgf sync', e.message))); return { started: true }; });
 
   /* ---------- messages to students (installments, renewals, custom) ---------- */
   const filt = b => ({ sample: Math.max(0, Math.min(500, Number(b.sample) || 0)) || null, seed: b.seed ? String(b.seed).slice(0, 40) : null, courses: Array.isArray(b.courses) && b.courses.length ? b.courses.map(String) : null, not_courses: Array.isArray(b.not_courses) && b.not_courses.length ? b.not_courses.map(String) : null, pay: ['debt', 'overdue', 'paid'].includes(b.pay) ? b.pay : null, message: str(b.message, 3000) || null, offer: b.offer !== undefined ? str(b.offer, 500) : undefined, title: str(b.title, 100) || null });
