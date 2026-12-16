@@ -119,32 +119,48 @@ async function syncModule(mid) {
       run('INSERT OR IGNORE INTO module_subjects(module_id,subject_id) VALUES(?,?)', mid, sub.id); addedHere.push(name); }
     run('INSERT INTO nerdio_subj(module_id,subject_id,nerdio_subject) VALUES(?,?,?) ON CONFLICT(module_id,subject_id) DO UPDATE SET nerdio_subject=excluded.nerdio_subject', mid, sub.id, name);
   }
-  for (const [k, sub] of here) if (!there.has(k)) {
-    await NX().ensureSection(m.nerdio_course_id, 'theory', sub.name); addedThere.push(sub.name);
-    run('INSERT INTO nerdio_subj(module_id,subject_id,nerdio_subject) VALUES(?,?,?) ON CONFLICT(module_id,subject_id) DO UPDATE SET nerdio_subject=excluded.nerdio_subject', mid, sub.id, sub.name);
-  }
+  // v2.46.14 a subject here is no longer made as an (empty) folder on Nerdio: lectures go straight into the part (نظري/عملي/مراجعة)
   const note = addedHere.length || addedThere.length ? `${addedHere.length ? `اتضاف هنا: ${addedHere.join('، ')}` : ''}${addedHere.length && addedThere.length ? ' · ' : ''}${addedThere.length ? `اتضاف على نيرديو: ${addedThere.join('، ')}` : ''}` : 'المواد متطابقة';
   run('UPDATE modules SET nerdio_synced_at=?, nerdio_sync_note=? WHERE id=?', Date.now(), note, mid);
   return { added_here: addedHere, added_there: addedThere, subjects: there.size + addedThere.length };
 }
+// v2.46.14 one time: the empty subject folders the old sync made on Nerdio (it made a folder for every subject of the module).
+// Deleted only when: empty (no video, file, quiz, live lesson or folder inside), named exactly like one of our subjects,
+// directly under نظري / عملي / مراجعة, and made together with other such empty folders (a sync, not a person). Each one is logged.
+async function cleanEmpty() {
+  if (setting('nx_clean_done') || !NX().connected()) return; set('nx_clean_done', JSON.stringify({ at: Date.now(), running: true }));
+  const subj = new Set(all('SELECT name FROM subjects').map(x => NX().canon(x.name))), KR = NX().KIND_RE, cands = [];
+  for (const m of all("SELECT DISTINCT nerdio_course_id id FROM modules WHERE nerdio_ok=1 AND nerdio_course_id IS NOT NULL")) {
+    await new Promise(r => setTimeout(r, Number(process.env.VMX_NX_GAP ?? 1500)));
+    const c = await NX().course(m.id).catch(() => null); if (!c) continue; const secs = c.sections || [], S = new Map(secs.map(x => [x.id, x]));
+    for (const x of secs) { const par = S.get(x.parentSectionId); if (!par || par.parentSectionId || !Object.values(KR).some(re => re.test(par.title))) continue;
+      if ((x.content || []).length || (x.quizzes || []).length || (x.liveLessons || []).length || secs.some(y => y.parentSectionId === x.id)) continue;
+      if (!subj.has(NX().canon(x.title))) continue; cands.push({ course: c.id, ctitle: c.title, id: x.id, title: x.title, at: Date.parse(x.createdAt || 0) || 0 }); }
+  }
+  const burst = x => cands.filter(y => y !== x && Math.abs(y.at - x.at) <= 10 * 60e3).length >= 2, del = [];
+  for (const x of cands.filter(burst)) { try { await NX().change('delete:sections/[id]', { id: x.id }); del.push({ course: x.ctitle, folder: x.title }); } catch (e) { console.error('nx clean', x.id, e.message); } }
+  set('nx_clean_done', JSON.stringify({ at: Date.now(), deleted: del, kept: cands.length - del.length })); D.audit && D.audit(null, 'nerdio_clean', { deleted: del.length });
+  return del;
+}
 async function syncAll() {
-  ensure(); if (!NX().connected()) return; const last = Number(setting('nerdio_sync_at') || 0); if (Date.now() - last < 30 * 60e3) return; set('nerdio_sync_at', Date.now());
-  for (const m of all('SELECT id FROM modules WHERE nerdio_ok=1 AND nerdio_course_id IS NOT NULL')) { try { await syncModule(m.id); } catch (e) { run('UPDATE modules SET nerdio_sync_note=? WHERE id=?', '⚠️ ' + e.message, m.id); } }
+  ensure(); if (!NX().connected()) return; const last = Number(setting('nerdio_sync_at') || 0); if (Date.now() - last < 6 * 3600e3) return; set('nerdio_sync_at', Date.now()); // v2.46.14 every 6 hours (was 30 minutes: ~50 big course pages each time slowed everything)
+  for (const m of all("SELECT id FROM modules WHERE nerdio_ok=1 AND nerdio_course_id IS NOT NULL AND COALESCE(status,'')<>'done'")) { await new Promise(r => setTimeout(r, Number(process.env.VMX_NX_GAP ?? 1500))); try { await syncModule(m.id); } catch (e) { run('UPDATE modules SET nerdio_sync_note=? WHERE id=?', '⚠️ ' + e.message, m.id); } }
 }
 async function pushMcp(j, l, p, fail, forceCourse) {
   const m = one('SELECT * FROM modules WHERE id=?', l.module_id), done = (() => { try { return JSON.parse(j.msg_ids || '{}') || {}; } catch { return {}; } })(), tmp = [];
   const save = () => run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(done), j.id);
   try {
     const courseId = forceCourse || await courseFor(m), kind = p.kind === 'review' ? 'review' : p.part;
-    const { section } = await ensureSec(courseId, kind, p.subject), have = new Set(((section.content || []).map(x => `${x.type}:${x.title}`)));
+    const { section } = await NX().placeSection(courseId, kind, p.subject), haveId = new Map(((section.content || []).map(x => [`${x.type}:${x.title}`, x.id || 'exists']))), have = { has: k => haveId.has(k) };
     done.course = courseId; done.section = section.id; save();
     // v2.42 a lecture on several videos → one Nerdio video per part, in order («… - جزء 1 من 3»)
     const pts = l.parts > 1 ? all('SELECT n, file_id FROM lecture_parts WHERE lecture_id=? ORDER BY n', l.id) : [];
     const items = pts.length ? pts.map(x => [x.n === 1 ? 'video' : `video${x.n}`, 'VIDEO', `${p.title} - جزء ${x.n} من ${l.parts}`, () => NX().tgToFile(x.file_id, '.mp4'), 'video/mp4', `part${x.n}.mp4`]) : [['video', 'VIDEO', p.title, () => NX().tgToFile(l.video_file, '.mp4'), 'video/mp4', 'lecture.mp4']];
-    if (p.has.questions) { const nt = require('./logic').notesOn() && (l.q_at || 0) >= Number(setting('notes_from') || 0); items.push(['questions', 'PDF', nt ? `Notes - ${p.title}` : `MCQ ${p.title}`, () => NX().tgToFile(l.q_file, '.pdf'), 'application/pdf', nt ? 'notes.pdf' : 'mcq.pdf']); } // v2.46.10 the doctor's notes
-    if (p.has.summary && require('node:fs').existsSync(l.sum_path)) items.push(['summary', 'PDF', p.guide ? `${p.gkind === 'questions' ? 'Lecture + Questions' : 'Lecture Guide'} - ${p.title}` : `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', p.guide ? 'guide.pdf' : 'notes.pdf']);
+    const sumOk = p.has.summary && require('node:fs').existsSync(l.sum_path); // v2.46.14 our Notes go up (and become the quiz); the doctor's MCQ PDF only when there are no Notes
+    if (p.has.questions && !sumOk) { const nt = require('./logic').notesOn() && (l.q_at || 0) >= Number(setting('notes_from') || 0); items.push(['questions', 'PDF', nt ? `Notes - ${p.title}` : `MCQ ${p.title}`, () => NX().tgToFile(l.q_file, '.pdf'), 'application/pdf', nt ? 'notes.pdf' : 'mcq.pdf']); } // v2.46.10 the doctor's notes
+    if (sumOk) items.push(['summary', 'PDF', p.guide ? `${p.gkind === 'questions' ? 'Lecture + Questions' : 'Lecture Guide'} - ${p.title}` : `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', p.guide ? 'guide.pdf' : 'notes.pdf']);
     for (const [k, type, title, get, mime, fname] of items) {
-      if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] || 'exists'; continue; }
+      if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] && done[k] !== 'exists' ? done[k] : haveId.get(`${type}:${title}`) || done[k] || 'exists'; continue; } // v2.46.14 its real id (the quiz is made from it)
       let f; try { f = await get(); } catch (e) { if (/^video/.test(k) && (e.status === 413 || /20 ميجا|too big/i.test(e.message))) { done.video_skipped = 'الفيديو أكبر من 20 ميجا: يترفع بإيدك لحد ما سيرفر تليجرام المحلي يشتغل'; save(); continue; } throw e; }
       if (f !== l.sum_path) tmp.push(f);
       done[k] = await NX().uploadContent({ courseId, sectionId: section.id, title, type, file: f, mime, shareable: dlOn('lectures'), filename: `${p.title.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - ${fname}` }); save();
@@ -160,16 +176,21 @@ function quizQs(g) { let j = {}; try { j = JSON.parse(g.json || '{}'); } catch {
   const L8 = 'ABCDEFGH', qs = (j.mcqs || []).filter(m => m && m.q && (m.options || []).length >= 2).map(m => ({ type: 'MCQ', text: String(m.q), options: m.options.map(String), correctOptionIndex: Math.max(0, L8.indexOf(String(m.answer || 'A').toUpperCase())), explanation: m.why ? String(m.why) : null }));
   for (const c of j.cases || []) (c.questions || []).forEach((q, i) => qs.push({ type: 'WRITTEN', text: `${String(c.scenario || '')}\n\n${String(q)}`, modelAnswer: (c.answers || [])[i] ? String(c.answers[i]) : null }));
   return qs; }
+// v2.46.14 the quiz is Nerdio's own «تحويل لاختبار» on our Notes (the same button the team uses): an interactive quiz next to the lecture.
+// Started once, then checked on the next ticks until Nerdio finishes; a failure is retried twice, then the follower is told.
 async function quizFor(j, l, done, save, title) {
-  if (done.quiz || setting('nx_quiz_on') === '0' || !done.section || (done.quiz_tries || 0) >= 3) return false; done.quiz_tries = (done.quiz_tries || 0) + (done.quiz_err ? 1 : 0);
-  const lg = one('SELECT guide_id FROM lectures WHERE id=?', l.id) || {}, g = lg.guide_id ? one("SELECT * FROM guides WHERE id=? AND status='done'", lg.guide_id) : null; if (!g) return false; // the guide comes later → the tick tries again
-  const qs = quizQs(g); if (!qs.length) { done.quiz = 'no-questions'; save(); return false; }
-  const settings = { title: `Quiz · ${title || l.name}`.slice(0, 180), type: 'ORDINARY', timeZone: 'Africa/Cairo', isHidden: false, publishedAt: new Date().toISOString(), questions: qs };
-  let r; try { r = await NX().tool('change_dashboard', { action: 'post:sections/[id]/quizzes', parameters: { id: done.section }, form: { fields: { settings: JSON.stringify(settings) } } }); }
-  catch (e) { if (!/form|multipart|settings/i.test(e.message)) throw e; r = await NX().change('post:sections/[id]/quizzes', { id: done.section }, settings); }
-  done.quiz = (r && (r.id || (r.quiz && r.quiz.id) || (r.data && r.data.id))) || 'created'; delete done.quiz_err; save(); D.audit && D.audit(null, 'nerdio_quiz', { lecture: l.id, n: qs.length }); return true; }
+  if (done.quiz || setting('nx_quiz_on') === '0' || !done.section) return false;
+  const idOk = v => typeof v === 'string' && v !== 'exists' && v !== 'true', cid = idOk(done.summary) ? done.summary : idOk(done.questions) ? done.questions : null; if (!cid) return false; // nothing to turn into a quiz (yet)
+  const st = await NX().read('get:contents/[id]/quiz-generation', { id: cid }).catch(() => null), cur = st && st.current;
+  if (cur && cur.status === 'COMPLETED' && cur.quizId) { done.quiz = cur.quizId; done.quiz_n = cur.questionCount || null; delete done.quiz_err; delete done.quiz_gen; save(); D.audit && D.audit(null, 'nerdio_quiz', { lecture: l.id, n: cur.questionCount || 0 }); return true; }
+  if (cur && !/FAIL|ERROR|CANCEL/i.test(cur.status || '')) { done.quiz_gen = cur.id; save(); return false; } // Nerdio is still making it
+  if ((done.quiz_tries || 0) >= 3) { if (!done.quiz_told) { done.quiz_told = 1; save(); await require('./autocoord').tell(l.batch_id, `⚠️ الكويز التفاعلي بتاع «${l.name}» (#${l.id}) ماتعملش على نيرديو${cur && cur.lastError ? ` (${String(cur.lastError).slice(0, 120)})` : ''}. اعمله بإيدك: افتح ملف الـ Notes على نيرديو ← «تحويل لاختبار».`).catch(() => null); } return false; }
+  const name = (title ? `Notes ${title}` : `Notes ${l.name}`).slice(0, 180);
+  await NX().change('post:contents/[id]/quiz-generation', { id: cid }, { title: name, type: 'ORDINARY', timeZone: 'Africa/Cairo', isHidden: false, publishedAt: new Date().toISOString() });
+  done.quiz_tries = (done.quiz_tries || 0) + 1; done.quiz_gen = 'started'; delete done.quiz_err; save(); return false;
+}
 // the guide arrived after the lecture went up: its quiz now
-async function quizLate() { for (const j of all("SELECT * FROM nerdio_jobs WHERE status='sent' AND sent_at>? AND msg_ids LIKE '%section%' AND msg_ids NOT LIKE '%\"quiz\"%' ORDER BY id DESC LIMIT 5", Date.now() - 14 * 864e5)) {
+async function quizLate() { for (const j of all("SELECT * FROM nerdio_jobs WHERE status='sent' AND sent_at>? AND msg_ids LIKE '%section%' AND msg_ids NOT LIKE '%\"quiz\"%' AND msg_ids NOT LIKE '%quiz_told%' ORDER BY id DESC LIMIT 5", Date.now() - 14 * 864e5)) {
   const l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) continue; const done = (() => { try { return JSON.parse(j.msg_ids || '{}') || {}; } catch { return {}; } })();
   await quizFor(j, l, done, () => run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(done), j.id), require('./clean').cleanTitle(l.name)).catch(e => { done.quiz_err = String(e.message).slice(0, 200); run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(done), j.id); }); } }
 // v2.39 «شيت نيرديو» for Claude's report: every course (= module) with its students, price, pending payments and how much content it has.
@@ -201,7 +222,7 @@ const sheetText = c => !c || !c.rows ? [] : [`[شيت نيرديو] ${c.rows.len
 async function uploadPdf({ module_id, subject, title, file, kind }) {
   ensure(); if (!NX().connected()) throw Object.assign(new Error('اربط نيرديو الأول'), { status: 400 });
   const m = one('SELECT * FROM modules WHERE id=?', module_id); const courseId = await courseFor(m);
-  const { section } = await ensureSec(courseId, 'review', subject || (kind === 'bank' ? 'Question Bank' : 'Collections'));
+  const { section } = await NX().placeSection(courseId, 'review', subject || (kind === 'bank' ? 'Question Bank' : 'Collections')); // v2.46.14 no new folders
   const id = await NX().uploadContent({ courseId, sectionId: section.id, title, type: 'PDF', file, mime: 'application/pdf', shareable: dlOn(kind), filename: `${String(title).replace(/[^\w\- ]+/g, '').slice(0, 60) || 'file'}.pdf` });
   D.audit && D.audit(null, 'nerdio_pdf', { module: module_id, kind, title }); return { ok: true, id, downloadable: dlOn(kind) };
 }
@@ -291,12 +312,14 @@ async function tick() {
   try {
   await syncAll().catch(e => console.error('nerdio sync', e.message));
   if (new Date().getUTCHours() >= 3) await subsSync().catch(e => console.error('nerdio subs', e.message)); // v2.46.11 once a day
+  if (c.mcp && NX().connected()) await quizLate().catch(e => console.error('nerdio quiz', e.message)); // v2.46.14 also for lectures sent by hand («ارفعها»)
+  try { await require('./nxreview').tick(); } catch (e) { console.error('nx review', e.message); } // v2.46.14 «📋 مراجعة الرفع»
+  try { await cleanEmpty(); } catch (e) { console.error('nx clean', e.message); } // v2.46.14 once
   if (!c.on) return;
   requeueSkippedVideos();
   for (const l of all(`SELECT l.* FROM lectures l LEFT JOIN nerdio_jobs j ON j.lecture_id=l.id WHERE j.id IS NULL AND l.video_ok_at IS NOT NULL AND l.video_ok_at>=? AND l.video_file IS NOT NULL AND (COALESCE(l.no_q,0)=1 OR l.q_ok_at IS NOT NULL) LIMIT 20`, c.since || 0)) queue(l);
   run("UPDATE nerdio_jobs SET status='error', error='اتقطع في النص، هيتعاد' WHERE status='working' AND created_at<?", Date.now() - 6 * 3600e3);
   for (const j of all("SELECT * FROM nerdio_jobs WHERE status IN ('pending','error') AND tries<6 ORDER BY id LIMIT 10")) await push(j).catch(e => run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", e.message, j.id));
-  if (c.mcp && NX().connected()) await quizLate().catch(e => console.error('nerdio quiz', e.message)); // v2.46.10
   } finally { busy.delete(a); }
 }
 function overview(bids) {
@@ -330,7 +353,7 @@ function startTest(lid, courseId, by, subject) {
   return { started: true };
 }
 // v2.43 a Nerdio lecture explained before somewhere else → copied into this module's course (the supervisor presses the button); hidden in this module → shown
-async function copyInto(contentId, moduleId, kind, subject) { ensure(); const m = one('SELECT * FROM modules WHERE id=?', moduleId); const courseId = await courseFor(m); const { section } = await ensureSec(courseId, kind === 'practical' ? 'practical' : kind === 'revision' ? 'review' : 'theory', subject || 'Lectures'); const r = await NX().change('post:contents/[id]/copy', { id: contentId }, { sectionId: section.id }); D.audit && D.audit(null, 'nerdio_copy', { content: contentId, module: moduleId }); return { ok: true, id: (r && (r.id || (r.content && r.content.id))) || null }; }
+async function copyInto(contentId, moduleId, kind, subject) { ensure(); const m = one('SELECT * FROM modules WHERE id=?', moduleId); const courseId = await courseFor(m); const { section } = await NX().placeSection(courseId, kind === 'practical' ? 'practical' : kind === 'revision' ? 'review' : 'theory', subject || 'Lectures'); const r = await NX().change('post:contents/[id]/copy', { id: contentId }, { sectionId: section.id }); D.audit && D.audit(null, 'nerdio_copy', { content: contentId, module: moduleId }); return { ok: true, id: (r && (r.id || (r.content && r.content.id))) || null }; }
 async function unhide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: false }); try { run('UPDATE nx_contents SET hidden=0 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_unhide', { content: contentId }); return { ok: true }; }
 async function hide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: true }); try { run('UPDATE nx_contents SET hidden=1 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_hide', { content: contentId }); return { ok: true }; } // v2.46.5 «محتاجة شرح جديد» after an automatic show
 /* ---------- v2.46.11 Nerdio subscribers per module, every day ---------- */
@@ -344,13 +367,14 @@ function subsOf(rows, t = Date.now()) { const L = require("./logic"), today0 = L
   return o; }
 async function subsSync({ force = false } = {}) { ensure(); subsEnsure(); const L = require('./logic'), day = L.dayStr();
   if (!force && setting('nx_subs_day') === day) return { skipped: true }; if (!NX().connected()) return { error: 'Nerdio مش متوصل' };
+  if (!force && Date.now() - Number(setting('nx_subs_try') || 0) < 30 * 60e3) return { skipped: true }; set('nx_subs_try', String(Date.now())); // a failed day retries every 30 minutes at most
   set('nx_subs_day', day); let n = 0;
   for (const m of all('SELECT m.id, m.nerdio_course_id c FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 AND m.nerdio_course_id IS NOT NULL')) {
     try { const rows = []; for (let pg = 1; pg <= 40; pg++) { const r = await NX().read('get:courses/[courseId]/enrollments', { courseId: m.c }, { page: String(pg), limit: '100' }); const d = (r && (r.data || (r.body && r.body.data))) || []; rows.push(...d);
         const meta = (r && (r.metadata || (r.body && r.body.metadata))) || {}; if (!d.length || pg >= (meta.totalPages || 1)) break; }
       const o = subsOf(rows); run('INSERT INTO module_subs(module_id,course_id,subs,paid,free,new_y,overdue,expired,at,error) VALUES(?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(module_id) DO UPDATE SET course_id=excluded.course_id, subs=excluded.subs, paid=excluded.paid, free=excluded.free, new_y=excluded.new_y, overdue=excluded.overdue, expired=excluded.expired, at=excluded.at, error=NULL', m.id, m.c, o.subs, o.paid, o.free, o.new_y, o.overdue, o.expired, Date.now()); n++; }
     catch (e) { run('INSERT INTO module_subs(module_id,course_id,at,error) VALUES(?,?,?,?) ON CONFLICT(module_id) DO UPDATE SET error=excluded.error', m.id, m.c, Date.now(), String(e.message || e).slice(0, 200)); } }
-  return { ok: true, modules: n }; }
+  if (!n && !force) set('nx_subs_day', ''); /* v2.46.14 nothing came (the link was down): try again later today, not tomorrow */ return { ok: true, modules: n }; }
 function subsList() { subsEnsure(); return Object.fromEntries(all('SELECT * FROM module_subs').map(r => [r.module_id, r])); }
 
-module.exports = { linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };

@@ -40,7 +40,7 @@ async function call1(method, params) {
 }
 let lastTgError = null;
 async function sendFile(method, field, chat_id, buf, filename, caption, mime, replyTo, markup) {
-  if (!enabled()) return null;
+  if (!enabled()) { lastTgError = `${method}: مفيش توكن بوت للأكاديمية دي`; return null; }
   try {
     const fd = new FormData();
     fd.append('chat_id', String(chat_id));
@@ -50,9 +50,9 @@ async function sendFile(method, field, chat_id, buf, filename, caption, mime, re
     fd.append(field, new Blob([buf], { type: mime || 'application/octet-stream' }), filename);
     const r = await fetch(`${TG}/bot${curToken()}/${method}`, { method: 'POST', body: fd });
     const j = await r.json();
-    if (!j.ok) console.error('tg', method, j.description);
+    if (!j.ok) { console.error('tg', method, j.description); lastTgError = `${method}: ${j.description}`; } // v2.46.14 the reason is kept (backups said «failed» with no reason)
     return j.ok ? j.result : null;
-  } catch (e) { console.error('tg', method, e.message); return null; }
+  } catch (e) { console.error('tg', method, e.message); lastTgError = `${method}: ${e.message}`; return null; }
 }
 // owners get messages from every academy: label the ones that aren't from the academy they're on in the bot
 function tagAcademy(chat, text) {
@@ -1438,4 +1438,4 @@ async function askGapNote(tg, jid, mark) { setFlow(tg, 'gapn', 'note', { id: jid
 async function askPrice(tg, jid) { setFlow(tg, 'nfp', 'price', { id: jid }); return send(tg, '💰 اكتب السعر الجديد بالرقم:'); }
 async function askSendWhy(tg, jid, k, text) { setFlow(tg, 'swhy', 'note', { id: jid, k }); return send(tg, text); }
 async function askWhy(tg, changeId, text) { setFlow(tg, 'cwhy', 'note', { id: changeId }); return send(tg, text); }
-module.exports = { askGapNote, askPrice, codeOf, ticketCard, askMissed, askWhy, askSendWhy, pauseTicket, resumeTicket, tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { lastError: () => lastTgError, askGapNote, askPrice, codeOf, ticketCard, askMissed, askWhy, askSendWhy, pauseTicket, resumeTicket, tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };

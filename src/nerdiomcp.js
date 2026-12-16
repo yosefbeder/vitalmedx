@@ -167,6 +167,22 @@ async function ensureSection(courseId, kind, subject) {
   return { course: c, section: sec, parent };
 }
 
+// v2.46.14 where a lecture goes: straight into its part (نظري / عملي / مراجعة) under the last lecture, the way the team uploads.
+// A subject folder is used only when the team already uses it (it has something inside). Never a new subject folder.
+async function placeSection(courseId, kind, subject) {
+  let c = await course(courseId); if (!c) throw err('الكورس مش موجود على نيرديو');
+  let { parent, create } = pickParent(c, kind);
+  if (create) { const r = await change('post:courses/dashboard/[courseId]', { courseId }, { title: create, parentSectionId: null }); c = await course(courseId); parent = (c.sections || []).find(s => s.id === idOf(r)) || (c.sections || []).find(s => !s.parentSectionId && KIND_RE[kind].test(s.title)); }
+  const secs = c.sections || [], used = s => !!s && ((s.content || []).length > 0 || (s.quizzes || []).length > 0 || secs.some(x => x.parentSectionId === s.id));
+  const sub = subject ? findSubject(c, parent && parent.id, subject) : null;
+  if (sub && used(sub)) return { course: c, section: sub, parent };
+  if (parent) return { course: c, section: parent, parent };
+  if (sub) return { course: c, section: sub, parent: null };
+  const tops = secs.filter(s => !s.parentSectionId).sort((a, b) => (b.content || []).length - (a.content || []).length); // a flat course with no parts: its busiest section
+  if (tops.length && used(tops[0])) return { course: c, section: tops[0], parent: null };
+  return ensureSection(courseId, kind, subject || 'Lectures'); // an empty course: the old way
+}
+
 /* ---------------- moving the bytes (server to server) ---------------- */
 function putFile(url, file, mime, headers = {}) {
   return new Promise((resolve, reject) => {
@@ -200,4 +216,4 @@ async function uploadContent({ courseId, sectionId, title, type, file, mime, fil
   const c = await change('post:sections/[id]/contents', { id: sectionId }, { title, type, key, isHidden: false, hideUntilProcessed: true, fileSize: size, ...(type === 'PDF' ? { isShareable: !!shareable } : {}) });
   return idOf(c) || true;
 }
-module.exports = { canon, cleanName, subjectSections, courseFromLink, KIND_TITLE, KIND_RE, mcpUrl, redirectUri, connected, start, finish, token, disconnect, tool, read, change, identity, courses, course, ensureSection, uploadContent, tgToFile, putFile, norm, pickParent, findSubject, _reset: () => { sess = null; } };
+module.exports = { canon, cleanName, subjectSections, courseFromLink, KIND_TITLE, KIND_RE, mcpUrl, redirectUri, connected, start, finish, token, disconnect, tool, read, change, identity, courses, course, ensureSection, placeSection, uploadContent, tgToFile, putFile, norm, pickParent, findSubject, _reset: () => { sess = null; } };

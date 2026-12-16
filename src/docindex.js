@@ -73,7 +73,7 @@ async function pagesOf(pdfPath) {
       if (words(text).length < 6) { // a picture page (or almost no text) → OCR
         if (langs) { try { const base = path.join(d, 'o' + i); await sh('pdftoppm', ['-r', '170', '-gray', '-png', '-f', String(i), '-l', String(i), '-singlefile', pdfPath, base], { timeout: 120e3 });
           const t = await sh('tesseract', [base + '.png', 'stdout', '-l', langs, '--psm', '3'], { timeout: 180e3 }); fs.rmSync(base + '.png', { force: true }); ocr = 1; if (words(t).length > words(text).length) text = clip(t); } catch (e) { console.error('ocr', i, e.message); } }
-        if (words(text).length < 4) weak = 1; // still nothing readable: a diagram, a photo or a bad scan
+        if ((String(text).match(/[A-Za-z\u0600-\u06FF]{3,}/g) || []).length < 5) weak = 1; // still nothing readable: a diagram, a photo or a bad scan · v2.46.14 OCR noise («|| ~ =») doesn't count as read
       }
       out.push({ n: i, text, words: words(text).length, dh: hOf(i), weak, ocr });
     }
@@ -354,4 +354,4 @@ function searchContent(q, limit = 40) {
   return [...by.values()].slice(0, limit).map(x => ({ ...x, lecture_id: x.ref[0] === 'l' ? Number(x.ref.slice(1)) : (one('SELECT lecture_id FROM doc_index WHERE ref=?', x.ref) || {}).lecture_id || null }));
 }
 
-module.exports = { transcriptTick, transcriptOf, checkUpload, cleanTemp, ensure, toPdf, pagesOf, enqueue, seedAll, indexNow, indexOne, tick, queue, compare, result, summaryText, line, place, extractPages, pdfOf, decide, accuracy, searchContent, th, words, cleanPages, shingles, pageMatch, dhash, hamming, kindOf };
+module.exports = { ocrLangs, transcriptTick, transcriptOf, checkUpload, cleanTemp, ensure, toPdf, pagesOf, enqueue, seedAll, indexNow, indexOne, tick, queue, compare, result, summaryText, line, place, extractPages, pdfOf, decide, accuracy, searchContent, th, words, cleanPages, shingles, pageMatch, dhash, hamming, kindOf };

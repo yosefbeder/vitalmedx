@@ -305,6 +305,27 @@ function cleanQs(j, title) {
   j.mcqs = balance(gradeQs((j.mcqs || []).filter(x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim()) && 'ABCDEFGH'.indexOf(String(x.answer).trim().toUpperCase()) < x.options.length).map(x => ({ ...x, answer: String(x.answer).trim().toUpperCase() }))), title);
   j.cases = (j.cases || []).filter(x => x && x.scenario && (x.questions || []).length); j.slides = []; j.sections = []; j.high_yield = []; j.qonly = true; return j;
 }
+// v2.46.14 slides that are pictures (no text inside the PDF): the questions-only guide used to get nothing and came out empty (#252).
+// 1) OCR on the server (free) · 2) still unreadable → the AI reads the slide pictures (10 at a time) · 3) still nothing → «unread»: no empty guide
+const realWords = t => (String(t || '').match(/[A-Za-z\u0600-\u06FF]{3,}/g) || []).length;
+async function readPictures(sl, title, meter) {
+  const pics = (sl.pages || []).filter(p => realWords(p.text) < 6 && p.file && fs.existsSync(p.file)); if (!pics.length) return { read: 0 };
+  try { const DI = require('./docindex'), langs = DI.ocrLangs ? await DI.ocrLangs() : null;
+    if (langs && setting('ocr_on') !== '0') for (const p of pics) { try { const t = await sh('tesseract', [p.file, 'stdout', '-l', langs, '--psm', '3'], { timeout: 120e3 }); if (realWords(t) > realWords(p.text)) p.text = String(t).replace(/[ \t]+/g, ' ').trim().slice(0, 2500); } catch { /* next */ } } } catch { /* no OCR */ }
+  const still = pics.filter(p => realWords(p.text) < 6), CL = require('./claude');
+  if (still.length && CL.enabled() && !CL.blocked()) for (let i = 0; i < still.length && i < 120; i += 10) {
+    const part = still.slice(i, i + 10), content = [];
+    for (const p of part) { content.push({ type: 'text', text: `Slide ${p.n}:` }); content.push({ type: 'image', source: { type: 'base64', media_type: /\.png$/.test(p.file) ? 'image/png' : 'image/jpeg', data: fs.readFileSync(p.file).toString('base64') } }); }
+    content.push({ type: 'text', text: `Lecture «${title}». Copy the text written on each slide picture above (titles, bullets, table cells, labels on figures), as it is. Do not explain, do not add anything. A slide with nothing readable: empty text. JSON only: {"slides":[{"n":${part[0].n},"text":"..."}]}` });
+    const t = await CL.ask('You copy the text from lecture slide pictures exactly. JSON only.', [{ role: 'user', content }], 300 * part.length + 800, { timeout: 300e3, meter, kind: 'guide', what: 'قراية سلايدات صور', ref: meter && meter.ref }).catch(() => null);
+    const j = parse(t) || {}; for (const x of j.slides || []) { const p = part.find(q => q.n === Number(x.n)); if (p && realWords(x.text) > realWords(p.text)) p.text = String(x.text).slice(0, 2500); }
+  }
+  const left = pics.filter(p => realWords(p.text) < 6).length;
+  return { read: pics.length - left, left, all: (sl.pages || []).length };
+}
+// a guide with nothing in it (no questions, no cases, no slide notes) is never used
+const guideEmpty = j => { const o = typeof j === 'string' ? (() => { try { return JSON.parse(j || '{}'); } catch { return {}; } })() : (j || {});
+  return !((o.mcqs || []).length || (o.cases || []).length || (o.sections || []).length || (o.slides || []).some(x => x && (x.heading || x.text || (x.points || []).length))); };
 const pagesText = sl => (sl.pages || []).length ? sl.pages.map(p => `[Slide ${p.n}] ${String(p.text || '').replace(/\s+/g, ' ').trim()}`).join('\n') + (sl.text && sl.pages.every(p => !p.text) ? '\n' + sl.text : '') : String(sl.text || '');
 
 /* ---------- 3. the two PDFs ---------- */
@@ -358,6 +379,7 @@ async function build0(opts) {
     const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,slides,json,dir,doc_path,pub_path,cost,reused_from,created_at,updated_at) VALUES(?,?,?,?,'done',?,?,?,?,?,0,?,?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || old.title, old.slides, old.json, old.dir, old.doc_path, old.pub_path, old.id, T, T).lastInsertRowid);
     return { ...get(id), reused: true };
   }
+  if (!fresh && !opts.again && one("SELECT id FROM guides WHERE sha=? AND status='unread' AND COALESCE(kind,'full')=?", h, kind)) throw err('الملف ده ماتقراش قبل كده (صفحاته صور). ابعت نسخة تانية تتقري: PDF من الباوربوينت نفسه', 422, { unread: true, known: true }); // v2.46.14 never paid twice for a file nobody can read
   const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,kind,created_at,updated_at) VALUES(?,?,?,?,'working',?,?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || '', kind, T, T).lastInsertRowid); BUILDING.add(id); opts._gid = id;
   const dir = path.join(dataDir(), `a${D.aid()}-g${id}`); fs.mkdirSync(dir, { recursive: true }); run('UPDATE guides SET dir=? WHERE id=?', dir, id);
   const meter = { ref: opts.title || '' }, mq = { ref: opts.title || '' }, uni = cfg.uni, em = cfg.model, qm = cfg.qmodel,
@@ -368,6 +390,8 @@ async function build0(opts) {
     if (!sl.pages.length && !String(sl.text || '').trim()) throw err('الملف مفيهوش سلايدات ولا كلام أقدر أقراه');
     const title = opts.title || 'Lecture';
     if (kind === 'questions') { // v2.41 questions only: text of the slides → MCQs + new cases (cheap: one call, no pictures)
+      const rp = await readPictures(sl, title, mq); // v2.46.14
+      if (rp.all && realWords(pagesText(sl)) < Math.max(20, rp.all * 3)) throw err(`صفحات الملف صور ومقدرتش أقراها (${rp.left} من ${rp.all}). ابعت نسخة تانية: PDF من الباوربوينت نفسه`, 422, { unread: true });
       if (opts.batch && CL.canBatch()) { const ctx = { qonly: true, mix: mixFor(uni), title, text: pagesText(sl).slice(0, 150000), pages: sl.pages.map(p => ({ n: p.n })), opts: { chips: opts.chips, lecture_id: opts.lecture_id } };
         const bid = await CL.batchSubmit([{ id: 'wrap', system: sysOf(SYS_Q), content: [{ type: 'text', text: qOnlyPrompt(title, ctx.text, sl.pages.length, ctx.mix) }], maxTokens: 16000 }]);
         run("UPDATE guides SET status='batch', mode='batch', phase='wrap', batch_id=?, ctx=?, updated_at=? WHERE id=?", bid, JSON.stringify(ctx), Date.now(), id); return { ...get(id), batch: true }; }
@@ -388,7 +412,8 @@ async function build0(opts) {
     run("UPDATE guides SET status='done', json=?, doc_path=?, pub_path=?, cost=?, cost_explain=?, cost_q=?, tin=?, tout=?, lib_hits=?, text_slides=?, title=?, error=NULL, updated_at=? WHERE id=?", JSON.stringify(j), paths.doc_path, paths.pub_path, cost, meter.cost || 0, mq.cost || 0, (meter.tin || 0) + (mq.tin || 0), (meter.tout || 0) + (mq.tout || 0), stats.lib, stats.text, j.title, Date.now(), id);
     return get(id);
   } catch (e) {
-    run("UPDATE guides SET status=?, error=?, cost=?, updated_at=? WHERE id=?", e.held ? 'held' : 'error', String(e.message).slice(0, 300), (meter.cost || 0) + (mq.cost || 0), Date.now(), id);
+    run("UPDATE guides SET status=?, error=?, cost=?, updated_at=? WHERE id=?", e.held ? 'held' : e.unread ? 'unread' : 'error', String(e.message).slice(0, 300), (meter.cost || 0) + (mq.cost || 0), Date.now(), id);
+    if (e.unread) unreadTell(opts, e.message).catch(() => null); // v2.46.14 a file of pictures nobody could read: ⚪ + the follower sends a readable copy
     try { require('./health').log('guide', `دليل #${id} «${opts.title || ''}»: ${e.message}`); } catch { /* optional */ }
     if (e.stop) try { const spent = (meter.cost || 0) + (mq.cost || 0); require('./bot').sendAdmin(`📘 مسؤول التلخيص وقف في «${opts.title || ''}»\n${e.message}\nاتصرف عليه ≈ ${Math.round(spent * 100) / 100}$ ومش هيتجرب تاني لوحده.`).catch(() => null); } catch { /* optional */ }
     throw e;
@@ -412,6 +437,9 @@ function wrapPrompt(title, slides, text, nPages, mix = mixFor(null)) { // same w
 const wrapReq = ctx => ({ id: 'wrap', system: sysOf(SYS_Q), content: [{ type: 'text', text: wrapPrompt(ctx.title, ctx.slides || [], ctx.text, ctx.pages.length, ctx.mix || mixFor(null)) }], maxTokens: 16000 });
 async function batchTick() {
   ensure(); const CL = require('./claude');
+  if (!setting('v24614_empty')) { run("INSERT INTO settings(key,value) VALUES('v24614_empty',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(Date.now())); // v2.46.14 the empty guides made before (#252): taken off their lectures
+    for (const g of all("SELECT id, json, lfile_id, title FROM guides WHERE status='done'")) { if (!guideEmpty(g.json)) continue; run("UPDATE guides SET status='empty', error='الدليل طلع فاضي (اتعمل قبل قراية الصور)' WHERE id=?", g.id); // 'empty' (not 'unread'): it is made again once, now reading the pictures
+      for (const l of all('SELECT id FROM lectures WHERE guide_id=? AND uploaded_at IS NULL', g.id)) { run('UPDATE lectures SET guide_id=NULL, ai_sum=NULL, sum_path=NULL WHERE id=?', l.id); await unreadTell({ lecture_id: l.id, lfile_id: g.lfile_id, title: g.title }, 'الدليل اللي اتعمل كان فاضي (صفحات الملف صور ماتقريتش)، اتشال، وهيتعمل تاني بقراية الصور. لو برضو ماتقراش هيوصلك', '').catch(() => null); } } }
   // v2.40 platform copies made before the lighter watermark were 5-15 MB: make them again (no AI, one per run)
   try { const big = all("SELECT id, pub_path, dir FROM guides WHERE status='done' AND reused_from IS NULL AND pub_path IS NOT NULL AND COALESCE(mode,'')<>'v240' ORDER BY id DESC LIMIT 20").find(g => { try { return fs.statSync(g.pub_path).size > 5e6 && g.dir && fs.existsSync(g.dir); } catch { return false; } });
     if (big) { await rerender(big.id); run("UPDATE guides SET mode='v240' WHERE id=?", big.id); for (const l of all('SELECT id FROM lectures WHERE guide_id=?', big.id)) run('UPDATE lectures SET sum_path=? WHERE id=?', get(big.id).pub_path, l.id); } } catch (e) { console.error('guide shrink', e.message); }
@@ -471,9 +499,16 @@ function diffNote(a, b) {
 // the platform copy again (new logo / style / name) from the saved slides + text, no AI
 async function rerender(id) { const g = get(id); if (!g || g.status !== 'done') throw err('الدليل مش جاهز'); const j = JSON.parse(g.json); const p = await render(g, j, {}); run('UPDATE guides SET doc_path=?, pub_path=? WHERE id=?', p.doc_path, p.pub_path, id); return get(id); }
 
+async function unreadTell(opts, why, tail = 'لحد ما توصل نسخة تتقري: مفيش دليل، والمقارنة بالعين.') {
+  const lf = opts.lfile_id ? one('SELECT id, batch_id, lecture_id, title FROM lfiles WHERE id=?', opts.lfile_id) : null, l = opts.lecture_id ? one('SELECT id, batch_id, name FROM lectures WHERE id=?', opts.lecture_id) : null;
+  try { if (lf) run("UPDATE lfiles SET cmp_level='unread' WHERE id=?", lf.id); if (l) run("UPDATE lfiles SET cmp_level='unread' WHERE lecture_id=?", l.id); } catch { /* */ }
+  const bid = (l && l.batch_id) || (lf && lf.batch_id); if (!bid) return;
+  await require('./autocoord').tellAll(bid, `⚪ ${l ? `محاضرة #${l.id} «${l.name}»` : `ملف «${(lf && lf.title) || opts.title || ''}»`}: ${why}${tail ? '\n' + tail : ''}`);
+}
 /* ---------- 5. link to a lecture + question bank ---------- */
 function attach(gid, lid) {
   ensure(); const g = get(gid), l = one('SELECT * FROM lectures WHERE id=?', lid); if (!g || !l || g.status !== 'done') return null;
+  if (guideEmpty(g.json)) { run("UPDATE guides SET status='unread', error=? WHERE id=?", 'الدليل طلع فاضي (الملف ماتقراش)', gid); unreadTell({ lecture_id: lid, lfile_id: g.lfile_id, title: g.title }, 'الدليل طلع فاضي، الملف ماتقراش').catch(() => null); return null; } // v2.46.14 never an empty guide
   run('UPDATE guides SET lecture_id=COALESCE(lecture_id,?) WHERE id=?', lid, gid);
   run('UPDATE lectures SET guide_id=?, ai_sum=?, sum_path=? WHERE id=?', gid, g.json, g.pub_path, lid);
   let hasQ = true; try { hasQ = (JSON.parse(g.json || '{}').mcqs || []).length > 0; } catch { /* */ } // v2.45 «تنظيف + تلخيص» has no questions → the doctor still sends the questions file
@@ -535,4 +570,4 @@ async function askQuestions(ids) { const bot = require('./bot'), L = require('./
 // v2.46 the clean file was fixed (a missed logo): the slide pictures of the guide are made again from it, no AI (the explanations stay)
 async function reslide(gid, buf, name, mime) { ensure(); const g = get(gid); if (!g || g.status !== 'done' || !g.dir) return null; fs.mkdirSync(g.dir, { recursive: true });
   for (const f of fs.readdirSync(g.dir).filter(f => /^s-\d+\.(jpg|png)$/.test(f))) fs.unlinkSync(path.join(g.dir, f)); await slidesOf(buf, name, mime, g.dir); return rerender(gid); }
-module.exports = { qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };
+module.exports = { guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };

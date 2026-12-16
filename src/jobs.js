@@ -161,10 +161,11 @@ async function offsite(file, coreFile) {
   const enc = b => { const c = require('node:crypto'), salt = c.randomBytes(16), iv = c.randomBytes(12), k = c.scryptSync(pass, salt, 32), ci = c.createCipheriv('aes-256-gcm', k, iv), ct = Buffer.concat([ci.update(b), ci.final()]); return Buffer.concat([Buffer.from('VMX1'), salt, iv, ci.getAuthTag(), ct]); };
   for (const [f, name0, cap0] of parts) {
     const name = pass ? name0 + '.enc' : name0, cap = pass ? cap0.split('\n')[0] + '\n🔐 متشفرة بباسورد النسخ الاحتياطي. لفكها: node scripts/decrypt-backup.js الملف' : cap0;
-    const gz0 = zlib.gzipSync(fs.readFileSync(f), { level: 9 }), gz = pass ? enc(gz0) : gz0; status.size += gz.length;
+    const gz0 = await require('node:util').promisify(zlib.gzip)(await fs.promises.readFile(f), { level: 6 }), gz = pass ? enc(gz0) : gz0; status.size += gz.length; // v2.46.14 off the main thread (level 9 froze the server for seconds)
     for (const chat of to) {
       if (gz.length > LIMIT) { await bot.send(chat, `⚠️ النسخة الاحتياطية ${name} حجمها ${(gz.length / 1048576).toFixed(0)} ميجا، أكبر من حد تليجرام (50). محفوظة على السيرفر بس.`); continue; }
       if (await bot.sendFile('sendDocument', 'document', chat, gz, name, cap, pass ? 'application/octet-stream' : 'application/gzip')) status.ok++;
+      else status.err = String((bot.lastError && bot.lastError()) || 'تليجرام مارجّعش سبب').slice(0, 300); // v2.46.14 why it failed
     }
   }
   run("INSERT INTO settings(key,value) VALUES('offsite_backup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(status));
@@ -218,6 +219,7 @@ async function tickOne() {
     try { await doctorQDigest(); } catch (e) { console.error('doctor question digest', e); }
     try { await require('./feedback').tick(); } catch (e) { console.error('fb tick', e); }
     try { await require('./modules').tick(); } catch (e) { console.error('modules tick', e); }
+    try { const k = 'last_mpask'; if (Date.now() - Number(last(k) || 0) > 30 * 60e3) { mark(k, String(Date.now())); await require('./modules').askPlace(); } } catch (e) { console.error('module ask', e.message); } // v2.46.14
     try { const c = require('./cleanup').tick(); if (c) console.log('cleanup', JSON.stringify(c)); } catch (e) { console.error('cleanup', e.message); } // v2.46.12 nightly
     try { await require('./leaders').tick(); } catch (e) { console.error('leaders tick', e); }
     try { await require('./nxverify').tellNew(); } catch (e) { console.error('nerdio check', e.message); } // v2.46.7
