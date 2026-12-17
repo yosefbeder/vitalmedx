@@ -27,7 +27,7 @@ function endLines(j) {
       out.push({ t: `${i + 1}. ${q.q}`, k: 'q' }); (q.options || []).forEach((o, k) => out.push({ t: `${L8[k]}. ${o}`, k: 'o' })); }); }
   if (cases.length) { out.push({ t: cases.length > 1 ? 'Cases' : 'Case', k: 'h', page: true });
     cases.forEach((c, i) => { out.push({ t: `Case ${i + 1}: ${c.scenario}`, k: 'q' }); (c.questions || []).forEach((q, k) => out.push({ t: `${k + 1}) ${q}`, k: 'o' })); }); }
-  if ((j.focus_ar || []).length) { out.push({ t: 'ركزوا على الحاجات دي', k: 'h', rtl: true, page: true }); j.focus_ar.forEach(x => out.push({ t: x, k: 'ar' })); }
+  if ((j.focus_ar || []).length) { out.push({ t: 'ركّز على هذه النقاط', k: 'h', rtl: true, page: true }); j.focus_ar.forEach(x => out.push({ t: x, k: 'ar' })); }
   if (mcq.length || cases.length) { out.push({ t: 'Answers', k: 'h', page: true });
     mcq.forEach((q, i) => out.push({ t: `${i + 1}. ${q.answer || '?'}${q.why ? ` · ${q.why}` : ''}`, k: 'a' }));
     cases.forEach((c, i) => out.push({ t: `Case ${i + 1}: ${(c.answers || []).map((a, k) => `${k + 1}) ${a}`).join(' · ')}`, k: 'a' })); }
@@ -89,6 +89,48 @@ async function buildPdf(orig, j, out) {
     if (endF) list.push(endF);
     await sh('pdfunite', [...list, out], { timeout: 600e3 });
     return { pages: n, added: list.length - n };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+// v2.46.19 the platform copy (students / Nerdio): a first page with the logo, the academy, the title, the verse and the Telegram contact,
+// then the same pages with the logo as a light watermark and a small line (logo · academy · Telegram) at the bottom of every page. The doctor copy stays clean.
+function coverHtml(b, w, h) {
+  const H = require('./htmlpdf'), [main, acc] = H.THEMES[b.theme] || H.THEMES.navy, s = Math.min(w, h), base = Math.max(10, Math.min(18, s / 34));
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>@page{size:${w}pt ${h}pt;margin:0}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+html,body{margin:0;padding:0;width:${w}pt;height:${h}pt;overflow:hidden}body{font-family:${FONTS};background:${main};color:#fff;position:relative}body:after{content:'';position:absolute;left:0;right:0;bottom:0;height:${(s * 0.025).toFixed(0)}pt;background:${acc}}
+.box{position:absolute;inset:${(s * 0.08).toFixed(0)}pt;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:${(base * 0.9).toFixed(1)}pt}
+.logo{height:${(s * 0.2).toFixed(0)}pt;max-width:${(w * 0.45).toFixed(0)}pt;object-fit:contain;background:#fff;border-radius:${(s * 0.02).toFixed(0)}pt;padding:${(s * 0.012).toFixed(0)}pt}
+.brand{font-size:${(base * 1.15).toFixed(1)}pt;font-weight:700;letter-spacing:.04em;color:${acc}}
+h1{margin:0;font-size:${(base * 2.1).toFixed(1)}pt;line-height:1.25;unicode-bidi:plaintext}
+.kind{display:inline-block;background:${acc};color:${main};font-weight:700;border-radius:99pt;padding:.25em 1.1em;font-size:${base.toFixed(1)}pt}
+.chips{display:flex;gap:.5em;flex-wrap:wrap;justify-content:center}.chip{border:1px solid rgba(255,255,255,.55);color:#fff;border-radius:99pt;padding:.25em 1em;font-size:${(base * 0.9).toFixed(1)}pt}
+.verse{font-family:${AFONTS};font-size:${(base * 0.95).toFixed(1)}pt;color:#e8edf5;margin-top:${(base * 1.2).toFixed(1)}pt}
+.tg{font-size:${(base * 0.9).toFixed(1)}pt;color:#fff;opacity:.9}</style></head><body><div class="box">
+${b.logo ? `<img class="logo" src="${b.logo}">` : ''}${b.brand ? `<div class="brand">${esc(b.brand)}</div>` : ''}
+<h1 dir="${ar(b.title) ? 'rtl' : 'ltr'}">${esc(b.title || '')}</h1><div class="chips"><span class="kind">Lecture + Questions</span>${(b.chips || []).filter(Boolean).map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div>
+<div class="verse" dir="rtl">🤍 ${esc(b.verse || '')}</div>${b.contact ? `<div class="tg" dir="rtl">للتواصل على تليجرام: <span dir="ltr">${esc(b.contact)}</span></div>` : ''}
+</div></body></html>`;
+}
+function overlayHtml(b, w, h) {
+  const s = Math.min(w, h), fh = Math.max(9, Math.min(16, s / 40));
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>@page{size:${w}pt ${h}pt;margin:0}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+html,body{margin:0;padding:0;width:${w}pt;height:${h}pt;overflow:hidden;background:transparent}body{font-family:${FONTS};position:relative}
+.wm{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}.wm img{width:${(s * 0.55).toFixed(0)}pt;max-height:${(s * 0.55).toFixed(0)}pt;object-fit:contain;opacity:.06;transform:rotate(-18deg)}
+.ft{position:absolute;bottom:${(fh * 0.3).toFixed(1)}pt;right:${(fh * 0.3).toFixed(1)}pt;opacity:.8;display:flex;align-items:center;gap:${(fh * 0.4).toFixed(1)}pt;background:rgba(255,255,255,.85);border-radius:99pt;padding:${(fh * 0.12).toFixed(1)}pt ${(fh * 0.7).toFixed(1)}pt;font-size:${(fh * 0.62).toFixed(1)}pt;color:#33415c;white-space:nowrap}
+.ft img{height:${(fh * 0.95).toFixed(1)}pt;object-fit:contain}</style></head><body>
+${b.logo ? `<div class="wm"><img src="${b.logo}"></div>` : ''}${b.brand || b.contact || b.logo ? `<div class="ft">${b.logo ? `<img src="${b.logo}">` : ''}${b.brand ? `<b>${esc(b.brand)}</b>` : ''}${b.contact ? `<span dir="ltr">✈️ Telegram: ${esc(b.contact)}</span>` : ''}</div>` : ''}
+</body></html>`;
+}
+async function brandPdf(src, out, b) {
+  const H = require('./htmlpdf'), { n, w, h } = await pdfPages(src); if (!n) throw new Error('مقدرتش أقرا الملف');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmb-'));
+  try {
+    const cover = path.join(dir, 'cover.pdf'), ov = path.join(dir, 'ov.pdf'), body = path.join(dir, 'body.pdf');
+    fs.writeFileSync(cover, await H.render(coverHtml(b, w, h))); fs.writeFileSync(ov, await H.render(overlayHtml(b, w, h)));
+    // qpdf exits 3 on warnings with a good file; without qpdf (an old image) the first page still goes, the pages stay as they are
+    let laid = true; await sh('qpdf', [src, '--overlay', ov, '--repeat=1', '--', body], { timeout: 600e3 }).catch(e => { if (!fs.existsSync(body)) { laid = false; console.error('brand overlay', e.message); } });
+    await sh('pdfunite', [cover, laid ? body : src, out], { timeout: 600e3 });
+    return { pages: n + 1, laid };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -194,4 +236,4 @@ function buildPptxBuf(buf, j) {
 }
 async function buildPptx(orig, j, out) { const r = buildPptxBuf(fs.readFileSync(orig), j); fs.writeFileSync(out, r.buf); return r; }
 
-module.exports = { blocksOf, buildPdf, buildPptx, buildPptxBuf, pageHtml, checkLines, endLines, plan, pdfPages, unzip, zip };
+module.exports = { brandPdf, coverHtml, overlayHtml, blocksOf, buildPdf, buildPptx, buildPptxBuf, pageHtml, checkLines, endLines, plan, pdfPages, unzip, zip };

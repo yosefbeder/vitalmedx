@@ -9,6 +9,8 @@ RUN apk add --no-cache libreoffice-impress libreoffice-writer || apk add --no-ca
 # LibreOffice Draw turns a picture into a PDF page
 RUN apk add --no-cache tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-ara || apk add --no-cache tesseract-ocr || true
 RUN apk add --no-cache libreoffice-draw || true
+# v2.46.19 the platform copy of «Lecture + Questions»: the logo + the Telegram contact laid on every page of the doctor's file
+RUN apk add --no-cache qpdf || true
 WORKDIR /app
 COPY package.json ./
 COPY src ./src

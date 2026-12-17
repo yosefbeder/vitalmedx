@@ -95,20 +95,20 @@ function salvage(t) {
 }
 const parse = t => parse0(t);
 const RULES = `Use ONLY what is in the lecture. Never add facts from outside. Never write any university, college, country, city or person name (no doctor names). Keep every number, dose and value exactly as written.
-Medical content in clear English (medical terms always in English). Coaching notes in Egyptian Arabic like a good tutor («ركزوا كويس على ...»، «دي بتيجي في الامتحان كتير»، «متلخبطوش بين ... و ...»), medical terms in English inside the Arabic sentence.`;
+Medical content in clear English (medical terms always in English). Coaching notes in light, simple Arabic that every Arab student understands (simple Modern Standard Arabic close to everyday speech, never heavy dialect, never stiff classical), like a good tutor («ركّز جيدًا على ...»، «هذه النقطة تأتي كثيرًا في الامتحان»، «لا تخلط بين ... و ...»), medical terms in English inside the Arabic sentence.`;
 // v2.41 the full guide explains, it doesn't restate: the why behind every slide, drug tables, figure notes (doctor's review of v2.40)
 const RULES_FULL = `Keep EVERY fact written on the slides (never drop information). Do not just restate the slide: explain it like a good tutor in class: WHY it happens (mechanism, physiology behind it), HOW it connects to the slide before, and what it means clinically. You may add the standard textbook explanation needed to understand a terse slide; never add unrelated topics, never contradict the slide, never invent numbers or doses.
 Drugs: whenever a slide lists drugs, give a small table (drug / class · mechanism · main use · key side effect or contraindication) using only well-established facts.
 Figures: when a slide's picture or diagram matters, describe what to look at in it in one line starting with "Figure:".
 Never write any university, college, country, city or person name (no doctor names). Keep every number, dose and value exactly as written.
-Medical content in clear English (medical terms always in English). Coaching notes in Egyptian Arabic like a good tutor («ركزوا كويس على ...»، «دي بتيجي في الامتحان كتير»، «متلخبطوش بين ... و ...»), medical terms in English inside the Arabic sentence.`;
+Medical content in clear English (medical terms always in English). Coaching notes in light, simple Arabic that every Arab student understands (simple Modern Standard Arabic close to everyday speech, never heavy dialect, never stiff classical), like a good tutor («ركّز جيدًا على ...»، «هذه النقطة تأتي كثيرًا في الامتحان»، «لا تخلط بين ... و ...»), medical terms in English inside the Arabic sentence.`;
 // v2.45 the owner: «شرح خفيف جنب السلايد، مش مرجع». The note beside each slide only makes the slide clear:
-//  2-3 short lines in Egyptian Arabic, an extra fact only when the student needs it to understand the slide. Nothing the doctor would feel is "more than he teaches".
+//  2-3 short lines in light simple Arabic, an extra fact only when the student needs it to understand the slide. Nothing the doctor would feel is "more than he teaches".
 const RULES_LIGHT = `This is a LIGHT companion note beside each slide, NOT a reference book. The doctor teaches from the slide; your note only makes the slide clear for the student.
 - Write the note ("text") in clear, simple medical English: 2-3 short lines. A clear slide gets one line or nothing.
 - Explain only what is on the slide: an unclear word, an abbreviation, what an arrow / a diagram means, how two points on the slide connect.
 - Add a fact from outside the slide ONLY if the student cannot understand the slide without it. Never add advanced details, extra topics, numbers or doses that are not on the slide.
-- Egyptian Arabic ONLY where a point really needs it to be understood (one short sentence, medical terms in English) — put it in focus_ar, not in the English note.
+- light simple Arabic ONLY where a point really needs it to be understood (one short sentence, medical terms in English) — put it in focus_ar, not in the English note.
 - A small table only when the slide compares / classifies things or lists drugs. When the slide's picture or diagram matters, add one line starting with "Figure:" saying what to look at in it.
 - "points": at most 3 very short English points, only when they help.
 - Never write any university, college, country, city or person name (no doctor names). Keep every number written on the slide exactly as written.`;
@@ -137,7 +137,7 @@ const rulesText = () => String(setting('sum_rules') || '').trim().slice(0, RULES
 // v2.45 what the owner asked for, written in the instructions file once (only if it's empty) so he can change it any time from the dashboard
 const DEF_RULES = `- الشرح جنب كل سلايد بالإنجليزي الطبي البسيط: سطرين أو تلاتة بس، بيوضّح السلايد مش مرجع.
 - معلومة من بره السلايد بس لو الطالب محتاجها عشان يفهم السلايد، ومفيش حاجات advanced زيادة.
-- العامية المصري بس في النقطة اللي محتاجة توضيح فعلًا (جملة قصيرة في «ركّز هنا»).
+- العربي الخفيف (فصحى بسيطة يفهمها كل الطلبة) بس في النقطة اللي محتاجة توضيح فعلًا (جملة قصيرة في «ركّز هنا»).
 - جدول بس لو السلايد فيه مقارنة أو تقسيم أو أدوية، وسطر «Figure:» لو الرسمة اللي في السلايد مهمة.
 - السلايد الواضح ياخد سطر واحد أو مفيش شرح خالص.
 - الـ High-yield من 7 لـ 10 نقط قصيرة بس.
@@ -179,7 +179,7 @@ function notesPrompt(part, title) {
   content.push({ type: 'text', text: `Lecture: «${title}». These are slides ${part[0].n} to ${part[part.length - 1].n}. A doctor will explain the lecture from a file where each slide is on the left and YOUR short note is on the right; students study from the same file.
 ${RULES_LIGHT}
 ${STYLE_LIGHT}
-For EVERY slide above write: a short English heading, the light note ("text", simple English, 2-3 lines), a table / "Figure:" line only when needed, points only if they help, and focus_ar (Egyptian Arabic) only when a point really needs it.
+For EVERY slide above write: a short English heading, the light note ("text", simple English, 2-3 lines), a table / "Figure:" line only when needed, points only if they help, and focus_ar (light simple Arabic) only when a point really needs it.
 Return JSON only: {"slides":[{"n":${part[0].n},"heading":"...","text":"optional","points":["..."],"table":{"head":[".."],"rows":[[".."]]},"focus_ar":"optional"}]}` });
   return content;
 }
@@ -235,11 +235,11 @@ const Q_COUNTS_DEF = [[12, 12, 2], [30, 18, 2], [50, 25, 3], [9999, 30, 4]];
 function qCounts() { try { const v = JSON.parse(setting('q_counts') || 'null'); if (Array.isArray(v) && v.length && v.every(r => Array.isArray(r) && r.length === 3 && r.every(x => Number(x) >= 0))) return v.map(r => r.map(Number)).sort((a, b) => a[0] - b[0]); } catch { /* default */ } return Q_COUNTS_DEF; }
 const counts = n => { const t = qCounts(), r = t.find(x => n <= x[0]) || t[t.length - 1]; return [r[1], r[2]]; };
 // v2.46.10 questions INSIDE the lecture: after each part (a topic, a few slides), 1-2 MCQs on that part only, to tie it together while the doctor explains
-const CHECKS = nPages => `checks: split the lecture into its natural parts (by topic, about every ${nPages > 40 ? '6-8' : '4-6'} slides; never cut a topic in the middle: \"after\" must be the slide right before a NEW topic starts, never between two slides that explain the same thing). After the LAST slide of each part put 1 or 2 MCQs (or one short clinical mini-case question when the part is clinical) about THAT part only, testing understanding in the exam's style. "after" is the number of the last slide of the part. These are different from the end MCQs (never the same question). Each with the answer letter and a one-line "why".`;
+const CHECKS = nPages => `checks: split the lecture into its natural parts (by topic, about every ${nPages > 40 ? '10-12' : '8-10'} slides, so a lecture has only a few parts; never cut a topic in the middle: \"after\" must be the slide right before a NEW topic starts, never between two slides that explain the same thing). After the LAST slide of each part put exactly ONE MCQ (or one short clinical mini-case question when the part is clinical) about THAT part only, testing understanding in the exam's style. "after" is the number of the last slide of the part. These are different from the end MCQs (never the same question). Each with the answer letter and a one-line "why".`;
 const CHECKS_JSON = `"checks":[{"after":5,"part":"short topic name","mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":".."}]}]`;
 function cleanChecks(j, nPages) { const okQ = x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim()) && 'ABCDEFGH'.indexOf(String(x.answer).trim().toUpperCase()) < x.options.length;
   const seen = new Set((j.mcqs || []).map(m => String(m.q || '').trim().toLowerCase()));
-  j.checks = (Array.isArray(j.checks) ? j.checks : []).map(c => ({ after: Math.round(Number(c && c.after)), part: String((c && c.part) || '').slice(0, 80), mcqs: (c && c.mcqs || []).filter(okQ).filter(m => !seen.has(String(m.q).trim().toLowerCase())).slice(0, 2).map(m => ({ ...m, answer: String(m.answer).trim().toUpperCase() })) }))
+  j.checks = (Array.isArray(j.checks) ? j.checks : []).map(c => ({ after: Math.round(Number(c && c.after)), part: String((c && c.part) || '').slice(0, 80), mcqs: (c && c.mcqs || []).filter(okQ).filter(m => !seen.has(String(m.q).trim().toLowerCase())).slice(0, 1).map(m => ({ ...m, answer: String(m.answer).trim().toUpperCase() })) }))
     .filter(c => c.after >= 1 && (!nPages || c.after <= nPages) && c.mcqs.length).sort((a, b) => a.after - b.after).filter((c, i, a) => !i || c.after !== a[i - 1].after);
   return j; }
 const HY = 'high_yield: 7 to 10 SHORT points only (one line each, the things a student must remember before the exam). Never more than 10.';
@@ -253,9 +253,9 @@ Write about ${q} MCQs (more or fewer only if the lecture clearly needs it; answe
 ${MCQ_RULES}
 ${mixText(q, mix)}
 ${CHECKS(nPages || slides.length)}
-focus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page: the most important things and the common confusions of THIS lecture.
+focus_ar: exactly 5 light simple Arabic lines for the «ركزوا على الحاجات دي» page: the most important things and the common confusions of THIS lecture.
 ${HY}
-Return JSON only: {"title":"lecture title","intro_ar":"one Egyptian Arabic sentence about the lecture","high_yield":["7-10 short points, English"],"focus_ar":["3-5 Egyptian Arabic lines: what to focus on, common confusions"],${slides.length ? '' : '"sections":[{"heading":"..","text":"..","points":[".."],"table":{"head":[".."],"rows":[[".."]]},"focus_ar":".."}],'}"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}],${CHECKS_JSON}}`;
+Return JSON only: {"title":"lecture title","intro_ar":"one light simple Arabic sentence about the lecture","high_yield":["7-10 short points, English"],"focus_ar":["3-5 light simple Arabic lines: what to focus on, common confusions"],${slides.length ? '' : '"sections":[{"heading":"..","text":"..","points":[".."],"table":{"head":[".."],"rows":[[".."]]},"focus_ar":".."}],'}"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}],${CHECKS_JSON}}`;
   const j = await ask(SYS_Q, [{ type: 'text', text: ask1 }], 16000, meter, qm);
   if (Array.isArray(j.high_yield)) j.high_yield = j.high_yield.slice(0, 10);
   j.mcqs = (j.mcqs || []).filter(x => x && x.q && (x.options || []).length >= 2 && /^[A-H]$/i.test(String(x.answer || '').trim()) && 'ABCDEFGH'.indexOf(String(x.answer).trim().toUpperCase()) < x.options.length).map(x => ({ ...x, answer: String(x.answer).trim().toUpperCase() }));
@@ -267,7 +267,7 @@ const SYS_Q = 'You are a careful medical educator who writes accurate exam quest
 // v2.45 «تنظيف + تلخيص» (no questions): only the intro, the high-yield points and the focus lines after the slides
 async function summaryOnly(title, slides, text, meter, qm) {
   const notes = slides.map(s => `#${s.n} ${s.heading || ''}: ${[s.text, ...(s.points || [])].filter(Boolean).join(' | ')}`).join('\n').slice(0, 60000);
-  const j = await ask(SYS_Q, [{ type: 'text', text: `Lecture: «${title}».\n\nNotes of the slides:\n${notes}\n\nText of the lecture file:\n${String(text || '').slice(0, 40000)}\n\n${RULES}\n${slides.length ? '' : 'There are no slide pictures: also write a light explanation as 4 to 10 short sections (simple English, 2-3 lines each; Egyptian Arabic only where a point needs it).\n'}${HY}\nfocus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page.\nNO questions in this file.\nReturn JSON only: {"title":"..","intro_ar":"..","high_yield":[".."],"focus_ar":[".."]${slides.length ? '' : ',"sections":[{"heading":"..","text":"..","points":[".."]}]'}}` }], 4000, meter, qm);
+  const j = await ask(SYS_Q, [{ type: 'text', text: `Lecture: «${title}».\n\nNotes of the slides:\n${notes}\n\nText of the lecture file:\n${String(text || '').slice(0, 40000)}\n\n${RULES}\n${slides.length ? '' : 'There are no slide pictures: also write a light explanation as 4 to 10 short sections (simple English, 2-3 lines each; light simple Arabic only where a point needs it).\n'}${HY}\nfocus_ar: exactly 5 light simple Arabic lines for the «ركزوا على الحاجات دي» page.\nNO questions in this file.\nReturn JSON only: {"title":"..","intro_ar":"..","high_yield":[".."],"focus_ar":[".."]${slides.length ? '' : ',"sections":[{"heading":"..","text":"..","points":[".."]}]'}}` }], 4000, meter, qm);
   j.high_yield = (j.high_yield || []).slice(0, 10); j.mcqs = []; j.cases = []; j.noq = true; return j;
 }
 // v2.41 «أسئلة بس» (the default) or «تلخيص وأسئلة»: academy setting, a university can differ, a batch can differ (batch > university > academy)
@@ -299,9 +299,9 @@ This file is QUESTIONS ONLY (the students study the slides with the doctor's vid
 ${MCQ_RULES}
 ${mixText(q, mix)}
 ${CHECKS(nPages)}
-focus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page: the most important things and the common confusions of THIS lecture.
+focus_ar: exactly 5 light simple Arabic lines for the «ركزوا على الحاجات دي» page: the most important things and the common confusions of THIS lecture.
 If the file has NO medical teaching content to ask about (only a timetable / list of sessions or lectures, an index, a schedule, an announcement, or empty / unreadable pages), do not invent questions about it: return only {"no_content":true,"why":"short reason in English"}.
-Return JSON only: {"title":"lecture title","intro_ar":"one Egyptian Arabic sentence about the lecture","focus_ar":[".."],"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}],${CHECKS_JSON}}`;
+Return JSON only: {"title":"lecture title","intro_ar":"one light simple Arabic sentence about the lecture","focus_ar":[".."],"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}],${CHECKS_JSON}}`;
 }
 const NO_CONTENT = 'الملف مفيهوش محتوى علمي يتعمل عليه أسئلة (جدول أو فهرس أو صفحات ماتقريتش). اتبعت من غير أسئلة';
 async function qOnly(title, text, nPages, meter, mix, qm = null) {
@@ -347,7 +347,10 @@ async function render(g, j, meta) {
   try { if (fs.existsSync(stem0 + '-doctor.pptx')) fs.unlinkSync(stem0 + '-doctor.pptx'); } catch { /* */ }
   // v2.46.17 «Lecture + Questions»: the doctor's file exactly as it is (same pages, same size), the questions added as pages of the same size
   let qok = false; if (j.qonly && orig && fs.existsSync(orig)) { const Q = require('./qfile');
-    try { await Q.buildPdf(orig, j, stem0 + '-doctor.pdf'); fs.copyFileSync(stem0 + '-doctor.pdf', stem0 + '-platform.pdf'); qok = true; } catch (e) { console.error('guide q-pages', e.message); } } // a locked / broken PDF → the old way below
+    try { await Q.buildPdf(orig, j, stem0 + '-doctor.pdf'); qok = true;
+      // v2.46.19 the platform copy is never the doctor's clean copy: a first page + the logo + the Telegram contact (only if that fails, the clean copy)
+      const br = AC.brandOf(), title = require('./clean').cleanTitle(j.title || g.title || '');
+      try { await Q.brandPdf(stem0 + '-doctor.pdf', stem0 + '-platform.pdf', { ...br, title, chips: (meta && meta.chips) || [], verse: H.verseFor(String(g.id) || title) }); } catch (e) { console.error('guide brand', e.message); fs.copyFileSync(stem0 + '-doctor.pdf', stem0 + '-platform.pdf'); } } catch (e) { console.error('guide q-pages', e.message); } } // a locked / broken PDF → the old way below
   if (qok) {
     // the owner chose the PDF way for every file (a PowerPoint comes back as a PDF of its own slides + the question pages)
     return { doc_path: stem0 + '-doctor.pdf', pub_path: stem0 + '-platform.pdf' }; }
@@ -452,7 +455,7 @@ async function batchStart(id, sl, title, opts, o) {
 function wrapPrompt(title, slides, text, nPages, mix = mixFor(null)) { // same words as wrapUp (kept in one place)
   const [q, c] = counts(nPages || Math.ceil((text || '').length / 1200));
   const notes = slides.map(s => `#${s.n} ${s.heading || ''}: ${[s.text, ...(s.points || [])].filter(Boolean).join(' | ')}`).join('\n').slice(0, 60000);
-  return `Lecture: «${title}».\n\nExplanation of the slides:\n${notes}\n\nText of the lecture file:\n${String(text || '').slice(0, 60000)}\n\n${RULES}\n${slides.length ? '' : 'There are no slide pictures: also write the explanation itself as 4 to 10 sections.\n'}${STYLE}\nWrite about ${q} MCQs (answer clearly stated in the lecture, a short "why") and ${c} clinical case${c > 1 ? 's' : ''} with 2-4 questions each and their answers.\n${MCQ_RULES}\n${mixText(q, mix)}\n${CHECKS(nPages || slides.length)}\nfocus_ar: exactly 5 Egyptian Arabic lines for the «ركزوا على الحاجات دي» page.\nReturn JSON only: {"title":"lecture title","intro_ar":"..","high_yield":[".."],"focus_ar":[".."],${slides.length ? '' : '"sections":[{"heading":"..","text":"..","points":[".."]}],'}"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}],${CHECKS_JSON}}`;
+  return `Lecture: «${title}».\n\nExplanation of the slides:\n${notes}\n\nText of the lecture file:\n${String(text || '').slice(0, 60000)}\n\n${RULES}\n${slides.length ? '' : 'There are no slide pictures: also write the explanation itself as 4 to 10 sections.\n'}${STYLE}\nWrite about ${q} MCQs (answer clearly stated in the lecture, a short "why") and ${c} clinical case${c > 1 ? 's' : ''} with 2-4 questions each and their answers.\n${MCQ_RULES}\n${mixText(q, mix)}\n${CHECKS(nPages || slides.length)}\nfocus_ar: exactly 5 light simple Arabic lines for the «ركزوا على الحاجات دي» page.\nReturn JSON only: {"title":"lecture title","intro_ar":"..","high_yield":[".."],"focus_ar":[".."],${slides.length ? '' : '"sections":[{"heading":"..","text":"..","points":[".."]}],'}"mcqs":[{"q":"..","options":["..",".."],"answer":"A","why":"..","level":"easy"}],"cases":[{"scenario":"..","questions":[".."],"answers":[".."]}],${CHECKS_JSON}}`;
 }
 const wrapReq = ctx => ({ id: 'wrap', system: sysOf(SYS_Q), content: [{ type: 'text', text: wrapPrompt(ctx.title, ctx.slides || [], ctx.text, ctx.pages.length, ctx.mix || mixFor(null)) }], maxTokens: 16000 });
 async function batchTick() {
@@ -463,6 +466,11 @@ async function batchTick() {
   // v2.40 platform copies made before the lighter watermark were 5-15 MB: make them again (no AI, one per run)
   try { const big = all("SELECT id, pub_path, dir FROM guides WHERE status='done' AND reused_from IS NULL AND pub_path IS NOT NULL AND COALESCE(mode,'')<>'v240' ORDER BY id DESC LIMIT 20").find(g => { try { return fs.statSync(g.pub_path).size > 5e6 && g.dir && fs.existsSync(g.dir); } catch { return false; } });
     if (big) { await rerender(big.id); run("UPDATE guides SET mode='v240' WHERE id=?", big.id); for (const l of all('SELECT id FROM lectures WHERE guide_id=?', big.id)) run('UPDATE lectures SET sum_path=? WHERE id=?', get(big.id).pub_path, l.id); } } catch (e) { console.error('guide shrink', e.message); }
+  // v2.46.19 «Lecture + Questions» made by 2.46.17/18: the platform copy was the doctor's clean copy (no first page, no logo, no contact) → made again from it (no AI, 3 per run)
+  try { let tried = []; try { tried = JSON.parse(setting('v24619_brand') || '[]'); } catch { /* */ } const same = g => { try { return g.doc_path !== g.pub_path && fs.statSync(g.doc_path).size === fs.statSync(g.pub_path).size; } catch { return false; } };
+    for (const g of all("SELECT * FROM guides WHERE status='done' AND doc_path IS NOT NULL AND pub_path IS NOT NULL AND created_at>=? ORDER BY id DESC LIMIT 200", Date.now() - 30 * 864e5).filter(g => isQ(g) && !tried.includes(g.id) && same(g)).slice(0, 3)) {
+      tried.push(g.id); run("INSERT INTO settings(key,value) VALUES('v24619_brand',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(tried.slice(-500)));
+      await rebrand(g).catch(e => console.error('guide rebrand', g.id, e.message)); } } catch (e) { console.error('guide rebrand', e.message); }
   for (const g of all("SELECT * FROM guides WHERE status='batch' AND batch_id IS NOT NULL ORDER BY id LIMIT 5")) {
     const ctx = JSON.parse(g.ctx || '{}'), meter = { ref: g.title };
     try {
@@ -518,6 +526,11 @@ function diffNote(a, b) {
   return out.join('\n');
 }
 // the platform copy again (new logo / style / name) from the saved slides + text, no AI
+// v2.46.19 only the platform copy, from the doctor's «Lecture + Questions» PDF: first page + logo + Telegram contact (no AI)
+async function rebrand(g) { const Q = require('./qfile'), H = require('./htmlpdf'), AC = require('./autocoord'), f = g.lfile_id ? one('SELECT subject_name, subject_id, type FROM lfiles WHERE id=?', g.lfile_id) : null;
+  const chips = f ? [f.subject_name || (f.subject_id ? (one('SELECT name FROM subjects WHERE id=?', f.subject_id) || {}).name : null), f.type === 'practical' ? 'Practical' : f.type === 'revision' ? 'Revision' : null].filter(Boolean) : [];
+  const title = require('./clean').cleanTitle(g.title || ''), tmp = g.pub_path + '.new.pdf'; let j = {}; try { j = JSON.parse(g.json || '{}'); } catch { /* */ }
+  await Q.brandPdf(g.doc_path, tmp, { ...AC.brandOf(), title: require('./clean').cleanTitle(j.title || title), chips, verse: H.verseFor(String(g.id)) }); fs.renameSync(tmp, g.pub_path); return true; }
 async function rerender(id) { const g = get(id); if (!g || g.status !== 'done') throw err('الدليل مش جاهز'); const j = JSON.parse(g.json); const p = await render(g, j, {}); run('UPDATE guides SET doc_path=?, pub_path=? WHERE id=?', p.doc_path, p.pub_path, id); return get(id); }
 
 async function unreadTell(opts, why, tail = 'لحد ما توصل نسخة تتقري: مفيش دليل، والمقارنة بالعين.') {
@@ -597,4 +610,4 @@ async function askQuestions(ids) { const bot = require('./bot'), L = require('./
 // v2.46 the clean file was fixed (a missed logo): the slide pictures of the guide are made again from it, no AI (the explanations stay)
 async function reslide(gid, buf, name, mime) { ensure(); const g = get(gid); if (!g || g.status !== 'done' || !g.dir) return null; fs.mkdirSync(g.dir, { recursive: true });
   for (const f of fs.readdirSync(g.dir).filter(f => /^[sh]-\d+\.(jpg|png)$/.test(f))) fs.unlinkSync(path.join(g.dir, f)); await slidesOf(buf, name, mime, g.dir); return rerender(gid); }
-module.exports = { docOut, guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };
+module.exports = { rebrand, docOut, guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };

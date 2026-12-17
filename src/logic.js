@@ -291,6 +291,9 @@ function coordinatorStatsOld(id, w = defWin()) {
 const SUP_ITEMS = { tasks: 'المهام (سرعة الاستجابة في أوقات الشغل)', team: 'أداء التيم (متوسط تقييم المتابعين)', problems: 'مشاكل الطلبة المفتوحة', reports: 'التقرير اليومي', meet: 'الالتزام بالميتنج' };
 const SUP_V1_W = { team: 35, files: 15, dash: 15, problems: 15, reports: 10, meet: 10 };
 const SUP_ITEMS_V1 = { team: 'أداء التيم (متوسط نقط ماسكين الدفعات)', files: 'مراجعة الملفات المرسلة وملفات الليدرز المتأخرة', dash: 'مراجعة الداشبورد ومهام اليوم', problems: 'مشاكل الطلبة المفتوحة', reports: 'التقرير اليومي', meet: 'الميتنج الأسبوعي' };
+// v2.46.19 the followers' score turned off in settings → «أداء التيم» isn't counted at all (it used to count as 0 of 25): the rest is out of 100
+function supTotal(s, W, team) { const off = team == null && W.team > 0, sum = Object.keys(W).filter(k => !(off && k === 'team')).reduce((a, k) => a + (s[k] ?? 0), 0);
+  if (off) s.team_off = true; return Math.round(clamp((off ? sum * 100 / (100 - W.team) : sum) + (s.adj || 0), 0, 100)); }
 function supervisorStats(id, w = defWin()) { // v2.46.8 the same system as the follower (from the day it started); older months keep the old one
   if (coordV1(w)) return supervisorStatsV1(id, w);
   const bids = all('SELECT id FROM batches WHERE supervisor_id=?', id).map(r => r.id), W = weights('supervisor'), month = scoreMonth(w), adj = itemAdj(id, month), CT = require('./coordtasks'), w2 = { from: Math.max(w.from, v2From()), to: w.to };
@@ -304,7 +307,7 @@ function supervisorStats(id, w = defWin()) { // v2.46.8 the same system as the f
   const sc = {}; for (const k of Object.keys(auto)) sc[k] = auto[k] == null ? null : k === 'tasks' ? Math.max(-W.tasks / 2, Math.min(W[k], auto[k] + (adj[k] || 0))) : clamp(auto[k] + (adj[k] || 0), 0, W[k]);
   sc.auto = auto; const s = finishScore(sc, 'supervisor', id, w);
   if (s.meet_pct == null) s.meet = W.meet * 0.6; s.meet_auto = s.meet; s.meet = clamp(s.meet + (adj.meet || 0), 0, W.meet);
-  s.total = Math.round(clamp(Object.keys(W).reduce((a, k) => a + (s[k] ?? 0), 0) + (s.adj || 0), 0, 100));
+  s.total = supTotal(s, W, team);
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to), fr = ls.filter(l => l.fr_sent_at), frOk = fr.filter(l => bizMs('supervisor', l.fr_sent_at, l.fr_at || now(), id) <= timing('supervisor', id).review * 6e4);
   const appr = ls.filter(l => l.video_ok_at && l.q_ok_at), up = appr.filter(l => !uploadLate(l, true));
   return { batches: bids.length, coordinators: coords.length, team_avg: team == null ? null : Math.round(team * 100), filesLate: fr.length - frOk.length, dashDays: 0, bothLate: appr.length - up.length, openProblems: probs.filter(p => !p.closed_at).length, lateNow: ls.filter(l => lectureState(l) === 'late').length, score: s, v2: true };
@@ -329,7 +332,7 @@ function supervisorStatsV1(id, w = defWin()) {
   const s = finishScore(sc, 'supervisor', id, w); s.max = W; s.v1 = true;
   if (s.meet_pct == null) s.meet = W.meet * 0.6;
   s.meet_auto = s.meet; s.meet = clamp(s.meet + (adj.meet || 0), 0, W.meet);
-  s.total = Math.round(clamp(Object.keys(W).reduce((a, k) => a + (s[k] ?? 0), 0) + (s.adj || 0), 0, 100));
+  s.total = supTotal(s, W, team);
   const appr = ls.filter(l => l.video_ok_at && l.q_ok_at), up = appr.filter(l => !uploadLate(l, true));
   return { batches: bids.length, coordinators: coords.length, team_avg: Math.round(team * 100), filesLate: fr.length - frOk.length, dashDays: dash, bothLate: appr.length - up.length, openProblems: probs.filter(p => !p.closed_at).length, lateNow: ls.filter(l => lectureState(l) === 'late').length, score: s };
 }

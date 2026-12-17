@@ -552,16 +552,62 @@ function nxCands(f) {
 const nxSure = c => { const [a, b] = c.list; if (!a) return null; if (a.tx >= (c.th.same || 90)) return a; return a.so && a.name >= 90 && (!b || a.score - b.score >= 0.25) ? a : null; }; // a lab and a lecture with close names are never guessed
 async function nxUnhide(ids) { const NE = require('./nerdio'); const bad = []; for (const id of ids) { try { await NE.unhide(id); } catch (e) { bad.push(e.message); } } if (bad.length === ids.length) throw new Error(bad[0] || 'مقدرتش أظهرها'); return bad.length; }
 const nxWho = bid => [...followers(bid), ...deciders(bid)].filter((u, i, a) => a.findIndex(x => String(x.tg_id) === String(u.tg_id)) === i);
+// v2.46.19 what «مش متغيرة عن السنة اللي فاتت» rests on: who said it, and what the file was compared with (so it can be found and checked)
+function nxBasis(f, by) {
+  let res = null; try { res = require('./docindex').result('f' + f.id); } catch { /* */ }
+  const o = ((res && res.old) || []).slice().sort((a, b) => (b.content || 0) - (a.content || 0))[0] || null;
+  const v = ((res && res.nerdio) || []).filter(x => x && x.title).sort((a, b) => (b.content || 0) - (a.content || 0) || (b.name || 0) - (a.name || 0))[0] || null;
+  let who = null; if (by) who = by.ac ? 'المنصة لوحدها (المقارنة)' : by.name || uname(by.id); else if (f.closed_by) who = uname(f.closed_by);
+  const old = o ? { title: o.title, pct: o.content || 0, ref: o.ref || null } : (() => { const t = oldTitleOf(f, res); return t ? { title: t, pct: null, ref: null } : null; })();
+  const nx = v ? { title: require('./nerdiomcp').cleanName(v.title), pct: v.content != null ? v.content : null, hidden: !!v.hidden, section: v.section || null } : null;
+  return { who, old, nx, none: !old && !nx };
+}
+const basisTxt = b => b ? [b.who ? `👤 قال إنها مش متغيرة: ${b.who}` : null, b.old ? `🗃 اتقارنت بملف السنة اللي فاتت: «${b.old.title}»${b.old.pct != null ? ` (${b.old.pct}%)` : ''}` : null,
+  b.nx ? `🎬 أقرب فيديو على نيرديو: «${b.nx.title}»${b.nx.section ? ` · ${b.nx.section}` : ''}${b.nx.pct != null ? ` (${b.nx.pct}%)` : ''} · ${b.nx.hidden ? 'مخفي' : 'ظاهر'}` : null,
+  b.none ? '⚠️ المنصة ما لقتش ملف سنة فاتت ولا فيديو شبهها: اتأكد إنها فعلًا مش متغيرة' : null].filter(Boolean).join('\n') : '';
+// v2.46.19 the lecture is already VISIBLE on this year's course (its video says the same, or the same name in the same subject) → nothing to show
+function nxVisible(f) {
+  if (!f || !f.module_id) return null; let rows = []; try { rows = all("SELECT content_id, title, section FROM nx_contents WHERE module_id=? AND hidden=0 AND kind='VIDEO'", f.module_id); } catch { return null; }
+  let res = null; try { res = require('./docindex').result('f' + f.id); } catch { /* */ } const th = ((res && res.th) || {}).same || 90, tr = new Map(); for (const v of (res && res.nerdio) || []) if (v.content != null && v.content_id) tr.set(v.content_id, v.content);
+  const LD = require('./leaders'), names = [f.title, f.clean_title].filter(Boolean), subj = f.subject_name || (f.subject_id ? (one('SELECT name FROM subjects WHERE id=?', f.subject_id) || {}).name : null);
+  for (const r of rows) { if ((tr.get(r.content_id) || 0) >= th) return r;
+    const so = subj && r.section && LD.similarity(subj, r.section) >= 0.6, nm = Math.max(0, ...names.map(n => LD.similarity(nxBase(n), nxBase(r.title)))); if (so && nm >= 0.92) return r; }
+  return null;
+}
+// v2.46.19 the same lecture went to a doctor (or was explained) after all, from another copy of the file → the «show it» card has nothing left to do
+function nxStaleOf(f) {
+  const norm = t => nxBase(require('./clean').cleanTitle(String(t || ''))).toLowerCase(), me = norm(f.title), LD = require('./leaders');
+  for (const x of all("SELECT * FROM lfiles WHERE batch_id=? AND id<>? AND status IN ('doctor','done') AND COALESCE(received_at,0)>=?", f.batch_id, f.id, (f.received_at || 0) - 30 * 864e5)) {
+    if (x.module_id && f.module_id && x.module_id !== f.module_id) continue;
+    if (me && me.length >= 4 && norm(x.title) === me) return x;
+    try { const c = LD.cmpOf(x); if (c && c.dup && c.dup.file_id === f.id) return x; } catch { /* */ }
+    if (x.dup_of === f.id) return x;
+  }
+  for (const d of all("SELECT * FROM lfiles WHERE dup_of=? AND status='dup'", f.id)) { const x = one("SELECT * FROM lfiles WHERE id<>? AND batch_id=? AND status IN ('doctor','done') AND (dup_of=? OR id IN (SELECT dup_of FROM lfiles WHERE id=?))", f.id, f.batch_id, d.id, d.id); if (x) return x; }
+  return null;
+}
+const NX_STALE_AT = new Map();
+async function nxStaleTick(force) { const k = D.aid(); if (!force && Date.now() - (NX_STALE_AT.get(k) || 0) < 10 * 60e3) return; NX_STALE_AT.set(k, Date.now()); // every 10 minutes
+  for (const j of all("SELECT * FROM ac_jobs WHERE kind='nxshow' AND status='pending' ORDER BY id LIMIT 30")) {
+    const f = j.lfile_id ? one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) : null; if (!f) continue;
+    const x = nxStaleOf(f), v = x ? null : nxVisible(f); if (!x && !v) continue;
+    const why = x ? `اتقفلت لوحدها: نفس المحاضرة ${x.status === 'done' ? 'اتشرحت' : 'اتبعتت للدكتور'} من نسخة تانية (ملف ${x.id})` : `اتقفلت لوحدها: ظاهرة بالفعل على نيرديو «${require('./nerdiomcp').cleanName(v.title)}»`;
+    setNx(f.id, { state: 'done', auto: true, at: Date.now(), ...(x ? { stale: x.id } : { visible: true, title: v.title }) }); close(j, 'done', null, why);
+  }
+}
 async function nxShowStart(fid, by) {
   ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f || f.status !== 'reused' || nxState(f)) return null;
   const b = batch(f.batch_id), title = require('./clean').cleanTitle(f.title || f.file_name || ''), m = f.module_id ? one('SELECT id, name, nerdio_course_id, nerdio_ok FROM modules WHERE id=?', f.module_id) : null;
   if (m && m.nerdio_course_id && m.nerdio_ok) await require('./oldyear').syncNerdio(m.id).catch(e => console.error('nx sync', e.message));
-  const c = nxCands(f), sure = nxSure(c), oldTxt = c.old ? `\n🗃 ملف السنة اللي فاتت: «${c.old}»` : '', head = `👁 ظهّر الشرح على نيرديو · دفعة ${b ? b.code : ''} · الملف ${f.id}${whoSent(f) ? ` · 📤 ${whoSent(f)}` : ''}\n«${title}» مش متغيرة عن السنة اللي فاتت، فمش هتتشرح تاني.${oldTxt}${m ? `\n📚 المديول: ${m.name}` : ''}`;
+  { const vis = nxVisible(f); if (vis) { setNx(f.id, { state: 'done', auto: true, visible: true, at: Date.now(), title: vis.title }); // v2.46.19 already shown: nothing to ask
+    const bt = basisTxt(nxBasis(f, by)); for (const u of nxWho(f.batch_id)) await bot().send(u.tg_id, `👁 دفعة ${b ? b.code : ''} · الملف ${f.id}\n«${title}» مش متغيرة عن السنة اللي فاتت، وشرحها ظاهر بالفعل على نيرديو: «${require('./nerdiomcp').cleanName(vis.title)}»${vis.section ? ` · ${vis.section}` : ''}.${bt ? `\n${bt}` : ''}\nمفيش حاجة مطلوبة.`).catch(() => null);
+    return { auto: true, visible: true, title: vis.title }; } }
+  const basis = nxBasis(f, by), c = nxCands(f), sure = nxSure(c), oldTxt = basisTxt(basis) ? `\n${basisTxt(basis)}` : c.old ? `\n🗃 ملف السنة اللي فاتت: «${c.old}»` : '', head = `👁 ظهّر الشرح على نيرديو · دفعة ${b ? b.code : ''} · الملف ${f.id}${whoSent(f) ? ` · 📤 ${whoSent(f)}` : ''}\n«${title}» مش متغيرة عن السنة اللي فاتت، فمش هتتشرح تاني.${oldTxt}${m ? `\n📚 المديول: ${m.name}` : ''}`;
   if (sure) { try { await nxUnhide(sure.ids); setNx(f.id, { state: 'done', auto: true, by: by ? by.id || null : null, at: Date.now(), title: sure.title, ids: sure.ids });
-      const j = job('nxshow', f.batch_id, { title, old: c.old, done: sure.title, auto: true }, { lfile_id: f.id, key: `nxshow:${f.id}` }); if (j) close(j, 'done', null, `اتعملها إظهار تلقائي: «${sure.title}»`);
+      const j = job('nxshow', f.batch_id, { title, old: c.old, basis, done: sure.title, auto: true }, { lfile_id: f.id, key: `nxshow:${f.id}` }); if (j) close(j, 'done', null, `اتعملها إظهار تلقائي: «${sure.title}»`);
       for (const u of nxWho(f.batch_id)) await bot().send(u.tg_id, `${head}\n\n✅ اتعملها إظهار تلقائي على نيرديو: «${sure.title}»${sure.ids.length > 1 ? ` (الفيديو + ${sure.ids.length - 1} ملف معاه)` : ''}.`, j ? { reply_markup: { inline_keyboard: [[{ text: '🆕 لأ، محتاجة شرح جديد', callback_data: `ac:xa:${j.id}` }]] } } : {}).catch(() => null);
       return { auto: true, title: sure.title }; } catch (e) { console.error('nx unhide', e.message); } }
-  const j = job('nxshow', f.batch_id, { title, old: c.old, cands: c.list.map(x => ({ title: x.title, section: x.section, ids: x.ids, pct: x.tx >= 50 ? x.tx : x.name, how: x.tx >= 50 ? 'الكلام' : 'الاسم' })), nx: !!(m && m.nerdio_course_id && m.nerdio_ok) }, { lfile_id: f.id, key: `nxshow:${f.id}` });
+  const j = job('nxshow', f.batch_id, { title, old: c.old, basis, cands: c.list.map(x => ({ title: x.title, section: x.section, ids: x.ids, pct: x.tx >= 50 ? x.tx : x.name, how: x.tx >= 50 ? 'الكلام' : 'الاسم' })), nx: !!(m && m.nerdio_course_id && m.nerdio_ok) }, { lfile_id: f.id, key: `nxshow:${f.id}` });
   if (!j) return null; setNx(f.id, { state: 'pending', job: j.id, at: Date.now() });
   const rows = c.list.map((x, i) => [{ text: `👁 أظهر: ${String(x.title).slice(0, 40)}${x.section ? ` · ${String(x.section).slice(0, 14)}` : ''}`, callback_data: `ac:xs:${j.id}:${i}` }]);
   rows.push([{ text: '✅ ظهّرته بنفسي', callback_data: `ac:xm:${j.id}` }], [{ text: '🆕 لأ، محتاجة شرح جديد', callback_data: `ac:xa:${j.id}` }]);
@@ -901,6 +947,7 @@ async function nxRetro() { if (setting('v2465_nxretro') === 'done') return; cons
 async function tick() {
   ensure(); try { await reviewEscalate(); } catch (e) { console.error('review escalate', e.message); }
   try { await nxRetro(); } catch (e) { console.error('nx retro', e.message); }
+  try { await nxStaleTick(); } catch (e) { console.error('nx stale', e.message); } // v2.46.19
   const c = cfg(), autos = all('SELECT id FROM batches WHERE auto=1 AND active=1').map(x => x.id), oks = setting('ac_auto_ok') === '1' ? all('SELECT id FROM batches WHERE auto=0 AND active=1 AND COALESCE(auto_ok,1)=1').map(x => x.id) : []; if (!autos.length && !oks.length) return;
   const inB = [...autos, ...oks].join(','), inA = autos.join(',') || '0'; // v2.46.6 «الاعتماد التلقائي بعد التسليم»: the questions review + the upload, not the daily work
   // videos: approve automatically when the admin turned that on
@@ -930,7 +977,7 @@ async function tick() {
     const r = retention([bid])[0]; if (r && r.risk === 'high') { const j = job('subs', bid, r, { key: `subs:${bid}:${L.dayStr().slice(0, 7)}:${r.day}` }); if (j) await tell(bid, `⚠️ مسؤول الاشتراكات: الاشتراكات في خطر · دفعة ${b.code}\nدلوقتي ${r.now}${r.week != null ? ` · الأسبوع ده ${r.week >= 0 ? '+' : ''}${r.week}` : ''}${r.month != null ? ` · الشهر ده ${r.month >= 0 ? '+' : ''}${r.month}` : ''}\nمحاضرات متأخرة ${r.late}/${r.lectures} · مشاكل ${r.problems}${r.negative ? ` · فيدباك سلبي ${r.negative}` : ''}\nالاقتراحات في الداشبورد ← فريق المتابعة ← الاشتراكات.`); }
   }
 }
-const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).filter(j => u.role !== 'coordinator' || canDecide(u, j)).map(j => ({ ...j, data: JSON.parse(j.data || '{}'), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link, module_id, type FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };
+const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).filter(j => u.role !== 'coordinator' || canDecide(u, j)).map(j => ({ ...j, data: (d => (j.kind === 'nxshow' && !d.basis && j.lfile_id ? (() => { try { const f = one('SELECT * FROM lfiles WHERE id=?', j.lfile_id); return f ? { ...d, basis: nxBasis(f, null) } : d; } catch { return d; } })() : d))(JSON.parse(j.data || '{}')), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link, module_id, type FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };
 const history = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.id, j.kind, j.status, j.result, j.created_at, j.decided_at, j.decided_by, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status<>'pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 100`).map(j => ({ ...j, by: j.decided_by ? uname(j.decided_by) : 'تلقائي' })); };
 // v2.45 a lecture added by hand with «فريق المتابعة يجهّزه»: clean → questions / explanation (batch settings) → to the doctor. Never blocks: any problem → the file goes as it is
 async function prepManual(lid, files, uid) {
@@ -1020,4 +1067,4 @@ async function fixMissed(u, jid, slide, hint) {
   if (u.tg_id) await reviewSend(nf, j, g && g.status === 'done' ? g : null, nf.clean_title || nf.title, r.report, [u], null).catch(() => null);
   return { ok: r.changed, report: r.report };
 }
-module.exports = { dupOk, dupReview, teamState, guideAgain, guideNow, guideBusyMsg, tellAll, markGap, gapMarks, nofileRequest, NOFILE, setting, okOn, autoCheck, autoProblem, nxShowStart, nxCands, nxState, canDecide, sendWhy, batchSubjects, sidOf, fixMissed, learnedDoctor, logChange, changesView, teamDoctors, teamGo, prepManual, _job: (...a) => job(...a), followers, deciders, cmpStep, cmpOn, levels, LEVEL_DEF, hiddenSubjects, removeSubject, matchTh, matchFile, textOfRef, askDoctor, mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };
+module.exports = { nxBasis, nxVisible, nxStaleOf, nxStaleTick, dupOk, dupReview, teamState, guideAgain, guideNow, guideBusyMsg, tellAll, markGap, gapMarks, nofileRequest, NOFILE, setting, okOn, autoCheck, autoProblem, nxShowStart, nxCands, nxState, canDecide, sendWhy, batchSubjects, sidOf, fixMissed, learnedDoctor, logChange, changesView, teamDoctors, teamGo, prepManual, _job: (...a) => job(...a), followers, deciders, cmpStep, cmpOn, levels, LEVEL_DEF, hiddenSubjects, removeSubject, matchTh, matchFile, textOfRef, askDoctor, mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };

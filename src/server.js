@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.18';
+const VERSION = '2.46.19';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -982,9 +982,9 @@ route('GET', '/api/coord-points/:id', async ({ u, p, q }) => {
   if (u.id !== cid && !canPoints(u, cid)) fail(403, 'مش مسموح');
   const month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : L.dayStr().slice(0, 7), st = isSup ? L.supervisorStats(cid, L.monthWin(month)) : L.coordinatorStats(cid, L.monthWin(month)), s = st.score, W = s.v1 ? (isSup ? L.SUP_V1_W : L.V1_W) : L.weights(c.role);
   const reasons = Object.fromEntries(all('SELECT item, reason, delta, at, by FROM score_items WHERE user_id=? AND month=?', cid, month).map(r => [r.item, r]));
-  const items = Object.entries(isSup ? (s.v1 ? L.SUP_ITEMS_V1 : L.SUP_ITEMS) : s.v1 ? L.COORD_ITEMS_V1 : L.COORD_ITEMS).map(([k, label]) => ({ key: k, label, max: W[k], auto: Math.round(((k === 'meet' ? s.meet_auto : (s.auto || {})[k]) ?? 0) * 10) / 10, adj: (reasons[k] || {}).delta || 0, reason: (reasons[k] || {}).reason || '', final: Math.round((s[k] ?? 0) * 10) / 10, given: L.GIVEN.includes(k) }));
+  const items = Object.entries(isSup ? (s.v1 ? L.SUP_ITEMS_V1 : L.SUP_ITEMS) : s.v1 ? L.COORD_ITEMS_V1 : L.COORD_ITEMS).filter(([k]) => !(s.team_off && k === 'team')).map(([k, label]) => ({ key: k, label, max: W[k], auto: Math.round(((k === 'meet' ? s.meet_auto : (s.auto || {})[k]) ?? 0) * 10) / 10, adj: (reasons[k] || {}).delta || 0, reason: (reasons[k] || {}).reason || '', final: Math.round((s[k] ?? 0) * 10) / 10, given: L.GIVEN.includes(k) }));
   const c_ = MON().bonusPreview(cid, month);
-  return { name: c.name, role: c.role, month, items, total: s.total, salary: c.salary, bonus: c_ ? c_.amount : null, stats: isSup ? { team_avg: st.team_avg, filesLate: st.filesLate, dashDays: st.dashDays, openProblems: st.openProblems } : { replyLate: st.replyLate, uploadLate: st.uploadLate, unrated: st.unrated, wrongFiles: st.wrongFiles }, can_edit: (isSup ? u.role === 'admin' : canPoints(u, cid)) && u.id !== cid };
+  return { name: c.name, role: c.role, month, items, total: s.total, team_off: !!s.team_off, salary: c.salary, bonus: c_ ? c_.amount : null, stats: isSup ? { team_avg: st.team_avg, filesLate: st.filesLate, dashDays: st.dashDays, openProblems: st.openProblems } : { replyLate: st.replyLate, uploadLate: st.uploadLate, unrated: st.unrated, wrongFiles: st.wrongFiles }, can_edit: (isSup ? u.role === 'admin' : canPoints(u, cid)) && u.id !== cid };
 });
 // مراجعة الداشبورد: the supervisor confirms once a day that he checked what is uploaded / open / missing
 route('GET', '/api/sup-check', async ({ u }) => { need(u, 'supervisor'); return one("SELECT * FROM sup_checks WHERE user_id=? AND day=? AND kind='dash'", u.id, L.dayStr()) || {}; });
@@ -1085,7 +1085,7 @@ function rankings(month) {
     const users = all('SELECT id, name FROM users WHERE role=? AND active=1', role);
     const rows = users.map(x => {
       let score, detail;
-      if (role === 'doctor') { const s = L.doctorStats(x.id, w); score = s.assigned ? s.score.total : null; detail = `${s.delivered}/${s.assigned} محاضرة · التزام ${Math.round(s.compliance * 100)}%`; }
+      if (role === 'doctor') { const s = L.doctorStats(x.id, w); score = s.assigned ? s.score.total : null; const wait = Math.max(0, s.open - s.lateNow); detail = `${s.delivered}/${s.assigned} محاضرة${wait ? ` · ${wait} لسه في معادها` : ''}${s.lateNow ? ` · ${s.lateNow} متأخرة` : ''} · التزام ${Math.round(s.compliance * 100)}%`; } // v2.46.19 what isn't due yet is said (it never counts against him)
       else if (role === 'coordinator') { const s = L.coordinatorStats(x.id, w); score = s.score.total; detail = `ردود اتأخرت ${s.replyLate} · رفع اتأخر ${s.uploadLate}`; }
       else if (role === 'supervisor') { const s = L.supervisorStats(x.id, w); score = s.score.total; detail = `${s.batches} دفعة · مشاكل الطلبة ${s.openProblems}`; }
       else { const s = L.csStats(x.id, w); score = s.handled ? s.score : null; detail = `${s.handled} تذكرة · اتأخر ${s.late}`; }

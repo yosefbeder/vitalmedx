@@ -179,7 +179,7 @@ function summaryHtml(j, meta) {
   if ((j.high_yield || []).length) parts.push(`<div class="box hy"><h2>🔥 أهم النقط في المحاضرة</h2>${ul(j.high_yield)}</div>`);
   const slideImg = (s) => { const xs = (s.slides || []).filter(x => x && x.img); if (!xs.length) return ''; const one = x => `<div class="slide"><img src="${x.img}">${x.n ? `<span class="tag">Slide ${esc(String(x.n))}</span>` : ''}</div>`; return xs.length === 1 ? one(xs[0]) : `<div class="slides2">${xs.map(one).join('')}</div>`; };
   (j.sections || []).forEach((s, i) => parts.push(`<div class="sec${(s.slides || []).length ? ' hasimg' : ''}"><div class="keep">${slideImg(s)}<h3><span class="num">${i + 1}</span>${t(s.heading || '')}</h3></div>${s.text ? `<p>${t(s.text)}</p>` : ''}${(s.points || []).length ? ul(s.points) : ''}${s.table && (s.table.head || []).length ? table(s.table) : ''}${s.focus_ar ? `<div class="eye">👀 ${esc(s.focus_ar)}</div>` : ''}</div>`));
-  if ((j.focus_ar || []).length) parts.push(`<div class="box focus"><h2>⚠️ ركزوا على الحاجات دي كويس</h2>${ul(j.focus_ar, 'rtl')}</div>`);
+  if ((j.focus_ar || []).length) parts.push(`<div class="box focus"><h2>⚠️ ركّز جيدًا على هذه النقاط</h2>${ul(j.focus_ar, 'rtl')}</div>`);
   if ((j.mnemonics || []).length) parts.push(`<div class="box hy" style="background:#eef7ff;border-color:#9cc3ee"><h2 style="color:#1d4f8a">💡 عشان تحفظها بسهولة</h2>${ul(j.mnemonics)}</div>`);
   if ((j.mcqs || []).length) parts.push(`<div class="qs"><h2 class="rtl" style="margin:0 0 4mm">📝 اختبر نفسك</h2>${j.mcqs.map((q, i) => `<div class="q"><div class="qt"><span class="n">${i + 1}</span>${t(q.q)}</div><div class="opts">${(q.options || []).map((o, k) => `<div class="opt"><b>${L8[k]}</b>${t(o)}</div>`).join('')}</div></div>`).join('')}<div class="key"><b>Answers:</b> ${j.mcqs.map((q, i) => `${i + 1}-${esc(q.answer || '?')}`).join(' · ')}</div></div>`);
   return shell({ ...meta, kind: 'Lecture Summary', kindAr: 'ملخص المذاكرة · من المحاضرة نفسها', intro: j.intro_ar, body: parts.join('') });
@@ -227,7 +227,7 @@ const th = s => hl(t(s)), ulh = (xs, cls = '') => `<ul class="ul ${cls}">${xs.ma
 // lecture book: every slide on the left, its explanation on the right, then MCQs + cases + answers. meta.clean → no brand/logo (doctor copy)
 function bookHtml(j, meta) {
   const parts = [], H = meta.human !== false, T = H ? th : t, U = H ? ulh : ul;
-  const L = H ? { hy: 'Must know', focus: 'ركزوا على الحاجات دي', mcq: n => `Questions · ${n}`, cases: n => (n > 1 ? 'Cases' : 'Case'), ans: 'Answers' } : { hy: '🔥 أهم النقط في المحاضرة', focus: '⚠️ ركزوا على الحاجات دي كويس', mcq: n => `📝 أسئلة MCQ · ${n} سؤال`, cases: n => `🩺 Case${n > 1 ? 's' : ''}`, ans: '✅ الإجابات' };
+  const L = H ? { hy: 'Must know', focus: 'ركّز على هذه النقاط', mcq: n => `Questions · ${n}`, cases: n => (n > 1 ? 'Cases' : 'Case'), ans: 'Answers' } : { hy: '🔥 أهم النقط في المحاضرة', focus: '⚠️ ركّز جيدًا على هذه النقاط', mcq: n => `📝 أسئلة MCQ · ${n} سؤال`, cases: n => `🩺 Case${n > 1 ? 's' : ''}`, ans: '✅ الإجابات' };
   if (H) parts.push(HUMAN_CSS + ''); parts.push(BOOK_CSS);
   if ((j.high_yield || []).length) parts.push(`<div class="box hy"><h2>${L.hy}</h2>${U(j.high_yield)}</div>`);
   // v2.46.16 A4 portrait: every slide full width (two under each other on a page), its short note right under it.
@@ -286,4 +286,4 @@ function planHtml(d, meta) {
   }
   return shell({ ...meta, kind: 'Study Plan', kindAr: 'جدول مذاكرة', body: body.join('') });
 }
-module.exports = { bankHtml, bookHtml, STYLES: Object.keys(STYLE_CSS), VERSES, planHtml, available, render, summaryHtml, collectionHtml, chrome, THEMES };
+module.exports = { verseFor, bankHtml, bookHtml, STYLES: Object.keys(STYLE_CSS), VERSES, planHtml, available, render, summaryHtml, collectionHtml, chrome, THEMES };
