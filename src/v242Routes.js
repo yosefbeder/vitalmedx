@@ -17,8 +17,7 @@ const WS = [
   ['cmp_v2', 'files', 'المقارنة بالمحتوى قبل أي شغل', 'كل ملف جديد يتقارن بكل الملفات بالمحتوى قبل ما يروح لدكتور.', 'bool', '1', null, 'admin'],
   ['ocr_on', 'files', 'قراية الصفحات اللي هي صور (OCR)', 'الصفحات اللي معمولة صور تتقري عشان تتقارن هي كمان. مجاني على السيرفر.', 'bool', '1', null, 'admin'],
   // 🔍 المقارنة
-  ['cmp_same', 'cmp', 'نسبة «نفس المحاضرة»', 'لو محتوى الملف الجديد موجود في محاضرة قبل كده بالنسبة دي أو أكتر، يتعامل معاها إنها اتشرحت.', 'num', '90', [50, 100], 'admin'],
-  ['cmp_review', 'cmp', 'نسبة «يروح للمشرف»', 'من النسبة دي لحد نسبة «نفس المحاضرة»: المشرف يقرر (نفسها / السلايدات الجديدة بس / تتشرح كاملة).', 'num', '70', [30, 99], 'admin'],
+  ['cmp_same', 'cmp', 'نسبة «نفس المحاضرة»', 'لو محتوى الملف الجديد طابق ملف أو محاضرة قبل كده بالنسبة دي أو أكتر: 🔴 ما تشرحش. أقل منها: 🟢 اشرح.', 'num', '88', [50, 100], 'admin'],
   ['cmp_extra', 'cmp', 'تحديد السلايدات الزيادة من نسبة', 'لو التشابه النسبة دي أو أكتر، يتكتب أرقام السلايدات الجديدة بالظبط.', 'num', '80', [50, 100], 'admin'],
   ['cmp_review_by', 'cmp', 'مين يقرر في المقارنة', 'اللي يستلم الملفين جنب بعض ويقرر (ابعت السلايدات الجديدة بس، انسخ فيديو نيرديو، نفس القديمة…).', 'sel', 'both', [['supervisor', 'المشرف'], ['follower', 'متابع الدفعة'], ['both', 'الاتنين']], 'admin'],
   // ✅ المراجعة
@@ -101,7 +100,7 @@ module.exports = function register(route) {
     if (u.owner_id) { const CL = require('./claude'); out.ai = { config: CL.getConfig(), spend: CL.spendDaily(30) }; }
     return out; });
   route('PUT', '/api/work-hub', async ({ u, body }) => { admin(u); const vals = body.values || {}, AC = require('./autocoord'), changed = [];
-    { const sm = Number(vals.cmp_same ?? setting('cmp_same') ?? 90), rv = Number(vals.cmp_review ?? setting('cmp_review') ?? 70); if (rv >= sm) fail(400, 'نسبة «يروح للمشرف» لازم تبقى أقل من نسبة «نفس المحاضرة»'); }
+    /* v2.46.20 one percentage only (no «يروح للمشرف» band) */
     for (const [key, , , , type, def, opts, who] of WS) { if (!(key in vals) || !canSee(u, who)) continue; let v = vals[key];
       if (type === 'bool') v = v === true || v === '1' || v === 1 ? '1' : '0';
       else if (type === 'num') { v = Number(v); if (!Number.isFinite(v) || (opts && (v < opts[0] || v > opts[1]))) fail(400, `قيمة «${key}» لازم بين ${opts[0]} و ${opts[1]}`); v = String(v); }

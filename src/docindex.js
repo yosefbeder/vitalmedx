@@ -15,6 +15,7 @@ const MAX_PAGES = 300;
 let ready = 0;
 function ensure() {
   if (ready === D.aid()) return; ready = D.aid();
+  try { if (!setting('v24620_cmp')) { D.cur().prepare("INSERT INTO settings(key,value) VALUES('v24620_cmp','1') ON CONFLICT(key) DO UPDATE SET value='1'").run(); D.cur().prepare("INSERT INTO settings(key,value) VALUES('cmp_same','88') ON CONFLICT(key) DO UPDATE SET value='88'").run(); } } catch (e) { console.error('v24620 cmp', e.message); } // v2.46.20 the owner: 88%
   D.cur().exec(`CREATE TABLE IF NOT EXISTS doc_index(ref TEXT PRIMARY KEY, sha1 TEXT, kind TEXT, batch_id INTEGER, module_id INTEGER, subject_id INTEGER, title TEXT, lecture_id INTEGER, lfile_id INTEGER, old_id INTEGER,
       pdf TEXT, pages INTEGER, weak INTEGER, ocr INTEGER, words INTEGER, vec TEXT, status TEXT NOT NULL DEFAULT 'pending', err TEXT, tries INTEGER NOT NULL DEFAULT 0, prio INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, done_at INTEGER);
     CREATE INDEX IF NOT EXISTS doc_index_st ON doc_index(status, prio);
@@ -175,7 +176,7 @@ function queue() { ensure(); const nx = nxCount(); const c = s => (one('SELECT C
 
 /* ---------------- 5. compare ---------------- */
 const pagesFor = ref => cleanPages(all('SELECT n, text, words, dh, weak FROM doc_pages WHERE ref=? ORDER BY n', ref).map(p => ({ ...p })));
-function th() { const n = (k, d, lo, hi) => { const v = Number(setting(k)); return v >= lo && v <= hi ? v : d; }; return { same: n('cmp_same', 90, 50, 100), review: n('cmp_review', 70, 30, 99), extra: n('cmp_extra', 80, 50, 100), page: n('cmp_page', 60, 30, 95) / 100, quick_min: n('quick_min', 60, 5, 1440) }; }
+function th() { const n = (k, d, lo, hi) => { const v = Number(setting(k)); return v >= lo && v <= hi ? v : d; }; const same = n('cmp_same', 88, 50, 100); return { same, review: same /* v2.46.19+ two colors only: ≥ «same» red (don't explain), below green (explain); no band in between */, extra: n('cmp_extra', 80, 50, 100), page: n('cmp_page', 60, 30, 95) / 100, quick_min: n('quick_min', 60, 5, 1440) }; }
 // page by page: for every page of A, its best page in B (text 3-word pieces; picture fingerprint for pages without text)
 function pageMatch(A, B, T) {
   const bs = B.map(p => ({ n: p.n, s: shingles(p.w), w: p.w.length, ws: new Set(p.w), dh: p.dh }));
@@ -202,7 +203,7 @@ function place(ref) {
     return { ref, kind: 'lecture', title: l.name, batch: b(l.batch_id), module_id: l.module_id || null, module: m && m.name, subject: subj(l.subject_id), doctor: l.doctor, doctor_id: l.doctor_id, at: l.sent_at, video: !!l.video_at, video_at: l.video_at, cancelled: l.status === 'cancelled', inflight: !l.video_at && l.status !== 'cancelled',
       lecture_id: l.id, link: PUB() ? `${PUB()}/#lec/${l.id}` : null, nerdio: m && m.share_link || null, parts: l.parts || null }; }
   if (ref[0] === 'f') { const f = one('SELECT * FROM lfiles WHERE id=?', id); if (!f) return null; if (f.lecture_id) { const p = place('l' + f.lecture_id); if (p) return { ...p, ref, file_id: f.id }; } const m = mod(f.module_id);
-    return { ref, kind: 'file', cancelled: ['cancel', 'dup', 'draft'].includes(f.status), title: f.title || f.file_name, batch: b(f.batch_id), module_id: f.module_id || null, module: m && m.name, subject: f.subject_name || subj(f.subject_id), at: f.received_at || f.arrived_at, status: f.status, inflight: ['new', 'sup', 'doctor', 'draft'].includes(f.status), file_id: f.id, nerdio: m && m.share_link || null }; }
+    return { ref, kind: 'file', cancelled: ['cancel', 'draft'].includes(f.status) /* v2.46.20 a file closed as «اتبعتت قبل كده» is still compared (the same file sent again → 🔴) */, title: f.title || f.file_name, batch: b(f.batch_id), module_id: f.module_id || null, module: m && m.name, subject: f.subject_name || subj(f.subject_id), at: f.received_at || f.arrived_at, status: f.status, inflight: ['new', 'sup', 'doctor', 'draft'].includes(f.status), file_id: f.id, nerdio: m && m.share_link || null }; }
   if (ref[0] === 'o') { try { const o = one('SELECT o.*, m.name mname, m.batch_id FROM old_items o LEFT JOIN modules m ON m.id=o.module_id WHERE o.id=?', id); if (!o) return null; return { ref, kind: 'old', title: o.title, batch: b(o.batch_id), module_id: o.module_id || null, module: o.mname, at: o.created_at, old_id: o.id }; } catch { return null; } }
   return null;
 }
@@ -246,7 +247,7 @@ async function compare(ref, opts = {}) {
   const here = x => (x.section === 'current') + (x.scope === 'same') + (mm.module_id && x.module_id === mm.module_id ? 1 : 0); // equal content: this module / this batch / this year first
   out.sort((a, b) => b.content - a.content || here(b) - here(a) || b.back - a.back || b.name - a.name);
   // 🎬 Nerdio: the videos — by the transcript of what the doctor SAID when Nerdio has it (the medical terms of the file found in the talk), else by name + date
-  let nerdio = []; try { nerdio = await nerdioMatch(me, mine, opts); } catch (e) { console.error('nerdio match', e.message); }
+  let nerdio = []; if (setting('cmp_nerdio') === '1') { try { nerdio = await nerdioMatch(me, mine, opts); } catch (e) { console.error('nerdio match', e.message); } } // v2.46.20 the owner: no comparing with Nerdio videos (files of last year + this year + lectures only)
   const best = out.find(x => x.learned !== 'different') || null, learnedSame = out.find(x => x.learned === 'same');
   const weakShare = me.pages ? me.weak / me.pages : 0, unread = !me.words || weakShare > 0.3; // pictures that couldn't be read (diagrams, bad scans) on many pages → a person looks
   let level = !best ? 'new' : best.content >= T.same || best.same_file ? 'same' : best.content >= T.review ? 'review' : 'new';

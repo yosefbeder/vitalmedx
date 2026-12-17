@@ -44,6 +44,8 @@ function ensure() {
   // one time: the softer «نسمة» look is the default for every academy
   if (!setting('v239_style')) { if (!setting('file_style') || ['calm', 'breeze'].includes(setting('file_style'))) run("INSERT INTO settings(key,value) VALUES('file_style','serene') ON CONFLICT(key) DO UPDATE SET value='serene'"); run("INSERT INTO settings(key,value) VALUES('v239_style','1') ON CONFLICT(key) DO UPDATE SET value='1'"); }
   // v2.46.18 once: the empty guides of the day the AI limit ran out (#57→#95 «Biochemistry Revision P2») go away; they hold nothing (no file, no cost)
+  // v2.46.20 once: files marked «ماتقراش» while the AI was down (nothing spent on reading their pictures) are tried again now that it is back
+  if (!setting('v24620_unread')) { try { run("INSERT INTO settings(key,value) VALUES('v24620_unread','1') ON CONFLICT(key) DO UPDATE SET value='1'"); run("UPDATE guides SET status='error', error='اتعاد بعد ما مفتاح الـ AI رجع (الصور ماكانتش اتقرت)' WHERE status='unread' AND COALESCE(cost,0)<0.01 AND created_at>?", Date.now() - 7 * 864e5); } catch (e) { console.error('v24620 unread', e.message); } }
   if (!setting('v24618_gclean')) { try { run("DELETE FROM guides WHERE status='error' AND doc_path IS NULL AND COALESCE(cost,0)=0 AND (error LIKE '%مش بيرد%' OR error LIKE '%رصيد%' OR error LIKE '%الحد%') AND id NOT IN (SELECT guide_id FROM lectures WHERE guide_id IS NOT NULL) AND id NOT IN (SELECT guide_id FROM lfiles WHERE guide_id IS NOT NULL)"); } catch (e) { console.error('v24618 gclean', e.message); } run("INSERT INTO settings(key,value) VALUES('v24618_gclean','1') ON CONFLICT(key) DO UPDATE SET value='1'"); }
 }
 const err = (m, status = 400, x = {}) => Object.assign(new Error(m), { status, ...x });
@@ -321,6 +323,7 @@ async function readPictures(sl, title, meter) {
   try { const DI = require('./docindex'), langs = DI.ocrLangs ? await DI.ocrLangs() : null;
     if (langs && setting('ocr_on') !== '0') for (const p of pics) { try { const t = await sh('tesseract', [p.file, 'stdout', '-l', langs, '--psm', '3'], { timeout: 120e3 }); if (realWords(t) > realWords(p.text)) p.text = String(t).replace(/[ \t]+/g, ' ').trim().slice(0, 2500); } catch { /* next */ } } } catch { /* no OCR */ }
   const still = pics.filter(p => realWords(p.text) < 6), CL = require('./claude');
+  const aiOff = () => !CL.enabled() || CL.blocked(); // v2.46.20 the AI stopped (no credit / limit): the pictures were never really tried → the guide waits, it is not «ماتقراش»
   if (still.length && CL.enabled() && !CL.blocked()) for (let i = 0; i < still.length && i < 120; i += 10) {
     const part = still.slice(i, i + 10), content = [];
     for (const p of part) { content.push({ type: 'text', text: `Slide ${p.n}:` }); content.push({ type: 'image', source: { type: 'base64', media_type: /\.png$/.test(p.file) ? 'image/png' : 'image/jpeg', data: fs.readFileSync(p.file).toString('base64') } }); }
@@ -329,7 +332,7 @@ async function readPictures(sl, title, meter) {
     const j = parse(t) || {}; for (const x of j.slides || []) { const p = part.find(q => q.n === Number(x.n)); if (p && realWords(x.text) > realWords(p.text)) p.text = String(x.text).slice(0, 2500); }
   }
   const left = pics.filter(p => realWords(p.text) < 6).length;
-  return { read: pics.length - left, left, all: (sl.pages || []).length };
+  return { read: pics.length - left, left, all: (sl.pages || []).length, aiOff: left > 0 && aiOff() };
 }
 // a guide with nothing in it (no questions, no cases, no slide notes) is never used
 const guideEmpty = j => { const o = typeof j === 'string' ? (() => { try { return JSON.parse(j || '{}'); } catch { return {}; } })() : (j || {});
@@ -414,6 +417,7 @@ async function build0(opts) {
     const title = opts.title || 'Lecture';
     if (kind === 'questions') { // v2.41 questions only: text of the slides → MCQs + new cases (cheap: one call, no pictures)
       const rp = await readPictures(sl, title, mq); // v2.46.14
+      if (rp.all && rp.aiOff && realWords(pagesText(sl)) < Math.max(20, rp.all * 3)) throw err('مفتاح الـ AI واقف: صفحات الملف صور ومستنية تتقري أول ما المفتاح يرجع', 503, { held: true }); // v2.46.20 never «ماتقراش» because the AI was down
       if (rp.all && realWords(pagesText(sl)) < Math.max(20, rp.all * 3)) throw err(`صفحات الملف صور ومقدرتش أقراها (${rp.left} من ${rp.all}). ابعت نسخة تانية: PDF من الباوربوينت نفسه`, 422, { unread: true });
       if (opts.batch && CL.canBatch()) { const ctx = { qonly: true, mix: mixFor(uni), title, text: pagesText(sl).slice(0, 150000), pages: sl.pages.map(p => ({ n: p.n })), opts: { chips: opts.chips, lecture_id: opts.lecture_id } };
         const bid = await CL.batchSubmit([{ id: 'wrap', system: sysOf(SYS_Q), content: [{ type: 'text', text: qOnlyPrompt(title, ctx.text, sl.pages.length, ctx.mix) }], maxTokens: 16000 }]);

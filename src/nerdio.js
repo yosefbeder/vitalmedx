@@ -156,8 +156,10 @@ async function pushMcp(j, l, p, fail, forceCourse) {
   const save = () => run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(done), j.id);
   try {
     const courseId = forceCourse || await courseFor(m), kind = p.kind === 'review' ? 'review' : p.part;
-    const { section } = await NX().placeSection(courseId, kind, p.subject), haveId = new Map(((section.content || []).map(x => [`${x.type}:${x.title}`, x.id || 'exists']))), have = { has: k => haveId.has(k) };
-    done.course = courseId; done.section = section.id; save();
+    // v2.46.20 the place chosen in the first review (the file's card) when it still exists in the course; else where it goes by itself
+    const at = async () => { const c0 = await NX().course(courseId).catch(() => null), pk = c0 && require('./nxplace').pickedFor(l, courseId, c0); if (pk && pk.section_id) { const s0 = (c0.sections || []).find(x => x.id === pk.section_id); if (s0) return { section: s0, picked: true }; } if (pk && pk.lost) done.place_lost = pk.place; return NX().placeSection(courseId, kind, p.subject); };
+    const { section, picked } = await at(), haveId = new Map(((section.content || []).map(x => [`${x.type}:${x.title}`, x.id || 'exists']))), have = { has: k => haveId.has(k) };
+    done.course = courseId; done.section = section.id; if (picked) done.picked = 1; save();
     // v2.42 a lecture on several videos → one Nerdio video per part, in order («… - جزء 1 من 3»)
     const pts = l.parts > 1 ? all('SELECT n, file_id FROM lecture_parts WHERE lecture_id=? ORDER BY n', l.id) : [];
     const items = pts.length ? pts.map(x => [x.n === 1 ? 'video' : `video${x.n}`, 'VIDEO', `${p.title} - جزء ${x.n} من ${l.parts}`, () => NX().tgToFile(x.file_id, '.mp4'), 'video/mp4', `part${x.n}.mp4`]) : [['video', 'VIDEO', p.title, () => NX().tgToFile(l.video_file, '.mp4'), 'video/mp4', 'lecture.mp4']];
@@ -167,7 +169,7 @@ async function pushMcp(j, l, p, fail, forceCourse) {
     for (const [k, type, title, get, mime, fname] of items) {
       if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] && done[k] !== 'exists' ? done[k] : haveId.get(`${type}:${title}`) || done[k] || 'exists'; continue; } // v2.46.14 its real id (the quiz is made from it)
       { // v2.46.17 look again right before uploading: the same lecture already there (same video title, or its file under any of our names) → never a second copy
-        const fresh = await NX().placeSection(courseId, kind, p.subject).then(r => (r.section && r.section.content) || []).catch(() => []), base = String(p.title).trim();
+        const fresh = await at().then(r => (r.section && r.section.content) || []).catch(() => []), base = String(p.title).trim();
         const same = fresh.find(x => x.type === type && (x.title === title || (type === 'PDF' && k === 'summary' && [`Notes ${base}`, `Lecture + Questions - ${base}`, `Lecture Guide - ${base}`].includes(String(x.title).trim()))));
         if (same) { done[k] = same.id || 'exists'; save(); continue; } }
       let f; try { f = await get(); } catch (e) { if (/^video/.test(k) && (e.status === 413 || /20 ميجا|too big/i.test(e.message))) { done.video_skipped = 'الفيديو أكبر من 20 ميجا: يترفع بإيدك لحد ما سيرفر تليجرام المحلي يشتغل'; save(); continue; } throw e; }

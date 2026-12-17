@@ -411,7 +411,8 @@ async function decide(u, j, a, x = {}) {
     if (a === 'new') { close(j, 'done', u.id, 'كمّل'); await onFile(f, { pre: true, old: true }); return { ok: true, msg: 'تمام، كمّل عادي' }; }
   }
   if (j.kind === 'pre') {
-    if (a === 'go') { close(j, 'done', u.id, 'كمّل'); await onFile(f, { pre: true }); return { ok: true, msg: 'تمام، الملف بيتنضّف ويتعمله الدليل' }; }
+    if (a === 'go') { close(j, 'done', u.id, 'كمّل'); if (x.via === 'tg') { const aid = D.aid(); setImmediate(() => D.withAcademy(aid, () => require('./nxplace').tgStart(u, f.id)).catch(e => console.error('nx place', e.message))); } // v2.46.20 where it goes up on Nerdio, asked right away
+      await onFile(f, { pre: true }); return { ok: true, msg: 'تمام، الملف بيتنضّف ويتعمله الدليل', nx_place: true }; }
     if (a === 'cancel') { LD.act(u, f, 'cancel', { note_kind: 'cancelled', note: 'اتلغت في المراجعة الأولية' }); close(j, 'done', u.id, 'ملغية'); return { ok: true, msg: 'اتقفلت: ملغية (من غير أي تكلفة)' }; }
     if (a === 'same') { const c = (d.cand || [])[0]; if (!c) throw Object.assign(new Error('مفيش محاضرة قديمة شبهها'), { status: 400 }); dupOf(u, f, c.key); close(j, 'done', u.id, 'نفس القديمة'); return { ok: true, msg: 'اتقفلت: نفس القديمة' }; }
   }
@@ -501,7 +502,7 @@ async function onTeamCb(q, u) {
   if (k === 'fx' && !q.reason) { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); await bot().answer(q); return bot().askSendWhy(q.message.chat.id, j.id, 'fx', '✍️ ليه رفضت؟ اكتب السبب في رسالة (هيوصل للي طلبها).'); }
   const map = { fo: ['ok'], fx: ['no'], cs: ['same'], ce: ['extract'], cf: ['full'], cn: ['nxcopy'], cm: ['moved'], cl: ['ok'], co: ['orig'], ga: ['ok'], gx: ['no'], cg: ['noguide'], gb: ['build'], gn: ['skip'], os: ['reuse'], on: ['new'], xs: ['show', { i: Number(did) }], xm: ['self'], xa: ['again'], pg: ['go'], pc: ['cancel'], ps: ['same'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], dp: ['pick', { doctor_id: Number(did) }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
   if (!map) return bot().answer(q);
-  try { const r = await decide(u, j, map[0], { ...(map[1] || {}), ...(q.reason ? { reason: q.reason } : {}) }); await bot().answer(q, '✓'); await bot().editKeyboard(q, []); return bot().send(q.message.chat.id, `✓ ${r.msg}`); }
+  try { const r = await decide(u, j, map[0], { ...(map[1] || {}), via: 'tg', ...(q.reason ? { reason: q.reason } : {}) }); await bot().answer(q, '✓'); await bot().editKeyboard(q, []); return bot().send(q.message.chat.id, `✓ ${r.msg}`); }
   catch (e) { return bot().answer(q, e.message); }
 }
 

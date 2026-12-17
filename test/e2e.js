@@ -2028,6 +2028,55 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
             const srcW = A1n(() => { const id = DB.nextId('lectures'); DB.run("INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q) VALUES(?,?,?,(SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1),'theory','new','Clone Waiting 2615',0,?,1)", id, ob, d.id, Date.now()); return id; });
             A1n(() => { DB.run('INSERT INTO nx_clone(lfile_id,src_lecture,batch_id,module_id,kind,subject,title,created_at) VALUES(?,?,?,?,?,?,?,?)', fC.id, srcW, ML.batch_id, mE, 'theory', null, 'Clone Waiting 2615', Date.now()); });
             await A1n(() => NXC.tick(true)); ok(A1n(() => DB.one("SELECT status, error FROM nx_clone WHERE src_lecture=?", srcW)).status === 'wait', 'v2.46.15 the original not on Nerdio yet → the copy waits for it');
+            // ===== v2.46.20 where it goes up on Nerdio, chosen in the first review: course → part → folder (two levels), a close name caught, the upload goes there, the review checks it there =====
+            { const NP = require('../src/nxplace'), lmod = A1n(() => DB.one('SELECT module_id FROM lectures WHERE id=?', ML.id)).module_id, mod = A1n(() => DB.one('SELECT * FROM modules WHERE id=?', lmod)), CC = mod.nerdio_course_id === 'c3' ? C3 : C1;
+              const pf = A1n(() => DB.one('SELECT * FROM lfiles WHERE id=?', Number(DB.run("INSERT INTO lfiles(batch_id,module_id,title,file_name,status,type,received_at,arrived_at,subject_name) VALUES(?,?,?,?, 'new', 'theory', ?, ?, 'Physiology')", ML.batch_id, lmod, 'Place Test Lecture 2620', 'p.pdf', Date.now(), Date.now()).lastInsertRowid)));
+              const o = await admin.req('GET', `/api/lfiles/${pf.id}/nx-place`); const th = o.parts.find(p => /نظري/.test(p.title));
+              ok(o.course.id === mod.nerdio_course_id && th && o.parts.every(p => Array.isArray(p.folders)) && o.suggest && (o.suggest.section_id || o.suggest.missing) && !o.chosen, 'v2.46.20 the course\'s parts with their folders + the suggested place ' + JSON.stringify(o.suggest));
+              await walaa.req('GET', `/api/lfiles/${pf.id}/nx-place`).then(x => ok(!!x.course, 'v2.46.20 the batch follower opens it too'), e => ok(e.status === 403, 'v2.46.20 …or not his batch'));
+              // a close name («Physio» = «Physiology 🩸» already there) → asked first, nothing made
+              const kids0 = CC.sections.filter(x => x.parentSectionId === th.id).map(x => ({ title: NXm.cleanName(x.title) }));
+              const r1 = await admin.req('POST', `/api/lfiles/${pf.id}/nx-place/new`, { parent_id: th.id, title: kids0.length ? kids0[0].title.slice(0, 6) : 'Physio' });
+              ok(!kids0.length || (r1.similar && r1.similar.title === kids0[0].title && !r1.created), 'v2.46.20 a name close to a folder already there → «موجود بالفعل» first, nothing made ' + JSON.stringify(r1));
+              ok(NP.closeLocal('Physio', [{ id: 'a', title: 'Anatomy' }, { id: 'b', title: 'Physiology 🩸' }]).id === 'b' && NP.closeLocal('Histology', [{ id: 'b', title: 'Physiology' }]) === null, 'v2.46.20 «Physio» = «Physiology», «Histology» ≠ «Physiology»');
+              const n0 = CC.sections.length, r2 = await admin.req('POST', `/api/lfiles/${pf.id}/nx-place/new`, { parent_id: th.id, title: 'Chemistry 2620', force: true });
+              const made = CC.sections.find(x => x.title === 'Chemistry 2620'); ok(r2.created && CC.sections.length === n0 + 1 && made && made.parentSectionId === th.id && r2.section_id === made.id && /Chemistry 2620/.test(r2.place), 'v2.46.20 a new folder inside the part, made on Nerdio and chosen ' + r2.place);
+              await admin.req('POST', `/api/lfiles/${pf.id}/nx-place/new`, { parent_id: made.id, title: 'Third level' }).then(() => ok(false, 'third level'), e => ok(e.status === 400 && /مستويين/.test(e.message), 'v2.46.20 two levels only: no folder inside a folder'));
+              const o2 = await admin.req('GET', `/api/lfiles/${pf.id}/nx-place`); ok(o2.chosen && o2.chosen.section_id === made.id && o2.chosen.path === r2.place, 'v2.46.20 the chosen place is kept and shown');
+              await admin.req('PUT', `/api/lfiles/${pf.id}/nx-place`, { section_id: 'nope' }).then(() => ok(false), e => ok(e.status === 400, 'v2.46.20 a place that isn\'t in the course is refused'));
+              const lf = (await admin.req('GET', `/api/lfiles/${pf.id}/similar`)).file; ok(lf.nx_place === r2.place, 'v2.46.20 the file\'s card says where it goes up');
+              // the upload goes exactly there
+              A1n(() => { DB.run('UPDATE lfiles SET lecture_id=? WHERE id=?', ML.id, pf.id); DB.run("UPDATE nerdio_jobs SET status='pending', msg_ids='{}', claim_at=NULL, tries=0, error=NULL WHERE id=?", jr.id); });
+              CC.sections.forEach(x => (x.content = (x.content || []).filter(c => c.id === 'old1'))); const ncP = NXS.contents.length;
+              await DB.withAcademy(1, () => NERm.push(A1n(() => DB.one('SELECT * FROM nerdio_jobs WHERE id=?', jr.id))));
+              const up20 = NXS.contents.slice(ncP); ok(up20.length >= 1 && up20.every(c => c.sec === 'Chemistry 2620') && made.content.some(c => c.type === 'VIDEO'), 'v2.46.20 the upload went into the chosen folder ' + JSON.stringify(up20.map(c => c.sec)));
+              ok(JSON.parse(A1n(() => DB.one('SELECT msg_ids FROM nerdio_jobs WHERE id=?', jr.id)).msg_ids).picked === 1, 'v2.46.20 …and it says the place was the chosen one');
+              // the review checks it THERE: video + file + quiz, said exactly
+              const lec = A1n(() => DB.one('SELECT * FROM lectures WHERE id=?', ML.id)), pl = A1n(() => NP.placeOfLecture(lec));
+              const mkC = secs => ({ id: mod.nerdio_course_id, title: CC.title, sections: secs }), T0 = new Date(Date.now()).toISOString(), V = { id: 'v1', title: lec.name, type: 'VIDEO', createdAt: T0 }, P = { id: 'p1', title: `Notes ${lec.name}`, type: 'PDF', createdAt: T0 };
+              const NXRv = require('../src/nxreview'), base = [{ id: th.id, title: th.title, parentSectionId: null, content: [] }, { id: made.id, title: 'Chemistry 2620', parentSectionId: th.id, content: [] }, { id: 'zz', title: 'Other', parentSectionId: th.id, content: [] }];
+              const wq = A1n(() => DB.setting('nx_quiz_on')) !== '0' && !!(lec.sum_path || (lec.q_file && !lec.no_q) || lec.guide_id);
+              const r_ok = A1n(() => NXRv.placeCheck(mkC(base.map(x => x.id === made.id ? { ...x, content: [V, P], quizzes: [{ title: 'Quiz', generatedBy: { content: { id: 'p1' } } }] } : x)), lec, pl));
+              ok(r_ok.state === 'ok' && /لقيت/.test(r_ok.note) && /Chemistry 2620/.test(r_ok.note), 'v2.46.20 the video + the file + the quiz in the chosen place → ✅ «لقيت … في مكانها» ' + r_ok.note);
+              const r_away = A1n(() => NXRv.placeCheck(mkC(base.map(x => x.id === 'zz' ? { ...x, content: [V, P] } : x)), lec, pl));
+              ok(r_away.state === 'wrong' && /ما لقيتهاش في/.test(r_away.note) && /لقيتها في/.test(r_away.note) && /Other/.test(r_away.note) && /انقلها/.test(r_away.note), 'v2.46.20 somewhere else → where it is + «انقلها» ' + r_away.note);
+              const r_dup = A1n(() => NXRv.placeCheck(mkC(base.map(x => x.id === made.id ? { ...x, content: [V, P], quizzes: [{ title: 'Quiz', generatedBy: { content: { id: 'p1' } } }] } : x.id === 'zz' ? { ...x, content: [{ ...V, id: 'v2' }] } : x)), lec, pl));
+              ok(r_dup.state === 'wrong' && /نسخة تانية في/.test(r_dup.note) && /امسحها/.test(r_dup.note), 'v2.46.20 a second copy elsewhere → said where + «امسحها» ' + r_dup.note);
+              const r_noq = A1n(() => NXRv.placeCheck(mkC(base.map(x => x.id === made.id ? { ...x, content: [V, P] } : x)), lec, pl));
+              ok(!wq || (r_noq.state === 'wrong' && /الكويز/.test(r_noq.note) && /اعمل الكويز/.test(r_noq.note)), 'v2.46.20 the quiz missing → named + what to do ' + r_noq.note);
+              const r_miss = A1n(() => NXRv.placeCheck(mkC(base), lec, pl)); ok(r_miss.state === 'missing' && /ولا في أي مكان/.test(r_miss.note), 'v2.46.20 nowhere → «ارفعها في …»');
+              const r_gone = A1n(() => NXRv.placeCheck(mkC(base.filter(x => x.id !== made.id)), lec, pl)); ok(r_gone.state === 'wrong' && /مش موجود على نيرديو/.test(r_gone.note), 'v2.46.20 the chosen folder deleted on Nerdio → said');
+              // the bot: the same choice from Telegram (np:…), a new folder by name, a close name asked first
+              const wU = A1n(() => DB.one("SELECT * FROM users WHERE role='admin' AND active=1 ORDER BY id")); A1n(() => DB.run("UPDATE users SET tg_id=COALESCE(tg_id,'7712620') WHERE id=?", wU.id)); const wA = A1n(() => DB.one('SELECT * FROM users WHERE id=?', wU.id));
+              tgCalls.length = 0; await A1n(() => NP.tgStart(wA, pf.id)); ok(tgCalls.some(c => /هتتنشر فين على نيرديو/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes(`np:o:${pf.id}`)), 'v2.46.20 the bot asks where it goes up, with «اختار مكان تاني»');
+              const cb = data => A1n(() => NP.onCb({ id: 'np' + Math.random(), from: { id: Number(wA.tg_id) }, data, message: { message_id: 1, chat: { id: Number(wA.tg_id) } } }, wA));
+              tgCalls.length = 0; await cb(`np:o:${pf.id}`); ok(tgCalls.some(c => /اختار القسم/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes(`np:p:${pf.id}:${th.id}`) && JSON.stringify(c.body.reply_markup || {}).includes(`np:a:${pf.id}`)), 'v2.46.20 the parts + «➕ إضافة قسم»');
+              tgCalls.length = 0; await cb(`np:p:${pf.id}:${th.id}`); ok(tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes(`np:c:${pf.id}:${made.id}`) && JSON.stringify(c.body.reply_markup || {}).includes(`np:f:${pf.id}:${th.id}`)), 'v2.46.20 a part opens its folders + «➕ إضافة فولدر»');
+              tgCalls.length = 0; await cb(`np:f:${pf.id}:${th.id}`); ok(A1n(() => require('../src/bot').flowNow(wA.tg_id)).kind === 'npn', 'v2.46.20 «➕ إضافة فولدر» asks for the name');
+              tgCalls.length = 0; await A1n(() => NP.onName(wA, Number(wA.tg_id), { fid: pf.id, parent: th.id }, 'Chemistry 2620 ')); ok(tgCalls.some(c => /قريب من الاسم ده/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes(`np:n:${pf.id}`)), 'v2.46.20 a name already there → «ننشر فيه ولا تعمل جديد؟»');
+              tgCalls.length = 0; await cb(`np:c:${pf.id}:${th.id}`); ok(tgCalls.some(c => /هتتنشر في/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes(`np:y:${pf.id}:${th.id}`)), 'v2.46.20 the full path confirmed before saving');
+              tgCalls.length = 0; await cb(`np:y:${pf.id}:${th.id}`); ok(A1n(() => DB.one('SELECT nx_section FROM lfiles WHERE id=?', pf.id)).nx_section === th.id && tgCalls.some(c => /اتحفظ/.test(c.body.text || '')), 'v2.46.20 confirmed → saved');
+              A1n(() => { DB.run('UPDATE lfiles SET lecture_id=NULL WHERE id=?', pf.id); DB.run("DELETE FROM lfiles WHERE id=?", pf.id); }); CC.sections = CC.sections.filter(x => x.title !== 'Chemistry 2620'); }
           }
           DB.withAcademy(1, () => DB.run('UPDATE lectures SET module_id=? WHERE id=?', LE.module_id === mE ? ML.module_id : ML.module_id, ML.id));
         }
@@ -3115,7 +3164,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
         ok((await admin.req('GET', '/api/price-issues')).issues.every(x => x.id !== PL.id), 'a price with a reason is not a warning');
         // one settings page
         const wh = await admin.req('GET', '/api/work-hub'); ok(wh.items.some(i => i.key === 'cmp_same') && wh.levels.compare === 'auto', 'v2.42 «إعدادات الشغل» in one page');
-        await admin.req('PUT', '/api/work-hub', { values: { cmp_same: 85, cmp_review: 90 } }).then(() => ok(false), e => ok(e.status === 400, 'review % must stay under same %'));
+        ok(!wh.items.some(i => i.key === 'cmp_review') && wh.items.find(i => i.key === 'cmp_same').def == 88, 'v2.46.20 one percentage only (88%): no «يروح للمشرف» band ' + JSON.stringify(wh.items.find(i => i.key === 'cmp_same')));
         await admin.req('PUT', '/api/work-hub', { values: { cmp_same: 88, quick_min: 30 }, levels: { compare: 'suggest', clean: 'suggest', doctor: 'suggest' } });
         ok(A1(() => DB.setting('cmp_same')) === '88' && A1(() => DB.setting('quick_min')) === '30', 'settings saved');
         const swh = await sup.req('GET', '/api/work-hub'); ok(!swh.can_edit && swh.items.every(i => i.key === 'quick_min'), 'the supervisor sees only what is his');

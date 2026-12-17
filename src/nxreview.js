@@ -37,6 +37,24 @@ function findIn(c, l) {
 }
 const set = (lid, o) => run(`INSERT INTO nx_check(lecture_id,state,course_id,course,path,content_id,quiz,note,at,items) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(lecture_id) DO UPDATE SET state=excluded.state, course_id=excluded.course_id, course=excluded.course, path=excluded.path, content_id=excluded.content_id, quiz=excluded.quiz, note=excluded.note, at=excluded.at, items=excluded.items`,
   lid, o.state, o.course_id || null, o.course || null, o.path || null, o.content_id || null, o.quiz ? 1 : 0, o.note || null, Date.now(), o.items || null);
+// v2.46.20 the place chosen in the first review: the video + the file + the quiz must be THERE; any of them missing, somewhere else or twice → said exactly, with what to do
+function placeCheck(c, l, pl) {
+  const from = (l.sent_at || 0) - 12 * 3600e3, secs = c.sections || [], sec = secs.find(s => s.id === pl.nx_section), want = pl.nx_place || '';
+  if (!sec) return { state: 'wrong', note: `المكان اللي اتختار «${want}» مش موجود على نيرديو دلوقتي (اتمسح أو اتنقل). الحل: اختار مكانها تاني من كارت الملف` };
+  const hits = []; for (const s of secs) for (const x of s.content || []) { if (Date.parse(x.createdAt || 0) < from) continue; if (same(l.name, x.title)) hits.push({ s, x }); }
+  const here = hits.filter(h => h.s.id === sec.id), away = hits.filter(h => h.s.id !== sec.id), wantPdf = !!(l.sum_path || (l.q_file && !l.no_q) || l.guide_id), wantQuiz = wantPdf && setting('nx_quiz_on') !== '0';
+  const vids = here.filter(h => h.x.type === 'VIDEO').length, pdfs = here.filter(h => h.x.type !== 'VIDEO').length, maxV = Math.max(1, Number(l.parts) || 1);
+  const quiz = (sec.quizzes || []).some(q => (q.generatedBy && q.generatedBy.content && here.some(h => h.x.id === q.generatedBy.content.id)) || same(l.name, q.title));
+  const awayAt = [...new Set(away.map(h => where(c, h.s.id)))], items = JSON.stringify({ v: vids, p: pdfs, q: quiz ? 1 : 0 });
+  if (!here.length && !away.length) return { state: 'missing', path: want, note: `ما لقيتهاش في «${want}» ولا في أي مكان تاني في الكورس. الحل: ارفعها في «${want}»`, items };
+  if (!here.length) return { state: 'wrong', path: awayAt[0], content_id: away[0].x.id, note: `ما لقيتهاش في «${want}»، لقيتها في «${awayAt.join('» و«')}». الحل: انقلها لـ «${want}»`, items };
+  const miss = [!vids ? '🎬 الفيديو' : null, wantPdf && !pdfs ? '📄 الملف' : null, wantQuiz && !quiz ? '📝 الكويز' : null].filter(Boolean), probs = [];
+  if (miss.length) probs.push(`${miss.join(' و')} مش موجود في «${want}». الحل: ${miss.map(m => (/الكويز/.test(m) ? 'اعمل الكويز من الملف على نيرديو' : /الفيديو/.test(m) ? 'ارفع الفيديو هناك' : 'ارفع الملف هناك')).join('، و')}`);
+  if (vids > maxV || pdfs > 1) probs.push(`متكررة في نفس المكان: ${vids} فيديو و${pdfs} ملف (المفروض ${maxV} فيديو وملف واحد). الحل: امسح الزيادة`);
+  if (away.length) probs.push(`فيه نسخة تانية في «${awayAt.join('» و«')}». الحل: امسحها من هناك`);
+  const ok = !probs.length, got = ['🎬 الفيديو', wantPdf ? '📄 الملف' : null, wantQuiz ? '📝 الكويز' : null].filter(Boolean).join(' و');
+  return { state: ok ? 'ok' : 'wrong', path: where(c, sec.id), content_id: (here.find(h => h.x.type === 'VIDEO') || here[0]).x.id, quiz, note: ok ? `✅ لقيت ${got} في مكانها: «${want}»` : probs.join(' · '), items };
+}
 // check one lecture (courses: a cache for this pass)
 async function check(l, cache = new Map()) {
   ensure(); const get = async id => { if (!cache.has(id)) cache.set(id, await NX().course(id).catch(() => null)); return cache.get(id); };
@@ -44,6 +62,8 @@ async function check(l, cache = new Map()) {
   if (!m) { set(l.id, { state: 'nomodule', note: 'المحاضرة مش متسجلة على موديول' }); return 'nomodule'; }
   if (!m.nerdio_ok || !m.nerdio_course_id) { set(l.id, { state: 'nocourse', note: `موديول «${m.name}» مش مربوط بكورس على نيرديو` }); return 'nocourse'; }
   const c = await get(m.nerdio_course_id); if (!c) { set(l.id, { state: 'pending', note: 'مقدرتش أفتح الكورس على نيرديو دلوقتي' }); return 'pending'; }
+  { let pl = null; try { pl = require('./nxplace').placeOfLecture(l); } catch { /* */ } // v2.46.20 a place chosen in the first review: checked exactly there
+    if (pl && pl.nx_course === m.nerdio_course_id) { const r = placeCheck(c, l, pl); set(l.id, { ...r, course_id: m.nerdio_course_id, course: c.title }); return r.state; } }
   const f = findIn(c, l), kind = KIND_OF(l), KR = NX().KIND_RE;
   if (f) {
     const top = topOf(c, f.section.id), okPart = !top || !Object.values(KR).some(re => re.test(top.title)) || KR[kind].test(top.title);
@@ -94,4 +114,4 @@ async function recheck(u, lid) { ensure(); const l = one('SELECT * FROM lectures
 function markOk(u, lid) { ensure(); if (!one('SELECT id FROM lectures WHERE id=?', lid)) throw Object.assign(new Error('مش موجود'), { status: 404 });
   run("INSERT INTO nx_check(lecture_id,state,at,manual_by,manual_at,note) VALUES(?, 'ok', ?, ?, ?, 'اتأكد بإيده') ON CONFLICT(lecture_id) DO UPDATE SET manual_by=excluded.manual_by, manual_at=excluded.manual_at", lid, Date.now(), u.id, Date.now());
   D.audit && D.audit(u.id, 'nx_check_ok', { lecture: lid }); return { ok: true }; }
-module.exports = { ensure, check, tick, view, recheck, markOk, same, alert };
+module.exports = { placeCheck, ensure, check, tick, view, recheck, markOk, same, alert };
