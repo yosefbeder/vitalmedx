@@ -257,8 +257,10 @@ const PUSHING = new Set();
 async function push(j, opts = {}) {
   if (!j) return false; const key = `${D.aid()}:${j.lecture_id}`; if (PUSHING.has(key)) return false;
   const cur = one('SELECT status FROM nerdio_jobs WHERE id=?', j.id); if (cur && cur.status === 'sent' && !opts.again) return true; /* already up */
-  ensure(); const now = Date.now(); if (!run('UPDATE nerdio_jobs SET claim_at=? WHERE id=? AND (claim_at IS NULL OR claim_at<?)', now, j.id, now - 20 * 60e3).changes) return false; // v2.46.17 #239: two uploads at once → two videos
-  PUSHING.add(key); try { return await push0(one('SELECT * FROM nerdio_jobs WHERE id=?', j.id) || j, opts); } finally { PUSHING.delete(key); run('UPDATE nerdio_jobs SET claim_at=NULL WHERE id=? AND claim_at=?', j.id, now); }
+  ensure(); const now = Date.now(), aid = D.aid(); if (!run('UPDATE nerdio_jobs SET claim_at=? WHERE id=? AND (claim_at IS NULL OR claim_at<?)', now, j.id, now - 20 * 60e3).changes) return false; // v2.46.17 #239: two uploads at once → two videos
+  // v2.46.18 the claim is renewed every 5 minutes while the upload runs: a long video never loses it half way
+  let mine = now; const keep = setInterval(() => { try { const t = Date.now(); D.withAcademy(aid, () => { if (run('UPDATE nerdio_jobs SET claim_at=? WHERE id=? AND claim_at=?', t, j.id, mine).changes) mine = t; }); } catch { /* next time */ } }, 5 * 60e3); if (keep.unref) keep.unref();
+  PUSHING.add(key); try { return await push0(one('SELECT * FROM nerdio_jobs WHERE id=?', j.id) || j, opts); } finally { clearInterval(keep); PUSHING.delete(key); run('UPDATE nerdio_jobs SET claim_at=NULL WHERE id=? AND claim_at=?', j.id, mine); }
 }
 async function push0(j, opts = {}) {
   ensure(); const c = cfg(), l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) return run("UPDATE nerdio_jobs SET status='error', error=? WHERE id=?", 'المحاضرة اتمسحت', j.id);

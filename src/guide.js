@@ -43,6 +43,8 @@ function ensure() {
   }
   // one time: the softer «نسمة» look is the default for every academy
   if (!setting('v239_style')) { if (!setting('file_style') || ['calm', 'breeze'].includes(setting('file_style'))) run("INSERT INTO settings(key,value) VALUES('file_style','serene') ON CONFLICT(key) DO UPDATE SET value='serene'"); run("INSERT INTO settings(key,value) VALUES('v239_style','1') ON CONFLICT(key) DO UPDATE SET value='1'"); }
+  // v2.46.18 once: the empty guides of the day the AI limit ran out (#57→#95 «Biochemistry Revision P2») go away; they hold nothing (no file, no cost)
+  if (!setting('v24618_gclean')) { try { run("DELETE FROM guides WHERE status='error' AND doc_path IS NULL AND COALESCE(cost,0)=0 AND (error LIKE '%مش بيرد%' OR error LIKE '%رصيد%' OR error LIKE '%الحد%') AND id NOT IN (SELECT guide_id FROM lectures WHERE guide_id IS NOT NULL) AND id NOT IN (SELECT guide_id FROM lfiles WHERE guide_id IS NOT NULL)"); } catch (e) { console.error('v24618 gclean', e.message); } run("INSERT INTO settings(key,value) VALUES('v24618_gclean','1') ON CONFLICT(key) DO UPDATE SET value='1'"); }
 }
 const err = (m, status = 400, x = {}) => Object.assign(new Error(m), { status, ...x });
 const sha = buf => crypto.createHash('sha1').update(buf).digest('hex');

@@ -67,6 +67,9 @@ module.exports = function register(route) {
     const x = OR.studentOf(nu); return { student: { ...x, devices: (nu.sessions || []).length }, risk: OR.risk(nu), notes: OR.notes(nu.id), history: OR.history(nu.id), cs_log: CSB.logOf(nu.id) }; });
   route('POST', '/api/students/:nid/notes', async ({ u, p, body }) => { csBoss(u); return wrap(() => OR.addNote(u, str(p.nid, 80), body.text)); });
   route('GET', '/api/tg-inbox', async ({ u, q }) => { csOk(u); return OR.inbox({ all: q.all === '1' }).map(x => ({ ...x, tg_user: undefined })); });
+  // v2.46.18 the students' messages of the academy account: stopped / back on (admin only)
+  route('GET', '/api/tg-inbox/onoff', async ({ u }) => { csOk(u); return { on: !OR.inboxOff() }; });
+  route('PUT', '/api/tg-inbox/onoff', async ({ u, body }) => { admin(u); return OR.inboxOnOff(u, !!(body && body.on)); });
   route('POST', '/api/tg-inbox/:id/reply', async ({ u, p, body }) => { csOk(u); return wrap(() => OR.answer(u, int(p.id), body.text)); });
   route('POST', '/api/tg-inbox/:id/close', async ({ u, p }) => { csOk(u); return wrap(() => OR.close(u, int(p.id))); });
 

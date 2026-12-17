@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.17';
+const VERSION = '2.46.18';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1548,7 +1548,11 @@ route('POST', '/api/export/xlsx', async ({ u, body, res }) => {
   res.writeHead(200, { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'content-disposition': `attachment; filename="export.xlsx"; filename*=UTF-8''${encodeURIComponent(name + ' ' + L.dayStr() + '.xlsx')}`, 'cache-control': 'no-store' }); res.end(buf);
 });
 route('POST', '/api/backup', async ({ u }) => { need(u, 'admin'); const f = await jobs.backup(); let st = {}; try { st = JSON.parse(setting('offsite_backup') || '{}'); } catch {} return { ok: !!f, offsite: st }; });
-route('GET', '/api/backup/status', async ({ u }) => { need(u, 'admin'); let st = null; try { st = JSON.parse(setting('offsite_backup') || 'null'); } catch {} return { offsite: st, env: !!process.env.BACKUP_CHAT_ID }; });
+route('GET', '/api/backup/status', async ({ u }) => { need(u, 'admin'); let st = null; try { st = JSON.parse(setting('offsite_backup') || 'null'); } catch {} const t = jobs.backupTarget(); return { offsite: st, env: !!process.env.BACKUP_CHAT_ID, target: { from: t.from, chat: t.chat, owners: t.owners.length } }; });
+// v2.46.18 where the backups go (shown in the settings), a test send, and changing it from the dashboard
+route('POST', '/api/backup/test', async ({ u }) => { need(u, 'admin'); return jobs.backupTest(); });
+route('PUT', '/api/backup/chat', async ({ u, body }) => { need(u, 'admin'); const c = String((body && body.chat) || '').trim(); if (c && !/^(-?\d{5,20}|@[A-Za-z0-9_]{5,64})$/.test(c)) fail(400, 'اكتب رقم القناة (زي -1001234567890) أو @اسمها');
+  run("INSERT INTO settings(key,value) VALUES('backup_chat',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", c || 'me'); /* empty = privately to the owners */ audit(u.id, 'backup_chat', { chat: c || null }); return { ok: true, target: jobs.backupTarget().from }; });
 route('POST', '/api/weekly-summary', async ({ u }) => { need(u, 'admin'); return { text: await jobs.weeklySummary(true) }; });
 
 /* ---------------- http plumbing ---------------- */

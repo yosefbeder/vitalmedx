@@ -170,8 +170,14 @@ const KINDS = [
 ];
 // the reason a student gives for not renewing (for the report)
 const WHY = [['price', /(غالي|سعر|فلوس|مش معايا|ظروف|مادي)/i, 'السعر / الظروف المادية'], ['time', /(وقت|مشغول|امتحان|ضغط)/i, 'مش فاضي'], ['quality', /(شرح|دكتور|مستوى|مش عاجب|وحش|ضعيف)/i, 'مستوى الشرح'], ['other', /(مكان تاني|اكاديمية تانية|منصة تانية|سنتر|مذاكر لوحدي|لوحدي)/i, 'رايح مكان تاني / بيذاكر لوحده'], ['will', /(هشترك|هجدد|هكمل|ناوي|قريب)/i, 'ناوي يشترك']];
+// v2.46.18 the owner stopped the students' messages of the academy's Telegram account from reaching the dashboard (760 waiting): «⏸» = they are not kept at all
+const inboxOff = () => { if (!setting('v24618_inbox')) { set('v24618_inbox', '1'); if (one('SELECT 1 x FROM tg_inbox LIMIT 1')) { set('tg_inbox_off', '1'); try { run("UPDATE tg_inbox SET status='closed' WHERE status='new'"); } catch { /* */ } } } return setting('tg_inbox_off') === '1'; }; // v2.46.18 the owner: «وقفه كله» (once, every academy that already gets them; a new one starts on)
+function inboxOnOff(u, on) { ensure(); const t = Date.now(); set('tg_inbox_off', on ? '0' : '1');
+  if (!on) { const n = run("UPDATE tg_inbox SET status='closed' WHERE status='new'").changes; D.audit && D.audit(u ? u.id : null, 'tg_inbox_off', { closed: n }); return { on: false, closed: n }; }
+  set('tg_inbox_on_at', t); D.audit && D.audit(u ? u.id : null, 'tg_inbox_on', {}); return { on: true }; }
 async function readInbox() {
   ensure(); let rows; try { rows = await TU.inbox(Number(setting('tgu_inbox_after') || 0)); } catch { return 0; }
+  if (inboxOff()) { if (rows.length) set('tgu_inbox_after', rows[rows.length - 1].id); return 0; } // stopped: moved past, nothing kept (turned on again → only what comes after)
   let n = 0;
   for (const x of rows) {
     set('tgu_inbox_after', x.id); if (one('SELECT 1 FROM tg_inbox WHERE src_id=?', x.id)) continue;
@@ -272,4 +278,4 @@ function reportText(r0, r1) {
     return out.join('\n');
   } catch { return ''; }
 }
-module.exports = { studentOf, syncLate, noReply, setInstallments, risk, addNote, notes, history, gapDays, ensure, cfg, preview, create, setStatus, camp, list, msgs, noContact, inbox, answer, close, tick, readInbox, sendNext, reportText, compose, rng, KIND_L, audience, students, modulePairs };
+module.exports = { inboxOff, inboxOnOff, studentOf, syncLate, noReply, setInstallments, risk, addNote, notes, history, gapDays, ensure, cfg, preview, create, setStatus, camp, list, msgs, noContact, inbox, answer, close, tick, readInbox, sendNext, reportText, compose, rng, KIND_L, audience, students, modulePairs };

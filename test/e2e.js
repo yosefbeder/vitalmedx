@@ -31,6 +31,7 @@ const tg = http.createServer((req, res) => {
     let result = true;
     if (method === 'getMe') { if (/BAD/.test(token)) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ ok: false, description: 'Unauthorized' })); } result = { id: 1, username: token.startsWith('7777') ? 'drs_team_bot' : 'main_team_bot' }; }
     if (['sendMessage', 'sendDocument', 'sendVideo', 'sendVoice', 'sendAudio', 'sendPhoto'].includes(method)) result = { message_id: ++msgId, document: { file_id: 'FILE' + msgId } };
+    if (String(body.chat_id || '') === '-100404' || (body.multipart && /name="chat_id"\r\n\r\n-100404\r\n/.test(body.text || ''))) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: chat not found' })); }
     if (method === 'getFile' && /^BIG/.test(body.file_id || '')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: file is too big' })); }
     if (method === 'getFile') result = { file_path: /^PDF/.test(body.file_id || '') ? `docs/${body.file_id}.pdf` : /^AC/.test(body.file_id || '') ? `docs/${body.file_id}.bin` : 'voice/file.ogg' };
     res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, result }));
@@ -1643,6 +1644,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       // weekly summary + offsite backup
       tgCalls.length = 0; const ws = await admin.req('POST', '/api/weekly-summary'); ok(/ملخص الأسبوع/.test(ws.text) && tgCalls.some(c => /ملخص الأسبوع/.test(c.body.text || '')), 'weekly summary sent to the admin');
       tgCalls.length = 0; const bk = await admin.req('POST', '/api/backup'); ok(bk.ok && bk.offsite.ok >= 1 && tgCalls.some(c => c.method === 'sendDocument' && /\.db\.gz/.test(c.body.text || '')), 'compressed backup sent outside the server');
+      { // v2.46.18 the backup channel is gone («chat not found»): the settings say where it goes, a test send tells what to do, and the copy still reaches the owner privately
+        const st0 = await admin.req('GET', '/api/backup/status'); ok(st0.target && ['owners', 'env', 'setting'].includes(st0.target.from), 'v2.46.18 the settings show where the backups go ' + JSON.stringify(st0.target));
+        await admin.req('PUT', '/api/backup/chat', { chat: 'not a chat' }).then(() => ok(false, 'bad chat'), e => ok(e.status === 400, 'v2.46.18 a wrong chat id is refused'));
+        await admin.req('PUT', '/api/backup/chat', { chat: '-100404' }); const ts = await admin.req('POST', '/api/backup/test'); ok(!ts.ok && /chat not found/.test(ts.err || '') && /أدمن في القناة/.test(ts.hint || ''), 'v2.46.18 «🧪 جرّب الإرسال» → the reason and what to do ' + JSON.stringify(ts));
+        tgCalls.length = 0; const bk2 = await admin.req('POST', '/api/backup'); ok(bk2.offsite.fallback && bk2.offsite.ok >= 1 && /أدمن في القناة/.test(bk2.offsite.hint || '') && tgCalls.filter(c => c.method === 'sendDocument').length >= 2, 'v2.46.18 the channel gone → the copy still goes out, privately to the owner, with what to do ' + JSON.stringify(bk2.offsite));
+        await admin.req('PUT', '/api/backup/chat', { chat: '' }); ok((await admin.req('GET', '/api/backup/status')).target.from === 'owners', 'v2.46.18 empty = privately to the owners'); }
       // Telegram 429: wait and send again
       ok(typeof require('../src/tgretry').stats === 'object', 'retry module loads');
       // phone notifications
@@ -1982,6 +1989,10 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
             ok(!(await DB.withAcademy(1, () => NERm.push(A1n(() => DB.one('SELECT * FROM nerdio_jobs WHERE id=?', jr.id))))) && NXS.contents.length === nc1, 'v2.46.17 claimed by another process → it waits, nothing uploaded twice');
             A1n(() => DB.run('UPDATE nerdio_jobs SET claim_at=NULL WHERE id=?', jr.id)); await DB.withAcademy(1, () => NERm.push(A1n(() => DB.one('SELECT * FROM nerdio_jobs WHERE id=?', jr.id))));
             ok(NXS.contents.length === nc1 && !A1n(() => DB.one('SELECT claim_at FROM nerdio_jobs WHERE id=?', jr.id)).claim_at, 'v2.46.17 the video and the file already on Nerdio (even with the job\'s ids lost) → not uploaded again, the claim released ' + (NXS.contents.length - nc1));
+            { const realSI = global.setInterval; let tickFn = null; global.setInterval = (fn, ms) => { if (ms === 5 * 60e3) tickFn = fn; return realSI(() => {}, 1e9); };
+              const slow = NXS.slowNext; A1n(() => DB.run("UPDATE nerdio_jobs SET status='pending', msg_ids='{}', claim_at=NULL WHERE id=?", jr.id)); const pp = DB.withAcademy(1, () => NERm.push(A1n(() => DB.one('SELECT * FROM nerdio_jobs WHERE id=?', jr.id)))); global.setInterval = realSI;
+              const c1 = A1n(() => DB.one('SELECT claim_at FROM nerdio_jobs WHERE id=?', jr.id)).claim_at; { const tw = Date.now(); while (Date.now() <= tw + 1) { /* a moment later, still uploading */ } } if (tickFn) tickFn(); const c2 = A1n(() => DB.one('SELECT claim_at FROM nerdio_jobs WHERE id=?', jr.id)).claim_at; await pp;
+              ok(tickFn && c1 && c2 && c2 > c1 && !A1n(() => DB.one('SELECT claim_at FROM nerdio_jobs WHERE id=?', jr.id)).claim_at, 'v2.46.18 the claim is renewed while the upload runs (a long video never loses it) and released at the end ' + JSON.stringify({ c1, c2, t: !!tickFn })); void slow; }
             // a copy too many on Nerdio → ⚠️ in the review
             A1n(() => DB.run('UPDATE lectures SET sent_at=? WHERE id=?', Date.now() - 3600e3, ML.id)); const st0 = await A1n(() => NXR.check(DB.one('SELECT * FROM lectures WHERE id=?', ML.id))); const it0 = JSON.parse(A1n(() => DB.one('SELECT items FROM nx_check WHERE lecture_id=?', ML.id)).items || '{}');
             ok(st0 === 'ok' && it0.v === 1 && it0.p === 1, 'v2.46.15 one video + one file → ✅ with what is up there ' + JSON.stringify(it0));
@@ -2832,6 +2843,13 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       ok(!A1(() => DB.one("SELECT 1 FROM tg_inbox WHERE text LIKE '%Login code%'")), 'v2.41 Telegram service messages (login codes) are never kept');
       const csIn = await cs.req('GET', '/api/tg-inbox'); ok(csIn.length === 3 && csIn.every(x => x.tg_user === undefined), 'customer service sees the replies (v2.46.10: and the later question on a group message)');
       await A1(() => OR.answer(A1(() => DB.one("SELECT * FROM users WHERE role='cs' ORDER BY id")), ib[1].id, 'هنكلمك حالًا')); ok(TGU.some(x => x.p === '/reply' && x.b.text === 'هنكلمك حالًا'), 'customer service answers from the dashboard → sent from the academy account');
+      { // v2.46.18 the owner stops the academy account's messages: nothing kept, the open ones closed, only the admin can switch it; back on → only what comes after
+        await cs.req('PUT', '/api/tg-inbox/onoff', { on: false }).then(() => ok(false, 'cs switched it'), e => ok(e.status === 403, 'v2.46.18 only the admin stops it'));
+        const off = await admin.req('PUT', '/api/tg-inbox/onoff', { on: false }); ok(off.on === false && !A1(() => DB.one("SELECT 1 x FROM tg_inbox WHERE status='new'")) && (await cs.req('GET', '/api/tg-inbox/onoff')).on === false, 'v2.46.18 ⏸ stopped: the open messages are closed ' + JSON.stringify(off));
+        const nIb = A1(() => DB.one('SELECT COUNT(*) n FROM tg_inbox').n); inboxRows = [{ id: 21, user_id: 777009, name: 'Ali', text: 'سلام', at: Date.now(), msg_id: 21 }]; await A1(() => OR.readInbox()); await sleep(100);
+        ok(A1(() => DB.one('SELECT COUNT(*) n FROM tg_inbox').n) === nIb && !TGU.some(x => x.p === '/reply' && x.b.user_id === 777009), 'v2.46.18 while stopped a new message is not kept and gets no auto reply');
+        await admin.req('PUT', '/api/tg-inbox/onoff', { on: true }); inboxRows = [{ id: 22, user_id: 777009, name: 'Ali', text: 'الكورس امتى؟', at: Date.now(), msg_id: 22 }]; await A1(() => OR.readInbox()); await sleep(100);
+        ok(A1(() => DB.all('SELECT text FROM tg_inbox WHERE tg_user=777009')).map(x => x.text).join('|') === 'الكورس امتى؟', 'v2.46.18 ▶️ back on: only the messages after it'); }
       const nc = await cs.req('GET', `/api/outreach/${cp.id}/no-contact`); ok(nc.length === 1 && nc[0].name === 'Omar Z', 'students without Telegram listed for a call');
       ok(!(await admin.req('GET', `/api/outreach/${cp.id}`)).msgs.some(m => /500000/.test(m.phone || '')), 'phones masked in the campaign details');
       await walaa.req('GET', '/api/outreach').then(() => ok(false), e => ok(e.status === 403, 'batch followers have no access to student messages'));

@@ -151,12 +151,29 @@ async function backup() {
 }
 // v2.31 a copy outside the server: compressed and sent on Telegram every day — to BACKUP_CHAT_ID if set, otherwise privately to the platform owner(s).
 // If the server dies, the latest copy is safe in Telegram. core (accounts of the owners) goes only to the owners.
+// v2.46.18 where the copy outside the server goes: the chat set in the dashboard, else BACKUP_CHAT_ID on the server, else the owners privately
+function backupTarget() {
+  const set = String(setting('backup_chat') || '').trim(), env = String(process.env.BACKUP_CHAT_ID || '').trim();
+  let owners = all("SELECT DISTINCT tg_id FROM users WHERE role='admin' AND owner_id IS NOT NULL AND active=1 AND tg_id IS NOT NULL").map(x => String(x.tg_id));
+  if (!owners.length) owners = [...new Set([...all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL").map(x => String(x.tg_id)), ...(process.env.ADMIN_CHAT_ID ? [String(process.env.ADMIN_CHAT_ID)] : [])])]; // no owner linked → the admins
+  if (set === 'me') return { chat: null, from: 'owners', owners }; // chosen from the dashboard: privately to the owners
+  return set ? { chat: set, from: 'setting', owners } : env ? { chat: env, from: 'env', owners } : { chat: null, from: 'owners', owners };
+}
+function backupHint(err) {
+  const me = (() => { try { return D.academy(D.aid()).bot_username || process.env.BOT_USERNAME || null; } catch { return null; } })();
+  if (/chat not found|bot was kicked|not a member|have no rights|forbidden|CHANNEL_PRIVATE|need administrator/i.test(err || '')) return `البوت${me ? ` @${me}` : ''} مش موجود في قناة النسخ الاحتياطي، أو رقمها غلط. ضيفه أدمن في القناة، أو حط رقم قناة تانية، أو امسح الرقم عشان النسخة توصلك على الخاص.`;
+  if (/blocked by the user|bot can't initiate/i.test(err || '')) return 'صاحب الحساب لازم يفتح البوت ويدوس Start الأول.';
+  return 'جرّب تاني بعد شوية، ولو فضلت تفشل ابعت الرسالة دي للدعم.';
+}
+async function backupTest() {
+  const tg = backupTarget(), to = tg.chat ? [tg.chat] : tg.owners; if (!to.length) return { ok: false, err: 'مفيش مكان تتبعت عليه: اربط حسابك بالبوت من «حسابي» أو حط رقم قناة', hint: null, target: tg };
+  let ok = 0, err = null; for (const c of to) { if (await bot.send(c, `🧪 تجربة: النسخ الاحتياطية للمنصة بتوصل هنا (${L.dayStr()}).`)) ok++; else err = String((bot.lastError && bot.lastError()) || 'تليجرام مارجّعش سبب').slice(0, 300); }
+  return { ok: ok === to.length, sent: ok, err, hint: err ? backupHint(err) : null, target: { from: tg.from, chat: tg.chat, owners: tg.owners.length } };
+}
 async function offsite(file, coreFile) {
   const zlib = require('node:zlib'), LIMIT = 48 * 1024 * 1024, day = L.dayStr(), brand = setting('brand') || '';
-  const env = process.env.BACKUP_CHAT_ID;
-  const owners = all("SELECT DISTINCT tg_id FROM users WHERE role='admin' AND owner_id IS NOT NULL AND active=1 AND tg_id IS NOT NULL").map(x => String(x.tg_id));
-  const to = env ? [String(env)] : owners;
-  const status = { at: Date.now(), to: to.length, ok: 0, size: 0, err: null };
+  const tg = backupTarget(), owners = tg.owners, to = tg.chat ? [tg.chat] : owners;
+  const status = { at: Date.now(), to: to.length, ok: 0, size: 0, err: null, dest: tg.from };
   if (!to.length) { status.err = 'مفيش مالك رابط البوت'; run("INSERT INTO settings(key,value) VALUES('offsite_backup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(status)); return status; }
   const parts = [[file, `backup-${D.aid() === 1 ? '' : `a${D.aid()}-`}${day}.db.gz`, `💾 نسخة احتياطية ${brand} ${day}\nلو احتجت ترجعها: فك الضغط وحط الملف مكان قاعدة البيانات.`]];
   if (coreFile) parts.push([coreFile, `backup-core-${day}.db.gz`, `💾 الحسابات الأساسية للمنصة ${day}`]);
@@ -168,7 +185,9 @@ async function offsite(file, coreFile) {
     for (const chat of to) {
       if (gz.length > LIMIT) { await bot.send(chat, `⚠️ النسخة الاحتياطية ${name} حجمها ${(gz.length / 1048576).toFixed(0)} ميجا، أكبر من حد تليجرام (50). محفوظة على السيرفر بس.`); continue; }
       if (await bot.sendFile('sendDocument', 'document', chat, gz, name, cap, pass ? 'application/octet-stream' : 'application/gzip')) status.ok++;
-      else status.err = String((bot.lastError && bot.lastError()) || 'تليجرام مارجّعش سبب').slice(0, 300); // v2.46.14 why it failed
+      else { status.err = String((bot.lastError && bot.lastError()) || 'تليجرام مارجّعش سبب').slice(0, 300); status.hint = backupHint(status.err); // v2.46.14 why it failed
+        // v2.46.18 the backup chat is gone (chat not found / the bot removed): the copy still goes out, privately to the owners
+        if (tg.chat && chat === tg.chat) for (const o of owners.filter(x => x !== tg.chat)) if (await bot.sendFile('sendDocument', 'document', o, gz, name, cap + '\n⚠️ وصلتك على الخاص عشان قناة النسخ الاحتياطي مش شغالة.', pass ? 'application/octet-stream' : 'application/gzip')) { status.ok++; status.fallback = true; } }
     }
   }
   run("INSERT INTO settings(key,value) VALUES('offsite_backup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(status));
@@ -260,4 +279,4 @@ async function tickOne() {
   } catch (e) { console.error('tick', e); }
 }
 function start() { setTimeout(tick, 5000); return setInterval(tick, 60e3); }
-module.exports = { doctorQDigest, weeklySummary, weeklySummaryText, start, tick, backup, offsite, reminders, dailySummaryText, autoPenalties, supChecklistReminder };
+module.exports = { backupTarget, backupHint, backupTest, doctorQDigest, weeklySummary, weeklySummaryText, start, tick, backup, offsite, reminders, dailySummaryText, autoPenalties, supChecklistReminder };
