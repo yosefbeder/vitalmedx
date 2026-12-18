@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.22';
+const VERSION = '2.46.23';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1089,7 +1089,7 @@ function rankings(month) {
   const w = L.monthWin(month), out = {};
   for (const role of Object.keys(RANK_ROLES)) {
     if (role === 'coordinator' && !L.coordScoresOn()) { out[role] = []; continue; }
-    const users = all('SELECT id, name FROM users WHERE role=? AND active=1', role);
+    const users = all('SELECT id, name FROM users WHERE role=? AND active=1 AND COALESCE(test,0)=0', role);
     const rows = users.map(x => {
       let score, detail;
       if (role === 'doctor') { const s = L.doctorStats(x.id, w); score = s.assigned ? s.score.total : null; const wait = Math.max(0, s.open - s.lateNow); detail = `${s.delivered}/${s.assigned} محاضرة${wait ? ` · ${wait} لسه في معادها` : ''}${s.lateNow ? ` · ${s.lateNow} متأخرة` : ''} · التزام ${Math.round(s.compliance * 100)}%`; } // v2.46.19 what isn't due yet is said (it never counts against him)
@@ -1687,6 +1687,10 @@ route('GET', '/api/nerdio/log', async ({ u, q }) => { const cs = nxlBatches(u), 
   return { at: Number(setting('nxl_at') || 0) || null, every: '30 دقيقة (8 الصبح – 2 بالليل)', events: ev.filter(keep), courses: all('SELECT course_id id, title, people, at FROM nxl_courses ORDER BY title').filter(c => !cs || cs.has(c.id)).map(c => ({ ...c, people: (() => { try { return JSON.parse(c.people || '[]'); } catch { return []; } })() })) }; });
 route('GET', '/api/nerdio/log/flags', async ({ u }) => { const cs = nxlBatches(u), ids = L.batchIds(u), X = require('./nxlog'); return X.flags().filter(f => !ids || (f.lecture_id ? ids.includes((one('SELECT batch_id FROM lectures WHERE id=?', f.lecture_id) || {}).batch_id) : !f.course_id || (cs && cs.has(f.course_id)))); });
 route('POST', '/api/nerdio/log/now', async ({ u }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); const n = await require('./nxlog').tick(true); return { ok: true, changes: n }; });
+// v2.46.23 «🧪 جامعة تجريبية» for training: made / removed in one go (the manager only); removing asks for the word «امسح»
+route('GET', '/api/sandbox', async ({ u }) => { need(u, 'admin'); return require('./sandbox').state(); });
+route('POST', '/api/sandbox', async ({ u }) => { need(u, 'admin'); try { return require('./sandbox').create(u); } catch (e) { fail(e.status || 400, e.message); } });
+route('DELETE', '/api/sandbox', async ({ u, body, q }) => { need(u, 'admin'); if (((body && body.confirm) || q.confirm) !== 'امسح') fail(400, 'اكتب «امسح» عشان تأكد'); try { return require('./sandbox').remove(u); } catch (e) { fail(e.status || 400, e.message); } });
 require('./history').wrap(routes);
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;

@@ -91,6 +91,7 @@ for (const [c, d] of [['lecture_id', 'INTEGER'], ['await_student', 'INTEGER NOT 
 for (const [c, d] of [['needs_confirm', 'INTEGER NOT NULL DEFAULT 0'], ['confirmed_at', 'INTEGER'], ['problem', 'TEXT'], ['problem_at', 'INTEGER'], ['problem_msg_id', 'INTEGER'], ['problem_wait', 'INTEGER'], ['reminded', 'INTEGER NOT NULL DEFAULT 0'], ['settlement_id', 'INTEGER']]) addCol('transfer_msgs', c, d);
 if (addCol('lectures', 'late_alerted', 'INTEGER NOT NULL DEFAULT 0')) db.exec('UPDATE lectures SET late_alerted=overdue_notified'); // don't re-alert old lates after upgrade
 addCol('audit', 'as_admin', 'INTEGER');
+for (const t of ['universities', 'users']) addCol(t, 'test', 'INTEGER NOT NULL DEFAULT 0'); // v2.46.23 «🧪 تجريبية»: works like the rest, counted nowhere
 db.exec('CREATE INDEX IF NOT EXISTS audit_at ON audit(at)');
 // v1.7: lecture kind, ticket priority/deadline, who-did-it, alerts log, password reset
 for (const [c, d] of [['kind', "TEXT NOT NULL DEFAULT 'new'"], ['ok_by', 'INTEGER'], ['uploaded_by', 'INTEGER']]) if (addCol('lectures', c, d) && c === 'kind') db.exec("UPDATE lectures SET kind='repeat', type='theory' WHERE type='repeat'");

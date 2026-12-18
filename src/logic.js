@@ -31,6 +31,10 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const ratio = (a, b, dflt = 1) => (b ? a / b : dflt);
 
 /* ---------- scope ---------- */
+// v2.46.23 «🧪 تجريبية»: a university for training: everything works in it, but it's never counted (scores, rankings, reports, money)
+const REAL_B = "id NOT IN (SELECT b0.id FROM batches b0 JOIN universities u0 ON u0.id=b0.university_id WHERE COALESCE(u0.test,0)=1)";
+const realB = (col = 'batch_id') => `${col} NOT IN (SELECT b0.id FROM batches b0 JOIN universities u0 ON u0.id=b0.university_id WHERE COALESCE(u0.test,0)=1)`;
+function testBatchIds() { try { return all('SELECT b.id FROM batches b JOIN universities u ON u.id=b.university_id WHERE COALESCE(u.test,0)=1').map(r => r.id); } catch { return []; } }
 function batchIds(u) {
   if (u.role === 'supervisor') return all('SELECT id FROM batches WHERE supervisor_id=?', u.id).map(r => r.id);
   if (u.role === 'coordinator') return all('SELECT id FROM batches WHERE coordinator_id=?', u.id).map(r => r.id);
@@ -221,7 +225,7 @@ const coordItems = month => (month && coordV1(monthWin(month)) ? COORD_ITEMS_V1 
 const V1_W = { org: 15, upload: 15, rate: 10, reviews: 15, urge: 15, meet: 10, channels: 10, checklist: 5, subs: 5 };
 function coordinatorStats(id, w = defWin()) {
   if (coordV1(w)) return coordinatorStatsV1(id, w);
-  const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id), W = weights('coordinator'), month = scoreMonth(w), adj = itemAdj(id, month), CT = require('./coordtasks');
+  const bids = all(`SELECT id FROM batches WHERE coordinator_id=? AND ${REAL_B}`, id).map(r => r.id), W = weights('coordinator'), month = scoreMonth(w), adj = itemAdj(id, month), CT = require('./coordtasks');
   const w2 = { from: Math.max(w.from, v2From()), to: w.to }, tf = CT.tasksFrac(bids, w2);
   const auto = { tasks: W.tasks * tf, reviews: W.reviews * reviewsFrac(bids, w2), accuracy: W.accuracy * CT.accuracyFrac(id, bids, w2), ideas: W.ideas * 0.6, subs: W.subs * subsRatio(bids, dayStr(Math.min(w.to - 1, now()))), complaints: W.complaints * CT.complaintsFrac(bids, w2) };
   const sc = {}; for (const k of Object.keys(auto)) sc[k] = k === 'tasks' ? Math.max(-W.tasks / 2, Math.min(W[k], auto[k] + (adj[k] || 0))) : clamp(auto[k] + (adj[k] || 0), 0, W[k]); // the tasks can go below 0: taken off the total
@@ -236,7 +240,7 @@ function coordinatorStats(id, w = defWin()) {
 }
 function coordinatorStatsV1(id, w = defWin()) { // the months before v2.46.7: the old items and weights
   const weightsV1 = () => V1_W;
-  const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id), W = weightsV1(), month = scoreMonth(w), adj = itemAdj(id, month);
+  const bids = all(`SELECT id FROM batches WHERE coordinator_id=? AND ${REAL_B}`, id).map(r => r.id), W = weightsV1(), month = scoreMonth(w), adj = itemAdj(id, month);
   const tk = all(`SELECT * FROM tickets WHERE batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to);
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
   // تنظيم المحاضرات: files the supervisor reviewed without finding a mistake
@@ -274,7 +278,7 @@ function coordinatorStatsV1(id, w = defWin()) { // the months before v2.46.7: th
   return { batches: bids.length, replyLate: rep.length - repOk.length, uploadLate: appr.length - upOk.length, openProblems: tk.filter(t => t.kind === 'problem' && !t.closed_at).length, unrated: vOk.length - rated.length, wrongFiles: fr.length - frOk.length, leaderFiles: lfDue, leaderFilesLate: lfDue - lfOk, score: s };
 }
 function coordinatorStatsOld(id, w = defWin()) {
-  const bids = all('SELECT id FROM batches WHERE coordinator_id=?', id).map(r => r.id);
+  const bids = all(`SELECT id FROM batches WHERE coordinator_id=? AND ${REAL_B}`, id).map(r => r.id);
   const tk = all(`SELECT * FROM tickets WHERE batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to);
   const lim = num('coord_reply_minutes') * 60e3;
   const rep = tk.filter(t => t.reply_at || (t.kind === 'question' && !t.direct && (t.sent_doctor_at || qLate(t)))), repOk = rep.filter(t => !qLate(t));
@@ -296,8 +300,8 @@ function supTotal(s, W, team) { const off = team == null && W.team > 0, sum = Ob
   if (off) s.team_off = true; return Math.round(clamp((off ? sum * 100 / (100 - W.team) : sum) + (s.adj || 0), 0, 100)); }
 function supervisorStats(id, w = defWin()) { // v2.46.8 the same system as the follower (from the day it started); older months keep the old one
   if (coordV1(w)) return supervisorStatsV1(id, w);
-  const bids = all('SELECT id FROM batches WHERE supervisor_id=?', id).map(r => r.id), W = weights('supervisor'), month = scoreMonth(w), adj = itemAdj(id, month), CT = require('./coordtasks'), w2 = { from: Math.max(w.from, v2From()), to: w.to };
-  const coords = all(`SELECT DISTINCT coordinator_id id FROM batches WHERE supervisor_id=? AND coordinator_id IS NOT NULL`, id).map(r => r.id).filter(c => one("SELECT 1 FROM users WHERE id=? AND active=1 AND role='coordinator'", c));
+  const bids = all(`SELECT id FROM batches WHERE supervisor_id=? AND ${REAL_B}`, id).map(r => r.id), W = weights('supervisor'), month = scoreMonth(w), adj = itemAdj(id, month), CT = require('./coordtasks'), w2 = { from: Math.max(w.from, v2From()), to: w.to };
+  const coords = all(`SELECT DISTINCT coordinator_id id FROM batches WHERE supervisor_id=? AND coordinator_id IS NOT NULL AND ${REAL_B}`, id).map(r => r.id).filter(c => one("SELECT 1 FROM users WHERE id=? AND active=1 AND role='coordinator'", c));
   const team = !coordScoresOn() ? null : coords.length ? coords.reduce((s, c) => s + coordinatorStats(c, w).score.total, 0) / coords.length / 100 : 0.6;
   const probs = all(`SELECT * FROM tickets WHERE kind='problem' AND batch_id IN (${inList(bids)}) AND created_at>=? AND created_at<?`, w.from, w.to), sla = (num('issue_sla_hours') || 24) * H, pOk = probs.filter(p => (p.closed_at || now()) - p.created_at <= sla);
   let days = Math.min(winDays(w), 31); if (w.from <= now() && now() < w.to && !ckDue(dayStr())) days = Math.max(1, days - 1);
@@ -313,9 +317,9 @@ function supervisorStats(id, w = defWin()) { // v2.46.8 the same system as the f
   return { batches: bids.length, coordinators: coords.length, team_avg: team == null ? null : Math.round(team * 100), filesLate: fr.length - frOk.length, dashDays: 0, bothLate: appr.length - up.length, openProblems: probs.filter(p => !p.closed_at).length, lateNow: ls.filter(l => lectureState(l) === 'late').length, score: s, v2: true };
 }
 function supervisorStatsV1(id, w = defWin()) {
-  const bids = all('SELECT id FROM batches WHERE supervisor_id=?', id).map(r => r.id), W = SUP_V1_W, month = scoreMonth(w), adj = itemAdj(id, month);
+  const bids = all(`SELECT id FROM batches WHERE supervisor_id=? AND ${REAL_B}`, id).map(r => r.id), W = SUP_V1_W, month = scoreMonth(w), adj = itemAdj(id, month);
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
-  const coords = all(`SELECT DISTINCT coordinator_id id FROM batches WHERE supervisor_id=? AND coordinator_id IS NOT NULL`, id).map(r => r.id).filter(c => one("SELECT 1 FROM users WHERE id=? AND active=1 AND role='coordinator'", c));
+  const coords = all(`SELECT DISTINCT coordinator_id id FROM batches WHERE supervisor_id=? AND coordinator_id IS NOT NULL AND ${REAL_B}`, id).map(r => r.id).filter(c => one("SELECT 1 FROM users WHERE id=? AND active=1 AND role='coordinator'", c));
   const team = !coordScoresOn() ? null : coords.length ? coords.reduce((s, c) => s + coordinatorStats(c, w).score.total, 0) / coords.length / 100 : 0.6;
   const fr = ls.filter(l => l.fr_sent_at), frOk = fr.filter(l => bizMs('supervisor', l.fr_sent_at, l.fr_at || now(), id) <= timing('supervisor', id).review * 6e4);
   // v2.27 leader files the coordinator missed: the supervisor had sla_esc more minutes to send them to the doctor
@@ -337,7 +341,7 @@ function supervisorStatsV1(id, w = defWin()) {
   return { batches: bids.length, coordinators: coords.length, team_avg: Math.round(team * 100), filesLate: fr.length - frOk.length, dashDays: dash, bothLate: appr.length - up.length, openProblems: probs.filter(p => !p.closed_at).length, lateNow: ls.filter(l => lectureState(l) === 'late').length, score: s };
 }
 function supervisorStatsOld(id, w = defWin()) {
-  const bids = all('SELECT id FROM batches WHERE supervisor_id=?', id).map(r => r.id);
+  const bids = all(`SELECT id FROM batches WHERE supervisor_id=? AND ${REAL_B}`, id).map(r => r.id);
   const ls = all(`SELECT * FROM lectures WHERE batch_id IN (${inList(bids)}) AND sent_at>=? AND sent_at<?`, w.from, w.to);
   let due = 0, ok = 0; for (const l of ls) for (const at of [l.video_at, l.q_at]) if (fileState(at, 1, l.sent_at, l.excused || l.deferred) !== 'pending') { due++; if (!isLate(at, l.sent_at, l.excused || l.deferred)) ok++; }
   const appr = ls.filter(l => l.video_ok_at && l.q_ok_at); const up = appr.filter(l => !uploadLate(l, true));
@@ -479,7 +483,7 @@ function aiPrompt(t = now()) {
 /* ---------- auto daily report ---------- */
 function dailyReport(u, t = now()) {
   const t0 = dayStart(t), t1 = t0 + DAY, T = Math.min(t1, now()), D = deadline(), day = dayStr(t);
-  const ids = batchIds(u), bw = ids ? `batch_id IN (${inList(ids)})` : '1=1';
+  const ids = batchIds(u), bw = `${ids ? `batch_id IN (${inList(ids)})` : '1=1'} AND ${realB()}`; // v2.46.23 no training batch in the report
   const names = Object.fromEntries(all('SELECT id, name FROM users').map(x => [x.id, x.name]));
   const bmap = Object.fromEntries(all('SELECT id, code, coordinator_id, supervisor_id FROM batches').map(b => [b.id, b]));
   const who = bid => { const b = bmap[bid] || {}; return { batch_code: b.code || '', coordinator: names[b.coordinator_id] || '—', supervisor: names[b.supervisor_id] || '—' }; };
@@ -523,7 +527,7 @@ function dailyReport(u, t = now()) {
       const has = one('SELECT 1 FROM reports WHERE user_id=? AND day=?', s.id, day);
       team.push({ id: s.id, name: s.name, role: 'supervisor', missing: has ? [] : ['التقرير اليومي'], total: 1, done: has ? 1 : 0 });
     }
-    const stale = all('SELECT b.code, (SELECT MAX(day) FROM subs s WHERE s.batch_id=b.id) last FROM batches b WHERE b.active=1').filter(b => !b.last || (Date.parse(day + 'T00:00:00Z') - Date.parse(b.last + 'T00:00:00Z')) / DAY > 7);
+    const stale = all(`SELECT b.code, (SELECT MAX(day) FROM subs s WHERE s.batch_id=b.id) last FROM batches b WHERE b.active=1 AND ${realB('b.id')}`).filter(b => !b.last || (Date.parse(day + 'T00:00:00Z') - Date.parse(b.last + 'T00:00:00Z')) / DAY > 7);
     if (setting('subs_by_hand') === '1') team.push({ id: 0, name: 'خدمة العملاء', role: 'cs', missing: stale.length ? [`تسجيل اشتراكات ${stale.length} دفعة عدّى عليها أكتر من 7 أيام${stale.length <= 6 ? ` (${stale.map(b => b.code).join('، ')})` : ''}`] : [], total: 1, done: stale.length ? 0 : 1 });
   }
   // delivered today
@@ -627,5 +631,5 @@ const availNote = (a, name) => (a.leave ? `${name} في إجازة النهار�
 const notesOn = () => setting('notes_on') !== '0';
 function notesSelf(docId) { const d = one('SELECT notes_self FROM users WHERE id=?', docId) || {}; return d.notes_self === 1 || (d.notes_self == null && setting('notes_self') === '1'); }
 const fileLbl = () => (notesOn() ? 'النوتس' : 'ملف الأسئلة');
-module.exports = { notesOn, notesSelf, fileLbl, SUP_ITEMS_V1, SUP_V1_W, coordItems, COORD_ITEMS_V1, V1_W, coordV1, v2From, coordScoresOn, SCORE_LV, strictN, SUP_DAILY, NOTE_MIN, checklistItems, supervisorChecklist, uniRank, queueSort, updateDeferrals, followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+module.exports = { realB, testBatchIds, REAL_B, notesOn, notesSelf, fileLbl, SUP_ITEMS_V1, SUP_V1_W, coordItems, COORD_ITEMS_V1, V1_W, coordV1, v2From, coordScoresOn, SCORE_LV, strictN, SUP_DAILY, NOTE_MIN, checklistItems, supervisorChecklist, uniRank, queueSort, updateDeferrals, followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

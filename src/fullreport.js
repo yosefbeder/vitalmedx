@@ -1,4 +1,5 @@
 'use strict';
+const L0 = () => require('./logic');
 // v2.31 «التقرير الكامل لـ Claude»: every page of the dashboard, in detail, for one academy and one period.
 // Lines are plain text tables (one row per line) so Claude can read and compare them. Phone numbers never go out.
 const D = require('./db');
@@ -46,7 +47,7 @@ function sections(a, w, P, hooks = {}) {
 
     /* ---------- كل المحاضرات ---------- */
     if (P.lectures) {
-      const ls = all('SELECT * FROM lectures WHERE sent_at ' + inW + ' ORDER BY sent_at', ...W);
+      const ls = all('SELECT * FROM lectures WHERE ' + L0().realB() + ' AND sent_at ' + inW + ' ORDER BY sent_at', ...W); /* v2.46.23 no training batch */
       const st = {}; for (const l of ls) { const s = tryq(() => L.lectureState(l), '?'); st[s] = (st[s] || 0) + 1; }
       out.push(`[كل المحاضرات في الفترة: ${ls.length}] ${Object.entries(st).map(([k, n]) => `${STATE[k] || k} ${n}`).join(' · ')}`);
       out.push('# | الاسم | النوع | الدفعة | الدكتور | اتبعتت | الفيديو | الأسئلة | المراجعة | الرفع | الحالة | ملاحظات | تقييم (فيديو/أسئلة/تعليمات/تواصل)');
@@ -55,14 +56,14 @@ function sections(a, w, P, hooks = {}) {
         out.push(`${l.id} | ${cut(l.name, 70)} | ${TYPE[l.type] || l.type || ''} | ${bc(l.batch_id)} | ${nm(l.doctor_id)} | ${fmt(l.sent_at)} | ${l.video_at ? fmt(l.video_at) + ` (${dur(l.video_at - l.sent_at)})` : '—'} | ${l.no_q ? 'مش مطلوبة' : l.q_at ? fmt(l.q_at) + ` (${dur(l.q_at - l.sent_at)})` : '—'} | ${l.video_ok_at && (l.no_q || l.q_ok_at) ? fmt(Math.max(l.video_ok_at, l.q_ok_at || 0)) : '—'} | ${l.uploaded_at ? fmt(l.uploaded_at) : '—'} | ${STATE[s] || s} | ${notes || '—'} | ${[l.r_video, l.r_q, l.r_instr, l.r_comm].map(x => x ?? '-').join('/')}`);
       }
       if (ls.length > MAX_ROWS) out.push(`… و ${ls.length - MAX_ROWS} محاضرة كمان (قصّر الفترة عشان تشوفهم)`);
-      const open = all('SELECT * FROM lectures WHERE sent_at<? AND NOT (video_at IS NOT NULL AND (no_q=1 OR q_at IS NOT NULL))', w.from);
+      const open = all('SELECT * FROM lectures WHERE ' + L0().realB() + ' AND sent_at<? AND NOT (video_at IS NOT NULL AND (no_q=1 OR q_at IS NOT NULL))', w.from);
       if (open.length) out.push(`محاضرات اتبعتت قبل الفترة ولسه مفتوحة: ${open.length} — ` + open.slice(0, 60).map(l => `#${l.id} ${cut(l.name, 40)} (${bc(l.batch_id)}، ${nm(l.doctor_id)}، من ${fmt(l.sent_at)})`).join(' · '));
       const pl = tryq(() => all('SELECT * FROM price_log WHERE (old IS NULL OR old<>new) AND at ' + inW, ...W)); if (pl.length) out.push(`تغييرات أسعار محاضرات: ${pl.length} — ` + pl.slice(0, 40).map(p => `#${p.lecture_id} ${p.old}→${p.new} (${nm(p.by)})`).join(' · '));
     }
 
     /* ---------- الأسئلة والمشاكل ---------- */
     if (P.tickets) {
-      const ts = all('SELECT * FROM tickets WHERE created_at ' + inW + ' OR (closed_at IS NULL AND created_at<?) ORDER BY created_at', ...W, w.to);
+      const ts = all('SELECT * FROM tickets WHERE ' + L0().realB() + ' AND (created_at ' + inW + ' OR (closed_at IS NULL AND created_at<?)) ORDER BY created_at', ...W, w.to);
       const csLim = tryq(() => L.timing('cs').q * 6e4, 30 * 6e4), HOLD = { coordinator: 'ماسك الدفعة', doctor: 'الدكتور', cs: 'خدمة العملاء', supervisor: 'المشرف' };
       const q = ts.filter(t => t.kind === 'question'), p = ts.filter(t => t.kind === 'problem');
       out.push(`[الأسئلة والمشاكل] أسئلة ${q.length} (اتقفلت ${q.filter(t => t.closed_at).length}، اتقفلت تلقائي ${q.filter(t => t.auto_closed).length}) · مشاكل ${p.length} (اتقفلت ${p.filter(t => t.closed_at).length}) · شكاوى للمشرف ${ts.filter(t => t.to_sup).length} · اتفتحت تاني ${ts.filter(t => t.reopen_count).length}`);
@@ -81,7 +82,7 @@ function sections(a, w, P, hooks = {}) {
       const lds = all('SELECT * FROM leaders WHERE active=1 ORDER BY batch_id');
       out.push(`[الليدرز] ${lds.length} ليدر شغال · مربوطين بالبوت ${lds.filter(l => l.tg_id).length} · البوت ${LD.botOf(a.id).token ? 'متظبط' : 'مش متظبط'}`);
       const t = LD.reportText(w.from, w.to); if (t) out.push(t);
-      const fs_ = all("SELECT * FROM lfiles WHERE status<>'draft' AND received_at " + inW + ' ORDER BY received_at', ...W);
+      const fs_ = all("SELECT * FROM lfiles WHERE status<>'draft' AND " + L0().realB() + ' AND received_at ' + inW + ' ORDER BY received_at', ...W);
       out.push('[ملفات الليدرز بالتفصيل] # | الدفعة | الليدر/خدمة العملاء | العنوان | المادة | النوع | وصل | للمشرف | للدكتور | خلص | الحالة');
       for (const f of fs_.slice(0, MAX_ROWS)) out.push(`${f.id} | ${bc(f.batch_id)} | ${f.leader_id ? (one('SELECT name FROM leaders WHERE id=?', f.leader_id) || {}).name || '—' : nm(f.by_user) + ' (خدمة عملاء)'} | ${cut(f.title, 60)} | ${f.subject_name || '—'} | ${f.type || '—'} | ${fmt(f.received_at)} | ${fmt(f.sup_at)} | ${fmt(f.doc_at)} | ${fmt(f.done_at || f.closed_at)} | ${(LD.ST || {})[f.status] || f.status}`);
     });

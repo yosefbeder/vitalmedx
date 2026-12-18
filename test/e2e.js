@@ -2669,6 +2669,25 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
                   const dl = await admin.req('GET', `/api/lectures/${dd.id}`); ok(dl.cs_status && dl.cs_status.student && /Anatomy/.test(dl.cs_status.student), 'v2.46.22 the same on the lecture\'s page');
                   ok(/copy_text: \{ text: String\(x\.student\)/.test(fsq.readFileSync(path.join(root, 'src/bot.js'), 'utf8')), 'v2.46.22 the bot gives «📋 انسخ الرد للطالب»');
                   A1(() => { for (const x of [a, b, c, dd, e]) { DB.run('DELETE FROM nx_check WHERE lecture_id=?', x.id); DB.run('DELETE FROM lectures WHERE id=?', x.id); } DB.run('DELETE FROM lfiles WHERE id=?', pf); }); }
+                { // v2.46.23 «🧪 جامعة تجريبية»: made in one go, works like the rest, counted nowhere, removed in one go
+                  const L2 = require('../src/logic'), co = A1(() => DB.one("SELECT id FROM users WHERE role='coordinator' AND active=1 ORDER BY id LIMIT 1"));
+                  await doc.req('POST', '/api/sandbox').then(() => ok(false, 'doctor'), e => ok(e.status === 403, 'v2.46.23 only the manager makes it'));
+                  const before = A1(() => L2.coordinatorStats(co.id).batches);
+                  const sb = await admin.req('POST', '/api/sandbox'); ok(sb.batches.length === 5 && sb.doctors.length === 4 && sb.doctors.filter(d => d.rank === 1).length === 2 && sb.batches.every(b => b.module_id), 'v2.46.23 made: 5 batches each with a module, 4 doctors (a main + a backup per subject) ' + JSON.stringify(sb.missing));
+                  await admin.req('POST', '/api/sandbox').then(() => ok(false, 'twice'), e => ok(e.status === 400, 'v2.46.23 not made twice'));
+                  const st0 = await admin.req('GET', '/api/sandbox'); ok(st0.exists && st0.batches.length === 5 && st0.doctors.length === 4, 'v2.46.23 its state');
+                  const tb = sb.batches[0], dA = sb.doctors.find(d => d.rank === 1 && /Anatomy/.test(d.subject));
+                  ok(A1(() => DB.all('SELECT s.name FROM module_subjects ms JOIN subjects s ON s.id=ms.subject_id WHERE ms.module_id=?', tb.module_id)).map(x => x.name).sort().join() === 'Anatomy (تجربة),Histology (تجربة)', 'v2.46.23 the module has its two subjects of its own (no real doctor picked for them)');
+                  A1(() => DB.run('UPDATE batches SET coordinator_id=? WHERE id=?', co.id, tb.id));
+                  const tl = A1(() => { const id = DB.nextId('lectures'); DB.run("INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,module_id) VALUES(?,?,?,?,'theory','new','Sandbox Late 23',0,?,?)", id, tb.id, dA.id, co.id, Date.now() - 30 * 864e5, tb.module_id); return id; });
+                  ok(A1(() => L2.coordinatorStats(co.id).batches) === before, 'v2.46.23 the follower\'s score doesn\'t count the training batch');
+                  const dr = A1(() => L2.dailyReport({ role: 'admin', id: aU.id })); ok(!JSON.stringify(dr).includes('Sandbox Late 23'), 'v2.46.23 the daily report doesn\'t show it');
+                  const rk = await admin.req('GET', '/api/rankings'); ok(!(rk.lists.doctor || []).some(x => sb.doctors.some(d => d.id === x.id)), 'v2.46.23 the training doctors aren\'t ranked');
+                  ok((await admin.req('GET', `/api/lectures/${tl}`)).id === tl && (await admin.req('GET', '/api/lectures?limit=2000')).some(x => x.id === tl), 'v2.46.23 …but it works like any lecture (the team sees it)');
+                  await admin.req('DELETE', '/api/sandbox', {}).then(() => ok(false, 'no word'), e => ok(e.status === 400, 'v2.46.23 removing asks for «امسح»'));
+                  const rm = await admin.req('DELETE', '/api/sandbox', { confirm: 'امسح' });
+                  ok(rm.ok && rm.removed.batches === 5 && rm.removed.lectures === 1 && rm.removed.doctors === 4 && !A1(() => DB.one("SELECT 1 FROM universities WHERE code='TEST'")) && !A1(() => DB.one('SELECT 1 FROM lectures WHERE id=?', tl)) && !A1(() => DB.one("SELECT 1 FROM users WHERE COALESCE(test,0)=1")) && !A1(() => DB.one("SELECT 1 FROM subjects WHERE name='Anatomy (تجربة)'")), 'v2.46.23 removed: everything of it ' + JSON.stringify(rm.removed));
+                  ok(!(await admin.req('GET', '/api/sandbox')).exists, 'v2.46.23 …gone'); }
                 A1(() => DB.run('DELETE FROM guides WHERE id IN (?,?,?)', oid, g21.id, sg)); }
               A1(() => { DB.run('DELETE FROM guides WHERE id=?', gid); DB.run("DELETE FROM settings WHERE key IN ('file_contact','file_brand')"); }); }
             fsq.rmSync(dq, { recursive: true, force: true }); }

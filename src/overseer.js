@@ -34,7 +34,7 @@ function scan(T = Date.now()) {
   const drH = (L.numList(setting('doctor_reply_alert_hours'))[0] || 3) * H;
 
   // ---- lectures
-  for (const l of all('SELECT * FROM lectures WHERE sent_at>=? OR video_at IS NULL OR q_at IS NULL OR uploaded_at IS NULL', T - 30 * DAY)) {
+  for (const l of all(`SELECT * FROM lectures WHERE (sent_at>=? OR video_at IS NULL OR q_at IS NULL OR uploaded_at IS NULL) AND ${L.realB()}`, T - 30 * DAY)) { // v2.46.23 no training batch
     const b = batches[l.batch_id] || {}, due = l.sent_at + Dl, tag = `#${l.id} ${l.name} (دفعة ${b.code || '?'})`;
     if (!l.excused && !l.deferred) {
       const vMiss = !l.video_at, qMiss = !l.no_q && !l.q_at;

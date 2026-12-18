@@ -19,12 +19,12 @@ function academyPart(a, w, parts) {
   D.withAcademy(a.id, () => {
     const q = (s, ...x) => D.one(s, ...x), A = (s, ...x) => D.all(s, ...x), Dl = L.deadline();
     if (parts.ops) {
-      const ls = A('SELECT * FROM lectures WHERE sent_at>=? AND sent_at<?', w.from, w.to), done = ls.filter(l => l.video_at && (l.no_q || l.q_at));
+      const ls = A(`SELECT * FROM lectures WHERE ${L.realB()} AND sent_at>=? AND sent_at<?`, w.from, w.to), done = ls.filter(l => l.video_at && (l.no_q || l.q_at));
       const late = ls.filter(l => !l.excused && !l.deferred && ((l.video_at || Date.now()) - l.sent_at > Dl || (!l.no_q && (l.q_at || Date.now()) - l.sent_at > Dl)));
-      const tk = A('SELECT * FROM tickets WHERE created_at>=? AND created_at<?', w.from, w.to), pr = tk.filter(t => t.kind === 'problem');
+      const tk = A(`SELECT * FROM tickets WHERE ${L.realB()} AND created_at>=? AND created_at<?`, w.from, w.to), pr = tk.filter(t => t.kind === 'problem');
       out.push(`[التشغيل] محاضرات اتبعتت ${ls.length} · اتسلمت كاملة ${done.length} · اتأخرت ${late.length} (${pct(late.length, ls.length)}) · أسئلة طلبة ${tk.length - pr.length} · مشاكل ${pr.length} (لسه مفتوحة ${pr.filter(p => !p.closed_at).length})`);
       out.push('الدفعات: الكود | الجامعة | ماسك الدفعة | محاضرات | متأخر | مشاكل | اشتراكات (آخر قراءة/المتوقع) | امتحان');
-      for (const b of A('SELECT b.*, u.name uni, c.name coord FROM batches b JOIN universities u ON u.id=b.university_id LEFT JOIN users c ON c.id=b.coordinator_id WHERE b.active=1 ORDER BY u.name, b.year')) {
+      for (const b of A('SELECT b.*, u.name uni, c.name coord FROM batches b JOIN universities u ON u.id=b.university_id LEFT JOIN users c ON c.id=b.coordinator_id WHERE COALESCE(u.test,0)=0 AND b.active=1 ORDER BY u.name, b.year')) {
         const bl = ls.filter(l => l.batch_id === b.id), s = q('SELECT count FROM subs WHERE batch_id=? ORDER BY id DESC', b.id);
         out.push(`${b.code} | ${b.uni} ${b.year} | ${b.coord || '—'} | ${bl.length} | ${late.filter(l => l.batch_id === b.id).length} | ${pr.filter(p => p.batch_id === b.id).length} | ${s ? s.count : '—'}/${b.expected_subs || '—'} | ${b.exam_date || '—'}`);
       }
@@ -34,7 +34,7 @@ function academyPart(a, w, parts) {
     if (parts.ops || parts.unis || parts.exams) {
       try { const MOD = require('./modules'), U = require('./unis'); MOD.ensure(); const T = L.dayStr();
         out.push('[الموديولات والامتحانات] الدفعة | الموديول (الكود) | الترتيب | الترم | البداية → النهاية | فين دلوقتي | محاضرات اتبعتت فيه | الامتحانات (والمراجعات)');
-        for (const b of A('SELECT b.id, b.code, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id WHERE b.active=1 ORDER BY u.name, b.code')) {
+        for (const b of A('SELECT b.id, b.code, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id WHERE COALESCE(u.test,0)=0 AND b.active=1 ORDER BY u.name, b.code')) {
           const ms = A('SELECT * FROM modules WHERE batch_id=? ORDER BY term, ord', b.id);
           if (!ms.length) { out.push(`${b.code} (${b.uni}) | ⚠️ مفيش موديولات متسجلة`); continue; }
           for (const m of ms) { const ph = U.modPhase(m, T), ex = A('SELECT * FROM module_exams WHERE module_id=? ORDER BY date', m.id), nl = (q('SELECT COUNT(*) n FROM lectures WHERE module_id=?', m.id) || {}).n;

@@ -99,7 +99,7 @@ function weekly(T = Date.now()) {
   const from = T - 7 * DAY, pFrom = from - 7 * DAY, Dl = L.deadline(), brand = setting('brand');
   const names = Object.fromEntries(all('SELECT id, name, role FROM users').map(u => [u.id, u]));
   const nm = id => (names[id] || {}).name || '—';
-  const lec = (a, b) => all('SELECT l.*, b.code, s.name subject FROM lectures l JOIN batches b ON b.id=l.batch_id LEFT JOIN subjects s ON s.id=l.subject_id WHERE l.sent_at>=? AND l.sent_at<?', a, b);
+  const lec = (a, b) => all('SELECT l.*, b.code, s.name subject FROM lectures l JOIN batches b ON b.id=l.batch_id LEFT JOIN subjects s ON s.id=l.subject_id WHERE l.sent_at>=? AND l.sent_at<? AND ' + L.realB('l.batch_id'), a, b); // v2.46.23 no training batch
   const W = lec(from, T), P = lec(pFrom, from);
   const lateOf = l => !l.excused && !l.deferred && ((l.video_at || T) - l.sent_at > Dl || (!l.no_q && (l.q_at || T) - l.sent_at > Dl));
   const done = ls => ls.filter(l => l.video_at && (l.no_q || l.q_at)).length, lateN = ls => ls.filter(lateOf).length;
@@ -117,7 +117,7 @@ function weekly(T = Date.now()) {
   }
   const bySub = {}; for (const l of W) bySub[l.subject || 'من غير مادة'] = (bySub[l.subject || 'من غير مادة'] || 0) + 1;
   if (Object.keys(bySub).length) md.push('### حسب المادة', ...Object.entries(bySub).sort((a, b) => b[1] - a[1]).map(([k, v]) => `- ${k}: ${v}`), '');
-  const bs = all('SELECT b.*, c.name cname, s.name sname FROM batches b LEFT JOIN users c ON c.id=b.coordinator_id LEFT JOIN users s ON s.id=b.supervisor_id ORDER BY b.code');
+  const bs = all('SELECT b.*, c.name cname, s.name sname FROM batches b LEFT JOIN users c ON c.id=b.coordinator_id LEFT JOIN users s ON s.id=b.supervisor_id WHERE ' + L.realB('b.id') + ' ORDER BY b.code');
   const byB = {}; for (const l of W) (byB[l.batch_id] ||= []).push(l);
   md.push('### الدفعات', '| الدفعة | المسؤول | المشرف | محاضرات | متأخرة | مستنية اعتماد/رفع |', '|---|---|---|---|---|---|');
   for (const b of bs) { const ls = byB[b.id] || [], pend = one('SELECT COUNT(*) n FROM lectures WHERE batch_id=? AND uploaded_at IS NULL AND video_at IS NOT NULL', b.id).n; if (!ls.length && !pend) continue; md.push(`| ${b.code} | ${b.cname || '—'} | ${b.sname || '—'} | ${ls.length} | ${lateN(ls)} | ${pend} |`); }
