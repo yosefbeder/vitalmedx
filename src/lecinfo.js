@@ -27,18 +27,44 @@ function describe(x) {
   const lec = id => (id ? one('SELECT * FROM lectures WHERE id=?', id) : null);
   if (x.kind === 'file') { const f = one('SELECT * FROM lfiles WHERE id=?', x.id); if (!f) return null;
     if (f.status === 'reused') { let s = null; try { s = f.nx_show ? JSON.parse(f.nx_show) : null; } catch { /* */ }
-      if (s && s.state === 'done') { const m = f.module_id ? (one('SELECT name FROM modules WHERE id=?', f.module_id) || {}).name : null; return { text: `«${f.title}»: اتشرحت السنة اللي فاتت ✅ واتظهرت على نيرديو${s.title ? ` باسم «${s.title}»` : ''}${m ? `\n📍 في كورس المديول (${m}) على نيرديو` : ''}` }; }
+      if (s && s.state === 'done') { const m = f.module_id ? one('SELECT name, share_link FROM modules WHERE id=?', f.module_id) : null; let path = null; // v2.46.22 where it is now (the course list «سجل تغييرات نيرديو» keeps)
+        try { require('./nxlog').ensure(); const ids = [].concat(s.ids || []).filter(Boolean); const r = ids.length ? one(`SELECT path, title FROM nxl_snap WHERE item_id IN (${ids.map(() => '?').join(',')}) LIMIT 1`, ...ids) : s.title ? one("SELECT path FROM nxl_snap WHERE kind='video' AND title=? LIMIT 1", C0(s.title)) : null; if (r && r.path) path = r.path; } catch { /* */ }
+        const where = path || (m ? `كورس المديول (${C0(m.name)})` : null);
+        return { stage: 'old', text: `«${f.title}»: اتشرحت السنة اللي فاتت ✅ واتظهرت على نيرديو${s.title ? ` باسم «${s.title}»` : ''}${where ? `\n📍 مكانها: ${where}` : ''}${m && m.share_link ? `\n🔗 ${m.share_link}` : ''}`, student: `المحاضرة «${C0(f.title)}» مشروحة ومتاحة على المنصة ✅${where ? ` هتلاقيها في: ${where}` : ''}`.slice(0, 200) }; }
       return { text: `«${f.title}»: اتشرحت السنة اللي فاتت ✅، بس لسه مستنية إظهار على نيرديو ⏳ (المشرف أو المتابع بيظهرها)`, urge: f.id }; }
     const l = lec(f.lecture_id || f.dup_lecture); if (l) return describe({ kind: 'lecture', id: l.id, title: f.title });
     if (f.dup_of) { const o = one('SELECT id, title FROM lfiles WHERE id=?', f.dup_of); if (o) { const r = describe({ kind: 'file', id: o.id }); if (r) return { ...r, text: `«${f.title}» هي نفس «${o.title}»\n${r.text}` }; } }
-    if (['new', 'sup', 'doctor'].includes(f.status)) return { text: `«${f.title}»: وصلتنا وبتتجهز للدكتور ⏳` };
+    if (['new', 'sup', 'doctor'].includes(f.status)) return { stage: 'prep', text: `«${f.title}»: وصلتنا وبتتجهز للدكتور ⏳ (لسه ماراحتش للدكتور)`, student: `المحاضرة «${C0(f.title)}» وصلتنا وبتتجهز، وأول ما تنزل على المنصة هتلاقيها`.slice(0, 200) };
     if (f.status === 'cancel') return { text: `«${f.title}»: اتلغت / مش علينا ❌${f.note ? ` (${f.note})` : ''}` };
     if (f.status === 'done') return { text: `«${f.title}»: اتشرحت ✅` };
     return { text: `«${f.title}»: ${x.status_label || f.status}` }; }
-  const l = lec(x.id); if (!l) return null; const nm = x.title || l.name;
-  if (l.status === 'cancelled') return { text: `«${nm}»: اتلغت ❌` };
-  if (l.video_at) { const p = nerdioPlace(l); return { text: `«${nm}»: اتشرحت ✅${p.where ? `\n📍 مكانها على نيرديو: ${p.where}` : ''}${p.sent ? '' : '\n⏳ بتترفع على نيرديو دلوقتي'}` }; }
-  return { text: `«${nm}»: عند الدكتور بتتشرح ⏳\n🕒 ${eta(l)}` };
+  const l = lec(x.id); if (!l) return null; return lectureStatus(l, x.title || l.name);
+}
+// v2.46.22 a lecture's exact stage, for customer service: and for each stage a ready message for the student (no doctor's name, nothing inside)
+// the place on Nerdio is the one «📋 مراجعة الرفع» FOUND there; marked «اترفعت» and not found → the team checks first, no place is said
+const C0 = s => { try { return require('./clean').cleanTitle(s); } catch { return String(s || ''); } };
+function verifiedPlace(l) { let c = null; try { require('./nxreview').ensure(); c = one('SELECT * FROM nx_check WHERE lecture_id=?', l.id); } catch { /* */ }
+  const m = l.module_id ? one('SELECT share_link FROM modules WHERE id=?', l.module_id) : null, link = (m && m.share_link) || null;
+  const cn = t => { try { return require('./nerdiomcp').cleanName(t); } catch { return String(t || ''); } }; // the course's name first, the titles without their emojis
+  if (c && c.path) { const p = c.path.split(' ← ').map(cn).join(' ← '), co = c.course ? cn(c.course) : ''; c = { ...c, path: co && !p.startsWith(co) ? `${co} ← ${p}` : p }; }
+  if (c && c.state === 'ok' && c.path) return { ok: true, path: c.path, link, at: c.at };
+  if (c && c.state === 'wrong' && c.path && !/ولا في أي مكان|الفيديو مش لاقيه|🎬 الفيديو[^·]*مش موجود/.test(c.note || '')) return { ok: true, path: c.path, link, note: true, at: c.at };
+  if (c && ['missing', 'wrong'].includes(c.state)) return { ok: false, checking: true };
+  let pl = null; try { pl = require('./nxplace').placeOfLecture(l); } catch { /* */ }
+  return { ok: false, expected: (pl && pl.nx_place) || nerdioPlace(l).where || null, link }; }
+function lectureStatus(l, nm0) { const nm = C0(nm0 || l.name), sh = s => String(s || '').slice(0, 200);
+  if (l.status === 'cancelled') return { stage: 'cancel', text: `«${nm}»: اتلغت ❌` };
+  if (l.uploaded_at) { const v = verifiedPlace(l);
+    if (v.ok) return { stage: 'up', text: `«${nm}»: اتشرحت ✅ ومرفوعة على نيرديو من ${when(l.uploaded_at)}\n📍 مكانها: ${v.path}${v.link ? `\n🔗 ${v.link}` : ''}${v.note ? '\n(فيه ملاحظة صغيرة للفريق على الرفع، بس هي موجودة)' : ''}`,
+      student: sh(`المحاضرة «${nm}» مشروحة ومرفوعة على المنصة ✅ هتلاقيها في: ${v.path}`) };
+    if (v.checking) return { stage: 'check', text: `«${nm}»: اتعلّم إنها اترفعت، بس مراجعة الرفع مش لاقياها في مكانها على نيرديو ⚠️\nالفريق بيتأكد منها: ماتقولش للطالب مكان دلوقتي، قوله إنها هتنزل قريب.`, student: sh(`المحاضرة «${nm}» مشروحة، وهتكون متاحة على المنصة قريب جدًا إن شاء الله`) };
+    return { stage: 'up', text: `«${nm}»: اتشرحت ✅ واترفعت على نيرديو ${when(l.uploaded_at)}${v.expected ? `\n📍 المفروض تكون في: ${v.expected} (لسه مراجعة الرفع ما اتأكدتش)` : ''}${v.link ? `\n🔗 ${v.link}` : ''}`,
+      student: v.expected ? sh(`المحاضرة «${nm}» مشروحة ومرفوعة على المنصة ✅ هتلاقيها في: ${v.expected}`) : sh(`المحاضرة «${nm}» مشروحة ومرفوعة على المنصة ✅`) }; }
+  if (l.video_ok_at) { let a = null; try { a = require('./nerdio').autoState(l); } catch { /* */ }
+    const why = a && a.k === 'guide' ? 'ملف المحاضرة بيتجهز' : a && ['queue', 'working'].includes(a.k) ? 'بتترفع دلوقتي' : a && ['nomod', 'off', 'old'].includes(a.k) ? 'هيترفع بالإيد' : a ? a.text.replace(/^[⏳⏸⚪⚠️]\s*/u, '') : '';
+    return { stage: 'upload', text: `«${nm}»: اتشرحت ✅ ومستنية الرفع على نيرديو ⏳${why ? `\n(${why})` : ''}`, student: sh(`المحاضرة «${nm}» اتشرحت، وهتنزل على المنصة قريب إن شاء الله`) }; }
+  if (l.video_at) return { stage: 'review', text: `«${nm}»: الدكتور شرحها 🎥 والفريق بيراجعها قبل ما تنزل ⏳`, student: sh(`المحاضرة «${nm}» اتشرحت وبتتراجع، وهتنزل على المنصة قريب إن شاء الله`) };
+  const e = eta(l); return { stage: 'doctor', text: `«${nm}»: عند الدكتور بتتشرح ⏳\n🕒 ${e}`, student: sh(/متأخرة/.test(e) ? `المحاضرة «${nm}» لسه بتتشرح، وبنتابعها عشان تنزل في أقرب وقت` : `المحاضرة «${nm}» لسه بتتشرح، ومتوقع تنزل ${/دلوقتي/.test(e) ? 'النهارده' : ((/هيبعتها (.+)$/.exec(e) || /في خلال (.+)$/.exec(e) || [])[1] || 'قريب')} إن شاء الله`) };
 }
 // only what's going on now: the open modules (or the module picked), lectures of the last 60 days when no module is known
 function answer(bid, mid, q) {
@@ -60,4 +86,4 @@ async function urge(u, fid) {
   let sent = 0; for (const id of [b.supervisor_id, b.coordinator_id].filter((x, i, a) => x && a.indexOf(x) === i)) { const x = one('SELECT tg_id FROM users WHERE id=? AND active=1', id); if (x && x.tg_id && ++sent) await bot.send(x.tg_id, `⏰ ${u.name} (خدمة العملاء): الطلبة بيسألوا على «${f.title}» (دفعة ${b.code || ''})\nاتشرحت السنة اللي فاتت ولسه مستنية إظهار على نيرديو. ظهّرها من «🗳 القرارات»${pend ? '' : ' أو بنفسك على نيرديو'}.`).catch(() => null); }
   return { msg: sent ? '✓ اتبعت للمشرف ومتابع الدفعة' : '⚠️ المشرف والمتابع مش رابطين البوت، كلّمهم', sent };
 }
-module.exports = { answer, describe, urge, eta, nerdioPlace };
+module.exports = { answer, describe, urge, eta, nerdioPlace, lectureStatus, verifiedPlace };

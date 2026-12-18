@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.21';
+const VERSION = '2.46.22';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -393,6 +393,7 @@ route('GET', '/api/lectures/:id', async ({ u, p }) => {
   if (u.role !== 'doctor') { try { d.follow = require('./docfollow').view(l.id); } catch { /* */ } }
   if (l.no_notes_by) d.no_notes_by_name = (one('SELECT name FROM users WHERE id=?', l.no_notes_by) || {}).name || null; // v2.46.10 who said «من غير نوتس»
   { const LX = require('./lecx'); d.prep_label = LX.prepLabel(l); d.parts_done = LX.partsDone(l); d.base_price = LX.basePrice(l); d.price_reason = l.price_reason || null; if (u.role !== 'doctor') { d.price_reqs = LX.requests(l.id); d.parts_list = LX.parts(l.id).map(x => ({ n: x.n, at: x.at })); d.quick_alert = !!l.quick_alert; } delete d.video_uid; } if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); d.cancel_why = ACT_.cancelWhy(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? AND (pl.old IS NULL OR pl.new IS NULL OR pl.old<>pl.new) ORDER BY at', l.id); // v2.46.11 a «change» to the same price is not a change
+  if (u.role !== 'doctor') { try { const x = require('./lecinfo').lectureStatus(l); d.cs_status = { text: x.text, student: x.student || null, stage: x.stage }; } catch (e) { console.error('cs status', e.message); } } // v2.46.22 what to tell a student
   if (u.role !== 'doctor' && u.role !== 'cs') { try { d.nx = require('./nxplace').lineOf(l); } catch { /* */ } try { d.auto_up = require('./nerdio').autoState(l); } catch (e) { console.error('auto state', e.message); } } // v2.46.21
   if (u.role === 'cs') for (const k of ['price', 'base_price', 'price_log', 'price_reqs', 'price_reason', 'settlement_id']) delete d[k];
   return d;
