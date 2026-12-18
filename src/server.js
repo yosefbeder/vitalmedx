@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.20';
+const VERSION = '2.46.21';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -381,7 +381,9 @@ route('GET', '/api/lectures', async ({ u, q }) => {
   if (q.state) out = out.filter(l => l.state === q.state);
   if (q.q) { const nz = x => String(x || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي'), s = nz(q.q).replace(/^#/, '').trim(), words = s.split(/\s+/).filter(Boolean); // v2.46 every word: name, number, doctor, subject, batch, university
     out = out.filter(l => { const hay = nz(`#${l.id} ${l.id} ${l.name} ${l.batch_code || ''} ${l.doctor || ''} ${l.university || ''} ${l.type_label || ''} ${(one('SELECT name FROM subjects WHERE id=?', l.subject_id || 0) || {}).name || ''}`); return words.every(w => hay.includes(w)); }); }
-  return out.slice(0, int(q.limit) || 300);
+  out = out.slice(0, int(q.limit) || 300);
+  if (['admin', 'supervisor', 'coordinator'].includes(u.role)) { const NER = require('./nerdio'), raw = new Map(ls.map(l => [l.id, l])); for (const d of out) if (!d.uploaded_at && raw.get(d.id)) { try { d.auto_up = NER.autoState(raw.get(d.id)); } catch { /* */ } } } // v2.46.21 what the automatic upload waits for
+  return out;
 });
 route('GET', '/api/lectures/:id', async ({ u, p }) => {
   const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة');
@@ -391,13 +393,17 @@ route('GET', '/api/lectures/:id', async ({ u, p }) => {
   if (u.role !== 'doctor') { try { d.follow = require('./docfollow').view(l.id); } catch { /* */ } }
   if (l.no_notes_by) d.no_notes_by_name = (one('SELECT name FROM users WHERE id=?', l.no_notes_by) || {}).name || null; // v2.46.10 who said «من غير نوتس»
   { const LX = require('./lecx'); d.prep_label = LX.prepLabel(l); d.parts_done = LX.partsDone(l); d.base_price = LX.basePrice(l); d.price_reason = l.price_reason || null; if (u.role !== 'doctor') { d.price_reqs = LX.requests(l.id); d.parts_list = LX.parts(l.id).map(x => ({ n: x.n, at: x.at })); d.quick_alert = !!l.quick_alert; } delete d.video_uid; } if (u.role !== 'doctor') d.can_cancel = ACT_.canCancel(u, l); d.cancel_why = ACT_.cancelWhy(u, l); if (u.role !== 'doctor') d.price_log = all('SELECT pl.*, us.name by_name FROM price_log pl LEFT JOIN users us ON us.id=pl.by WHERE lecture_id=? AND (pl.old IS NULL OR pl.new IS NULL OR pl.old<>pl.new) ORDER BY at', l.id); // v2.46.11 a «change» to the same price is not a change
+  if (u.role !== 'doctor' && u.role !== 'cs') { try { d.nx = require('./nxplace').lineOf(l); } catch { /* */ } try { d.auto_up = require('./nerdio').autoState(l); } catch (e) { console.error('auto state', e.message); } } // v2.46.21
   if (u.role === 'cs') for (const k of ['price', 'base_price', 'price_log', 'price_reqs', 'price_reason', 'settlement_id']) delete d[k];
   return d;
 });
 route('POST', '/api/lectures', async ({ u, body, files = {} }) => { // v2.46.7 the lecture file is required; without it → «📝 طلب من غير ملف» the supervisor approves (the batch's supervisor / the admin: sent right away)
-  if (!(files.lec && files.lec.size !== 0) && body.req) { if (!['admin', 'coordinator', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); const r = await require('./autocoord').nofileRequest(u, { ...body, batch_id: int(body.batch_id), doctor_id: int(body.doctor_id), subject_id: int(body.subject_id) || null, covers: body.covers }); return r.direct ? r : { ok: true, pending: true, job_id: r.job_id }; }
+  if (!(files.lec && files.lec.size !== 0) && body.req) { if (!['admin', 'coordinator', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); const r = await require('./autocoord').nofileRequest(u, { ...body, batch_id: int(body.batch_id), doctor_id: int(body.doctor_id), subject_id: int(body.subject_id) || null, covers: body.covers }); return r.direct ? placeAfterSend(u, r, body) : { ok: true, pending: true, job_id: r.job_id }; }
   if (!(files.lec) && !u.ac && (D.setting('lec_file_required') ?? (process.env.VMX_LEC_FILE_OPTIONAL === '1' ? '0' : '1')) !== '0') fail(400, 'ملف المحاضرة مطلوب. لو مراجعة أو حل أسئلة أو إعادة تسجيل من غير ملف، اختار «📝 طلب من غير ملف» والمشرف يوافق.');
-  return ACT_.createLecture(u, body, files); });
+  const r = await ACT_.createLecture(u, body, files); return placeAfterSend(u, r, body); });
+// v2.46.21 the place on Nerdio chosen in the send screen is saved with the lecture (a place that can't be saved never stops the sending: it's said)
+async function placeAfterSend(u, r, body) { if (!r || !r.id || !body || !body.nx_section) return r;
+  try { const x = await require('./nxplace').choose(u, 'L' + r.id, String(body.nx_section)); return { ...r, nx_place: x.place }; } catch (e) { return { ...r, nx_place_err: e.message }; } }
 /* v2.16 الملفات المرسلة: every lecture file sent to a doctor, for the supervisor to confirm */
 const frLate = l => !!(l.fr_sent_at && L.bizMs('supervisor', l.fr_sent_at, l.fr_at || Date.now(), (one('SELECT supervisor_id FROM batches WHERE id=?', l.batch_id) || {}).supervisor_id) > L.timing('supervisor', (one('SELECT supervisor_id FROM batches WHERE id=?', l.batch_id) || {}).supervisor_id).review * 6e4);
 /* v2.16 الفيدباك */
@@ -1670,6 +1676,17 @@ require('./v242Routes')(route);
 require('./v243Routes')(route); require('./v244Routes')(route); require('./v245Routes')(route); // v2.45 revisions every 3 lectures, batch automatic settings
 require('./ncareRoutes')(route); // v2.44.1 «دكاترة Nerdio» (owner only)
 // // v2.44 students follow-up, calls, profit, watching, readiness, morning // v2.43 public channels // v2.42 compare by content, price reasons, one settings page, AI spending, server
+// v2.46.21 «📜 السجل»: who did what on a lecture / a file (staff only)
+route('GET', '/api/lectures/:id/history', async ({ u, p }) => { const l = one('SELECT id, batch_id FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); if (!['admin', 'supervisor', 'coordinator'].includes(u.role) || !canBatch(u, l.batch_id)) fail(403, 'مش مسموح'); return require('./history').lectureLog(l.id); });
+route('GET', '/api/lfiles/:id/history', async ({ u, p }) => { LD.ensure(); const f = one('SELECT id, batch_id FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!['admin', 'supervisor', 'coordinator'].includes(u.role) || !ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return require('./history').fileLog(f.id); });
+// v2.46.21 «📜 سجل نيرديو»: every change on Nerdio + where the platform and Nerdio don't agree (the courses of one's batches)
+const nxlBatches = u => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); const ids = L.batchIds(u); return ids ? new Set(all(`SELECT DISTINCT nerdio_course_id c FROM modules WHERE nerdio_course_id IS NOT NULL AND batch_id IN (${ids.map(() => '?').join(',') || 'NULL'})`, ...ids).map(r => r.c)) : null; };
+route('GET', '/api/nerdio/log', async ({ u, q }) => { const cs = nxlBatches(u), X = require('./nxlog'); const ev = X.events({ course: q.course || null, src: q.src || null, what: q.what || null, lecture: q.lecture || null, limit: int(q.limit) || 300, from: q.days ? Date.now() - Math.min(60, int(q.days) || 7) * 864e5 : null });
+  const keep = e => !cs || cs.has(e.course_id);
+  return { at: Number(setting('nxl_at') || 0) || null, every: '30 دقيقة (8 الصبح – 2 بالليل)', events: ev.filter(keep), courses: all('SELECT course_id id, title, people, at FROM nxl_courses ORDER BY title').filter(c => !cs || cs.has(c.id)).map(c => ({ ...c, people: (() => { try { return JSON.parse(c.people || '[]'); } catch { return []; } })() })) }; });
+route('GET', '/api/nerdio/log/flags', async ({ u }) => { const cs = nxlBatches(u), ids = L.batchIds(u), X = require('./nxlog'); return X.flags().filter(f => !ids || (f.lecture_id ? ids.includes((one('SELECT batch_id FROM lectures WHERE id=?', f.lecture_id) || {}).batch_id) : !f.course_id || (cs && cs.has(f.course_id)))); });
+route('POST', '/api/nerdio/log/now', async ({ u }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); const n = await require('./nxlog').tick(true); return { ok: true, changes: n }; });
+require('./history').wrap(routes);
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const pathname = url.pathname;
   try {

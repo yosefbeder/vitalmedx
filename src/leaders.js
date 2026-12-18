@@ -593,7 +593,11 @@ function cmpRows(r) { const T = (() => { try { return require('./docindex').th()
     : x.kind === 'lecture' ? [`محاضرة #${x.lecture_id}`, x.doctor && 'د. ' + x.doctor, bc(x) && 'دفعة ' + bc(x), x.module && 'مديول ' + x.module].filter(Boolean).join(' › ')
       : [`ملف ${x.file_id}`, bc(x) && 'دفعة ' + bc(x), x.module && 'مديول ' + x.module, x.status && (ST[x.status] || x.status)].filter(Boolean).join(' › ');
   const it = x => ({ ref: x.ref, src: x.kind, title: x.title || '—', pct: x.same_file ? 100 : x.content || 0, how: x.same_file ? 'نفس الملف بالظبط' : 'بالمحتوى', back: x.back != null ? x.back : null, where: where(x), at: x.at || null, same_file: !!x.same_file, topic: x.topic != null ? x.topic : null, lecture_id: x.lecture_id || null, file_id: x.kind === 'file' ? x.file_id : null, state: x.kind === 'lecture' ? (x.video ? 'اتشرحت' : 'لسه عند الدكتور') : null });
-  const items = [...(r.old || []).map(it), ...(r.current || []).map(it)];
+  // v2.46.21 a file matched while it was linked to a lecture that it isn't linked to any more (#123 ↔ #249): shown as it is NOW, never with the old link
+  const live = x => { if (!x || !x.file_id || x.kind !== 'lecture') return x; const f0 = one('SELECT id, title, lecture_id, status FROM lfiles WHERE id=?', x.file_id); if (!f0 || f0.lecture_id === x.lecture_id) return x;
+    if (f0.lecture_id) { const l0 = one('SELECT id, name FROM lectures WHERE id=?', f0.lecture_id); if (l0) return { ...x, lecture_id: l0.id, title: l0.name }; }
+    return { ...x, kind: 'file', lecture_id: null, title: f0.title || x.title, status: f0.status }; };
+  const items = [...(r.old || []).map(it), ...(r.current || []).map(live).map(it)];
   const nx = (setting('cmp_nerdio') === '1' ? r.nerdio || [] : []).map(v => ({ ref: null, src: 'nerdio', title: v.title || '—', pct: v.content != null ? v.content : v.name, how: v.content != null ? 'بكلام الفيديو' : 'بالاسم بس', by_name: v.content == null, where: ['نيرديو', v.module && 'كورس ' + v.module, v.hidden ? 'مخفي' : 'ظاهر'].filter(Boolean).join(' › '), link: v.link || null, hidden: !!v.hidden }));
   return { T, items, nx }; }
 // v2.46.10 two colors only: 🔴 a match of 90% or more · 🟢 below that (⚪ pages it couldn't read). A file of this year that came AFTER this one is a copy of it, not its source: left out
@@ -624,6 +628,9 @@ function cmpOf(f, full) {
   let { level, T, items, nx, top, inside } = cmpColor(r, f);
   let label = inside ? `📦 ${inside.lecture_id ? `محاضرة #${inside.lecture_id}` : `ملف ${inside.file_id}`} كلها جوه الملف ده (${inside.back}%) + صفحات زيادة` : top ? `${CMP_SRC[top.src].replace(/^\S+ /, '')} ${top.pct}%` : r.unread ? 'صفحات ما اتقرتش، قارنه بنفسك' : 'مفيش شبيه: اشرح';
   const dup = dupInfo(f, r); if (dup) { level = 'dup'; label = dup.same_file ? `🔁 مكرر: نفس ملف ${dup.file_id} بالظبط` : `🔁 شبه ملف ${dup.file_id} (${dup.pct}%)`; }
+  // v2.46.21 closed as a copy of ANOTHER file than the closest one: the label says the one it was closed on (the record), and how like it it really is
+  if (f.status === 'dup' && f.dup_of && (!dup || dup.file_id !== f.dup_of)) { const it = (items || []).find(x => x.src === 'file' && x.file_id === f.dup_of); level = 'dup';
+    label = `🔁 اتقفل مكرر على ملف ${f.dup_of}${it ? ` (${it.pct}%)` : ' (المحتوى مش شبهه)'}${dup ? ` · الأقرب بالمحتوى: ملف ${dup.file_id}${dup.same_file ? ' (نفس الملف)' : ` (${dup.pct}%)`}` : ''}`; }
   if (!full) { const v = { level, label, dup, top: top ? { title: top.title, pct: top.pct, src: top.src } : null }; if (CMP_CACHE.size > 5000) CMP_CACHE.clear(); if (atCol != null && !dup) CMP_CACHE.set(ck, { at: atCol, v }); return v; }
   const groups = ['old', 'file', 'lecture', 'nerdio'].map(k => { const list = (k === 'nerdio' ? nx : items.filter(x => x.src === k)).sort((a, b) => b.pct - a.pct).slice(0, 5); return { key: k, label: CMP_SRC[k], items: list, best: list.length ? list[0].pct : -1 }; }).sort((a, b) => b.best - a.best);
   return { level, label, dup, twins: twinsOf(f, r), th: T, unread: !!r.unread, at: r.at || null, top: top ? { title: top.title, pct: top.pct, src: top.src, where: top.where } : null, groups };

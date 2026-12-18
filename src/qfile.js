@@ -126,10 +126,13 @@ async function brandPdf(src, out, b) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmb-'));
   try {
     const cover = path.join(dir, 'cover.pdf'), ov = path.join(dir, 'ov.pdf'), body = path.join(dir, 'body.pdf');
-    fs.writeFileSync(cover, await H.render(coverHtml(b, w, h))); fs.writeFileSync(ov, await H.render(overlayHtml(b, w, h)));
+    const W = Math.max(200, Math.min(2000, w || 595)), Hh = Math.max(200, Math.min(2000, h || 842)); // a page size read wrong never makes a broken first page
+    fs.writeFileSync(cover, await H.render(coverHtml(b, W, Hh))); fs.writeFileSync(ov, await H.render(overlayHtml(b, W, Hh)));
     // qpdf exits 3 on warnings with a good file; without qpdf (an old image) the first page still goes, the pages stay as they are
     let laid = true; await sh('qpdf', [src, '--overlay', ov, '--repeat=1', '--', body], { timeout: 600e3 }).catch(e => { if (!fs.existsSync(body)) { laid = false; console.error('brand overlay', e.message); } });
-    await sh('pdfunite', [cover, laid ? body : src, out], { timeout: 600e3 });
+    // v2.46.21 pdfunite refuses some files (encrypted / damaged): qpdf joins them instead; and the other way round
+    const parts = [cover, laid ? body : src]; await sh('pdfunite', [...parts, out], { timeout: 600e3 }).catch(async e1 => { try { await sh('qpdf', ['--empty', '--pages', ...parts, '--', out], { timeout: 600e3 }); } catch (e2) { if (!fs.existsSync(out)) throw new Error(`مقدرتش أجمّع نسخة المنصة: ${String(e1.message || e1).slice(0, 120)}`); } });
+    if (!fs.existsSync(out) || fs.statSync(out).size < 1000) throw new Error('نسخة المنصة طلعت فاضية');
     return { pages: n + 1, laid };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }

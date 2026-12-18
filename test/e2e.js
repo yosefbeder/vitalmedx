@@ -444,8 +444,8 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
     // v2.7: the sender deletes his own mistake; doctor's old message removed + he is told
     { const WL = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Wrong one' });
       const AL = await admin.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Admin sent' });
-      ok((await walaa.req('GET', '/api/lectures/' + AL.id)).can_cancel === false, 'coordinator sees no delete on others lecture');
-      await walaa.req('PATCH', '/api/lectures/' + AL.id, { action: 'cancel' }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot delete others lecture'));
+      ok((await walaa.req('GET', '/api/lectures/' + AL.id)).can_cancel === true, 'v2.46.21 the batch follower can delete any lecture in his batches (like the supervisor)');
+      ok((await doc.req('GET', '/api/lectures/' + AL.id).then(x => x.can_cancel, () => false)) !== true, 'v2.46.21 …a doctor still can\'t');
       tgCalls.length = 0; await walaa.req('PATCH', '/api/lectures/' + WL.id, { action: 'cancel' }); await sleep(150);
       ok(tgCalls.some(c => c.method === 'deleteMessage' && String(c.body.chat_id) === '5551'), 'old lecture message removed from doctor');
       ok(tgCalls.some(c => String(c.body.chat_id) === '5551' && /اتلغت/.test(c.body.text || '')), 'doctor told lecture cancelled');
@@ -455,8 +455,8 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
       const cbx = lastKb().body.reply_markup.inline_keyboard.flat().find(x => x.callback_data.endsWith(':' + WL2.id)).callback_data;
       await hook({ update_id: upd++, callback_query: { id: 'qx', from: { id: 5551 }, data: cbx, message: { message_id: 1, chat: { id: 5551 } } } }); await sleep(120);
       ok((await walaa.req('GET', '/api/lectures/' + WL2.id)).video_at, 'doctor delivered video');
-      await walaa.req('PATCH', '/api/lectures/' + WL2.id, { action: 'cancel' }).then(() => ok(false), e => ok(e.status === 403, 'coordinator cannot delete after doctor delivered'));
-      await admin.req('PATCH', '/api/lectures/' + WL2.id, { action: 'cancel' }); await admin.req('PATCH', '/api/lectures/' + AL.id, { action: 'cancel' });
+      await walaa.req('PATCH', '/api/lectures/' + WL2.id, { action: 'cancel' }).then(() => ok(false), e => ok(e.status === 409, 'v2.46.21 video delivered → the follower is warned first (like the supervisor)'));
+      await walaa.req('PATCH', '/api/lectures/' + WL2.id, { action: 'cancel', force: true }); await walaa.req('GET', '/api/lectures/' + WL2.id).then(() => ok(false, 'still there'), e => ok(e.status === 404, 'v2.46.21 …and after «متأكد» it is deleted')); await walaa.req('PATCH', '/api/lectures/' + AL.id, { action: 'cancel' });
       const WL3 = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: d.id, type: 'theory', name: 'Bot delete' });
       await hook({ update_id: upd++, callback_query: { id: 'qy', from: { id: 6002 }, data: 'lxy:' + WL3.id, message: { message_id: 3, chat: { id: 6002 } } } }); await sleep(150);
       await walaa.req('GET', '/api/lectures/' + WL3.id).then(() => ok(false), e => ok(e.status === 404, 'coordinator deletes from the bot'));
@@ -2068,6 +2068,7 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
               const r_gone = A1n(() => NXRv.placeCheck(mkC(base.filter(x => x.id !== made.id)), lec, pl)); ok(r_gone.state === 'wrong' && /مش موجود على نيرديو/.test(r_gone.note), 'v2.46.20 the chosen folder deleted on Nerdio → said');
               // the bot: the same choice from Telegram (np:…), a new folder by name, a close name asked first
               const wU = A1n(() => DB.one("SELECT * FROM users WHERE role='admin' AND active=1 ORDER BY id")); A1n(() => DB.run("UPDATE users SET tg_id=COALESCE(tg_id,'7712620') WHERE id=?", wU.id)); const wA = A1n(() => DB.one('SELECT * FROM users WHERE id=?', wU.id));
+              A1n(() => DB.run('UPDATE lectures SET uploaded_at=NULL WHERE id=?', ML.id)); /* v2.46.21 the place is locked once it's up: open again for the bot's steps */
               tgCalls.length = 0; await A1n(() => NP.tgStart(wA, pf.id)); ok(tgCalls.some(c => /هتتنشر فين على نيرديو/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes(`np:o:${pf.id}`)), 'v2.46.20 the bot asks where it goes up, with «اختار مكان تاني»');
               const cb = data => A1n(() => NP.onCb({ id: 'np' + Math.random(), from: { id: Number(wA.tg_id) }, data, message: { message_id: 1, chat: { id: Number(wA.tg_id) } } }, wA));
               tgCalls.length = 0; await cb(`np:o:${pf.id}`); ok(tgCalls.some(c => /اختار القسم/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes(`np:p:${pf.id}:${th.id}`) && JSON.stringify(c.body.reply_markup || {}).includes(`np:a:${pf.id}`)), 'v2.46.20 the parts + «➕ إضافة قسم»');
@@ -2076,6 +2077,40 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
               tgCalls.length = 0; await A1n(() => NP.onName(wA, Number(wA.tg_id), { fid: pf.id, parent: th.id }, 'Chemistry 2620 ')); ok(tgCalls.some(c => /قريب من الاسم ده/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes(`np:n:${pf.id}`)), 'v2.46.20 a name already there → «ننشر فيه ولا تعمل جديد؟»');
               tgCalls.length = 0; await cb(`np:c:${pf.id}:${th.id}`); ok(tgCalls.some(c => /هتتنشر في/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes(`np:y:${pf.id}:${th.id}`)), 'v2.46.20 the full path confirmed before saving');
               tgCalls.length = 0; await cb(`np:y:${pf.id}:${th.id}`); ok(A1n(() => DB.one('SELECT nx_section FROM lfiles WHERE id=?', pf.id)).nx_section === th.id && tgCalls.some(c => /اتحفظ/.test(c.body.text || '')), 'v2.46.20 confirmed → saved');
+              // v2.46.21 «⬆️ ارفع من غير دليل» from the dashboard (and in the late reminder): the video goes up alone
+              A1n(() => DB.run("UPDATE nerdio_jobs SET status='hold', error='⏸ ملف المحاضرة ماتعملش (x): الفيديو مستني' WHERE id=?", jr.id));
+              await doc.req('POST', `/api/nerdio/jobs/${jr.id}/video-only`).then(() => ok(false, 'doctor'), e => ok(e.status === 403, 'v2.46.21 a doctor can\'t'));
+              const vo = await admin.req('POST', `/api/nerdio/jobs/${jr.id}/video-only`); ok(vo.msg && JSON.parse(A1n(() => DB.one('SELECT msg_ids FROM nerdio_jobs WHERE id=?', jr.id)).msg_ids).video_only === 1, 'v2.46.21 «ارفع من غير دليل» → the video goes up alone ' + vo.msg);
+              ok(/data-nxv=/.test(fs.readFileSync(path.join(root, 'public/app.js'), 'utf8')) && /ارفع من غير دليل/.test(fs.readFileSync(path.join(root, 'src/jobs.js'), 'utf8')), 'v2.46.21 the button on the dashboard and in the reminder');
+              // ===== v2.46.21 the place belongs to the lecture too: chosen with the sending, kept on the lecture, editable until it's up; every change written with who did it =====
+              { const L0 = A1n(() => DB.one('SELECT * FROM lectures WHERE id=?', ML.id)), lid = ML.id;
+                A1n(() => DB.run('UPDATE lectures SET uploaded_at=? WHERE id=?', Date.now(), lid));
+                await admin.req('PUT', `/api/lectures/${lid}/nx-place`, { section_id: made.id }).then(() => ok(false, 'locked'), e => ok(e.status === 400 && /اترفعت/.test(e.message), 'v2.46.21 up on Nerdio → the place is locked'));
+                A1n(() => DB.run('UPDATE lectures SET uploaded_at=NULL, uploaded_by=NULL WHERE id=?', lid));
+                const ol = await admin.req('GET', `/api/lectures/${lid}/nx-place`); ok(ol.file.lecture && ol.chosen && ol.chosen.section_id === th.id, 'v2.46.21 the lecture shows the place chosen on its file ' + JSON.stringify(ol.chosen));
+                await doc.req('GET', `/api/lectures/${lid}/nx-place`).then(() => ok(false, 'doctor'), e => ok(e.status === 403, 'v2.46.21 a doctor can\'t'));
+                const pl = await admin.req('PUT', `/api/lectures/${lid}/nx-place`, { section_id: made.id }); ok(/Chemistry 2620/.test(pl.place) && A1n(() => DB.one('SELECT nx_section FROM lectures WHERE id=?', lid)).nx_section === made.id, 'v2.46.21 the lecture\'s own place saved');
+                ok(A1n(() => NP.placeOfLecture({ id: lid })).nx_section === made.id && A1n(() => NP.pickedFor({ id: lid }, mod.nerdio_course_id, CC)).section_id === made.id, 'v2.46.21 …and the upload goes there (before the file\'s place)');
+                const dl = await admin.req('GET', `/api/lectures/${lid}`); ok(dl.nx && /Chemistry 2620/.test(dl.nx.place) && dl.nx.by && !dl.nx.locked && dl.auto_up && dl.auto_up.text, 'v2.46.21 the lecture card: the place, who chose it, and what the upload waits for ' + JSON.stringify([dl.nx, dl.auto_up]));
+                ok((await admin.req('GET', '/api/lectures?limit=500')).some(x => x.id === lid && x.auto_up && x.auto_up.text), 'v2.46.21 …and in the lectures list');
+                const pv = await admin.req('GET', `/api/nx-place/preview?module_id=${lmod}&type=theory&subject_id=`); ok(pv.course.id === mod.nerdio_course_id && pv.parts.length && pv.suggest, 'v2.46.21 the send screen gets the course + the suggestion before the lecture exists');
+                await doc.req('GET', `/api/nx-place/preview?module_id=${lmod}&type=theory`).then(() => ok(false, 'doctor'), e => ok(e.status === 403, 'v2.46.21 …not a doctor'));
+                tgCalls.length = 0; await A1n(() => NP.tgStart(wA, 'L' + lid)); ok(tgCalls.some(c => /هتتنشر فين/.test(c.body.text || '') && new RegExp(`#${lid}`).test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes(`np:o:L${lid}`)), 'v2.46.21 the bot asks for a lecture too');
+                tgCalls.length = 0; await cb(`np:y:L${lid}:${th.id}`); ok(A1n(() => DB.one('SELECT nx_section FROM lectures WHERE id=?', lid)).nx_section === th.id, 'v2.46.21 …and saves it from Telegram');
+                // the record: who did what (was → became)
+                await admin.req('PATCH', `/api/lectures/${lid}`, { action: 'priority', priority: L0.priority === 3 ? 2 : 3 });
+                const h = await admin.req('GET', `/api/lectures/${lid}/history`);
+                ok(h.some(x => /مكان النشر/.test(x.text) && /Chemistry 2620/.test(x.text) && x.by) && h.some(x => /كان «/.test(x.text)) && h.some(x => /الأولوية/.test(x.text) && /←/.test(x.text)) && h.some(x => /بعتها للدكتور/.test(x.text)), 'v2.46.21 the lecture\'s record: the place (was → now), the edit, who sent it ' + JSON.stringify(h.slice(-5)));
+                await doc.req('GET', `/api/lectures/${lid}/history`).then(() => ok(false, 'doctor'), e => ok(e.status === 403, 'v2.46.21 a doctor doesn\'t see the record'));
+                const hf = await admin.req('GET', `/api/lfiles/${pf.id}/history`); ok(hf.some(x => /مكان النشر/.test(x.text)) && hf.some(x => /الملف وصل/.test(x.text)), 'v2.46.21 the file\'s record');
+                // it was on Nerdio and now it isn't → written, with where it was
+                const NXR1 = require('../src/nxreview'); A1n(() => { NXR1.ensure(); NXR1._set(lid, { state: 'ok', path: 'X ← Y' }); NXR1._set(lid, { state: 'missing', note: 'x' }); });
+                ok((await admin.req('GET', `/api/lectures/${lid}/history`)).some(x => /اختفت من نيرديو/.test(x.text) && /X ← Y/.test(x.text)), 'v2.46.21 vanished from Nerdio → in the record with where it was');
+                // waiting for the guide → «⬆️ ارفع من غير دليل» on the lecture itself
+                const on0 = A1n(() => DB.setting('nerdio_on')); A1n(() => { DB.run("INSERT INTO settings(key,value) VALUES('nerdio_on','1') ON CONFLICT(key) DO UPDATE SET value='1'"); DB.run('DELETE FROM nerdio_jobs WHERE lecture_id=?', lid); DB.run('UPDATE lectures SET video_ok_at=?, video_file=COALESCE(video_file,?), q_ok_at=NULL, no_q=0 WHERE id=?', Date.now(), 'VFILE', lid); });
+                const st = A1n(() => NERm.autoState(A1n(() => DB.one('SELECT * FROM lectures WHERE id=?', lid)))); ok(st.video_only && /مستني/.test(st.text), 'v2.46.21 waiting for the guide → the button is offered ' + st.text);
+                const vo2 = await admin.req('POST', `/api/lectures/${lid}/video-only`); ok(vo2.msg && JSON.parse(A1n(() => DB.one('SELECT msg_ids FROM nerdio_jobs WHERE lecture_id=?', lid)).msg_ids || '{}').video_only === 1, 'v2.46.21 «ارفع من غير دليل» from the lecture ' + vo2.msg);
+                A1n(() => { DB.run('UPDATE lectures SET q_ok_at=?, no_q=?, priority=?, uploaded_at=?, uploaded_by=?, video_ok_at=?, video_file=? WHERE id=?', L0.q_ok_at, L0.no_q, L0.priority, L0.uploaded_at, L0.uploaded_by, L0.video_ok_at, L0.video_file, lid); DB.run("INSERT INTO settings(key,value) VALUES('nerdio_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", on0 == null ? '0' : on0); }); }
               A1n(() => { DB.run('UPDATE lfiles SET lecture_id=NULL WHERE id=?', pf.id); DB.run("DELETE FROM lfiles WHERE id=?", pf.id); }); CC.sections = CC.sections.filter(x => x.title !== 'Chemistry 2620'); }
           }
           DB.withAcademy(1, () => DB.run('UPDATE lectures SET module_id=? WHERE id=?', LE.module_id === mE ? ML.module_id : ML.module_id, ML.id));
@@ -2507,6 +2542,12 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
           const ng0 = A1(() => DB.one('SELECT COUNT(*) n FROM guides WHERE lfile_id=?', g1)).n; A1(() => DB.run("UPDATE lfiles SET type=COALESCE(NULLIF(type,'unknown'),'theory') WHERE id=?", g1));
           await walaa.req('POST', `/api/lfiles/${g1}/team`, { subject_id: sj, doctor_id: docs[0], reason: 'تجربة الدليل الموجود' }); await sleep(400); ok(A1(() => DB.one('SELECT COUNT(*) n FROM guides WHERE lfile_id=?', g1)).n === ng0, 'v2.46.15 …with the SAME guide (no second guide, no cost)');
           await walaa.req('POST', `/api/lfiles/${g1}/team`, { subject_id: sj, doctor_id: docs[0], reason: 'تجربة الدليل الموجود' }).then(() => ok(false, 'second press'), e => ok(e.status === 409, 'v2.46.10 pressing again while it works does not make a second guide'));
+          { // v2.46.21 the same file + guide was approved before and its lecture cancelled → «كمّل تلقائي» opens a new approval card (it used to do nothing at all)
+            const ACk = require('../src/autocoord'); const cj = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='clean' AND lfile_id=? ORDER BY id DESC", g1));
+            ok(cj && cj.status === 'pending', 'v2.46.21 (the approval card from «كمّل تلقائي» above)');
+            A1(() => DB.run("UPDATE ac_jobs SET status='done' WHERE id=?", cj.id)); await A1(() => ACk.approveStep(rowx(g1), Gx.get(gid)));
+            const cj2 = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='clean' AND lfile_id=? AND status='pending' ORDER BY id DESC", g1)); ok(cj2 && cj2.id !== cj.id, 'v2.46.21 an old closed card doesn\'t block a new one');
+            const n2 = A1(() => DB.one("SELECT COUNT(*) n FROM ac_jobs WHERE kind='clean' AND lfile_id=?", g1)).n; await A1(() => ACk.approveStep(rowx(g1), Gx.get(gid))); ok(A1(() => DB.one("SELECT COUNT(*) n FROM ac_jobs WHERE kind='clean' AND lfile_id=?", g1)).n === n2, 'v2.46.21 …and an open card isn\'t doubled (it says it\'s waiting instead)'); }
           const ag = await walaa.req('POST', `/api/lfiles/${g1}/team`, { again: true, reason: 'الدكتور اتغير' }); const gj = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='gagain' AND lfile_id=? AND status='pending'", g1));
           ok(ag.pending && gj && JSON.parse(gj.data).reason === 'الدكتور اتغير', 'v2.46.10 the follower asks for a second guide with the reason → it waits for the supervisor');
           await walaa.req('POST', '/api/ac/jobs/' + gj.id, { action: 'ok' }).then(() => ok(false, 'follower approves'), e => ok(e.status === 403, 'v2.46.10 the follower cannot approve his own second guide'));
@@ -2566,6 +2607,52 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
               fsq.copyFileSync(gg.doc_path, gg.pub_path); A1(() => DB.run("DELETE FROM settings WHERE key='v24619_brand'")); await A1(() => Gx.rebrand(A1(() => DB.one('SELECT * FROM guides WHERE id=?', gid))));
               ok(pt(gg.pub_path)[0].includes('brand_tg_test') && fsq.statSync(gg.pub_path).size !== fsq.statSync(gg.doc_path).size, 'v2.46.19 a platform copy made by 2.46.17/18 (= the clean copy) is made again with the first page + contact, no AI');
               ok(/v24619_brand/.test(fsq.readFileSync(path.join(root, 'src/guide.js'), 'utf8')), 'v2.46.19 …once for the guides of the last days, by itself');
+              // ===== v2.46.21 =====
+              { // the same file as an old guide: its questions kept (no AI), the files made again in today's layout (the doctor's pages + the questions; the platform copy with its first page)
+                const bufQ = fsq.readFileSync(orig), shaQ = require('crypto').createHash('sha1').update(bufQ).digest('hex'), odir = path.join(dq, 'oldg'); fsq.mkdirSync(odir); fsq.copyFileSync(orig, path.join(odir, 'old-doctor.pdf')); fsq.copyFileSync(orig, path.join(odir, 'old-platform.pdf'));
+                const oid = A1(() => Number(DB.run("INSERT INTO guides(sha,title,status,kind,json,dir,doc_path,pub_path,cost,created_at,updated_at) VALUES(?,?,'done','questions',?,?,?,?,0.4,?,?)", shaQ, 'Old Layout', JSON.stringify({ ...jq, checks: [{ after: 1, part: 'P', mcqs: [jq.checks[0].mcqs[0], { ...jq.checks[0].mcqs[0], q: 'Second check Q?' }] }] }), odir, path.join(odir, 'old-doctor.pdf'), path.join(odir, 'old-platform.pdf'), Date.now() - 864e5, Date.now() - 864e5).lastInsertRowid));
+                const g21 = await A1(() => Gx.build({ buf: bufQ, name: 'q21.pdf', mime: 'application/pdf', title: 'Again 21', mode: 'questions' }));
+                const p21 = await Qx.pdfPages(g21.doc_path), t21 = require('child_process').execFileSync('pdftotext', ['-layout', g21.doc_path, '-']).toString();
+                ok(g21.reused && g21.reused_from === oid && g21.cost === 0 && g21.doc_path !== path.join(odir, 'old-doctor.pdf') && fsq.existsSync(path.join(g21.dir, 'orig.pdf')) && p21.n > 3 && /DOCPAGE ONE/.test(t21.split('\f')[0]) && /End Q\?/.test(t21), 'v2.46.21 the same file again → its questions, in today\'s layout (no AI) ' + JSON.stringify({ n: p21.n, r: g21.reused }));
+                ok(!/Second check Q\?/.test(t21) && fsq.statSync(g21.pub_path).size !== fsq.statSync(g21.doc_path).size, 'v2.46.21 …one question per part, and the platform copy is its own (first page + logo)');
+                // a guide in the old layout (no copy of the doctor's file kept) is made again before it goes to the doctor
+                fsq.rmSync(path.join(g21.dir, 'orig.pdf')); ok(A1(() => Gx.oldLayout(Gx.get(g21.id))), 'v2.46.21 an old-layout guide is recognized');
+                ok(await A1(() => Gx.relayoutIfOld(g21.id, bufQ, 'q21.pdf', 'application/pdf')) && !A1(() => Gx.oldLayout(Gx.get(g21.id))) && fsq.existsSync(A1(() => Gx.get(g21.id)).doc_path), 'v2.46.21 …and made again in today\'s layout (no AI)');
+                ok(!(await A1(() => Gx.relayoutIfOld(g21.id, bufQ, 'q21.pdf', 'application/pdf'))), 'v2.46.21 a guide in today\'s layout is left as it is');
+                // a «being made» guide stuck in the queue for hours doesn't block «كمّل تلقائي» any more
+                const sg = A1(() => Number(DB.run("INSERT INTO guides(sha,lfile_id,title,status,kind,created_at,updated_at) VALUES('stuck21',99921,'S','batch','questions',?,?)", Date.now() - 9 * 3600e3, Date.now() - 9 * 3600e3).lastInsertRowid));
+                ok(A1(() => Gx.existingGuide({ lfile_id: 99921 })) === null && A1(() => DB.one('SELECT status FROM guides WHERE id=?', sg)).status === 'error', 'v2.46.21 a guide stuck in the queue 8+ hours → not «busy» any more');
+                // a protected (encrypted) doctor's file: the platform copy is still made
+                const enc = path.join(dq, 'enc.pdf'); require('child_process').execFileSync('qpdf', ['--warning-exit-0', '--encrypt', '', 'owner21', '256', '--', g21.doc_path, enc]); const eo = path.join(dq, 'enc-out.pdf');
+                const er = await Qx.brandPdf(enc, eo, { brand: 'BrandTest Academy', contact: '@brand_tg_test', title: 'Enc' }); ok(er.pages === (await Qx.pdfPages(enc)).n + 1 && /brand_tg_test/.test(require('child_process').execFileSync('pdftotext', [eo, '-']).toString()), 'v2.46.21 an encrypted doctor\'s file still gets its platform copy');
+                { // a file matched while it was linked to a lecture it isn't linked to any more (#123 ↔ #249): shown as it is now
+                  const LDx = require('../src/leaders'); A1(() => LDx.ensure()); const fx = A1(() => Number(DB.run("INSERT INTO lfiles(id,batch_id,title,status,received_at) VALUES(?,?,?,'dup',?)", DB.nextId('lfiles'), b11.id, 'Revision Protein 21', Date.now()).lastInsertRowid));
+                  const c0 = A1(() => LDx.cmpColor({ current: [{ ref: 'f' + fx, kind: 'lecture', file_id: fx, lecture_id: 987654, title: 'Histology OSPE', content: 100, back: 100, same_file: true }], old: [] }));
+                  ok(c0.items[0].src === 'file' && c0.items[0].title === 'Revision Protein 21' && !c0.items[0].lecture_id, 'v2.46.21 a stale lecture link in an old result is shown as the file it is now ' + JSON.stringify(c0.items[0]));
+                  A1(() => DB.run('DELETE FROM lfiles WHERE id=?', fx)); }
+                { const AJ = fsq.readFileSync(path.join(root, 'public/app.js'), 'utf8'); // the screens: every delete asks first, «اتبعتت قبل كده» on a file hardly like it asks, the place in the send screen, the record
+                  ok(["'/api/leaves/'", "'/api/subs/'", "'/api/ac/plans/'", "'/api/ac/lec-plan/'", "'/api/mcp/keys/'", "'/api/file-identity/logo'", '`/api/universities/', "'/api/me/payout"].every(k => { const at = AJ.indexOf("api('DELETE', " + k); return at > 0 && AJ.slice(at - 160, at).includes('confirm('); }), 'v2.46.21 every delete button asks «متأكد؟» first');
+                  ok(/const dupSure = /.test(AJ) && (AJ.match(/if \(!dupSure\(b\.dataset\.pct\)\) return;/g) || []).length === 2 && /id="snp"/.test(AJ) && /data-lfh=/.test(AJ) && /\/history`/.test(AJ) && /id="lvo"/.test(AJ), 'v2.46.21 the screens are there'); }
+                { // «📜 سجل نيرديو»: the changes between two looks, who did them (the platform writes its own; by hand → who may edit the course), and what doesn't agree with the platform
+                  const XL = require('../src/nxlog'), t0 = Date.now() - 3600e3, mk = (secs) => ({ id: 'tc21', title: 'Course T21', managers: [{ permissions: ['CONTENT', 'CHAT'], user: { fullName: 'Walaa T' } }, { permissions: ['ENROLLMENT'], user: { fullName: 'Not Content' } }], sections: secs });
+                  const S1 = { id: 's1', title: 'القسم النظري', parentSectionId: null }, S2 = { id: 's2', title: 'Anatomy', parentSectionId: 's1' };
+                  const lid21 = A1(() => { const id = DB.nextId('lectures'); DB.run("INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,uploaded_at) VALUES(?,?,(SELECT id FROM users WHERE role='doctor' ORDER BY id LIMIT 1),(SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1),'theory','new','Lec A 21',0,?,1,?)", id, b11.id, t0 - 864e5, t0 - 3600e3); DB.run("INSERT INTO nerdio_jobs(lecture_id,status,msg_ids,created_at,sent_at) VALUES(?,'sent',?,?,?)", id, JSON.stringify({ video: 'v21a', course: 'tc21' }), t0, t0); return id; });
+                  ok(A1(() => XL.diffCourse(mk([{ ...S1, content: [{ id: 'v21a', type: 'VIDEO', title: 'Lec A 21' }] }, { ...S2, content: [] }]), t0)) === 0, 'v2.46.21 the first look only remembers the course');
+                  A1(() => require('../src/claude').actor.run({ id: aU.id, name: aU.name }, () => XL.ours('post:contents', { courseId: 'tc21' }, { title: 'Lec B 21' }, { id: 'v21b' })));
+                  const n1 = A1(() => XL.diffCourse(mk([{ ...S1, content: [{ id: 'v21b', type: 'VIDEO', title: 'Lec B 21' }] }, { ...S2, content: [{ id: 'v21a', type: 'VIDEO', title: 'Lec A 21', isHidden: true }] }]), Date.now() + 1000)), ev1 = A1(() => XL.events({ course: 'tc21', from: t0 - 1 }));
+                  const mv = ev1.find(e => e.what === 'move'), ad = ev1.find(e => e.what === 'add'), hd = ev1.find(e => e.what === 'hide');
+                  ok(n1 === 3 && mv && mv.src === 'nerdio' && /Walaa T/.test(mv.who) && !/Not Content/.test(mv.who) && /القسم النظري/.test(mv.where) && /Anatomy/.test(mv.where) && mv.lecture_id === lid21 && hd && ad && ad.src === 'platform' && new RegExp(aU.name).test(ad.who), 'v2.46.21 moved / hidden by hand (who may edit) · added by the platform (who pressed) ' + JSON.stringify(ev1.map(e => [e.what, e.src, e.who])));
+                  A1(() => XL.diffCourse(mk([{ ...S1, content: [{ id: 'v21b', type: 'VIDEO', title: 'Lec B 21' }] }, { ...S2, content: [] }]), Date.now() + 2000));
+                  const fl = A1(() => XL.flags()), van = fl.find(f => f.kind === 'vanished' && f.lecture_id === lid21);
+                  ok(van && van.sure && /اتمسح من نيرديو/.test(van.text) && /Walaa T/.test(van.text) && van.todo, 'v2.46.21 a lecture marked «اترفعت» whose video was deleted on Nerdio → 🔴 with who may have done it ' + JSON.stringify(van));
+                  ok((await admin.req('GET', '/api/nerdio/log/flags')).some(f => f.kind === 'vanished' && f.lecture_id === lid21) && (await admin.req('GET', '/api/nerdio/log?days=3')).events.some(e => e.course_id === 'tc21'), 'v2.46.21 the page (and Claude) gets it');
+                  await doc.req('GET', '/api/nerdio/log').then(() => ok(false, 'doctor'), e => ok(e.status === 403, 'v2.46.21 a doctor doesn\'t'));
+                  ok((await admin.req('GET', `/api/lectures/${lid21}/history`)).some(x => /نيرديو:/.test(x.text) && /اتمسح/.test(x.text)), 'v2.46.21 …and in the lecture\'s record');
+                  // up again in its place → not flagged any more
+                  A1(() => XL.diffCourse(mk([{ ...S1, content: [{ id: 'v21b', type: 'VIDEO', title: 'Lec B 21' }] }, { ...S2, content: [{ id: 'v21c', type: 'VIDEO', title: 'Lec A 21' }] }]), Date.now() + 3000));
+                  ok(!A1(() => XL.flags()).some(f => f.kind === 'vanished' && f.lecture_id === lid21), 'v2.46.21 up again → the flag goes away by itself (no false alarm)');
+                  A1(() => { DB.run('DELETE FROM nerdio_jobs WHERE lecture_id=?', lid21); DB.run('DELETE FROM lectures WHERE id=?', lid21); DB.run("DELETE FROM nxl_events WHERE course_id='tc21'"); DB.run("DELETE FROM nxl_snap WHERE course_id='tc21'"); DB.run("DELETE FROM nxl_courses WHERE course_id='tc21'"); }); }
+                A1(() => DB.run('DELETE FROM guides WHERE id IN (?,?,?)', oid, g21.id, sg)); }
               A1(() => { DB.run('DELETE FROM guides WHERE id=?', gid); DB.run("DELETE FROM settings WHERE key IN ('file_contact','file_brand')"); }); }
             fsq.rmSync(dq, { recursive: true, force: true }); }
           // v2.46.16 A4 portrait, the slides full width, the questions never in the middle of a topic

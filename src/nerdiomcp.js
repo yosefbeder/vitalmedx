@@ -112,7 +112,7 @@ async function tool(name, args) {
   return j && 'body' in j ? j.body : j;
 }
 const read = (action, parameters, query) => tool('read_dashboard', { action, ...(parameters ? { parameters } : {}), ...(query ? { query } : {}) });
-const change = (action, parameters, body) => tool('change_dashboard', { action, ...(parameters ? { parameters } : {}), ...(body ? { body } : {}) });
+const change = async (action, parameters, body) => { const r = await tool('change_dashboard', { action, ...(parameters ? { parameters } : {}), ...(body ? { body } : {}) }); try { require('./nxlog').ours(action, parameters, body, r); } catch { /* */ } return r; }; // v2.46.21 every change the platform makes is written (never taken for a change by hand)
 async function identity() { const r = await tool('dashboard_identity', {}); const u = (r && r.user) || r || {}; return { name: u.fullName || u.name || null, role: u.role || null }; }
 
 /* ---------------- Nerdio structure ---------------- */

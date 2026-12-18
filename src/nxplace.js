@@ -11,7 +11,7 @@ const bot = () => require('./bot');
 let ready = null;
 function ensure() {
   if (ready === D.aid()) return; ready = D.aid();
-  for (const c of ['nx_course TEXT', 'nx_section TEXT', 'nx_place TEXT', 'nx_place_by INTEGER', 'nx_place_at INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch { /* there */ } }
+  for (const t of ['lfiles', 'lectures']) for (const c of ['nx_course TEXT', 'nx_section TEXT', 'nx_place TEXT', 'nx_place_by INTEGER', 'nx_place_at INTEGER']) { try { D.cur().exec(`ALTER TABLE ${t} ADD COLUMN ` + c); } catch { /* there */ } } // v2.46.21 a lecture has its own place too
 }
 const kindOf = f => (f.type === 'practical' ? 'practical' : f.type === 'revision' ? 'review' : 'theory');
 const KIND_AR = { theory: 'النظري', practical: 'العملي', review: 'المراجعة' };
@@ -20,8 +20,18 @@ function subjectOf(f) {
   const map = s && f.module_id ? one('SELECT nerdio_subject FROM nerdio_subj WHERE module_id=? AND subject_id=?', f.module_id, s.id) : null;
   return (map && map.nerdio_subject) || (s && s.name) || f.subject_name || null;
 }
-const fileOf = id => { ensure(); return one('SELECT * FROM lfiles WHERE id=?', Number(id)) || (() => { throw err('الملف مش موجود', 404); })(); };
-const mayEdit = (u, f) => { if (!LD().canAct(u, f)) throw err('مش مسموح', 403); };
+// v2.46.21 the place belongs to a file (id) or to a lecture («L263»): the same screens for both
+const isL = r => /^L\d+$/i.test(String(r));
+const fileOf = id => { ensure();
+  if (isL(id)) { const l = one('SELECT * FROM lectures WHERE id=?', Number(String(id).slice(1))); if (!l) throw err('المحاضرة مش موجودة', 404);
+    const lf = one('SELECT nx_course, nx_section, nx_place FROM lfiles WHERE lecture_id=? AND nx_section IS NOT NULL ORDER BY COALESCE(nx_place_at,0) DESC LIMIT 1', l.id);
+    return { ...l, _l: true, ref: 'L' + l.id, title: l.name, nx_course: l.nx_course || (lf && lf.nx_course) || null, nx_section: l.nx_section || (lf && lf.nx_section) || null, nx_place: l.nx_place || (lf && lf.nx_place) || null }; }
+  const f = one('SELECT * FROM lfiles WHERE id=?', Number(id)); if (!f) throw err('الملف مش موجود', 404); return { ...f, ref: f.id }; };
+const upOf = f => { const l = f._l ? f : f.lecture_id ? one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) : null; return l && l.uploaded_at ? l.uploaded_at : null; };
+const mayEdit = (u, f) => {
+  if (f._l) { const ids = require('./logic').batchIds(u); if (!u || !['admin', 'supervisor', 'coordinator'].includes(u.role) || (ids && !ids.includes(Number(f.batch_id)))) throw err('مش مسموح', 403); }
+  else if (!LD().canAct(u, f)) throw err('مش مسموح', 403);
+  if (upOf(f)) throw err('المحاضرة اترفعت على نيرديو خلاص، مكان النشر اتقفل. لو عايز تنقلها انقلها من نيرديو نفسه.'); };
 const clean = s => NX().cleanName(s);
 function pathOf(c, secId) { const S = new Map((c.sections || []).map(s => [s.id, s])), p = []; let s = S.get(secId); while (s) { p.unshift(clean(s.title)); s = S.get(s.parentSectionId); } return [clean(c.title), ...p].join(' ← '); }
 async function courseOf(f) {
@@ -49,12 +59,15 @@ async function options(u, fid) {
   const parts = secs.filter(s => !s.parentSectionId).map(s => ({ id: s.id, title: clean(s.title), kind: Object.keys(KR).find(k => KR[k].test(s.title)) || null, n: n(s),
     folders: secs.filter(x => x.parentSectionId === s.id).map(x => ({ id: x.id, title: clean(x.title), n: n(x) })) }));
   const sg = suggest(c, kind, subject), chosen = f.nx_section && f.nx_course === courseId && secs.some(s => s.id === f.nx_section) ? { section_id: f.nx_section, path: pathOf(c, f.nx_section) } : null;
-  return { file: { id: f.id, title: f.title, type: f.type }, course: { id: courseId, title: clean(c.title) }, kind, kind_ar: KIND_AR[kind], subject, parts,
+  return { file: { id: f.id, ref: f.ref, lecture: !!f._l, title: f.title, type: f.type }, course: { id: courseId, title: clean(c.title) }, kind, kind_ar: KIND_AR[kind], subject, parts,
     suggest: { ...sg, path: sg.section_id ? pathOf(c, sg.section_id) : null }, chosen, lost: !!(f.nx_section && !chosen) };
 }
 function save(u, f, courseId, c, secId) {
-  const place = pathOf(c, secId); run('UPDATE lfiles SET nx_course=?, nx_section=?, nx_place=?, nx_place_by=?, nx_place_at=? WHERE id=?', courseId, secId, place, u ? u.id : null, Date.now(), f.id);
-  D.audit && D.audit(u ? u.id : null, 'nx_place', { file: f.id, place }); return place;
+  const place = pathOf(c, secId), was = f.nx_section && f.nx_course === courseId ? f.nx_place : null, t = Date.now();
+  if (f._l) run('UPDATE lectures SET nx_course=?, nx_section=?, nx_place=?, nx_place_by=?, nx_place_at=? WHERE id=?', courseId, secId, place, u ? u.id : null, t, f.id);
+  else { run('UPDATE lfiles SET nx_course=?, nx_section=?, nx_place=?, nx_place_by=?, nx_place_at=? WHERE id=?', courseId, secId, place, u ? u.id : null, t, f.id);
+    if (f.lecture_id) run('UPDATE lectures SET nx_course=?, nx_section=?, nx_place=?, nx_place_by=?, nx_place_at=? WHERE id=? AND uploaded_at IS NULL', courseId, secId, place, u ? u.id : null, t, f.lecture_id); } // the lecture made from it follows
+  if (was !== place) D.audit && D.audit(u ? u.id : null, 'nx_place', f._l ? { lecture: f.id, place, was } : { file: f.id, lecture: f.lecture_id || undefined, place, was }); return place;
 }
 async function choose(u, fid, sectionId) {
   const f = fileOf(fid); mayEdit(u, f); const { c, courseId } = await courseOf(f), sec = (c.sections || []).find(s => s.id === String(sectionId || ''));
@@ -86,26 +99,27 @@ async function create(u, fid, parentId, title, force) {
   const r = await NX().change('post:courses/dashboard/[courseId]', { courseId }, { title: name, parentSectionId: par ? par.id : null });
   const c2 = await NX().course(courseId), made = (c2.sections || []).find(s => s.id === idOf(r)) || (c2.sections || []).find(s => clean(s.title) === name && (s.parentSectionId || null) === (par ? par.id : null));
   if (!made) throw err('مقدرتش أعمله على نيرديو، جرب تاني', 502);
-  D.audit && D.audit(u ? u.id : null, 'nx_section_new', { file: f.id, title: name, parent: par ? clean(par.title) : null });
+  D.audit && D.audit(u ? u.id : null, 'nx_section_new', { ...(f._l ? { lecture: f.id } : { file: f.id }), title: name, parent: par ? clean(par.title) : null });
   return { ok: true, created: true, section_id: made.id, place: save(u, f, courseId, c2, made.id) };
 }
 // the upload: the place chosen for this lecture (its file), if it still exists in the course
 function pickedFor(l, courseId, c) {
-  ensure(); const f = one('SELECT nx_course, nx_section, nx_place FROM lfiles WHERE lecture_id=? AND nx_section IS NOT NULL ORDER BY COALESCE(nx_place_at,0) DESC LIMIT 1', l.id);
+  ensure(); const f = placeOfLecture(l);
   if (!f || f.nx_course !== courseId) return null; if (c && !(c.sections || []).some(s => s.id === f.nx_section)) return { lost: true, place: f.nx_place };
   return { section_id: f.nx_section, place: f.nx_place };
 }
-const placeOfLecture = l => { ensure(); return one('SELECT nx_course, nx_section, nx_place FROM lfiles WHERE lecture_id=? AND nx_section IS NOT NULL ORDER BY COALESCE(nx_place_at,0) DESC LIMIT 1', l.id) || null; };
+function placeOfLecture(l) { ensure(); const x = one('SELECT nx_course, nx_section, nx_place FROM lectures WHERE id=? AND nx_section IS NOT NULL', l.id); // v2.46.21 the lecture's own place first, then its file's
+  return x || one('SELECT nx_course, nx_section, nx_place FROM lfiles WHERE lecture_id=? AND nx_section IS NOT NULL ORDER BY COALESCE(nx_place_at,0) DESC LIMIT 1', l.id) || null; }
 
 /* ---------- the bot: the same choice from Telegram (np:…) ---------- */
 const short = s => String(s || '').slice(0, 34);
 async function tgStart(u, fid) {
   if (!u || !u.tg_id) return null; let o; try { o = await options(u, fid); } catch { return null; } // not linked / no module: nothing asked (the upload goes the usual way)
   const f = fileOf(fid), rows = [];
-  if (o.chosen) rows.push([{ text: '✅ تمام، سيبه كده', callback_data: `np:k:${f.id}` }]); else if (o.suggest.section_id) rows.push([{ text: '✅ تمام، انشر في المقترح', callback_data: `np:y:${f.id}:${o.suggest.section_id}` }]);
-  rows.push([{ text: '📂 اختار مكان تاني / فولدر جديد', callback_data: `np:o:${f.id}` }]);
+  if (o.chosen) rows.push([{ text: '✅ تمام، سيبه كده', callback_data: `np:k:${f.ref}` }]); else if (o.suggest.section_id) rows.push([{ text: '✅ تمام، انشر في المقترح', callback_data: `np:y:${f.ref}:${o.suggest.section_id}` }]);
+  rows.push([{ text: '📂 اختار مكان تاني / فولدر جديد', callback_data: `np:o:${f.ref}` }]);
   const where = o.chosen ? o.chosen.path : o.suggest.path || `${o.course.title} ← ${o.suggest.missing || ''} (هيتعمل)`;
-  return bot().send(u.tg_id, `📍 «${f.title}» هتتنشر فين على نيرديو؟\n${o.chosen ? 'المكان المختار' : '⭐ المقترح'}: ${where}`, { reply_markup: { inline_keyboard: rows } }).catch(() => null);
+  return bot().send(u.tg_id, `📍 ${f._l ? `#${f.id} ` : ''}«${f.title}» هتتنشر فين على نيرديو؟\n${o.chosen ? 'المكان المختار' : '⭐ المقترح'}: ${where}`, { reply_markup: { inline_keyboard: rows } }).catch(() => null);
 }
 async function tgParts(u, chat, fid) {
   const o = await options(u, fid), sg = o.suggest.section_id, rows = o.parts.map(p => [{ text: `${p.folders.some(x => x.id === sg) || p.id === sg ? '⭐ ' : ''}📁 ${short(p.title)}${p.folders.length ? ` (${p.folders.length})` : ''}`, callback_data: `np:p:${fid}:${p.id}` }]);
@@ -127,11 +141,12 @@ async function onCb(q, u) {
   try {
     await B.answer(q); await B.editKeyboard(q, []).catch(() => null);
     if (k === 'k') return B.send(chat, '✅ تمام، المكان زي ما هو.');
-    if (k === 'o') return tgParts(u, chat, Number(fid));
-    if (k === 'p') return tgFolders(u, chat, Number(fid), sid);
-    if (k === 'c') return tgConfirm(u, chat, Number(fid), sid);
-    if (k === 'y') { const r = await choose(u, Number(fid), sid); return B.send(chat, `✅ اتحفظ: هتتنشر في\n${r.place}`); }
-    if (k === 'a' || k === 'f') { B.setFlow(u.tg_id, 'npn', 'name', { fid: Number(fid), parent: k === 'f' ? sid : null }); return B.send(chat, k === 'f' ? '✍️ اكتب اسم الفولدر الجديد (مثلًا Chemistry):' : '✍️ اكتب اسم القسم الجديد (مثلًا قسم المراجعه):'); }
+    const T = isL(fid) ? String(fid).toUpperCase() : Number(fid);
+    if (k === 'o') return tgParts(u, chat, T);
+    if (k === 'p') return tgFolders(u, chat, T, sid);
+    if (k === 'c') return tgConfirm(u, chat, T, sid);
+    if (k === 'y') { const r = await choose(u, T, sid); return B.send(chat, `✅ اتحفظ: هتتنشر في\n${r.place}`); }
+    if (k === 'a' || k === 'f') { B.setFlow(u.tg_id, 'npn', 'name', { fid: T, parent: k === 'f' ? sid : null }); return B.send(chat, k === 'f' ? '✍️ اكتب اسم الفولدر الجديد (مثلًا Chemistry):' : '✍️ اكتب اسم القسم الجديد (مثلًا قسم المراجعه):'); }
     if (k === 'n') { const fl = B.flowNow(u.tg_id), d = fl && fl.kind === 'npn' ? JSON.parse(fl.data || '{}') : null; if (!d || !d.name) return B.send(chat, 'اكتب الاسم تاني من «➕ إضافة».'); B.endFlow(u.tg_id);
       const r = await create(u, d.fid, d.parent, d.name, true); return B.send(chat, `✅ اتعمل «${d.name}» واتحفظ: هتتنشر في\n${r.place}`); }
   } catch (e) { return B.send(chat, '⚠️ ' + e.message).catch(() => null); }
@@ -144,4 +159,12 @@ async function onName(u, chat, d, text) {
     B.endFlow(u.tg_id); return B.send(chat, `✅ اتعمل «${String(text).trim()}» واتحفظ: هتتنشر في\n${r.place}`);
   } catch (e) { B.endFlow(u.tg_id); return B.send(chat, '⚠️ ' + e.message); }
 }
-module.exports = { ensure, options, choose, create, pickedFor, placeOfLecture, pathOf, suggest, closeLocal, tgStart, onCb, onName, kindOf };
+// v2.46.21 the send screen: the course's parts + the suggestion for a lecture not sent yet
+async function preview(moduleId, type, subjectId) { const f = { module_id: moduleId, type, subject_id: subjectId }; const { c, courseId } = await courseOf(f), KR = NX().KIND_RE, secs = c.sections || [];
+  const parts = secs.filter(s => !s.parentSectionId).map(s => ({ id: s.id, title: clean(s.title), kind: Object.keys(KR).find(k => KR[k].test(s.title)) || null, folders: secs.filter(x => x.parentSectionId === s.id).map(x => ({ id: x.id, title: clean(x.title) })) }));
+  const sg = suggest(c, kindOf(f), subjectOf(f)); return { course: { id: courseId, title: clean(c.title) }, parts, suggest: { ...sg, path: sg.section_id ? pathOf(c, sg.section_id) : null } }; }
+// v2.46.21 the place line of a lecture card: where it goes / went, who chose it, and whether it can still change
+function lineOf(l) { ensure(); const x = one('SELECT nx_place, nx_place_by, nx_place_at, uploaded_at FROM lectures WHERE id=?', l.id) || {}, pl = placeOfLecture(l);
+  const by = x.nx_place_by ? (one('SELECT name FROM users WHERE id=?', x.nx_place_by) || {}).name : null;
+  return { place: pl ? pl.nx_place : null, by: by || null, at: x.nx_place_at || null, locked: !!x.uploaded_at }; }
+module.exports = { ensure, options, choose, create, pickedFor, placeOfLecture, pathOf, suggest, closeLocal, tgStart, onCb, onName, kindOf, lineOf, isL, preview };

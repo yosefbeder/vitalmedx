@@ -35,7 +35,10 @@ function findIn(c, l) {
   const vids = hits.filter(h => h.x.type === 'VIDEO').length, pdfs = hits.filter(h => h.x.type !== 'VIDEO').length, places = new Set(hits.map(h => h.s.id)).size;
   return { section: sec, content: v.x, video: vids > 0, quiz, vids, pdfs, places };
 }
-const set = (lid, o) => run(`INSERT INTO nx_check(lecture_id,state,course_id,course,path,content_id,quiz,note,at,items) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(lecture_id) DO UPDATE SET state=excluded.state, course_id=excluded.course_id, course=excluded.course, path=excluded.path, content_id=excluded.content_id, quiz=excluded.quiz, note=excluded.note, at=excluded.at, items=excluded.items`,
+// v2.46.21 it was there and now it isn't: written in the lecture's record (when, where it was, who last saw it), so the one who removed it can be traced
+const set = (lid, o) => { try { const pv = one('SELECT state, path, at FROM nx_check WHERE lecture_id=?', lid); if (pv && pv.state === 'ok' && o.state === 'missing') { const l = one('SELECT auto_chk_by, uploaded_by FROM lectures WHERE id=?', lid) || {};
+  D.audit && D.audit(null, 'nx_vanished', { lecture: lid, was: pv.path || null, last_ok: pv.at || null, last_seen_by: l.auto_chk_by || l.uploaded_by || null }); } } catch { /* the check goes on */ } return set0(lid, o); };
+const set0 = (lid, o) => run(`INSERT INTO nx_check(lecture_id,state,course_id,course,path,content_id,quiz,note,at,items) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(lecture_id) DO UPDATE SET state=excluded.state, course_id=excluded.course_id, course=excluded.course, path=excluded.path, content_id=excluded.content_id, quiz=excluded.quiz, note=excluded.note, at=excluded.at, items=excluded.items`,
   lid, o.state, o.course_id || null, o.course || null, o.path || null, o.content_id || null, o.quiz ? 1 : 0, o.note || null, Date.now(), o.items || null);
 // v2.46.20 the place chosen in the first review: the video + the file + the quiz must be THERE; any of them missing, somewhere else or twice → said exactly, with what to do
 function placeCheck(c, l, pl) {
@@ -114,4 +117,4 @@ async function recheck(u, lid) { ensure(); const l = one('SELECT * FROM lectures
 function markOk(u, lid) { ensure(); if (!one('SELECT id FROM lectures WHERE id=?', lid)) throw Object.assign(new Error('مش موجود'), { status: 404 });
   run("INSERT INTO nx_check(lecture_id,state,at,manual_by,manual_at,note) VALUES(?, 'ok', ?, ?, ?, 'اتأكد بإيده') ON CONFLICT(lecture_id) DO UPDATE SET manual_by=excluded.manual_by, manual_at=excluded.manual_at", lid, Date.now(), u.id, Date.now());
   D.audit && D.audit(u.id, 'nx_check_ok', { lecture: lid }); return { ok: true }; }
-module.exports = { placeCheck, ensure, check, tick, view, recheck, markOk, same, alert };
+module.exports = { _set: set, placeCheck, ensure, check, tick, view, recheck, markOk, same, alert };

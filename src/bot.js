@@ -1329,7 +1329,7 @@ async function onFlowCallback(q, from, chat) {
       if (!d.lec_file_id) { setFlow(from, 'new', 'file0', d); return send(chat, '📎 ملف المحاضرة مطلوب: ابعته الأول، أو دوس «📝 طلب من غير ملف».', kb([[{ text: '📝 طلب من غير ملف', callback_data: 'nf:nofile:0' }]])); } // v2.46.7
       if (a === 'gof') d.force = 1;
       try {
-        const r = await require('./actions').createLecture(user, d, {}); endFlow(from);
+        const r = await require('./actions').createLecture(user, d, {}); endFlow(from); { const aid0 = D.aid(); setTimeout(() => D.withAcademy(aid0, () => require('./nxplace').tgStart(user, 'L' + r.id)).catch(() => null), 1500); } /* v2.46.21 where it goes on Nerdio, right after sending */
         if (d.lec_file_id) { const doc = one('SELECT tg_id FROM users WHERE id=?', d.doctor_id); if (doc && doc.tg_id) { const fm = await sendByKind(doc.tg_id, 'document', d.lec_file_id, `ملف المحاضرة #${r.id}`); if (fm && fm.message_id) run('INSERT INTO lecture_msgs(lecture_id,chat,msg_id) VALUES(?,?,?)', r.id, String(doc.tg_id), fm.message_id); } run('UPDATE lectures SET lec_file=? WHERE id=?', d.lec_file_id, r.id); }
         if (q.message) await call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => null);
         return send(chat, `اتبعتت لـ ${r.doctor} ✓ #${r.id}${r.delivered_to_bot ? '' : ' (الدكتور مش رابط البوت، هيشوفها في اللوحة)'}${r.over_capacity ? '\n⚠️ الدكتور ده مكانش باقي له محاضرات النهارده' : ''}`, kb([[{ text: '🗑️ بعتها غلط؟ امسحها', callback_data: `lx:${r.id}` }]]));
@@ -1342,7 +1342,7 @@ async function onFlowCallback(q, from, chat) {
     const A = require('./actions'), l = one('SELECT * FROM lectures WHERE id=?', Number(a));
     if (!l) { await ans(q, 'اتمسحت خلاص'); return call('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => null); }
     if (!staff || !inScope(user, l.batch_id) || !A.canCancel(user, l)) return ans(q, l.video_at || l.q_at ? 'الدكتور سلّم حاجة فيها، المسح من المدير بس' : 'مش مسموح');
-    if (k === 'lx') { await ans(q); return send(chat, `تمسح المحاضرة #${l.id}؟\n${l.name}\nهتختفي من عند الدكتور ويوصله إنها اتلغت.`, kb([[{ text: '🗑️ أيوه امسحها', callback_data: `lxy:${l.id}` }, { text: 'لأ', callback_data: 'noop' }]])); }
+    if (k === 'lx') { await ans(q); return send(chat, `تمسح المحاضرة #${l.id}؟\n${l.name}\n${l.video_at ? '⚠️ الدكتور سلّم الفيديو بالفعل.\n' : ''}هتختفي من عند الدكتور ويوصله إنها اتلغت.`, kb([[{ text: '🗑️ أيوه امسحها', callback_data: `lxy:${l.id}` }, { text: 'لأ', callback_data: 'noop' }]])); }
     try { await A.cancelLecture(user, l, { force: true }); await ans(q, 'اتمسحت ✓'); return editMsg(q, `🗑️ المحاضرة #${l.id} اتمسحت، والدكتور وصله إنها اتلغت.`); } catch (e) { return ans(q, e.message); }
   }
   if (k === 'ap' || k === 'upl') {

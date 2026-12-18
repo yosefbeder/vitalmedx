@@ -27,7 +27,7 @@ function stepHit(prefix, elapsed, list, unit) {
 }
 const tgOf = id => (id ? (one('SELECT tg_id FROM users WHERE id=? AND active=1', id) || {}).tg_id : null);
 let SILENT = false;
-async function sendMany(chats, text) { if (SILENT) return; const seen = new Set(); for (const c of chats) if (c && !seen.has(String(c))) { seen.add(String(c)); await bot.send(c, text); } }
+async function sendMany(chats, text, kb) { if (SILENT) return; const seen = new Set(); for (const c of chats) if (c && !seen.has(String(c))) { seen.add(String(c)); await bot.send(c, text, kb ? { reply_markup: kb } : undefined); } }
 const csChats = () => all("SELECT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL").map(x => x.tg_id);
 const adminChats = () => [process.env.ADMIN_CHAT_ID, ...all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL").map(x => x.tg_id)];
 const fmtT = t => new Intl.DateTimeFormat('ar-EG-u-nu-latn', { timeZone: L.TZ, hour: 'numeric', minute: '2-digit', day: 'numeric', month: 'numeric' }).format(t);
@@ -82,7 +82,9 @@ async function remindersInner() {
     const el = now - Math.max(l.video_ok_at, l.q_ok_at), m = stepHit(`up:${l.id}`, el, upList, M); if (m == null) continue;
     const b = bInfo(l.batch_id), late = L.uploadLate(l);
     const why = nj && nj.error ? `\n⚠️ الرفع التلقائي وقف: ${String(nj.error).slice(0, 160)}` : '';
-    await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰ متأخر: ' : '⏳ تذكير: '}محاضرة #${l.id} ${l.name} (دفعة ${b.code}) اتعتمدت من ${L.fmtDur(el)} ولسه مااترفعتش على Nerdio.${why}${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يسجّل الرفع بنفسه من اللوحة.` : ''}`);
+    const njId = nj && nj.status === 'hold' && /ملف المحاضرة ماتعملش/.test(nj.error || '') ? (one('SELECT id FROM nerdio_jobs WHERE lecture_id=?', l.id) || {}).id : null; // v2.46.21 the video waits for a file that wasn't made: the buttons are here too
+    const kb = njId ? { inline_keyboard: [[{ text: '⬆️ ارفع من غير دليل', callback_data: `nxw:v:${njId}` }], [{ text: '🔁 جرّب تاني', callback_data: `nxw:r:${njId}` }]] } : null;
+    await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰ متأخر: ' : '⏳ تذكير: '}محاضرة #${l.id} ${l.name} (دفعة ${b.code}) اتعتمدت من ${L.fmtDur(el)} ولسه مااترفعتش على Nerdio.${why}${njId ? '\n👇 تقدر ترفع الفيديو من غير دليل من الزرار اللي تحت.' : ''}${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يسجّل الرفع بنفسه من اللوحة.` : ''}`, kb);
   }
   // v2.16 supervisor didn't confirm a lecture file in time → remind him once, tell the admin once
   for (const l of all('SELECT l.*, b.supervisor_id, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.fr_sent_at IS NOT NULL AND l.fr_at IS NULL AND l.fr_sent_at>?', now - 7 * L.DAY)) {

@@ -319,6 +319,29 @@ async function onWaitCb(data, u) {
   const ok = await push(one('SELECT * FROM nerdio_jobs WHERE id=?', j.id)).catch(() => false);
   return { msg: ok ? `✓ اترفعت${a === 'v' ? ' (الفيديو لوحده، الملف يترفع بعدين لما يتعمل)' : ''}` : a === 'v' ? '⏳ بتترفع (الفيديو لوحده)' : '⏳ بتتجرب تاني… لو فشلت هيوصلك تاني' };
 }
+// v2.46.21 the line next to a lecture: what the automatic upload is waiting for (and «⬆️ ارفع من غير دليل» when it's the guide)
+function autoState(l) { ensure(); if (!l) return null; const c = cfg(), name = id => (one('SELECT name FROM users WHERE id=?', id) || {}).name || '';
+  if (l.uploaded_at) return { k: 'done', text: `✅ اترفعت على نيرديو${l.uploaded_by ? ` (علّم عليها ${name(l.uploaded_by)})` : ' لوحدها'}`, at: l.uploaded_at };
+  const j = one('SELECT * FROM nerdio_jobs WHERE lecture_id=?', l.id), guideWait = e => /دليل|ملف المحاضرة/.test(e || '');
+  if (j) { if (j.status === 'sent') return { k: 'done', text: `✅ اترفعت على نيرديو${j.error ? ` · ${j.error}` : ''}`, at: j.sent_at };
+    if (j.status === 'working') return { k: 'working', text: '⏳ بتترفع على نيرديو دلوقتي' };
+    if (j.status === 'error') return { k: 'error', text: `⚠️ الرفع التلقائي فشل: ${j.error || ''}`, job: j.id };
+    if (j.error) return { k: guideWait(j.error) ? 'guide' : 'wait', text: j.error.replace(/^⏸\s*/, '⏸ الرفع التلقائي: ').replace(/^⏳\s*/, '⏳ الرفع التلقائي: '), job: j.id, video_only: guideWait(j.error) && !!l.video_ok_at };
+    return { k: 'queue', text: '⏳ في طابور الرفع التلقائي، هتترفع خلال دقايق', job: j.id }; }
+  if (!c.on) return { k: 'off', text: '⚪ الرفع التلقائي على نيرديو مقفول: ارفعها بإيدك' };
+  const m = l.module_id ? one('SELECT nerdio_course_id, nerdio_ok FROM modules WHERE id=?', l.module_id) : null;
+  if (!m || !m.nerdio_course_id || !m.nerdio_ok) return { k: 'nomod', text: '⚪ مش هتترفع لوحدها: المديول مش مربوط بكورس على نيرديو' };
+  if (c.since && l.video_ok_at && l.video_ok_at < c.since) return { k: 'old', text: '⚪ اتعتمدت قبل تشغيل الرفع التلقائي: ارفعها بإيدك' };
+  const needV = !l.video_ok_at, needQ = !(l.no_q || l.q_ok_at), vTxt = !l.video_at ? 'فيديو الدكتور' : 'اعتماد الفيديو', qTxt = l.guide_id || !l.q_at ? 'الدليل' : 'اعتماد ملف الأسئلة';
+  if (needV && needQ) return { k: 'both', text: `⏳ الرفع التلقائي مستني: ${vTxt} و${qTxt}` };
+  if (needV) return { k: 'video', text: `⏳ الرفع التلقائي مستني: ${vTxt}` };
+  if (needQ) return { k: 'guide', text: `⏳ الرفع التلقائي مستني: ${qTxt}`, video_only: true };
+  return { k: 'queue', text: '⏳ في طابور الرفع التلقائي، هتترفع خلال دقايق' }; }
+// «⬆️ ارفع من غير دليل» on a lecture: the approved video goes up alone (a job is made if the guide stopped it before)
+async function videoOnly(lid, u) { ensure(); const l = one('SELECT * FROM lectures WHERE id=?', Number(lid)); if (!l) throw Object.assign(new Error('المحاضرة مش موجودة'), { status: 404 });
+  if (l.uploaded_at) return { msg: '✓ اترفعت خلاص' }; if (!l.video_ok_at) throw Object.assign(new Error(l.video_at ? 'اعتمد الفيديو الأول' : 'الدكتور لسه ماسلّمش الفيديو'), { status: 400 });
+  run('INSERT OR IGNORE INTO nerdio_jobs(lecture_id,created_at) VALUES(?,?)', l.id, Date.now()); const j = one('SELECT * FROM nerdio_jobs WHERE lecture_id=?', l.id);
+  return onWaitCb('nxw:v:' + j.id, u); }
 async function onApproved(l) { const j = queue(l); if (j && j.status !== 'sent') return push(j); return false; }
 // v2.37.1 big videos: once the team bots run on the local Telegram server (TG_API), the videos skipped before (> 20 MB) go up by themselves
 const bigFiles = () => { const t = process.env.TG_API || ''; return !!t && !/api\.telegram\.org/.test(t); };
@@ -346,6 +369,7 @@ async function tick() {
   if (new Date().getUTCHours() >= 3) await subsSync().catch(e => console.error('nerdio subs', e.message)); // v2.46.11 once a day
   if (c.mcp && NX().connected()) await quizLate().catch(e => console.error('nerdio quiz', e.message)); // v2.46.14 also for lectures sent by hand («ارفعها»)
   try { await require('./nxreview').tick(); } catch (e) { console.error('nx review', e.message); } // v2.46.14 «📋 مراجعة الرفع»
+  try { await require('./nxlog').tick(); } catch (e) { console.error('nx log', e.message); } // v2.46.21 «📜 سجل نيرديو»
   try { await require('./nxclone').tick(); } catch (e) { console.error('nx clone', e.message); } // v2.46.15 ♻️ copies for another batch
   try { await cleanEmpty(); } catch (e) { console.error('nx clean', e.message); } // v2.46.14 once
   if (!c.on) return;
@@ -410,4 +434,4 @@ async function subsSync({ force = false } = {}) { ensure(); subsEnsure(); const 
   if (!n && !force) set('nx_subs_day', ''); /* v2.46.14 nothing came (the link was down): try again later today, not tomorrow */ return { ok: true, modules: n }; }
 function subsList() { subsEnsure(); return Object.fromEntries(all('SELECT * FROM module_subs').map(r => [r.module_id, r])); }
 
-module.exports = { cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { autoState, videoOnly, cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };

@@ -285,7 +285,7 @@ async function guideStep(f, opts = {}) {
   const chips = [f.subject_name || (f.subject_id ? subjName(f.subject_id) : null), f.type === 'practical' ? 'Practical' : f.type === 'revision' ? 'Revision' : null].filter(Boolean);
   try {
     const g = await G.build({ buf, name: f.clean_name || f.file_name, mime: f.clean_mime || f.mime, title: f.clean_title || f.title, chips, lfile_id: f.id, batch_id: f.batch_id, bigOk: !!opts.bigOk, again: !!opts.again });
-    if (g.busy) return; // v2.46.10 the guide is being made already: nothing new
+    if (g.busy) { await tell(f.batch_id, `⏳ «${f.clean_title || f.title}»: الدليل بتاعه بيتجهز من ${L.localHM(g.created_at)}${g.status === 'batch' ? ' (في الطابور الرخيص)' : ''}، وأول ما يخلص هيوصلك هنا للاعتماد.`).catch(() => null); return; } // v2.46.10 being made already · v2.46.21 said, never silent
     if (g.big) { const e = g.estimate, j = job('gbig', f.batch_id, { guide_id: g.id, est: e }, { lfile_id: f.id, key: `gbig:${f.id}:${g.id}` }); if (!j) return;
       const text = `📘 مسؤول التلخيص · «${f.clean_title || f.title}»\nالملف كبير: ${e.slides} سلايد. الدليل هيكلّف حوالي ${e.usd}$ (≈ ${e.egp} جنيه).\nأعمله؟`, kb = { inline_keyboard: [[{ text: '✅ اعمل الدليل', callback_data: `ac:gb:${j.id}` }], [{ text: '📄 ابعت الملف من غير دليل', callback_data: `ac:gn:${j.id}` }]] };
       await tell(f.batch_id, text, kb); for (const a of all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL")) if (!deciders(f.batch_id).some(d => String(d.tg_id) === String(a.tg_id))) await bot().send(a.tg_id, text, { reply_markup: kb }).catch(() => null);
@@ -306,11 +306,14 @@ async function approveStep(f, g = null, warn = null) {
   else if (g) report.push(`📘 دليل المحاضرة جاهز: ${g.slides || 0} سلايد · ${(JSON.parse(g.json || '{}').mcqs || []).length} MCQ · ${(JSON.parse(g.json || '{}').cases || []).length} كيس${g.reused_from ? ' · نفس ملف قديم، اتاخد دليله من غير تكلفة' : g.cost ? ` · التكلفة ≈ ${Math.round(g.cost * 100) / 100}$` : ''}`);
   // v2.40 who reviews before the doctor (settings): the batch follower (the supervisor covers if he doesn't), the supervisor, or nobody
   const mode = reviewMode(), fol = ['follower', 'both'].includes(mode) ? followers(f.batch_id) : [], to = !fol.length ? 'supervisor' : mode === 'both' ? 'both' : 'follower'; /* v2.46.5 «both»: the batch follower and the supervisor get it together, the first one decides */
-  const j = job('clean', f.batch_id, { title, report, unsure: !!cr.unsure, changed: !!cr.changed, guide_id: g ? g.id : null, to }, { lfile_id: f.id, key: `clean:${f.id}${g ? ':g' + g.id : ''}` }); if (!j) return;
+  const j = job('clean', f.batch_id, { title, report, unsure: !!cr.unsure, changed: !!cr.changed, guide_id: g ? g.id : null, to }, { lfile_id: f.id, key: cleanKey(f, g) }); if (!j) { const o = one("SELECT * FROM ac_jobs WHERE kind='clean' AND lfile_id=? AND status='pending' ORDER BY id DESC", f.id); await tell(f.batch_id, o ? `🗳 «${title}» مستني الاعتماد من قبل (طلب #${o.id}) في «القرارات».` : `⚠️ «${title}»: مقدرتش أفتح طلب اعتماد جديد، كلّم الأدمن.`).catch(() => null); return; } /* v2.46.21 never silent */
   if (mode === 'none') { close(j, 'done', null, 'اتبعتت للدكتور مباشرة (من غير مراجعة · الإعدادات)'); await assign(one('SELECT * FROM lfiles WHERE id=?', f.id) || f); return; }
   const who = to === 'both' ? [...fol, ...deciders(f.batch_id)].filter((x, i, a) => a.findIndex(y => String(y.tg_id) === String(x.tg_id)) === i) : fol.length ? fol : deciders(f.batch_id);
   return reviewSend(f, j, g, title, report, who, to === 'both' ? 'المتابع والمشرف (أول واحد يقرر)' : fol.length ? 'متابع الدفعة' : null);
 }
+async function relayoutOld(f) { if (!f || !f.guide_id) return; try { const G = require('./guide'), g = G.get(f.guide_id); if (!g || !G.oldLayout(g)) return; const fs0 = require('node:fs'), buf = f.clean_path && fs0.existsSync(f.clean_path) ? fs0.readFileSync(f.clean_path) : await require('./leaders').fileBuf(f); await G.relayoutIfOld(f.guide_id, buf, f.clean_name || f.file_name || 'lecture.pdf', f.mime || null); } catch (e) { console.error('relayout', f.id, e.message); } }
+// v2.46.21 the same file + guide was approved before (its lecture then cancelled): a closed card doesn't block a new one any more
+function cleanKey(f, g) { const k = `clean:${f.id}${g ? ':g' + g.id : ''}`; const o = one('SELECT status FROM ac_jobs WHERE key=?', k); if (!o || o.status === 'pending') return k; return `${k}:${Date.now()}`; }
 const reviewMode = () => { const v = setting('guide_review'); return ['follower', 'supervisor', 'both', 'none'].includes(v) ? v : 'supervisor'; };
 const followers = bid => { const b = batch(bid); const u = b && b.coordinator_id ? one('SELECT id, tg_id FROM users WHERE id=? AND active=1', b.coordinator_id) : null; return u && u.tg_id ? [u] : []; };
 async function reviewSend(f, j, g, title, report, who, as) {
@@ -353,6 +356,7 @@ async function askDoctor(f) {
 }
 async function assign(f, opts = {}) {
   ensure(); f = one('SELECT * FROM lfiles WHERE id=?', f.id) || f;
+  await relayoutOld(f); // v2.46.21 a guide in the old layout never goes to the doctor as it is (every way it is sent)
   if (f.type === 'unknown') { run('UPDATE lfiles SET team_go_at=NULL, team_go_by=NULL WHERE id=?', f.id); return tellAll(f.batch_id, `❓ الملف ${f.id} «${f.clean_title || f.title || ''}» جاهز بس نوعه «مش عارف». افتحه من الملفات الواردة ← ✏️ تعديل ← اختار النوع (نظري / عملي / مراجعة)، وبعدين «كمّل تلقائي».`); } // v2.46.15 never a guessed kind
   if (f.doc_ok) { run('UPDATE lfiles SET wait_doc=NULL WHERE id=?', f.id); const d = one("SELECT id FROM users WHERE id=? AND role='doctor' AND active=1", f.doc_ok); if (d) return sendTo(f, d.id, { why: 'الدكتور اللي اتأكد في الأول' }); }
   else if (confirmOn() && !opts.direct) { run('UPDATE lfiles SET wait_doc=1 WHERE id=?', f.id); if (!one("SELECT 1 FROM ac_jobs WHERE kind='docpick' AND lfile_id=? AND status='pending'", f.id)) await askDoctor(f); return; } // waits for the confirmation
@@ -439,7 +443,8 @@ async function decide(u, j, a, x = {}) {
     if (a === 'new') { close(j, 'done', u.id, 'جديدة'); await cleanStep(f); return { ok: true, msg: 'جديدة، اتنضّفت ومستنية موافقتك' }; }
   }
   if (j.kind === 'clean') {
-    if (a === 'ok') { learnStep('clean', 'ok', 'ok', u, f); close(j, 'done', u.id, 'اتوافق على النسخة النضيفة'); await assign(f); return { ok: true, msg: 'تمام، اتبعتت للتوزيع على الدكتور' }; }
+    if (a === 'ok') { learnStep('clean', 'ok', 'ok', u, f);
+      close(j, 'done', u.id, 'اتوافق على النسخة النضيفة'); await assign(f); return { ok: true, msg: 'تمام، اتبعتت للتوزيع على الدكتور' }; }
     if (a === 'noguide') { learnStep('clean', 'ok', 'noguide', u, f); run('UPDATE lfiles SET guide_id=NULL WHERE id=?', f.id); close(j, 'done', u.id, 'الملف النضيف من غير دليل' + (why ? ` · السبب: ${why.slice(0, 300)}` : '')); await assign(one('SELECT * FROM lfiles WHERE id=?', f.id)); return { ok: true, msg: 'الملف النضيف اتبعت للتوزيع من غير دليل' }; }
     if (a === 'orig') throw Object.assign(new Error('الملف الأصلي مابيتبعتش للدكتور خالص'), { status: 400 }); // v2.46.9 the original never goes to a doctor
     if (a === 'skip') { close(j, 'skipped', u.id, 'المشرف هيتعامل'); return { ok: true, msg: 'تمام، سيبتهالك' }; }
@@ -528,7 +533,10 @@ async function nofileDecide(u, j, a, x, d) {
   if (a !== 'ok') throw Object.assign(new Error('مش معروف'), { status: 400 });
   const maker = by && ['admin', 'supervisor', 'coordinator'].includes(by.role) ? by : u, r = await require('./actions').createLecture(maker, { no_module: true, ...body }, {});
   close(j, 'done', u.id, `اتوافق واتبعتت #${r.id}${body.price !== d.d.price ? ` · السعر ${body.price}` : ''}`); await tellBy(`✅ ${u.name} وافق على «${body.name}»${body.price !== d.d.price ? ` بسعر ${body.price}` : ''}، واتبعتت لـ ${dr(r.doctor)} #${r.id}`);
-  return { ok: true, msg: `اتبعتت لـ ${dr(r.doctor)} #${r.id}`, lecture_id: r.id };
+  // v2.46.21 the place on Nerdio goes with the approval: the one asked for is kept, and the one approving sees it and can change it (Telegram: right away; the dashboard opens it)
+  const NP = require('./nxplace'); let place = null; if (body.nx_section) { try { place = (await NP.choose(maker, 'L' + r.id, String(body.nx_section))).place; } catch { /* the usual place */ } }
+  if (x.via === 'tg' && u.tg_id) await NP.tgStart(u, 'L' + r.id).catch(() => null);
+  return { ok: true, msg: `اتبعتت لـ ${dr(r.doctor)} #${r.id}`, lecture_id: r.id, nx_place: place, ask_place: x.via !== 'tg' };
 }
 
 /* ---------------- v2.46.5 «مش متغيرة عن السنة اللي فاتت» → its explanation (already on Nerdio, hidden in this year's course) is shown ---------------- */

@@ -92,21 +92,21 @@ async function createLecture(u, body, files = {}) {
   return { id: l.id, ...(body._other ? { other_batch: body._other } : {}), jumped, delivered_to_bot: sent, over_capacity: today > doc.capacity, left: Math.max(0, doc.capacity - today), doctor: doc.name };
 }
 
-// delete a lecture: the manager any time; whoever sent it (coordinator/supervisor) only before the doctor delivers anything
+// delete a lecture: the manager any time; the batch's supervisor and follower (v2.46.21) any lecture of their batches, asked first if the video came
 // v2.46.5 why the delete button isn't there (shown instead of nothing)
 function cancelWhy(u, l) { if (!l || canCancel(u, l)) return null; if (l.settlement_id) return 'الدكتور اتحاسب عليها خلاص، فمش بتتمسح'; if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) return null;
-  if (u.role === 'coordinator') return null; if (l.self_rev) return 'مراجعة الدكتور بعتها بنفسه واتوافق عليها'; return 'مش من دفعاتك'; }
+  if (l.self_rev) return 'مراجعة الدكتور بعتها بنفسه واتوافق عليها'; return 'مش من دفعاتك'; }
 function canCancel(u, l) {
   if (!l || l.settlement_id) return false;
   if (u.role === 'admin') return true;
   if (!['coordinator', 'supervisor'].includes(u.role) || !canBatch(u, l.batch_id)) return false;
   if (l.self_rev) return !l.video_ok_at && !l.q_ok_at; // a revision the doctor sent by himself: the batch staff may refuse it until they approve it
-  if (u.role === 'supervisor') return true; // v2.41 a supervisor can delete any lecture sent to a doctor in his batches (with a warning if the video came)
-  return l.created_by === u.id && !l.video_at && !(l.q_at && !l.no_q);
+  if (u.role === 'supervisor' || u.role === 'coordinator') return true; // v2.46.21 the batch follower too, like the supervisor · v2.41 a supervisor can delete any lecture sent to a doctor in his batches (with a warning if the video came)
+  return false;
 }
 async function cancelLecture(u, l, opts = {}) {
   if (l.settlement_id) fail(400, 'المحاضرة دي دخلت في حساب اتقفل، مينفعش تتمسح');
-  if (u.role === 'supervisor' && l.video_at && !opts.force && !l.self_rev) fail(409, 'الدكتور سلّم الفيديو بالفعل. لو متأكد إنك عايز تمسحها أكّد تاني.');
+  if (['supervisor', 'coordinator'].includes(u.role) && l.video_at && !opts.force && !l.self_rev) fail(409, 'الدكتور سلّم الفيديو بالفعل. لو متأكد إنك عايز تمسحها أكّد تاني.');
   if (!canCancel(u, l)) fail(403, l.self_rev ? 'المراجعة دي اتعتمدت خلاص، مسحها من المدير بس.' : l.created_by !== u.id ? 'تقدر تمسح المحاضرات اللي إنت باعتها بس. كلّم المدير.' : 'الدكتور سلّم حاجة في المحاضرة دي، مينفعش تتمسح غير من المدير.');
   const msgs = all('SELECT chat, msg_id FROM lecture_msgs WHERE lecture_id=?', l.id);
   run('UPDATE tickets SET lecture_id=NULL WHERE lecture_id=?', l.id); require('./autopen').cancelAuto('lecture_id=? AND ticket_id IS NULL', l.id);

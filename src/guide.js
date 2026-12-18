@@ -353,7 +353,7 @@ async function render(g, j, meta) {
     try { await Q.buildPdf(orig, j, stem0 + '-doctor.pdf'); qok = true;
       // v2.46.19 the platform copy is never the doctor's clean copy: a first page + the logo + the Telegram contact (only if that fails, the clean copy)
       const br = AC.brandOf(), title = require('./clean').cleanTitle(j.title || g.title || '');
-      try { await Q.brandPdf(stem0 + '-doctor.pdf', stem0 + '-platform.pdf', { ...br, title, chips: (meta && meta.chips) || [], verse: H.verseFor(String(g.id) || title) }); } catch (e) { console.error('guide brand', e.message); fs.copyFileSync(stem0 + '-doctor.pdf', stem0 + '-platform.pdf'); } } catch (e) { console.error('guide q-pages', e.message); } } // a locked / broken PDF → the old way below
+      try { await Q.brandPdf(stem0 + '-doctor.pdf', stem0 + '-platform.pdf', { ...br, title, chips: (meta && meta.chips) || [], verse: H.verseFor(String(g.id) || title) }); } catch (e) { console.error('guide brand', e.message); try { require('./health').log('guide', `نسخة المنصة (صفحة البداية واللوجو) ماتعملتش لـ «${String(j.title || g.title || '').slice(0, 80)}»: ${String(e.message).slice(0, 200)}`); } catch { /* */ } fs.copyFileSync(stem0 + '-doctor.pdf', stem0 + '-platform.pdf'); } } catch (e) { console.error('guide q-pages', e.message); } } // a locked / broken PDF → the old way below
   if (qok) {
     // the owner chose the PDF way for every file (a PowerPoint comes back as a PDF of its own slides + the question pages)
     return { doc_path: stem0 + '-doctor.pdf', pub_path: stem0 + '-platform.pdf' }; }
@@ -383,6 +383,9 @@ const get = id => { ensure(); return one('SELECT * FROM guides WHERE id=?', id);
 function existingGuide(o) { ensure(); const w = o.lfile_id ? ['lfile_id=?', o.lfile_id] : o.lecture_id ? ['(lecture_id=? OR lfile_id IN (SELECT id FROM lfiles WHERE lecture_id=?))', o.lecture_id, o.lecture_id] : null; if (!w) return null;
   let ex = null; try { ex = one(`SELECT * FROM guides WHERE ${w[0]} AND status IN ('working','batch','done') ORDER BY id DESC`, ...w.slice(1)); } catch { return null; }
   if (ex && ex.status === 'done' && !(ex.pub_path && fs.existsSync(ex.pub_path))) return null;
+  // v2.46.21 a guide «being made» for too long is stuck, not busy (it used to make «كمّل تلقائي» do nothing at all)
+  if (ex && ex.status === 'working' && BUILDING.has(ex.id) && Date.now() - (ex.updated_at || ex.created_at) > 40 * 60e3) BUILDING.delete(ex.id);
+  if (ex && ex.status === 'batch' && Date.now() - (ex.updated_at || ex.created_at) > 8 * 3600e3) { run("UPDATE guides SET status='error', error='الطابور اتأخر أكتر من 8 ساعات، اتعمل من تاني', updated_at=? WHERE id=?", Date.now(), ex.id); return null; }
   if (ex && ex.status === 'working' && !BUILDING.has(ex.id)) { run("UPDATE guides SET status='error', error='وقف في النص، اتعمل من تاني', updated_at=? WHERE id=?", Date.now(), ex.id); return null; }
   return ex; }
 const BUILDING = new Set(); // v2.46.10 guides being made right now in this process (one «working» left from before a restart is stuck, not busy)
@@ -398,7 +401,18 @@ async function build0(opts) {
   if (!opts.again) { const ex = existingGuide(opts); if (ex) return { ...ex, existing: true, busy: ex.status !== 'done' }; }
   const fresh = !!(opts.fresh || opts.model); // v2.45 «جرّب بموديل تاني» really makes it again (no old guide, no saved slide notes)
   const h = sha(buf), T = Date.now(), old = fresh ? null : one("SELECT * FROM guides WHERE sha=? AND status='done' AND doc_path IS NOT NULL AND COALESCE(kind,'full')=? ORDER BY id DESC", h, kind);
-  if (old && fs.existsSync(old.doc_path) && fs.existsSync(old.pub_path)) { // same lecture file as before: reuse it (no cost)
+  if (old && fs.existsSync(old.doc_path) && fs.existsSync(old.pub_path) && kind === 'questions') { // v2.46.21 the same file as before: its questions are kept (no AI), the files are made again in today's layout (the doctor's pages + the questions; the platform copy with its first page and logo)
+    let oj = null; try { oj = JSON.parse(old.json || 'null'); } catch { /* */ }
+    if (oj && (oj.qonly || (oj.mcqs || []).length)) {
+      const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,kind,slides,json,cost,reused_from,created_at,updated_at) VALUES(?,?,?,?,'working',?,?,?,0,?,?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || old.title, kind, old.slides, old.json, old.id, T, T).lastInsertRowid);
+      const dir = path.join(dataDir(), `a${D.aid()}-g${id}`); fs.mkdirSync(dir, { recursive: true }); run('UPDATE guides SET dir=? WHERE id=?', dir, id); BUILDING.add(id);
+      try { const sl = await slidesOf(buf, opts.name, opts.mime, dir), j = { ...oj, qonly: true, slides: sl.pages.map(p => ({ n: p.n })) }; j.checks = cleanChecks(j, sl.pages.length).checks;
+        const paths = await render({ id, dir, title: opts.title || old.title }, j, opts);
+        run("UPDATE guides SET status='done', slides=?, json=?, doc_path=?, pub_path=?, error=NULL, updated_at=? WHERE id=?", sl.pages.length, JSON.stringify(j), paths.doc_path, paths.pub_path, Date.now(), id);
+        return { ...get(id), reused: true };
+      } catch (e) { run("UPDATE guides SET status='error', error=?, updated_at=? WHERE id=?", 'إعادة عمل الدليل بالشكل الجديد: ' + String(e.message).slice(0, 200), Date.now(), id); /* falls through: a new guide is made */ } finally { BUILDING.delete(id); }
+    }
+  } else if (old && fs.existsSync(old.doc_path) && fs.existsSync(old.pub_path)) { // same lecture file as before: reuse it (no cost)
     const id = Number(run("INSERT INTO guides(sha,lfile_id,lecture_id,title,status,slides,json,dir,doc_path,pub_path,cost,reused_from,created_at,updated_at) VALUES(?,?,?,?,'done',?,?,?,?,?,0,?,?,?)", h, opts.lfile_id || null, opts.lecture_id || null, opts.title || old.title, old.slides, old.json, old.dir, old.doc_path, old.pub_path, old.id, T, T).lastInsertRowid);
     return { ...get(id), reused: true };
   }
@@ -471,10 +485,10 @@ async function batchTick() {
   try { const big = all("SELECT id, pub_path, dir FROM guides WHERE status='done' AND reused_from IS NULL AND pub_path IS NOT NULL AND COALESCE(mode,'')<>'v240' ORDER BY id DESC LIMIT 20").find(g => { try { return fs.statSync(g.pub_path).size > 5e6 && g.dir && fs.existsSync(g.dir); } catch { return false; } });
     if (big) { await rerender(big.id); run("UPDATE guides SET mode='v240' WHERE id=?", big.id); for (const l of all('SELECT id FROM lectures WHERE guide_id=?', big.id)) run('UPDATE lectures SET sum_path=? WHERE id=?', get(big.id).pub_path, l.id); } } catch (e) { console.error('guide shrink', e.message); }
   // v2.46.19 «Lecture + Questions» made by 2.46.17/18: the platform copy was the doctor's clean copy (no first page, no logo, no contact) → made again from it (no AI, 3 per run)
-  try { let tried = []; try { tried = JSON.parse(setting('v24619_brand') || '[]'); } catch { /* */ } const same = g => { try { return g.doc_path !== g.pub_path && fs.statSync(g.doc_path).size === fs.statSync(g.pub_path).size; } catch { return false; } };
+  try { let tried = []; try { tried = JSON.parse(setting('v24619_brand') || '[]'); } catch { /* */ } const same = g => { try { if (!fs.existsSync(g.doc_path)) return false; return g.doc_path === g.pub_path || !fs.existsSync(g.pub_path) || fs.statSync(g.doc_path).size === fs.statSync(g.pub_path).size; } catch { return false; } }; // v2.46.21 also: the platform copy missing / the same file
     for (const g of all("SELECT * FROM guides WHERE status='done' AND doc_path IS NOT NULL AND pub_path IS NOT NULL AND created_at>=? ORDER BY id DESC LIMIT 200", Date.now() - 30 * 864e5).filter(g => isQ(g) && !tried.includes(g.id) && same(g)).slice(0, 3)) {
       tried.push(g.id); run("INSERT INTO settings(key,value) VALUES('v24619_brand',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(tried.slice(-500)));
-      await rebrand(g).catch(e => console.error('guide rebrand', g.id, e.message)); } } catch (e) { console.error('guide rebrand', e.message); }
+      await rebrand(g).catch(e => { console.error('guide rebrand', g.id, e.message); try { require('./health').log('guide', `نسخة المنصة لدليل #${g.id} ماتعملتش تاني: ${String(e.message).slice(0, 200)}`); } catch { /* */ } }); } } catch (e) { console.error('guide rebrand', e.message); }
   for (const g of all("SELECT * FROM guides WHERE status='batch' AND batch_id IS NOT NULL ORDER BY id LIMIT 5")) {
     const ctx = JSON.parse(g.ctx || '{}'), meter = { ref: g.title };
     try {
@@ -533,8 +547,21 @@ function diffNote(a, b) {
 // v2.46.19 only the platform copy, from the doctor's «Lecture + Questions» PDF: first page + logo + Telegram contact (no AI)
 async function rebrand(g) { const Q = require('./qfile'), H = require('./htmlpdf'), AC = require('./autocoord'), f = g.lfile_id ? one('SELECT subject_name, subject_id, type FROM lfiles WHERE id=?', g.lfile_id) : null;
   const chips = f ? [f.subject_name || (f.subject_id ? (one('SELECT name FROM subjects WHERE id=?', f.subject_id) || {}).name : null), f.type === 'practical' ? 'Practical' : f.type === 'revision' ? 'Revision' : null].filter(Boolean) : [];
+  if (!g.pub_path || g.pub_path === g.doc_path) { g.pub_path = String(g.doc_path).replace(/-doctor\.pdf$/, '') + '-platform.pdf'; run('UPDATE guides SET pub_path=? WHERE id=?', g.pub_path, g.id); for (const l of all('SELECT id FROM lectures WHERE guide_id=?', g.id)) run('UPDATE lectures SET sum_path=? WHERE id=?', g.pub_path, l.id); }
   const title = require('./clean').cleanTitle(g.title || ''), tmp = g.pub_path + '.new.pdf'; let j = {}; try { j = JSON.parse(g.json || '{}'); } catch { /* */ }
   await Q.brandPdf(g.doc_path, tmp, { ...AC.brandOf(), title: require('./clean').cleanTitle(j.title || title), chips, verse: H.verseFor(String(g.id)) }); fs.renameSync(tmp, g.pub_path); return true; }
+// v2.46.21 a «Lecture + Questions» guide made before 2.46.17 (the old shrunk-slides layout: no copy of the doctor's own file kept) is never sent as it is:
+// its questions are kept and the files are made again from the lecture file in today's layout (no AI)
+const oldLayout = g => { try { const j = JSON.parse(g.json || '{}'); return isQ(g) && !!j.qonly && !(g.dir && fs.existsSync(path.join(g.dir, 'orig.pdf'))); } catch { return false; } };
+async function relayoutIfOld(gid, buf, name, mime) {
+  const g = get(gid); if (!g || g.status !== 'done' || !oldLayout(g) || !buf) return false;
+  const dir = path.join(dataDir(), `a${D.aid()}-g${gid}-v2${Date.now()}`); fs.mkdirSync(dir, { recursive: true });
+  const sl = await slidesOf(buf, name, mime, dir), j = { ...JSON.parse(g.json), qonly: true, slides: sl.pages.map(p => ({ n: p.n })) }; j.checks = cleanChecks(j, sl.pages.length).checks;
+  const p = await render({ id: gid, dir, title: g.title }, j, {});
+  run('UPDATE guides SET dir=?, slides=?, json=?, doc_path=?, pub_path=?, updated_at=? WHERE id=?', dir, sl.pages.length, JSON.stringify(j), p.doc_path, p.pub_path, Date.now(), gid);
+  for (const l of all('SELECT id FROM lectures WHERE guide_id=?', gid)) run('UPDATE lectures SET sum_path=?, ai_sum=? WHERE id=?', p.pub_path, JSON.stringify(j), l.id);
+  return true;
+}
 async function rerender(id) { const g = get(id); if (!g || g.status !== 'done') throw err('الدليل مش جاهز'); const j = JSON.parse(g.json); const p = await render(g, j, {}); run('UPDATE guides SET doc_path=?, pub_path=? WHERE id=?', p.doc_path, p.pub_path, id); return get(id); }
 
 async function unreadTell(opts, why, tail = 'لحد ما توصل نسخة تتقري: مفيش دليل، والمقارنة بالعين.') {
@@ -614,4 +641,4 @@ async function askQuestions(ids) { const bot = require('./bot'), L = require('./
 // v2.46 the clean file was fixed (a missed logo): the slide pictures of the guide are made again from it, no AI (the explanations stay)
 async function reslide(gid, buf, name, mime) { ensure(); const g = get(gid); if (!g || g.status !== 'done' || !g.dir) return null; fs.mkdirSync(g.dir, { recursive: true });
   for (const f of fs.readdirSync(g.dir).filter(f => /^[sh]-\d+\.(jpg|png)$/.test(f))) fs.unlinkSync(path.join(g.dir, f)); await slidesOf(buf, name, mime, g.dir); return rerender(gid); }
-module.exports = { rebrand, docOut, guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };
+module.exports = { oldLayout, relayoutIfOld, rebrand, docOut, guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };
