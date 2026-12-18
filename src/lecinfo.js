@@ -33,13 +33,27 @@ function describe(x) {
         return { stage: 'old', text: `«${f.title}»: اتشرحت السنة اللي فاتت ✅ واتظهرت على نيرديو${s.title ? ` باسم «${s.title}»` : ''}${where ? `\n📍 مكانها: ${where}` : ''}${m && m.share_link ? `\n🔗 ${m.share_link}` : ''}`, student: `المحاضرة «${C0(f.title)}» مشروحة ومتاحة على المنصة ✅${where ? ` هتلاقيها في: ${where}` : ''}`.slice(0, 200) }; }
       return { text: `«${f.title}»: اتشرحت السنة اللي فاتت ✅، بس لسه مستنية إظهار على نيرديو ⏳ (المشرف أو المتابع بيظهرها)`, urge: f.id }; }
     const l = lec(f.lecture_id || f.dup_lecture); if (l) return describe({ kind: 'lecture', id: l.id, title: f.title });
+    if (f.status === 'dup' || f.dup_of || f.dup_lecture) { const alt = liveTwin(f); if (alt) { const r = describe(alt); if (r) return { ...r, text: `«${f.title}» هي نفس «${alt.title}»\n${r.text}` }; } } // v2.46.23 closed on a lecture deleted since: its live twin (by content)
     if (f.dup_of) { const o = one('SELECT id, title FROM lfiles WHERE id=?', f.dup_of); if (o) { const r = describe({ kind: 'file', id: o.id }); if (r) return { ...r, text: `«${f.title}» هي نفس «${o.title}»\n${r.text}` }; } }
     if (['new', 'sup', 'doctor'].includes(f.status)) return { stage: 'prep', text: `«${f.title}»: وصلتنا وبتتجهز للدكتور ⏳ (لسه ماراحتش للدكتور)`, student: `المحاضرة «${C0(f.title)}» وصلتنا وبتتجهز، وأول ما تنزل على المنصة هتلاقيها`.slice(0, 200) };
     if (f.status === 'cancel') return { text: `«${f.title}»: اتلغت / مش علينا ❌${f.note ? ` (${f.note})` : ''}` };
     if (f.status === 'done') return { text: `«${f.title}»: اتشرحت ✅` };
-    return { text: `«${f.title}»: ${x.status_label || f.status}` }; }
+    if (f.status === 'dup') return { stage: 'check', text: `«${f.title}»: اتقفلت إنها اتبعتت قبل كده، بس المحاضرة الأصلية مش لاقيها (غالبًا اتمسحت) ⚠️\nاسأل متابع الدفعة قبل ما ترد على الطالب.`, student: `المحاضرة «${C0(f.title)}» بنتأكد من حالتها وهنرد عليك في أقرب وقت`.slice(0, 200) };
+    return { text: `«${f.title}»: ${x.status_label || ST_AR[f.status] || 'حالتها مش واضحة، اسأل متابع الدفعة'}` }; }
   const l = lec(x.id); if (!l) return null; return lectureStatus(l, x.title || l.name);
 }
+// v2.46.23 the words, never the codes
+const ST_AR = { new: 'وصلتنا وبتتجهز ⏳', sup: 'وصلتنا وبتتجهز ⏳', doctor: 'عند الدكتور ⏳', done: 'اتشرحت ✅', reused: 'اتشرحت السنة اللي فاتت ✅', dup: 'اتبعتت قبل كده', cancel: 'اتلغت ❌', draft: 'لسه مسودة' };
+// a file closed as «اتبعتت قبل كده» on a lecture deleted since → the same file (or ≥88% of its content) that is alive: explained / up / at the doctor
+function liveTwin(f) { const seen = new Set([f.id]), score = x => (x.lecture_id && one('SELECT 1 FROM lectures WHERE id=? AND uploaded_at IS NOT NULL', x.lecture_id) ? 3 : x.lecture_id ? 2 : x.status === 'reused' ? 1 : 0);
+  const cands = [];
+  if (f.sha1) for (const x of all("SELECT id, title, status, lecture_id FROM lfiles WHERE sha1=? AND id<>? AND status NOT IN ('cancel','draft')", f.sha1, f.id)) { seen.add(x.id); if ((x.lecture_id && one('SELECT 1 FROM lectures WHERE id=?', x.lecture_id)) || x.status === 'reused') cands.push(x); }
+  try { const r = require('./docindex').result('f' + f.id), th = (require('./docindex').th() || {}).same || 88;
+    for (const it of (r && r.current) || []) { if (!(it.same_file || (it.content || 0) >= th)) continue;
+      if (it.file_id && !seen.has(it.file_id)) { seen.add(it.file_id); const x = one('SELECT id, title, status, lecture_id FROM lfiles WHERE id=?', it.file_id); if (x && ((x.lecture_id && one('SELECT 1 FROM lectures WHERE id=?', x.lecture_id)) || x.status === 'reused')) cands.push(x); }
+      else if (!it.file_id && it.lecture_id && one('SELECT 1 FROM lectures WHERE id=?', it.lecture_id)) cands.push({ id: null, title: it.title, lecture_id: it.lecture_id }); } } catch { /* */ }
+  const best = cands.sort((a, b) => score(b) - score(a))[0]; if (!best) return null;
+  return best.id ? { kind: 'file', id: best.id, title: best.title } : { kind: 'lecture', id: best.lecture_id, title: best.title }; }
 // v2.46.22 a lecture's exact stage, for customer service: and for each stage a ready message for the student (no doctor's name, nothing inside)
 // the place on Nerdio is the one «📋 مراجعة الرفع» FOUND there; marked «اترفعت» and not found → the team checks first, no place is said
 const C0 = s => { try { return require('./clean').cleanTitle(s); } catch { return String(s || ''); } };
@@ -71,8 +85,11 @@ function answer(bid, mid, q) {
   const LD = require('./leaders'); let hits = LD.search({ role: 'admin' }, { batch_id: bid, module_id: mid || undefined, q }) || [];
   const open = new Set((() => { try { return all("SELECT id FROM modules WHERE batch_id=? AND status='open'", bid).map(m => m.id); } catch { return []; } })()), recent = Date.now() - 60 * 864e5;
   const modOf = x => (x.kind === 'file' ? x.module_id : (one('SELECT module_id FROM lectures WHERE id=?', x.id) || {}).module_id);
-  hits = hits.filter(x => { const m = modOf(x); return mid ? (!m || m === Number(mid)) : m ? open.has(m) : (x.at || 0) > recent; }).slice(0, 4);
-  return hits.map(describe).filter(Boolean);
+  hits = hits.filter(x => { const m = modOf(x); return mid ? (!m || m === Number(mid)) : m ? open.has(m) : (x.at || 0) > recent; }).slice(0, 6);
+  // v2.46.23 the same lecture once (a closed copy and its original say the same), the explained / up ones first
+  const RANK = { up: 6, old: 5, upload: 4, review: 3, doctor: 2, prep: 1, check: 0 }, out = [], keyOf = r => r.text.split('\n').slice(-3).join('\n');
+  for (const r of hits.map(describe).filter(Boolean)) { if (out.some(o => keyOf(o) === keyOf(r))) continue; out.push(r); }
+  return out.sort((a, b) => (RANK[b.stage] ?? 2) - (RANK[a.stage] ?? 2)).slice(0, 4);
 }
 // «⏰ استعجل الإظهار»: one problem to the supervisor AND the batch follower (both can show it)
 const URGED = new Set();

@@ -2668,6 +2668,13 @@ const msg = (from, extra) => ({ update_id: upd++, message: { message_id: upd + 5
                   const sp = A1(() => LI.describe({ kind: 'file', id: pf })); ok(sp.stage === 'prep' && /لسه ماراحتش للدكتور/.test(sp.text) && /بتتجهز/.test(sp.student), 'v2.46.22 a file not sent yet → «بتتجهز»');
                   const dl = await admin.req('GET', `/api/lectures/${dd.id}`); ok(dl.cs_status && dl.cs_status.student && /Anatomy/.test(dl.cs_status.student), 'v2.46.22 the same on the lecture\'s page');
                   ok(/copy_text: \{ text: String\(x\.student\)/.test(fsq.readFileSync(path.join(root, 'src/bot.js'), 'utf8')), 'v2.46.22 the bot gives «📋 انسخ الرد للطالب»');
+                  { // v2.46.23 a file closed as «اتبعتت قبل كده» on a lecture deleted since → its live twin (the same file), never the word «dup»
+                    const mkF = (t, st, extra) => A1(() => { const id = DB.nextId('lfiles'); DB.run("INSERT INTO lfiles(id,batch_id,title,status,received_at,sha1) VALUES(?,?,?,?,?,?)", id, b11.id, t, st, T, extra.sha1 || null); for (const [k, v] of Object.entries(extra)) if (k !== 'sha1') DB.run(`UPDATE lfiles SET ${k}=? WHERE id=?`, v, id); return id; });
+                    const live = mkF('Fits Live 23', 'done', { sha1: 'SHA23', lecture_id: dd.id }), orphan = mkF('Fits Revised 23', 'dup', { sha1: 'SHA23', dup_lecture: 987650 }), lone = mkF('Lone Dup 23', 'dup', { sha1: 'SHA23B', dup_lecture: 987651 });
+                    const so = A1(() => LI.describe({ kind: 'file', id: orphan })), sl = A1(() => LI.describe({ kind: 'file', id: lone }));
+                    ok(so && /هي نفس «Fits Live 23»/.test(so.text) && /Anatomy/.test(so.text) && so.stage === 'up', 'v2.46.23 closed on a deleted lecture → the live twin\'s status and place ' + (so && so.text));
+                    ok(sl && !/\bdup\b/.test(sl.text) && /اسأل متابع الدفعة/.test(sl.text) && sl.student, 'v2.46.23 no twin → says it in words, asks the follower first ' + (sl && sl.text));
+                    A1(() => DB.run(`DELETE FROM lfiles WHERE id IN (${[live, orphan, lone].join(',')})`)); }
                   A1(() => { for (const x of [a, b, c, dd, e]) { DB.run('DELETE FROM nx_check WHERE lecture_id=?', x.id); DB.run('DELETE FROM lectures WHERE id=?', x.id); } DB.run('DELETE FROM lfiles WHERE id=?', pf); }); }
                 { // v2.46.23 «🧪 جامعة تجريبية»: made in one go, works like the rest, counted nowhere, removed in one go
                   const L2 = require('../src/logic'), co = A1(() => DB.one("SELECT id FROM users WHERE role='coordinator' AND active=1 ORDER BY id LIMIT 1"));
