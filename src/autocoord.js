@@ -755,9 +755,6 @@ async function runWaiting(kind, ref, force) {
 async function aiWaitTick(forceRemind) {
   ensure(); const w = waiting(), CL = require('./claude'); const total = w.reduce((a, x) => a + x.n, 0);
   if (!aiHeld()) { if (!total) return; for (const r of all('SELECT * FROM ai_wait ORDER BY at LIMIT 10')) { run('DELETE FROM ai_wait WHERE kind=? AND ref=?', r.kind, r.ref); await runWaiting(r.kind, r.ref, false).catch(e => console.error('ai resume', e.message)); } return; }
-  { const mx = Math.max(15, Math.min(24 * 60, Number(setting('guide_wait_max_min')) || 60)); // v2.46.24 a lecture file never waits for the guide more than an hour: it goes on clean (no guide), and the follower is told why
-    for (const r of all("SELECT * FROM ai_wait WHERE kind='guide' AND at<? ORDER BY at LIMIT 5", Date.now() - mx * 60e3)) { run('DELETE FROM ai_wait WHERE kind=? AND ref=?', r.kind, r.ref); const f = one('SELECT * FROM lfiles WHERE id=?', r.ref);
-      if (f && ['new', 'sup'].includes(f.status)) await approveStep(f, null, `⏱ دليل المحاضرة اتأخر أكتر من ${mx >= 60 ? `${Math.round(mx / 60)} ساعة` : `${mx} دقيقة`} (خدمة تجهيز الدليل واقفة)، فالملف كمّل نضيف من غير دليل عشان مايستناش.`).catch(e => console.error('guide wait', e.message)); } }
   { const b0 = CL.blockedInfo() || {}; // v2.46.16 the credit / the limit was raised on the provider's site: a quiet try every 15 minutes, and the work goes on by itself
     if (b0.kind !== 'budget' && Date.now() - Number(setting('ai_probe_at') || 0) > 15 * 60e3) { set('ai_probe_at', Date.now()); set('ai_probe', '1'); let ok = false;
       try { ok = (await CL.test()).ok; } catch { /* still down */ } finally { set('ai_probe', '0'); }
