@@ -46,8 +46,9 @@ const WHAT = {
   deliver: d => `🎥 الدكتور سلّم ${d.kind === 'q' ? 'ملف الأسئلة' : 'الفيديو'}`, deliver_part: d => `🎥 الدكتور سلّم جزء ${d.n}`,
   guide_again: d => `🔁 طلب الدليل من جديد${d.reason ? ` · السبب: ${d.reason}` : ''}`, guide_fix: () => '🛠 بلّغ عن غلطة في الدليل', no_notes: () => '📝 من غير نوتس', no_notes_undo: () => '📝 رجّع النوتس',
   lecture_module: () => '📚 غيّر الموديول', self_revision: () => '📚 مراجعة من الدكتور', rev_send: () => '📚 اتبعتت مراجعة', rev_covers: () => '📚 غيّر المحاضرات اللي المراجعة عليها',
-  doctor_confirm: () => '👨‍⚕️ أكّد الدكتور', doc_follow: d => `🧑‍💼 رد الدكتور على المتابعة: ${d.answer || ''}`, lecture_parts: d => `✂️ الأجزاء: ${d.parts}`, lecture_prep: d => `🗂 التجهيز: ${d.state}`,
+  doctor_confirm: () => '👨‍⚕️ أكّد الدكتور', doc_follow: d => `🧑‍💼 رد الدكتور على المتابعة: ${d.answer || ''}`, lecture_parts: d => `✂️ الأجزاء: ${d.parts}${d.finished ? ' (خلصت واتسلمت)' : ''}`, lecture_prep: d => `🗂 التجهيز: ${d.state}`,
   file_review: d => (d.ok ? '✅ وافق على الملف' : '❌ رفض الملف'), nx_urge: () => '⏰ استعجل الرفع', nx_clone: () => '♻️ استنساخ من السنة اللي فاتت', logo_missed: () => '🖼 بلّغ عن لوجو مافاتش',
+  doc_urge: () => '⏰ استعجل الدكتور', // v2.46.24
 };
 const ID_KEYS = { lecture_parts: 'l', lecture_prep: 'l', file_review: 'l', lfile_delete: 'f', lfile_add: 'f', lfile_team: 'f' };
 function mine(a, d, kind, id) {

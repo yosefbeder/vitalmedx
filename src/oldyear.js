@@ -9,7 +9,7 @@ const fs = require('node:fs'), path = require('node:path'), crypto = require('no
 const D = require('./db');
 const { one, all, run, setting } = D;
 const err = (m, status = 400) => Object.assign(new Error(m), { status });
-const sh = (cmd, args) => new Promise((ok, no) => execFile(cmd, args, { maxBuffer: 200 * 1024 * 1024, timeout: 180e3 }, (e, out) => (e ? no(e) : ok(out))));
+const sh = (cmd, args) => new Promise((ok, no) => require('./heavy').exec(cmd, args, { maxBuffer: 200 * 1024 * 1024, timeout: 180e3 }, (e, out) => (e ? no(e) : ok(out))));
 const cleanT = s => require('./clean').cleanTitle(String(s || ''));
 
 let ready = 0;

@@ -11,6 +11,7 @@ let ready = 0;
 function ensure() {
   if (ready === D.aid()) return; ready = D.aid();
   D.cur().exec(`CREATE TABLE IF NOT EXISTS nx_clone(id INTEGER PRIMARY KEY, lfile_id INTEGER, src_lecture INTEGER NOT NULL, batch_id INTEGER, module_id INTEGER, kind TEXT, subject TEXT, title TEXT, status TEXT NOT NULL DEFAULT 'wait', tries INTEGER NOT NULL DEFAULT 0, error TEXT, ids TEXT, place TEXT, by_user INTEGER, created_at INTEGER NOT NULL, done_at INTEGER, tried_at INTEGER)`);
+  try { D.cur().exec('ALTER TABLE nx_clone ADD COLUMN section_id TEXT'); } catch { /* there */ } // v2.46.24 the place in this batch's course, chosen and confirmed
 }
 const KIND = t => (t === 'practical' ? 'practical' : t === 'revision' || t === 'collection' ? 'revision' : 'theory');
 // the lecture of a comparison match (a lecture, or a file that became one), when it belongs to another batch
@@ -38,9 +39,14 @@ async function approve(u, j, x) {
   const m = one('SELECT id, name, nerdio_ok, nerdio_course_id FROM modules WHERE id=? AND batch_id=?', mid, f.batch_id); if (!m) throw Object.assign(new Error('الموديول ده مش تبع الدفعة'), { status: 400 });
   if (!m.nerdio_ok || !m.nerdio_course_id) throw Object.assign(new Error(`موديول «${m.name}» مش مربوط بكورس على نيرديو. اربطه الأول من 🔗 المديولات ونيرديو`), { status: 400 });
   const subj = sid ? (one('SELECT name FROM subjects WHERE id=?', sid) || {}).name : f.subject_name || null;
+  // v2.46.24 never copied by itself: the place in this batch's course is chosen (and confirmed on the screen) first
+  let sec = x.section_id ? String(x.section_id) : null;
+  if (!sec && !x.place_skip) throw Object.assign(new Error('📍 اختار هتتنسخ فين في كورس المديول ده'), { status: 400, need_place: true });
+  if (sec) { let pv = null; try { pv = await require('./nxplace').preview(mid, type, sid); } catch (e) { throw Object.assign(new Error(`مقدرتش أفتح كورس المديول على نيرديو دلوقتي (${e.message})، جرب كمان شوية`), { status: 502 }); }
+    if (!(pv.parts || []).some(p => p.id === sec || (p.folders || []).some(fd => fd.id === sec))) throw Object.assign(new Error('المكان ده مش موجود في الكورس، اختار تاني'), { status: 400, need_place: true }); }
   run('UPDATE lfiles SET subject_id=?, subject_name=COALESCE(?, subject_name), module_id=?, type=? WHERE id=?', sid, subj, mid, type, f.id);
   run("UPDATE lfiles SET status='dup', dup_lecture=?, dup_of=NULL, closed_at=?, closed_by=?, note=COALESCE(note, ?), note_kind=COALESCE(note_kind, 'other') WHERE id=?", d.src, Date.now(), u.id, `♻️ مستنسخة من محاضرة #${d.src} (${d.src_batch || 'دفعة تانية'})`, f.id);
-  run('INSERT INTO nx_clone(lfile_id,src_lecture,batch_id,module_id,kind,subject,title,by_user,created_at) VALUES(?,?,?,?,?,?,?,?,?)', f.id, d.src, f.batch_id, mid, KIND(type), subj, f.title || d.src_name || '', u.id, Date.now());
+  run('INSERT INTO nx_clone(lfile_id,src_lecture,batch_id,module_id,kind,subject,title,by_user,created_at,section_id) VALUES(?,?,?,?,?,?,?,?,?,?)', f.id, d.src, f.batch_id, mid, KIND(type), subj, f.title || d.src_name || '', u.id, Date.now(), sec);
   D.audit && D.audit(u.id, 'nx_clone', { file: f.id, src: d.src, module: mid });
   const aid = D.aid(); setImmediate(() => D.withAcademy(aid, () => tick(true)).catch(e => console.error('nx clone', e.message)));
   return { ok: true, msg: `♻️ هتتنسخ على نيرديو في «${m.name}» من غير دكتور. هيوصلك أول ما تترفع.` };
@@ -67,7 +73,7 @@ async function tick(now = false) {
       const src = one('SELECT * FROM lectures WHERE id=?', c.src_lecture); if (!src) { run("UPDATE nx_clone SET status='error', error=? WHERE id=?", 'المحاضرة الأصلية اتمسحت', c.id); continue; }
       let ids = []; try { ids = await srcIds(src); } catch (e) { run("UPDATE nx_clone SET status='error', error=? WHERE id=?", String(e.message).slice(0, 200), c.id); continue; }
       if (!ids.length) { run("UPDATE nx_clone SET status='wait', error=? WHERE id=?", 'المحاضرة الأصلية لسه مارفعتش على نيرديو', c.id); continue; }
-      try { const NE = require('./nerdio'), got = []; for (const id of ids) { const r = await NE.copyInto(id, c.module_id, c.kind, c.subject); got.push(r.id || id); }
+      try { const NE = require('./nerdio'), got = []; for (const id of ids) { const r = await NE.copyInto(id, c.module_id, c.kind, c.subject, c.section_id || null); got.push(r.id || id); }
         const m = one('SELECT name, nerdio_course_id FROM modules WHERE id=?', c.module_id) || {}; let place = m.name || '';
         try { const co = await NX().course(m.nerdio_course_id), last = got[0] && (co.sections || []).find(s => (s.content || []).some(x => x.id === got[0])); if (co && last) { const par = last.parentSectionId ? (co.sections || []).find(s => s.id === last.parentSectionId) : null; place = [co.title, par && par.title, last.title].filter(Boolean).map(x => NX().cleanName(x)).join(' ← '); } } catch { /* the names only */ }
         run("UPDATE nx_clone SET status='done', done_at=?, ids=?, place=?, error=NULL WHERE id=?", Date.now(), JSON.stringify(got), place, c.id); n++;

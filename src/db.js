@@ -92,6 +92,9 @@ for (const [c, d] of [['needs_confirm', 'INTEGER NOT NULL DEFAULT 0'], ['confirm
 if (addCol('lectures', 'late_alerted', 'INTEGER NOT NULL DEFAULT 0')) db.exec('UPDATE lectures SET late_alerted=overdue_notified'); // don't re-alert old lates after upgrade
 addCol('audit', 'as_admin', 'INTEGER');
 for (const t of ['universities', 'users']) addCol(t, 'test', 'INTEGER NOT NULL DEFAULT 0'); // v2.46.23 «🧪 تجريبية»: works like the rest, counted nowhere
+addCol('lectures', 'doc_note', 'TEXT'); // v2.46.24 a note to the doctor (the review request: «راجع محاضرات 1، 2، 3»)
+db.exec('CREATE TABLE IF NOT EXISTS lecture_files(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL, n INTEGER NOT NULL, path TEXT, name TEXT, mime TEXT, file_id TEXT)'); // v2.46.24 the other files of a review request (one lecture, one price)
+addCol('batches', 'rev_mode', 'TEXT'); // v2.46.24 the revisions of a batch: auto (every 3 lectures) / manual (the follower sends them) / none (exempted). Empty = manual (the batches from before)
 db.exec('CREATE INDEX IF NOT EXISTS audit_at ON audit(at)');
 // v1.7: lecture kind, ticket priority/deadline, who-did-it, alerts log, password reset
 for (const [c, d] of [['kind', "TEXT NOT NULL DEFAULT 'new'"], ['ok_by', 'INTEGER'], ['uploaded_by', 'INTEGER']]) if (addCol('lectures', c, d) && c === 'kind') db.exec("UPDATE lectures SET kind='repeat', type='theory' WHERE type='repeat'");
@@ -119,6 +122,7 @@ db.exec('CREATE TABLE IF NOT EXISTS score_extra(user_id INTEGER NOT NULL, month 
 // v1.8.1: a question in several messages
 db.exec('CREATE TABLE IF NOT EXISTS ticket_parts(id INTEGER PRIMARY KEY, ticket_id INTEGER NOT NULL, body TEXT, file_id TEXT, file_kind TEXT, path TEXT, mime TEXT, name TEXT, by INTEGER, tg_msg_id INTEGER, created_at INTEGER NOT NULL)');
 db.exec('CREATE INDEX IF NOT EXISTS tp_ticket ON ticket_parts(ticket_id)');
+addCol('ticket_parts', 'sub', 'INTEGER'); // v2.46.24 «➕ رد فرعي» (the question stays open)
 addCol('bot_drafts', 'extra', 'TEXT'); addCol('tickets', 'cs_msg_id', 'INTEGER');
 db.exec('CREATE TABLE IF NOT EXISTS reset_codes(user_id INTEGER PRIMARY KEY, code TEXT NOT NULL, exp INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL)');
 if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='alert_log'").get()) {

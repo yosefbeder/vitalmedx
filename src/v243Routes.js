@@ -7,7 +7,7 @@ const { one, all } = D;
 const int = v => (v == null || v === '' ? null : Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : null);
 module.exports = function register(route) {
   const CH = require('./channels'), PC = require('./pubchan');
-  const boss = u => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'للأدمن والمشرف بس'); };
+  const boss = u => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'للأدمن والمشرف ومتابع الدفعة بس'); }; // v2.46.24 the follower too: his batches' channels only (mine(u))
   const wrap = async fn => { try { return await fn(); } catch (e) { if (e.status) fail(e.status, e.message); throw e; } };
   const mine = u => L.batchIds(u) || all('SELECT id FROM batches WHERE active=1').map(x => x.id);
   const bOk = (u, bid) => { const b = one('SELECT * FROM batches WHERE id=?', bid) || fail(404, 'الدفعة مش موجودة'); if (!mine(u).includes(b.id)) fail(403, 'الدفعة دي مش بتاعتك'); return b; };

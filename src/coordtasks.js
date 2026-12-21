@@ -36,10 +36,15 @@ function events(bids, from, to) {
       if (j.kind === 'gap' && d.kind !== 'missing') continue;
       const k = j.kind === 'pre' ? 'pre' : j.kind === 'nxshow' ? 'nxshow' : j.kind === 'gap' ? 'gaps' : 'decide';
       push(k, j.created_at, j.status === 'pending' ? null : j.decided_at, j.decided_by, j.kind); } });
-  safe(() => { const DL = L.deadline(); for (const l of all(`SELECT * FROM lectures WHERE batch_id IN (${B}) AND sent_at+?>=? AND sent_at+?<? AND COALESCE(excused,0)=0 AND COALESCE(deferred,0)=0`, DL, from, DL, to)) {
-    const lateAt = l.sent_at + DL; if (l.video_at && l.video_at <= lateAt) continue;
-    const msg = one(`SELECT MIN(m.created_at) t, m.from_id FROM messages m JOIN batches b ON b.id=? WHERE m.to_id=? AND m.created_at>=? AND m.from_id IN (b.coordinator_id, b.supervisor_id)`, l.batch_id, l.doctor_id, lateAt);
-    const t1 = [msg && msg.t, l.video_at].filter(Boolean).sort((a, b) => a - b)[0] || null; push('late', lateAt, t1, msg && msg.t === t1 ? msg.from_id : null, l.name); }
+  // v2.46.24 a late lecture: one thing to do for EVERY day it stays late (from its deadline, every 24h): urge the doctor («⏰ استعجل الدكتور») or message him.
+  //  The day he urged on isn't counted on him (nor on the supervisor), however long the doctor takes after it: the delay is the doctor's
+  safe(() => { const DL = L.deadline(); try { require('./docfollow').ensure(); } catch { /* */ } const DAY0 = 864e5;
+    for (const l of all(`SELECT * FROM lectures WHERE batch_id IN (${B}) AND sent_at+?<? AND sent_at+?>=? AND COALESCE(excused,0)=0 AND COALESCE(deferred,0)=0 AND (video_at IS NULL OR video_at>sent_at+?)`, DL, to, DL, from - 30 * DAY0, DL)) {
+      const lateAt = l.sent_at + DL, end = Math.min(l.video_at || Infinity, to, Date.now());
+      const acts = [...all(`SELECT m.created_at t, m.from_id by_ FROM messages m JOIN batches b ON b.id=? WHERE m.to_id=? AND m.created_at>=? AND m.from_id IN (b.coordinator_id, b.supervisor_id)`, l.batch_id, l.doctor_id, lateAt),
+        ...safe(() => all("SELECT at t, CAST(text AS INTEGER) by_ FROM doc_follow_log WHERE lecture_id=? AND kind='urge' AND at>=?", l.id, lateAt))].sort((a, b) => a.t - b.t);
+      for (let t0 = lateAt; t0 < end; t0 += DAY0) { if (t0 < from) continue; const a = acts.find(x => x.t >= t0), v = l.video_at && l.video_at >= t0 ? l.video_at : null;
+        const t1 = [a && a.t, v].filter(Boolean).sort((x, y) => x - y)[0] || null; push('late', t0, t1, a && a.t === t1 ? a.by_ : null, l.name); } }
     for (const l of all(`SELECT * FROM lectures WHERE batch_id IN (${B}) AND video_at IS NOT NULL AND COALESCE(auto_ok_at,0)=0 AND MAX(video_at, COALESCE(q_at,0))>=? AND MAX(video_at, COALESCE(q_at,0))<?`, from, to)) {
       const t0 = l.no_q ? l.video_at : Math.max(l.video_at, l.q_at || 0); if (!l.no_q && !l.q_at) continue; const ap = l.video_ok_at && (l.no_q || l.q_ok_at) ? Math.max(l.video_ok_at, l.q_ok_at || 0) : null; push('upload', t0, [l.uploaded_at, ap].filter(Boolean).sort((a, b) => a - b)[0] || null, l.ok_by || l.uploaded_by, l.name); } // approved = his part (the upload to Nerdio follows by itself)
     for (const l of all(`SELECT * FROM lectures WHERE batch_id IN (${B}) AND auto_ok_at>=? AND auto_ok_at<?`, from, to)) push('autook', l.auto_ok_at, l.auto_chk_at, l.auto_chk_by, l.name); });

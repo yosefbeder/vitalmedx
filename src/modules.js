@@ -12,7 +12,7 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS module_log(id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL, action TEXT NOT NULL, reason TEXT, by_id INTEGER, at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS mod_batch ON modules(batch_id);
     CREATE TABLE IF NOT EXISTS module_exams(id INTEGER PRIMARY KEY, module_id INTEGER NOT NULL, date TEXT NOT NULL, title TEXT, coord_done_at INTEGER, coord_by INTEGER, sup_ok_at INTEGER, sup_by INTEGER, sup_note TEXT, notified_at INTEGER, created_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS mex_mod ON module_exams(module_id, date);`);
   for (const [c, d] of [['module_id', 'INTEGER'], ['show_module', 'INTEGER NOT NULL DEFAULT 0']]) { try { D.cur().exec(`ALTER TABLE lectures ADD COLUMN ${c} ${d}`); } catch {} }
-  try { D.cur().exec('ALTER TABLE modules ADD COLUMN done_ok INTEGER'); } catch { /* */ } // v2.46.11 «انتهى» by hand before its end date: confirmed
+  try { D.cur().exec('ALTER TABLE modules ADD COLUMN done_ok INTEGER'); } catch { /* */ } try { D.cur().exec('ALTER TABLE modules ADD COLUMN no_rev INTEGER NOT NULL DEFAULT 0'); } catch { /* */ } // v2.46.24 a module with no revisions (the follower / the supervisor sets it) // v2.46.11 «انتهى» by hand before its end date: confirmed
   D.cur().exec('CREATE TABLE IF NOT EXISTS module_subjects(module_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, PRIMARY KEY(module_id, subject_id))'); try { D.cur().exec('DELETE FROM module_subjects WHERE module_id NOT IN (SELECT id FROM modules)'); } catch { /* first run */ } // v2.29 the subjects of each module (leaders pick from them)
 }
 const modSubjects = mid => all('SELECT s.id, s.name FROM module_subjects ms JOIN subjects s ON s.id=ms.subject_id WHERE ms.module_id=? ORDER BY s.name', mid);
@@ -160,7 +160,7 @@ function examFrac(e) {
 function reviewsFrac(bids, w) {
   ensure(); if (!bids.length) return 0.6;
   const f = L.dayStr(w.from), t = L.dayStr(w.to - 1);
-  const ex = all(`SELECT e.* FROM module_exams e JOIN modules m ON m.id=e.module_id WHERE m.batch_id IN (${bids.map(Number).join(',')}) AND e.date>=? AND e.date<=?`, f, t).map(e => examFrac(e)).filter(x => x != null);
+  const ex = all(`SELECT e.* FROM module_exams e JOIN modules m ON m.id=e.module_id JOIN batches b ON b.id=m.batch_id WHERE m.batch_id IN (${bids.map(Number).join(',')}) AND COALESCE(m.no_rev,0)=0 AND COALESCE(b.rev_mode,'')<>'none' AND e.date>=? AND e.date<=?`, f, t) /* v2.46.24 an exempted batch / module isn't counted */.map(e => examFrac(e)).filter(x => x != null);
   return ex.length ? ex.reduce((a, b) => a + b, 0) / ex.length : 0.6;
 }
 function confirm(u, id, kind, note) {

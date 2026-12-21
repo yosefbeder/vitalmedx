@@ -519,6 +519,10 @@ function act(u, f, a, x = {}) {
   D.audit && D.audit(u.id, 'lfile_' + a, { id: f.id });
   return one('SELECT * FROM lfiles WHERE id=?', f.id);
 }
+// v2.46.24 «✅ كمّل تلقائي» from the bot (right away, or right after the place on Nerdio is chosen)
+async function goTeam(u, f, k, other, chat) { const bot = require('./bot'), AC = require('./autocoord');
+  try { const r = await AC.teamGo(u, f.id, k === 'tg' && other ? Number(other) : null, { ...(k === 'ts' ? { subject_id: Number(other) } : {}), place_skip: true }); return bot.send(chat, `✅ «${f.title}»: هتكمّل تلقائي وهتروح لـ ${AC.dr(r.doctor)} لوحدها. لو عايز دكتور تاني أو دفعة تانية غيّرها من الداشبورد ← 📥 الملفات الواردة.`); }
+  catch (e) { return bot.send(chat, `⚠️ «${f.title}»: ${e.message}`); } }
 // team bot buttons: ldf:s|d|x|p:<id>, lf:pd:<id>:f<id>|l<id>
 async function onTeamCb(q, u) {
   const bot = require('./bot'), [, k, id, other] = String(q.data).split(':'), f = one('SELECT * FROM lfiles WHERE id=?', Number(id));
@@ -526,7 +530,9 @@ async function onTeamCb(q, u) {
   try {
     if (k === 'tg' || k === 'ts') { const AC = require('./autocoord'); // v2.46.5 no subject on the file → it's chosen first (the doctor follows from it)
       if (k === 'tg' && !AC.sidOf(f)) { const subs = AC.batchSubjects(f.batch_id).slice(0, 24); await bot.answer(q); return bot.send(q.message.chat.id, `📚 «${f.title}»: اختار المادة الأول، والدكتور المقترح هيتحدد منها:`, { reply_markup: { inline_keyboard: subs.reduce((rows, x, i) => { if (i % 2 === 0) rows.push([]); rows[rows.length - 1].push({ text: x.name.slice(0, 30), callback_data: `ldf:ts:${f.id}:${x.id}` }); return rows; }, []) } }); }
-      const r = await AC.teamGo(u, f.id, k === 'tg' && other ? Number(other) : null, k === 'ts' ? { subject_id: Number(other) } : {}); await bot.answer(q, '🚀'); await bot.editKeyboard(q, []).catch(() => null); return bot.send(q.message.chat.id, `✅ «${f.title}»: هتكمّل تلقائي وهتروح لـ ${require('./autocoord').dr(r.doctor)} لوحدها. لو عايز دكتور تاني أو دفعة تانية غيّرها من الداشبورد ← 📥 الملفات الواردة.`); }
+      const NP = require('./nxplace'); NP.ensure(); if (NP.needPlace(one('SELECT * FROM lfiles WHERE id=?', f.id))) { await bot.answer(q); await bot.editKeyboard(q, []).catch(() => null); // v2.46.24 the place on Nerdio first (a must), then it goes on by itself
+        await bot.send(q.message.chat.id, `📍 «${f.title}»: اختار مكان النشر على نيرديو الأول، وبعدها هتكمّل تلقائي لوحدها.`); if (await NP.holdGo(u, f, k, other)) return; }
+      await bot.answer(q, '🚀'); await bot.editKeyboard(q, []).catch(() => null); return goTeam(u, f, k, other, q.message.chat.id); }
     if (k === 'p') { const cand = similar(f, 0.3).slice(0, 6); if (!cand.length) return bot.answer(q, 'مش لاقي محاضرة شبهها. اختارها من الداشبورد ← الليدرز والملفات');
       await bot.answer(q); return bot.send(q.message.chat.id, `«${f.title}» اتبعتت قبل كده؟ اختار هي نفس أنهي واحدة:`, { reply_markup: { inline_keyboard: cand.map(c => [{ text: `${c.title.slice(0, 40)} · ${c.status_label} · ${Math.round(c.score * 100)}%`, callback_data: `ldf:pd:${f.id}:${c.key}` }]) } }); }
     const a = { s: 'sup', d: 'doctor', x: 'done', pd: 'dup', r: 'reused' }[k]; if (!a) return bot.answer(q);
@@ -624,6 +630,7 @@ function cmpOf(f, full) {
   if (!f.file_id && !f.path) return full ? { level: 'nofile', label: 'مفيش ملف يتقارن', groups: [] } : { level: 'nofile', label: 'مفيش ملف' };
   const ck = `${D.aid()}:f${f.id}`; let atCol = null; if (!full) { try { const a = one('SELECT at FROM cmp_results WHERE ref=?', 'f' + f.id); atCol = a ? a.at : null; if (a && CMP_CACHE.has(ck) && CMP_CACHE.get(ck).at === a.at) return CMP_CACHE.get(ck).v; } catch { /* */ } } // the list: one small read per file, the big result only when it changed
   let r = null; try { r = require('./docindex').result('f' + f.id); } catch { /* */ }
+  if (!r && f.status === 'dup' && f.dup_of && f.sha1) { const tw = one('SELECT id, sha1, status, received_at, arrived_at, title FROM lfiles WHERE id=?', f.dup_of); if (tw && tw.sha1 === f.sha1) { const d0 = { file_id: tw.id, title: tw.title, status: tw.status, status_label: ST[tw.status] || tw.status, at: tw.received_at || tw.arrived_at || null, pct: 100, same_file: true }, lb = `🔁 مكرر: نفس ملف ${tw.id} بالظبط`; return full ? { level: 'dup', label: lb, dup: d0, twins: [], groups: [] } : { level: 'dup', label: lb, dup: d0, top: null }; } } // v2.46.24 closed at once (the same bytes): never compared
   if (!r) return full ? { level: 'wait', label: 'لسه بيتقارن', groups: [] } : { level: 'wait', label: 'لسه بيتقارن' };
   let { level, T, items, nx, top, inside } = cmpColor(r, f);
   let label = inside ? `📦 ${inside.lecture_id ? `محاضرة #${inside.lecture_id}` : `ملف ${inside.file_id}`} كلها جوه الملف ده (${inside.back}%) + صفحات زيادة` : top ? `${CMP_SRC[top.src].replace(/^\S+ /, '')} ${top.pct}%` : r.unread ? 'صفحات ما اتقرتش، قارنه بنفسك' : 'مفيش شبيه: اشرح';
@@ -870,4 +877,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { bestSame, lifeOf, csFind, isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { goTeam, bestSame, lifeOf, csFind, isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };

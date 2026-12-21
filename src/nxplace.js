@@ -136,6 +136,12 @@ async function tgConfirm(u, chat, fid, sid) {
   const f = fileOf(fid); mayEdit(u, f); const { c } = await courseOf(f); if (!(c.sections || []).some(s => s.id === sid)) return bot().send(chat, 'المكان ده مش موجود دلوقتي، افتح الاختيارات تاني.');
   return bot().send(chat, `📍 «${f.title}» هتتنشر في:\n${pathOf(c, sid)}\nمتأكد؟`, { reply_markup: { inline_keyboard: [[{ text: '✅ أكّد', callback_data: `np:y:${fid}:${sid}` }], [{ text: '↩️ رجوع', callback_data: `np:o:${fid}` }]] } });
 }
+// v2.46.24 the place is a must in the first review: «✅ كمّل تلقائي» from the bot waits for it, and goes on by itself right after it's saved
+function goEnsure() { run('CREATE TABLE IF NOT EXISTS np_go(fid INTEGER PRIMARY KEY, uid INTEGER, k TEXT, other TEXT, at INTEGER)'); }
+function needPlace(f) { if (!f || !f.module_id || f.nx_section) return false; const m = one('SELECT nerdio_course_id, nerdio_ok FROM modules WHERE id=?', f.module_id); try { return !!(m && m.nerdio_course_id && m.nerdio_ok && NX().connected()); } catch { return false; } }
+async function holdGo(u, f, k, other) { ensure(); goEnsure(); run('INSERT OR REPLACE INTO np_go(fid,uid,k,other,at) VALUES(?,?,?,?,?)', f.id, u.id, k, other == null ? null : String(other), Date.now()); const m = await tgStart(u, f.id); if (!m) run('DELETE FROM np_go WHERE fid=?', f.id); return !!m; }
+async function goOn(u, fid, chat) { if (isL(fid)) return null; goEnsure(); const g = one('SELECT * FROM np_go WHERE fid=?', Number(fid)); if (!g) return null; run('DELETE FROM np_go WHERE fid=?', g.fid); if (Date.now() - g.at > 24 * 3600e3) return null;
+  const f = one('SELECT * FROM lfiles WHERE id=?', g.fid); if (!f || !['new', 'sup'].includes(f.status)) return null; return require('./leaders').goTeam(u, f, g.k, g.other, chat); }
 async function onCb(q, u) {
   const [, k, fid, sid] = String(q.data).split(':'), chat = q.message ? q.message.chat.id : u.tg_id, B = bot();
   try {
@@ -145,10 +151,10 @@ async function onCb(q, u) {
     if (k === 'o') return tgParts(u, chat, T);
     if (k === 'p') return tgFolders(u, chat, T, sid);
     if (k === 'c') return tgConfirm(u, chat, T, sid);
-    if (k === 'y') { const r = await choose(u, T, sid); return B.send(chat, `✅ اتحفظ: هتتنشر في\n${r.place}`); }
+    if (k === 'y') { const r = await choose(u, T, sid); await B.send(chat, `✅ اتحفظ: هتتنشر في\n${r.place}`); return goOn(u, T, chat); }
     if (k === 'a' || k === 'f') { B.setFlow(u.tg_id, 'npn', 'name', { fid: T, parent: k === 'f' ? sid : null }); return B.send(chat, k === 'f' ? '✍️ اكتب اسم الفولدر الجديد (مثلًا Chemistry):' : '✍️ اكتب اسم القسم الجديد (مثلًا قسم المراجعه):'); }
     if (k === 'n') { const fl = B.flowNow(u.tg_id), d = fl && fl.kind === 'npn' ? JSON.parse(fl.data || '{}') : null; if (!d || !d.name) return B.send(chat, 'اكتب الاسم تاني من «➕ إضافة».'); B.endFlow(u.tg_id);
-      const r = await create(u, d.fid, d.parent, d.name, true); return B.send(chat, `✅ اتعمل «${d.name}» واتحفظ: هتتنشر في\n${r.place}`); }
+      const r = await create(u, d.fid, d.parent, d.name, true); await B.send(chat, `✅ اتعمل «${d.name}» واتحفظ: هتتنشر في\n${r.place}`); return goOn(u, d.fid, chat); }
   } catch (e) { return B.send(chat, '⚠️ ' + e.message).catch(() => null); }
 }
 // the name typed after «➕ إضافة قسم / فولدر»
@@ -156,7 +162,7 @@ async function onName(u, chat, d, text) {
   const B = bot(); try {
     const r = await create(u, d.fid, d.parent, text, false);
     if (r.similar) { B.setFlow(u.tg_id, 'npn', 'sim', { ...d, name: r.name }); return B.send(chat, `فيه ${r.kind === 'folder' ? 'فولدر' : 'قسم'} قريب من الاسم ده: «${r.similar.title}»\n(${r.similar.path})\nننشر فيه ولا تعمل «${r.name}» جديد؟`, { reply_markup: { inline_keyboard: [[{ text: `📂 انشر في «${short(r.similar.title)}»`, callback_data: `np:c:${d.fid}:${r.similar.id}` }], [{ text: `🆕 اعمل «${short(r.name)}» جديد`, callback_data: `np:n:${d.fid}` }]] } }); }
-    B.endFlow(u.tg_id); return B.send(chat, `✅ اتعمل «${String(text).trim()}» واتحفظ: هتتنشر في\n${r.place}`);
+    B.endFlow(u.tg_id); await B.send(chat, `✅ اتعمل «${String(text).trim()}» واتحفظ: هتتنشر في\n${r.place}`); return goOn(u, d.fid, chat);
   } catch (e) { B.endFlow(u.tg_id); return B.send(chat, '⚠️ ' + e.message); }
 }
 // v2.46.21 the send screen: the course's parts + the suggestion for a lecture not sent yet
@@ -167,4 +173,4 @@ async function preview(moduleId, type, subjectId) { const f = { module_id: modul
 function lineOf(l) { ensure(); const x = one('SELECT nx_place, nx_place_by, nx_place_at, uploaded_at FROM lectures WHERE id=?', l.id) || {}, pl = placeOfLecture(l);
   const by = x.nx_place_by ? (one('SELECT name FROM users WHERE id=?', x.nx_place_by) || {}).name : null;
   return { place: pl ? pl.nx_place : null, by: by || null, at: x.nx_place_at || null, locked: !!x.uploaded_at }; }
-module.exports = { ensure, options, choose, create, pickedFor, placeOfLecture, pathOf, suggest, closeLocal, tgStart, onCb, onName, kindOf, lineOf, isL, preview };
+module.exports = { ensure, options, choose, create, pickedFor, placeOfLecture, pathOf, suggest, closeLocal, tgStart, onCb, onName, kindOf, lineOf, isL, preview , needPlace, holdGo, goOn };

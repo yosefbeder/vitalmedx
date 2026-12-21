@@ -76,6 +76,7 @@ async function full(T, fix, safe, ok, problems, fixed) {
   await safe('المقارنة', async () => { const X = require('./docindex'); X.ensure(); const q = X.queue();
     const bad = n("SELECT COUNT(*) n FROM doc_index WHERE status='pending' AND tries>=3"); if (bad) { if (fix) run("UPDATE doc_index SET tries=0 WHERE status='pending' AND tries>=3 AND created_at<?", T - 24 * H); problems.push(`🔍 [المقارنة] ${bad} ملف مقدرش يتقري 3 مرات${fix ? ' (هيتجرب تاني بكرة)' : ''}`); }
     if (q && q.pending > 300) problems.push(`🔍 [المقارنة] الطابور كبير: ${q.pending} ملف مستني يتقري`); else ok.push(`[المقارنة] الطابور ${q ? q.pending : 0} ملف`);
+    { const ers = (q && q.errors || []).filter(x => x.ref[0] !== 'o'); if (ers.length) problems.push(`🔍 [المقارنة] ${ers.length} ملف مقدرش يتحول PDF فمابيتقارنش: ${ers.slice(0, 3).map(x => `«${String(x.title).slice(0, 40)}» (${String(x.why).slice(0, 40)})`).join('، ')}${ers.length > 3 ? '…' : ''}`); const old = (q && q.errors || []).length - ers.length; if (old) ok.push(`[المقارنة] ${old} ملف من السنة اللي فاتت مقدرش يتحول PDF`); } // v2.46.24 which ones
     const vids = n("SELECT COUNT(*) n FROM nx_contents WHERE kind='VIDEO'"), tr = n("SELECT COUNT(*) n FROM nx_transcripts WHERE words<>''"); if (vids) ok.push(`[المقارنة] تفريغ نيرديو ${tr} من ${vids} فيديو`);
     const pend = n("SELECT COUNT(*) n FROM ac_jobs WHERE status='pending' AND kind='cmp' AND created_at<?", T - 24 * H); if (pend) problems.push(`🔍 [المقارنة] ${pend} ملف مستني قرار المشرف من أكتر من يوم`); });
   await safe('الملفات', async () => {

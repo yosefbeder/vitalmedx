@@ -4,7 +4,7 @@
 //  PPTX → the same PPTX (its slides as they are) + real, editable question slides (text boxes) of the same size.
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), zlib = require('node:zlib');
 const { execFile } = require('node:child_process');
-const sh = (cmd, args, o = {}) => new Promise((res, rej) => execFile(cmd, args, { maxBuffer: 64 << 20, timeout: 300e3, ...o }, (e, out) => (e ? rej(e) : res(String(out)))));
+const sh = (cmd, args, o = {}) => new Promise((res, rej) => require('./heavy').exec(cmd, args, { maxBuffer: 64 << 20, timeout: 300e3, ...o }, (e, out) => (e ? rej(e) : res(String(out)))));
 const L8 = 'ABCDEFGH';
 const ar = s => /[؀-ۿ]/.test(String(s || ''));
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);

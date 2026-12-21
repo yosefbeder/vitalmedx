@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.23';
+const VERSION = '2.46.24';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -270,7 +270,7 @@ route('POST', '/api/batches', async ({ u, body }) => {
   need(u, 'admin');
   const uni = one('SELECT * FROM universities WHERE id=?', req1(int(body.university_id), 'الجامعة')) || fail(400, 'الجامعة مش موجودة');
   const year = req1(str(body.year, 40), 'السنة'), code = str(body.code, 20) || `${uni.code}-${str(body.year_no, 5) || year}`;
-  const r = run('INSERT INTO batches(university_id,year,code,supervisor_id,coordinator_id,expected_subs) VALUES(?,?,?,?,?,?)', uni.id, year, code, int(body.supervisor_id), int(body.coordinator_id), int(body.expected_subs) || 0);
+  const r = run('INSERT INTO batches(university_id,year,code,supervisor_id,coordinator_id,expected_subs,rev_mode) VALUES(?,?,?,?,?,?,?)', uni.id, year, code, int(body.supervisor_id), int(body.coordinator_id), int(body.expected_subs) || 0, ['auto', 'manual', 'none'].includes(body.rev_mode) ? body.rev_mode : 'auto'); // v2.46.24 a new batch: revisions automatic unless chosen otherwise
   return { id: Number(r.lastInsertRowid) };
 });
 route('POST', '/api/batches/:id/exams', async ({ u, body, p }) => {
@@ -402,6 +402,19 @@ route('POST', '/api/lectures', async ({ u, body, files = {} }) => { // v2.46.7 t
   if (!(files.lec && files.lec.size !== 0) && body.req) { if (!['admin', 'coordinator', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); const r = await require('./autocoord').nofileRequest(u, { ...body, batch_id: int(body.batch_id), doctor_id: int(body.doctor_id), subject_id: int(body.subject_id) || null, covers: body.covers }); return r.direct ? placeAfterSend(u, r, body) : { ok: true, pending: true, job_id: r.job_id }; }
   if (!(files.lec) && !u.ac && (D.setting('lec_file_required') ?? (process.env.VMX_LEC_FILE_OPTIONAL === '1' ? '0' : '1')) !== '0') fail(400, 'ملف المحاضرة مطلوب. لو مراجعة أو حل أسئلة أو إعادة تسجيل من غير ملف، اختار «📝 طلب من غير ملف» والمشرف يوافق.');
   const r = await ACT_.createLecture(u, body, files); return placeAfterSend(u, r, body); });
+route('POST', '/api/lectures/:id/urge', async ({ u, p }) => { try { return await require('./docfollow').urgeBy(u, int(p.id)); } catch (e) { fail(e.status || 400, e.message); } }); // v2.46.24 «⏰ استعجل الدكتور» (the delay isn't counted on the one who urged)
+// v2.46.24 «📚 طلب مراجعة» (the follower / the supervisor / the admin): a revision with any number of files (or none) and a note to the doctor, one lecture at one price.
+//  The batch's supervisor / the admin: sent right away; the follower: the supervisor approves on the bot (and picks the place on Nerdio)
+route('POST', '/api/review-request', async ({ u, body, files = {} }) => {
+  if (!['admin', 'coordinator', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); const bid = int(body.batch_id) || fail(400, 'اختار الدفعة'); if (!canBatch(u, bid)) fail(403, 'الدفعة دي مش بتاعتك');
+  const did = int(body.doctor_id) || fail(400, 'اختار الدكتور'), name = str(body.name, 200) || fail(400, 'اكتب اسم المراجعة');
+  const fl = Object.keys(files).filter(k => /^file\d+$/.test(k)).sort((a, b) => Number(a.slice(4)) - Number(b.slice(4))).map(k => files[k]).filter(f => f && f.buf && f.buf.length).slice(0, 12);
+  const fs = require('node:fs'), path = require('node:path'), aid = D.aid(), dir = path.join(D.DATA_DIR, 'attachments', ...(aid === 1 ? [] : [`a${aid}`]), 'rq'); fs.mkdirSync(dir, { recursive: true });
+  const saved = fl.map((f, i) => { const fp = path.join(dir, `rq-${Date.now()}-${i + 1}-${String(f.name || 'file').replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(fp, f.buf); return { path: fp, name: f.name || 'file', mime: f.mime || 'application/octet-stream' }; });
+  let covers = []; try { covers = Array.isArray(body.covers) ? body.covers : JSON.parse(body.covers || '[]'); } catch { /* none */ }
+  try { const r = await require('./autocoord').nofileRequest(u, { batch_id: bid, doctor_id: did, subject_id: int(body.subject_id) || null, module_id: int(body.module_id) || null, name, price: body.price, req: 'revision', covers, doc_note: str(body.note, 1500) || null, rq_files: saved, priority: body.priority, nx_section: body.nx_section || null, force: body.force });
+    return r.direct ? placeAfterSend(u, r, body) : { ok: true, pending: true, job_id: r.job_id };
+  } catch (e) { for (const x of saved) { try { fs.rmSync(x.path, { force: true }); } catch { /* */ } } throw e; } });
 // v2.46.21 the place on Nerdio chosen in the send screen is saved with the lecture (a place that can't be saved never stops the sending: it's said)
 async function placeAfterSend(u, r, body) { if (!r || !r.id || !body || !body.nx_section) return r;
   try { const x = await require('./nxplace').choose(u, 'L' + r.id, String(body.nx_section)); return { ...r, nx_place: x.place }; } catch (e) { return { ...r, nx_place_err: e.message }; } }
@@ -502,6 +515,7 @@ route('POST', '/api/leaders', async ({ u, body }) => {
 route('PATCH', '/api/leaders/:id', async ({ u, p, body }) => {
   if (!ldStaff(u)) fail(403, 'مش مسموح'); LD.ensure(); const l = one('SELECT * FROM leaders WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, l.batch_id)) fail(403, 'مش مسموح');
   if (str(body.name, 80)) run('UPDATE leaders SET name=? WHERE id=?', str(body.name, 80), l.id); if ('phone' in body) run('UPDATE leaders SET phone=? WHERE id=?', str(body.phone, 30) || null, l.id);
+  if ((str(body.name, 80) && str(body.name, 80) !== l.name) || ('phone' in body && (str(body.phone, 30) || null) !== (l.phone || null))) audit(u.id, 'leader_edit', { id: l.id, name: str(body.name, 80) && str(body.name, 80) !== l.name ? { from: l.name, to: str(body.name, 80) } : undefined, phone: 'phone' in body ? 'changed' : undefined }); // v2.46.24 (the number itself never goes in the log)
   if ('module_id' in body) run('UPDATE leaders SET module_id=? WHERE id=?', int(body.module_id) || null, l.id); if ('active' in body) run('UPDATE leaders SET active=? WHERE id=?', int(body.active) ? 1 : 0, l.id);
   if (body.new_code) run('UPDATE leaders SET code=?, tg_id=NULL, linked_at=NULL WHERE id=?', LD.newCode(), l.id);
   return { ok: true, code: one('SELECT code FROM leaders WHERE id=?', l.id).code };
@@ -702,6 +716,7 @@ route('PATCH', '/api/tickets/:id', async ({ u, body, p }) => {
       return { ok: true, delivered_to_bot: ok }; }
     case 'self_reply': { // the coordinator answers himself → straight to customer service
       if (!coordOk) fail(403, 'مش مسموح'); if (t.reply_at) fail(400, 'السؤال ده اترد عليه');
+      if (body.sub === true || body.sub === '1' || body.sub === 1) { await bot.subReply(t, u, { body: req1(str(body.reply, 4000), 'الرد') }); return { ok: true, sub: true }; } // v2.46.24 «➕ رد فرعي»
       run('UPDATE tickets SET reply=?, reply_at=?, replied_by=?, returned_at=?, returned_by=? WHERE id=?', req1(str(body.reply, 4000), 'الرد'), n, u.id, n, u.id, t.id);
       setImmediate(() => bot.notifyCsReturn(one('SELECT * FROM tickets WHERE id=?', t.id)).catch(e => console.error(e))); break;
     }
@@ -768,7 +783,7 @@ route('GET', '/api/messages/:id/file', async ({ u, p, res }) => {
   const url = await bot.getFileUrl(m.file_id); if (!url) fail(404, 'الملف مش متاح');
   const r = await fetch(url); res.writeHead(200, { 'content-type': { voice: 'audio/ogg', audio: 'audio/mpeg', photo: 'image/jpeg', video: 'video/mp4' }[m.file_kind] || r.headers.get('content-type') || 'application/octet-stream', 'x-content-type-options': 'nosniff' }); res.end(Buffer.from(await r.arrayBuffer()));
 });
-const partsOf = id => all('SELECT id, body, file_kind, mime, name, created_at, (file_id IS NOT NULL OR path IS NOT NULL) has_file FROM ticket_parts WHERE ticket_id=? ORDER BY id', id);
+const partsOf = id => all('SELECT id, body, file_kind, mime, name, created_at, COALESCE(sub,0) sub, (file_id IS NOT NULL OR path IS NOT NULL) has_file FROM ticket_parts WHERE ticket_id=? ORDER BY id', id);
 route('GET', '/api/tickets/:id/parts', async ({ u, p }) => { const t = one('SELECT * FROM tickets WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); if (!canTicket(u, t)) fail(403, 'مش مسموح'); return partsOf(t.id); });
 route('POST', '/api/tickets/:id/parts', async ({ u, p, body, files }) => {
   const t = one('SELECT * FROM tickets WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); if (!canBatch(u, t.batch_id) || u.role === 'doctor') fail(403, 'مش مسموح');
@@ -793,6 +808,7 @@ route('POST', '/api/my-questions/:id/reply', async ({ u, p, body, files }) => {
   const f = files.file || files.reply, text = str(body.reply, 4000) || (f ? (/^audio|ogg|opus|webm/.test(f.mime || '') ? '[رد صوتي]' : '[رد مرفق]') : null);
   req1(text, 'الرد أو الريكورد'); let fp = null;
   if (f) { fp = path.join(attDir(), `r${t.id}-${f.name.replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(fp, f.buf); }
+  if (body.sub === '1' || body.sub === true || body.sub === 1) { await bot.subReply(t, u, { body: text, path: fp, mime: f ? f.mime || 'application/octet-stream' : null, name: f ? f.name : null }); return { ok: true, sub: true }; } // v2.46.24 «➕ رد فرعي»: the question stays open
   run('UPDATE tickets SET reply=?, reply_at=?, reply_path=?, reply_mime=?, reply_name=? WHERE id=?', text, Date.now(), fp, f ? f.mime || 'application/octet-stream' : null, f ? f.name : null, t.id);
   await bot.afterDoctorReply(one('SELECT * FROM tickets WHERE id=?', t.id)); return { ok: true };
 });

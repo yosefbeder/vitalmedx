@@ -14,7 +14,7 @@ function ensure() {
 }
 const bot = () => require('./bot');
 const batch = bid => one('SELECT b.*, u.name uni FROM batches b JOIN universities u ON u.id=b.university_id WHERE b.id=?', bid);
-async function tellSup(b, text, markup) { const AC = require('./autocoord'); for (const u of (AC._deciders || (() => []))(b.id)) await bot().send(u.tg_id, text, markup ? { reply_markup: markup } : {}).catch(() => null); }
+async function tellSup(b, text, markup) { const AC = require('./autocoord'); for (const u of [...(AC._deciders || (() => []))(b.id), ...(AC.followers || (() => []))(b.id)].filter((x, i, a) => x && x.tg_id && a.findIndex(y => String(y.tg_id) === String(x.tg_id)) === i)) await /* v2.46.24 the batch follower too */ bot().send(u.tg_id, text, markup ? { reply_markup: markup } : {}).catch(() => null); }
 function context(b) {
   const T = Date.now(), M = require('./modules'); try { M.ensure(); } catch {}
   const ex = (() => { try { return all("SELECT e.date, e.title, m.name FROM module_exams e JOIN modules m ON m.id=e.module_id WHERE m.batch_id=? AND e.date>=? ORDER BY e.date LIMIT 3", b.id, L.dayStr()); } catch { return []; } })();

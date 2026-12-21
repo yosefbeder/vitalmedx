@@ -9,7 +9,7 @@
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), crypto = require('node:crypto'), { execFile } = require('node:child_process');
 const D = require('./db');
 const { one, all, run, setting } = D;
-const sh = (cmd, args, opts = {}) => new Promise((ok, no) => execFile(cmd, args, { maxBuffer: 300 * 1024 * 1024, timeout: opts.timeout || 240e3, encoding: opts.enc || 'utf8' }, (e, out) => (e ? no(e) : ok(out))));
+const sh = (cmd, args, opts = {}) => new Promise((ok, no) => require('./heavy').exec(cmd, args, { maxBuffer: 300 * 1024 * 1024, timeout: opts.timeout || 240e3, encoding: opts.enc || 'utf8' }, (e, out) => (e ? no(e) : ok(out))));
 const BIG = () => Number(setting('guide_big') || 70); // more slides than this → the owner approves the cost first
 const CHUNK = 8; // v2.45 slides per AI call (24 made the reply too long: it was cut and thrown away)
 

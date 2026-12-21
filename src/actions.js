@@ -21,6 +21,9 @@ function parseCovers(raw, bid) {
 let dupCols = false; function ensureDupCols() { if (dupCols) return; for (const c of ['lec_sha TEXT', 'dup_note TEXT']) { try { run(`ALTER TABLE lectures ADD COLUMN ${c}`); } catch {} } try { run('CREATE INDEX IF NOT EXISTS lec_sha_i ON lectures(lec_sha)'); } catch {} dupCols = true; }
 async function createLecture(u, body, files = {}) {
   const bot = require('./bot');
+  // v2.46.24 «📚 طلب مراجعة»: its files (saved when it was asked) go to the doctor as they are; the first one is the lecture's file, the rest come with it
+  const rq = Array.isArray(body.rq_files) ? body.rq_files.filter(x => x && x.path && require('node:fs').existsSync(x.path)) : [];
+  if (rq.length && !files.lec) { files = { ...files, lec: { buf: require('node:fs').readFileSync(rq[0].path), name: rq[0].name || 'file', mime: rq[0].mime || 'application/octet-stream' } }; body = { ...body, prep: 'self' }; }
   if (!['admin', 'coordinator', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح');
   const bid = req1(int(body.batch_id), 'الدفعة'); if (!canBatch(u, bid)) fail(403, 'الدفعة دي مش بتاعتك');
   const did = req1(int(body.doctor_id), 'الدكتور'); const doc = one('SELECT u.*, d.* FROM users u JOIN doctors d ON d.user_id=u.id WHERE u.id=? AND u.active=1', did) || fail(400, 'الدكتور مش موجود');
@@ -44,7 +47,7 @@ async function createLecture(u, body, files = {}) {
   const lsha = files.lec && files.lec.buf ? require('node:crypto').createHash('sha256').update(files.lec.buf).digest('hex') : null, lfid = int(body.lfile_id) || null; let dupNote = null;
   { ensureDupCols(); const prevL = (lfid && (() => { const f = one('SELECT lecture_id FROM lfiles WHERE id=?', lfid); return f && f.lecture_id ? one('SELECT * FROM lectures WHERE id=? AND batch_id=?', f.lecture_id, bid) : null; })()) || (lsha && one('SELECT * FROM lectures WHERE lec_sha=? AND batch_id=? ORDER BY id DESC LIMIT 1', lsha, bid));
     if (prevL) { const dn = one('SELECT name FROM users WHERE id=?', prevL.doctor_id) || {}, st = prevL.video_ok_at ? '✅ اتشرحت واتعتمدت' : prevL.video_at ? '🎥 الدكتور سلّم ومستنية الاعتماد' : '⏳ لسه عند الدكتور', when = new Date(prevL.sent_at || prevL.created_at || Date.now()).toISOString().slice(0, 10);
-      const go = body.force_dup === true || body.force_dup === '1' || body.force_dup === 1 || lfid;
+      const go = body.force_dup === true || body.force_dup === '1' || body.force_dup === 1 || lfid || body.review_req; // v2.46.24 a review is on files sent before, on purpose
       if (!go) { const e = new HttpError(409, `⚠️ الملف ده اتبعت قبل كده لنفس الدفعة: «${prevL.name}» لـ ${dn.name || 'دكتور'} يوم ${when} · ${st}. لو عايز تبعته برضو دوس «كمّل».`);
         e.dup = { id: prevL.id, name: prevL.name, doctor: dn.name || null, state: st, when, can: true }; throw e; }
       dupNote = `اتبعت قبل كده لـ ${dn.name || 'دكتور'} (#${prevL.id}) · ${lfid ? 'من الفريق' : 'كمّل ' + u.name}${str(body.dup_why, 300) ? ': ' + str(body.dup_why, 300) : ''}`; }
@@ -59,6 +62,7 @@ async function createLecture(u, body, files = {}) {
   const l = one('SELECT * FROM lectures WHERE id=?', Number(r.lastInsertRowid));
   run('UPDATE lectures SET created_by=?, lec_sha=?, dup_note=? WHERE id=?', u.id, lsha, dupNote, l.id); if (lfid) run('UPDATE lfiles SET lecture_id=? WHERE id=? AND (lecture_id IS NULL OR lecture_id NOT IN (SELECT id FROM lectures))', l.id, lfid); /* v2.46.12 the old one deleted → the file points at the new one */ if (preason) run('UPDATE lectures SET price_reason=? WHERE id=?', preason, l.id);
   if (int(body.parts) > 1) run('UPDATE lectures SET parts=? WHERE id=?', Math.min(5, int(body.parts)), l.id);
+  { const nt = str(body.doc_note, 1500); if (nt) { run('UPDATE lectures SET doc_note=? WHERE id=?', nt, l.id); l.doc_note = nt; } } // v2.46.24
   if (subj || warn) run('UPDATE lectures SET subject_id=?, forced=? WHERE id=?', subj, warn, l.id);
   if (files.lec) { // keep the lecture file on the server too, so the doctor can get it again any time
     const path = require('node:path'), fs = require('node:fs'), aid = require('./db').aid(), dir = path.join(require('./db').DATA_DIR, 'attachments', ...(aid === 1 ? [] : [`a${aid}`]));
@@ -71,14 +75,16 @@ async function createLecture(u, body, files = {}) {
     setImmediate(() => require('./db').withAcademy(aid, () => require('./autocoord').prepManual(l.id, files, u.id)).catch(e => console.error('prep manual', e.message)));
     return { id: l.id, team: true, doctor: doc.name, jumped: 0, delivered_to_bot: null, ...(body._other ? { other_batch: body._other } : {}) }; }
   const fl = [];
-  if (files.lec) fl.push({ ...files.lec, field: 'lec_file', label: 'ملف المحاضرة' });
+  if (files.lec) fl.push({ ...files.lec, field: 'lec_file', label: rq.length > 1 ? `📎 ملف 1 من ${rq.length}` : 'ملف المحاضرة' });
+  if (rq.length) { const fs = require('node:fs'); try { fs.rmSync(rq[0].path, { force: true }); } catch { /* kept as the lecture's file */ }
+    rq.slice(1).forEach((x, i) => { const id = Number(run('INSERT INTO lecture_files(lecture_id,n,path,name,mime) VALUES(?,?,?,?,?)', l.id, i + 2, x.path, x.name || 'file', x.mime || null).lastInsertRowid); try { fl.push({ buf: fs.readFileSync(x.path), name: x.name || 'file', mime: x.mime, field: null, lf_id: id, label: `📎 ملف ${i + 2} من ${rq.length}` }); } catch { /* gone */ } }); }
   if (files.qsrc) fl.push({ ...files.qsrc, field: 'src_q_file', label: 'مرجع ملف الأسئلة' });
   const sent = await bot.sendLecture(l, fl);
-  if (files.lec && !u.ac) await bot.fileToSupervisor(one('SELECT * FROM lectures WHERE id=?', l.id), u).catch(e => console.error('file review', e.message));
+  if (files.lec && !u.ac && !body.review_req) await bot.fileToSupervisor(one('SELECT * FROM lectures WHERE id=?', l.id), u).catch(e => console.error('file review', e.message));
   const today = all('SELECT COUNT(*) n FROM lectures WHERE doctor_id=? AND sent_at>=?', did, L.dayStart())[0].n;
   try { require('./leaders').onLecture(one('SELECT * FROM lectures WHERE id=?', l.id)); } catch (e) { console.error('leaders link', e.message); }
   // v2.42 the same content sent again (to this doctor or another one): the supervisor knows right away, before the second doctor starts
-  if (files.lec && !u.ac && require('./db').setting('cmp_v2') !== '0') { const aid = require('./db').aid(); setImmediate(() => require('./db').withAcademy(aid, async () => { try {
+  if (files.lec && !u.ac && !body.review_req && require('./db').setting('cmp_v2') !== '0') { const aid = require('./db').aid(); setImmediate(() => require('./db').withAcademy(aid, async () => { try {
     const X = require('./docindex'), r = await X.compare('l' + l.id), x = r && r.ok && r.current.find(m => m.ref[0] === 'l' && (m.inflight || m.video));
     if (x && (x.content >= r.th.review || x.same_file)) { const b = one('SELECT code, supervisor_id FROM batches WHERE id=?', l.batch_id) || {}, sup = b.supervisor_id && one('SELECT tg_id FROM users WHERE id=? AND active=1', b.supervisor_id);
       const t = `⚠️ محاضرة اتبعتت بنفس محتوى محاضرة تانية\n#${l.id} «${l.name}» · ${b.code || ''} · ${doc.name}\nشبه: ${X.line(x)}\nلو مكررة امسحها قبل ما الدكتور يبدأ.`;
@@ -110,7 +116,7 @@ async function cancelLecture(u, l, opts = {}) {
   if (!canCancel(u, l)) fail(403, l.self_rev ? 'المراجعة دي اتعتمدت خلاص، مسحها من المدير بس.' : l.created_by !== u.id ? 'تقدر تمسح المحاضرات اللي إنت باعتها بس. كلّم المدير.' : 'الدكتور سلّم حاجة في المحاضرة دي، مينفعش تتمسح غير من المدير.');
   const msgs = all('SELECT chat, msg_id FROM lecture_msgs WHERE lecture_id=?', l.id);
   run('UPDATE tickets SET lecture_id=NULL WHERE lecture_id=?', l.id); require('./autopen').cancelAuto('lecture_id=? AND ticket_id IS NULL', l.id);
-  run('DELETE FROM price_log WHERE lecture_id=?', l.id); run('DELETE FROM lecture_msgs WHERE lecture_id=?', l.id); run('DELETE FROM lectures WHERE id=?', l.id);
+  run('DELETE FROM price_log WHERE lecture_id=?', l.id); run('DELETE FROM lecture_msgs WHERE lecture_id=?', l.id); try { for (const x of all('SELECT path FROM lecture_files WHERE lecture_id=?', l.id)) if (x.path) require('node:fs').rmSync(x.path, { force: true }); run('DELETE FROM lecture_files WHERE lecture_id=?', l.id); } catch { /* */ } run('DELETE FROM lectures WHERE id=?', l.id);
   audit(u.id, 'lecture_cancel', { lecture: l.id, name: l.name, doctor: l.doctor_id });
   // v2.46.15 its leader file goes back to the team (it was left «اتبعتت للدكتور» pointing at a lecture that is gone)
   try { require('./leaders').ensure(); for (const f of all("SELECT id, title, batch_id, sup_at FROM lfiles WHERE lecture_id=?", l.id)) { run("UPDATE lfiles SET status=?, lecture_id=NULL, doc_at=NULL, doc_by=NULL, team_go_at=NULL, team_go_by=NULL WHERE id=?", f.sup_at ? 'sup' : 'new', f.id);

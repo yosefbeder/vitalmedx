@@ -9,7 +9,7 @@
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), crypto = require('node:crypto'), { execFile } = require('node:child_process');
 const D = require('./db');
 const { one, all, run, setting } = D;
-const sh = (cmd, args, opts = {}) => new Promise((ok, no) => execFile(cmd, args, { maxBuffer: 400 * 1024 * 1024, timeout: opts.timeout || 300e3, encoding: opts.enc || 'utf8' }, (e, out) => (e ? no(e) : ok(out))));
+const sh = (cmd, args, opts = {}) => new Promise((ok, no) => require('./heavy').exec(cmd, args, { maxBuffer: 400 * 1024 * 1024, timeout: opts.timeout || 300e3, encoding: opts.enc || 'utf8' }, (e, out) => (e ? no(e) : ok(out))));
 const MAX_PAGES = 300;
 
 let ready = 0;
@@ -172,7 +172,8 @@ async function tick(budgetMs = 40e3) {
   busy = true; const t0 = Date.now(); try { await transcriptTick(4); } catch { /* */ } // v2.43 Nerdio transcripts keep coming even while files are being read
   try { while (Date.now() - t0 < budgetMs) { const r = one("SELECT ref FROM doc_index WHERE status='pending' AND tries<3 ORDER BY prio DESC, created_at LIMIT 1"); if (!r) { await transcriptTick(3); break; } await indexOne(r.ref); } } finally { busy = false; }
 }
-function queue() { ensure(); const nx = nxCount(); const c = s => (one('SELECT COUNT(*) n FROM doc_index WHERE status=?', s) || {}).n || 0; return { pending: c('pending'), done: c('done'), error: c('error'), nofile: c('nofile'), ocr_pages: (one('SELECT COUNT(*) n FROM doc_pages WHERE ocr=1') || {}).n || 0, nx_videos: nx.videos, nx_transcripts: nx.transcripts, busy }; }
+function queue() { ensure(); const nx = nxCount(); const c = s => (one('SELECT COUNT(*) n FROM doc_index WHERE status=?', s) || {}).n || 0; return { pending: c('pending'), done: c('done'), error: c('error'), nofile: c('nofile'), ocr_pages: (one('SELECT COUNT(*) n FROM doc_pages WHERE ocr=1') || {}).n || 0, nx_videos: nx.videos, nx_transcripts: nx.transcripts, busy, heavy: (() => { try { return require('./heavy').stats(); } catch { return null; } })(),
+  errors: all("SELECT ref, kind, title, err, tries FROM doc_index WHERE status IN ('error','nofile') ORDER BY rowid DESC LIMIT 40").map(x => ({ ref: x.ref, what: x.ref[0] === 'o' ? 'ملف السنة اللي فاتت' : x.ref[0] === 'f' ? 'ملف من الليدرز' : x.ref[0] === 'l' ? 'ملف محاضرة' : x.kind || '', title: x.title || '', why: x.err || '' })) }; } // v2.46.24 which files failed and why
 
 /* ---------------- 5. compare ---------------- */
 const pagesFor = ref => cleanPages(all('SELECT n, text, words, dh, weak FROM doc_pages WHERE ref=? ORDER BY n', ref).map(p => ({ ...p })));

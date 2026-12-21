@@ -47,7 +47,7 @@ async function escalate(l, why) {
   const f = one('SELECT * FROM doc_follow WHERE lecture_id=?', l.id); if (f && f.escalated_at && Date.now() - f.escalated_at < 12 * 3600e3) return;
   run('UPDATE doc_follow SET escalated_at=? WHERE lecture_id=?', Date.now(), l.id); log(l.id, 'escalate', why);
   const b = one('SELECT code, supervisor_id, coordinator_id FROM batches WHERE id=?', l.batch_id) || {}, dn = (one('SELECT name FROM users WHERE id=?', l.doctor_id) || {}).name || '';
-  for (const id of [...new Set([b.supervisor_id, b.coordinator_id].filter(Boolean))]) { const u = one('SELECT tg_id FROM users WHERE id=? AND active=1', id); if (u && u.tg_id) await bot().send(u.tg_id, `🧑‍💼 مسؤول متابعة الدكاترة · دفعة ${b.code || ''}\n${dn} · المحاضرة #${l.id} «${l.name}»\n${why}\nمحتاجة تدخّل منك.`, { reply_markup: { inline_keyboard: [[{ text: '📂 افتح المحاضرة', url: (process.env.PUBLIC_URL || 'https://example.com').replace(/\/$/, '') + `/#lec/${l.id}` }]] } }).catch(() => null); }
+  for (const id of [...new Set([b.supervisor_id, b.coordinator_id].filter(Boolean))]) { const u = one('SELECT tg_id FROM users WHERE id=? AND active=1', id); if (u && u.tg_id) await bot().send(u.tg_id, `🧑‍💼 مسؤول متابعة الدكاترة · دفعة ${b.code || ''}\n${dn} · المحاضرة #${l.id} «${l.name}»\n${why}\nمحتاجة تدخّل منك.`, { reply_markup: { inline_keyboard: [[{ text: '⏰ استعجل الدكتور', callback_data: `du:${l.id}` }], [{ text: '📂 افتح المحاضرة', url: (process.env.PUBLIC_URL || 'https://example.com').replace(/\/$/, '') + `/#lec/${l.id}` }]] } }).catch(() => null); }
 }
 // the doctor's answer
 async function answer(user, lid, a) {
@@ -72,4 +72,16 @@ async function tick() {
   ensure(); const c = cfg(); if (!c.on) return; const hm = L.localHM(); if (hm < c.from || hm > c.to) return;
   for (const x of due().slice(0, 30)) { try { await nudge(x); } catch (e) { console.error('doc follow', e.message); } }
 }
-module.exports = { ensure, cfg, due, nudge, answer, problem, view, tick, escalate };
+// v2.46.24 «⏰ استعجل الدكتور»: the follower / the supervisor urges the doctor on a late lecture (a fixed reminder with the lecture's title + the answer buttons).
+//  Every day of delay that he urged on is NOT counted on him (nor on the supervisor); the delay stays on the doctor.
+async function urgeBy(u, lid) {
+  ensure(); const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l) throw Object.assign(new Error('المحاضرة مش موجودة'), { status: 404 });
+  const ids = L.batchIds(u); if (!['admin', 'supervisor', 'coordinator'].includes(u.role) || (ids && !ids.includes(l.batch_id))) throw Object.assign(new Error('مش مسموح'), { status: 403 });
+  if (l.video_at) throw Object.assign(new Error('الدكتور سلّمها خلاص'), { status: 400 });
+  const last = one("SELECT at FROM doc_follow_log WHERE lecture_id=? AND kind='urge' ORDER BY id DESC LIMIT 1", l.id); if (last && Date.now() - last.at < 60 * 60e3) return { ok: true, again: true, msg: `اتبعتله استعجال من ${L.fmtDur(Date.now() - last.at)}، استنى شوية قبل التاني` };
+  const d = one('SELECT tg_id, name FROM users WHERE id=? AND active=1', l.doctor_id); if (!d || !d.tg_id) throw Object.assign(new Error('الدكتور مش رابط البوت: كلّمه بنفسك'), { status: 400 });
+  const left = l.sent_at + L.deadline() - Date.now(), r = await bot().send(d.tg_id, `⏰ ${u.name} (${u.role === 'coordinator' ? 'متابع الدفعة' : 'المشرف'}) بيستعجلك في المحاضرة #${l.id} «${l.name}»${left < 0 ? `\nعدّت ميعادها بـ ${L.fmtDur(-left)}` : `\nفاضل على ميعادها ${L.fmtDur(left)}`}.\nممكن تقولّنا هتبعتها إمتى؟ 👇`, { reply_markup: kb(l.id) });
+  if (!r) throw Object.assign(new Error('الرسالة ماوصلتش للدكتور (ممكن يكون قافل البوت): كلّمه بنفسك'), { status: 502 });
+  log(l.id, 'urge', String(u.id)); audit(u.id, 'doc_urge', { lecture: l.id }); return { ok: true, msg: `⏰ اتبعت استعجال لـ ${d.name} ✓` };
+}
+module.exports = { ensure, cfg, due, nudge, answer, problem, view, tick, escalate, urgeBy };

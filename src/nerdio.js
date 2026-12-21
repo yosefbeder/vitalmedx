@@ -24,6 +24,7 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS nerdio_jobs(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'pending', tries INTEGER NOT NULL DEFAULT 0, error TEXT, payload TEXT, msg_ids TEXT, created_at INTEGER NOT NULL, sent_at INTEGER);`);
   try { db.exec('ALTER TABLE nerdio_jobs ADD COLUMN place TEXT'); } catch { /* there */ }
   try { db.exec('ALTER TABLE nerdio_jobs ADD COLUMN claim_at INTEGER'); } catch { /* there */ }
+  try { db.exec('ALTER TABLE nerdio_jobs ADD COLUMN hold_at INTEGER'); } catch { /* there */ } // v2.46.24 when the video started waiting for its file
   // v2.46.17 once: lectures the platform put on Nerdio by itself before «up = uploaded» (#239, #249) still showed «ماترفعتش»
   try { if (!(one("SELECT value FROM settings WHERE key='v24617_up'") || {}).value) { db.exec("INSERT INTO settings(key,value) VALUES('v24617_up','1') ON CONFLICT(key) DO UPDATE SET value='1'");
     for (const j of all("SELECT lecture_id, sent_at, msg_ids FROM nerdio_jobs WHERE status='sent' AND msg_ids LIKE '%\"video\":\"%'")) run('UPDATE lectures SET uploaded_at=COALESCE(uploaded_at,?), up_dash=1 WHERE id=? AND uploaded_at IS NULL', j.sent_at || Date.now(), j.lecture_id); } } catch (e) { console.error('v24617 up', e.message); } // v2.46.17 one upload at a time per lecture, even across two processes // v2.46.15 where it went up (course ← part ← folder)
@@ -104,6 +105,7 @@ async function link(mid, { link: lk, course_id, accept } = {}) {
   run('UPDATE modules SET nerdio_course_id=?, nerdio_module=?, nerdio_ok=1, nerdio_sug_id=NULL, nerdio_sug_title=NULL WHERE id=?', c.id, c.title, m.id);
   if (lk && /^https?:\/\/\S+$/i.test(String(lk).trim())) run('UPDATE modules SET share_link=? WHERE id=?', String(lk).trim(), m.id);
   D.audit && D.audit(null, 'nerdio_link', { module: m.id, course: c.id });
+  run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL WHERE status='error' AND lecture_id IN (SELECT id FROM lectures WHERE module_id=?)", m.id); // v2.46.24 what stopped because the module wasn't linked goes up now
   let sync = null; try { sync = await syncModule(m.id); } catch (e) { sync = { error: e.message }; }
   return { course: c, sync };
 }
@@ -157,7 +159,8 @@ async function pushMcp(j, l, p, fail, forceCourse) {
   try {
     const courseId = forceCourse || await courseFor(m), kind = p.kind === 'review' ? 'review' : p.part;
     // v2.46.20 the place chosen in the first review (the file's card) when it still exists in the course; else where it goes by itself
-    const at = async () => { const c0 = await NX().course(courseId).catch(() => null), pk = c0 && require('./nxplace').pickedFor(l, courseId, c0); if (pk && pk.section_id) { const s0 = (c0.sections || []).find(x => x.id === pk.section_id); if (s0) return { section: s0, picked: true }; } if (pk && pk.lost) done.place_lost = pk.place; return NX().placeSection(courseId, kind, p.subject); };
+    const at = async () => { const c0 = await NX().course(courseId).catch(() => null), pk = c0 && require('./nxplace').pickedFor(l, courseId, c0);
+      if (c0 && done.section && done.course === courseId) { const s1 = (c0.sections || []).find(x => x.id === done.section); if (s1) return { section: s1, picked: !!done.picked }; } /* v2.46.24 a try after a failure goes on in the SAME place (never a second copy somewhere else) */ if (pk && pk.section_id) { const s0 = (c0.sections || []).find(x => x.id === pk.section_id); if (s0) return { section: s0, picked: true }; } if (pk && pk.lost) done.place_lost = pk.place; return NX().placeSection(courseId, kind, p.subject); };
     const { section, picked } = await at(), haveId = new Map(((section.content || []).map(x => [`${x.type}:${x.title}`, x.id || 'exists']))), have = { has: k => haveId.has(k) };
     done.course = courseId; done.section = section.id; if (picked) done.picked = 1; save();
     // v2.42 a lecture on several videos → one Nerdio video per part, in order («… - جزء 1 من 3»)
@@ -266,7 +269,10 @@ async function push(j, opts = {}) {
 }
 async function push0(j, opts = {}) {
   ensure(); const c = cfg(), l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) return run("UPDATE nerdio_jobs SET status='error', error=? WHERE id=?", 'المحاضرة اتمسحت', j.id);
-  const fail = async msg => { run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", msg, j.id); if (j.tries + 1 === 3) await require('./autocoord').tell(l.batch_id, `⚠️ مسؤول رفع الملفات: «${l.name}» مارفعتش (${msg}). صلّحها من «🔗 نيرديو» في فريق المتابعة وهتترفع لوحدها.`).catch(() => null); return false; };
+  const fail = async msg => { run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", msg, j.id); const n0 = (one('SELECT tries FROM nerdio_jobs WHERE id=?', j.id) || {}).tries || 0;
+    if (n0 === 3) await require('./autocoord').tell(l.batch_id, `⚠️ مسؤول رفع الملفات: «${l.name}» مارفعتش (${msg}). صلّحها من «🔗 نيرديو» في فريق المتابعة وهتترفع لوحدها.`).catch(() => null);
+    if (n0 === 6) await require('./autocoord').tellAll(l.batch_id, `⛔ مسؤول رفع الملفات: «${l.name}» وقفت بعد 6 محاولات ومش هتتعاد لوحدها تاني (${msg}).\n${j._done && j._done.video ? 'الفيديو اترفع، والباقي (الملف / الكويز) لأ. ' : ''}بص عليها في نيرديو، وبعدين دوس «🔁 جرّب تاني» من صفحة المحاضرة أو «🔗 نيرديو».`).catch(() => null); // v2.46.24 a clear stop
+    return false; };
   try { if (!opts.force && require('./guide').openFixes(l.id).length) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية تصليح غلطة في دليل المحاضرة', j.id); return false; } } catch { /* no guides */ }
   const p = payload(l);
   if (!p.module) return fail('المحاضرة مش متسجلة على موديول');
@@ -277,12 +283,15 @@ async function push0(j, opts = {}) {
   if (!opts.force && CL.enabled() && !(l.sum_path && fs0.existsSync(l.sum_path))) {
     if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (دليل المحاضرة)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; }
     let why = null, inBatch = false;
-    try { const r = await require('./autocoord').summarize(l.id); inBatch = !!(r && r.batch); Object.assign(l, one('SELECT sum_path FROM lectures WHERE id=?', l.id)); } catch (e) { if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (دليل المحاضرة)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; } why = e.message; }
+    let final = false; try { const r = await require('./autocoord').summarize(l.id); inBatch = !!(r && r.batch); Object.assign(l, one('SELECT sum_path FROM lectures WHERE id=?', l.id)); } catch (e) { if (CL.blocked()) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية مفتاح الـ AI (دليل المحاضرة)', j.id); require('./autocoord').aiHold('nerdio', j.id); return false; } why = e.message; final = !!(e.nocontent || e.unread || e.status === 422 || /مفيهوش محتوى|ماتقراش|صور ومقدرتش|ولا كلام أقدر/.test(e.message || '')); }
     // v2.41 the video and its file go up next to each other: no file yet → the video waits too
-    const vo = (() => { try { return JSON.parse(j.msg_ids || '{}').video_only; } catch { return false; } })();
+    let vo = (() => { try { return JSON.parse(j.msg_ids || '{}').video_only; } catch { return false; } })();
+    // v2.46.24 the file can't be made at all (no scientific content / pages are pictures): the video goes up alone right away, and the follower knows why
+    if (!vo && final && !(l.sum_path && fs0.existsSync(l.sum_path))) { vo = true; let d0 = {}; try { d0 = JSON.parse(j.msg_ids || '{}') || {}; } catch { /* */ } d0.video_only = 1; d0.vo_why = String(why).slice(0, 200); run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(d0), j.id); j.msg_ids = JSON.stringify(d0);
+      await require('./autocoord').tellAll(l.batch_id, `⬆️ مسؤول رفع الملفات: «${C0(l.name)}»\nملف المحاضرة مش هيتعمل (${String(why).slice(0, 150)})، فالفيديو بيترفع لوحده دلوقتي.\nلو عندك نسخة تانية من الملف (PDF من الباوربوينت نفسه) ارفعها على نيرديو جنب الفيديو بإيدك.`).catch(() => null); }
     if (!(l.sum_path && fs0.existsSync(l.sum_path)) && !vo) {
       if (inBatch) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏳ مستنية ملف المحاضرة (بيتعمل) عشان تترفع جنب الفيديو', j.id); return false; }
-      run("UPDATE nerdio_jobs SET status='hold', error=? WHERE id=?", `⏸ ملف المحاضرة ماتعملش${why ? ` (${String(why).slice(0, 120)})` : ''}: الفيديو مستني`, j.id);
+      run("UPDATE nerdio_jobs SET status='hold', hold_at=COALESCE(hold_at,?), error=? WHERE id=?", Date.now(), `⏸ ملف المحاضرة ماتعملش${why ? ` (${String(why).slice(0, 120)})` : ''}: الفيديو مستني (لو محدش اتصرف خلال 3 ساعات، الفيديو هيترفع لوحده)`, j.id);
       if (!j.error || !/^⏸ ملف المحاضرة/.test(j.error)) await require('./autocoord').tell(l.batch_id, `⏸ مسؤول رفع الملفات: «${C0(l.name)}»\nملف المحاضرة (الأسئلة) ماتعملش${why ? ` (${String(why).slice(0, 150)})` : ''}، فالفيديو مستني عشان يترفعوا جنب بعض.`, { inline_keyboard: [[{ text: '🔁 جرّب تاني', callback_data: `nxw:r:${j.id}` }], [{ text: '⬆️ ارفع الفيديو لوحده', callback_data: `nxw:v:${j.id}` }]] }).catch(() => null);
       return false;
     }
@@ -342,7 +351,7 @@ async function videoOnly(lid, u) { ensure(); const l = one('SELECT * FROM lectur
   if (l.uploaded_at) return { msg: '✓ اترفعت خلاص' }; if (!l.video_ok_at) throw Object.assign(new Error(l.video_at ? 'اعتمد الفيديو الأول' : 'الدكتور لسه ماسلّمش الفيديو'), { status: 400 });
   run('INSERT OR IGNORE INTO nerdio_jobs(lecture_id,created_at) VALUES(?,?)', l.id, Date.now()); const j = one('SELECT * FROM nerdio_jobs WHERE lecture_id=?', l.id);
   return onWaitCb('nxw:v:' + j.id, u); }
-async function onApproved(l) { const j = queue(l); if (j && j.status !== 'sent') return push(j); return false; }
+async function onApproved(l) { const j = queue(l); if (j && !['sent', 'hold'].includes(j.status) && (j.tries || 0) < 6) return push(j); return false; } // v2.46.24 never past the 6 tries (it was called every few minutes: «عملي اناتومي» was tried 53 times)
 // v2.37.1 big videos: once the team bots run on the local Telegram server (TG_API), the videos skipped before (> 20 MB) go up by themselves
 const bigFiles = () => { const t = process.env.TG_API || ''; return !!t && !/api\.telegram\.org/.test(t); };
 function requeueSkippedVideos() {
@@ -376,6 +385,10 @@ async function tick() {
   requeueSkippedVideos();
   for (const l of all(`SELECT l.* FROM lectures l LEFT JOIN nerdio_jobs j ON j.lecture_id=l.id WHERE j.id IS NULL AND l.video_ok_at IS NOT NULL AND l.video_ok_at>=? AND l.video_file IS NOT NULL AND (COALESCE(l.no_q,0)=1 OR l.q_ok_at IS NOT NULL) LIMIT 20`, c.since || 0)) queue(l);
   run("UPDATE nerdio_jobs SET status='error', error='اتقطع في النص، هيتعاد' WHERE status='working' AND created_at<?", Date.now() - 6 * 3600e3);
+  // v2.46.24 a video waiting for its file more than 3 hours (nobody pressed anything): it goes up alone, the file stays waiting, and the follower + the supervisor are told
+  for (const j of all("SELECT * FROM nerdio_jobs WHERE status='hold' AND COALESCE(hold_at, created_at)<? LIMIT 5", Date.now() - 3 * 3600e3)) { let d0 = {}; try { d0 = JSON.parse(j.msg_ids || '{}') || {}; } catch { /* */ } d0.video_only = 1; d0.vo_why = 'الملف اتأخر أكتر من 3 ساعات';
+    run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL, msg_ids=? WHERE id=?", JSON.stringify(d0), j.id); const l = one('SELECT id, name, batch_id FROM lectures WHERE id=?', j.lecture_id);
+    if (l) await require('./autocoord').tellAll(l.batch_id, `⬆️ مسؤول رفع الملفات: «${C0(l.name)}»\nالفيديو كان مستني ملف المحاضرة من أكتر من 3 ساعات (${String(j.error || '').replace(/^⏸ /, '').slice(0, 140)})، فبيترفع لوحده دلوقتي.\nملف المحاضرة لسه ناقص: لما يتعمل اتأكد إنه اترفع جنب الفيديو، أو ارفعه بإيدك.`).catch(() => null); }
   for (const j of all("SELECT * FROM nerdio_jobs WHERE status IN ('pending','error') AND tries<6 ORDER BY id LIMIT 10")) await push(j).catch(e => run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", e.message, j.id));
   } finally { busy.delete(a); }
 }
@@ -410,7 +423,7 @@ function startTest(lid, courseId, by, subject) {
   return { started: true };
 }
 // v2.43 a Nerdio lecture explained before somewhere else → copied into this module's course (the supervisor presses the button); hidden in this module → shown
-async function copyInto(contentId, moduleId, kind, subject) { ensure(); const m = one('SELECT * FROM modules WHERE id=?', moduleId); const courseId = await courseFor(m); const { section } = await NX().placeSection(courseId, kind === 'practical' ? 'practical' : kind === 'revision' ? 'review' : 'theory', subject || 'Lectures'); const r = await NX().change('post:contents/[id]/copy', { id: contentId }, { sectionId: section.id }); D.audit && D.audit(null, 'nerdio_copy', { content: contentId, module: moduleId }); return { ok: true, id: (r && (r.id || (r.content && r.content.id))) || null }; }
+async function copyInto(contentId, moduleId, kind, subject, sectionId) { ensure(); const m = one('SELECT * FROM modules WHERE id=?', moduleId); const courseId = await courseFor(m); let section = null; if (sectionId) { const c0 = await NX().course(courseId).catch(() => null); section = c0 && (c0.sections || []).find(s0 => s0.id === sectionId) || null; if (!section) throw new Error('المكان اللي اتختار مش موجود في الكورس دلوقتي'); } /* v2.46.24 the place chosen */ if (!section) ({ section } = await NX().placeSection(courseId, kind === 'practical' ? 'practical' : kind === 'revision' ? 'review' : 'theory', subject || 'Lectures')); const r = await NX().change('post:contents/[id]/copy', { id: contentId }, { sectionId: section.id }); D.audit && D.audit(null, 'nerdio_copy', { content: contentId, module: moduleId }); return { ok: true, id: (r && (r.id || (r.content && r.content.id))) || null }; }
 async function unhide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: false }); try { run('UPDATE nx_contents SET hidden=0 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_unhide', { content: contentId }); return { ok: true }; }
 async function hide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: true }); try { run('UPDATE nx_contents SET hidden=1 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_hide', { content: contentId }); return { ok: true }; } // v2.46.5 «محتاجة شرح جديد» after an automatic show
 /* ---------- v2.46.11 Nerdio subscribers per module, every day ---------- */

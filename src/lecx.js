@@ -36,6 +36,12 @@ const prepKb = l => (l.video_at ? [] : [[{ text: l.prep_state === 'prep' ? '📖
 function setParts(u, lid, n) {
   const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l) throw err('مش موجودة', 404); n = Math.max(1, Math.min(5, Number(n) || 1));
   if (l.video_at && n > 1) throw err('الفيديو اتسلم خلاص'); const have = (one('SELECT COUNT(*) n FROM lecture_parts WHERE lecture_id=?', l.id) || {}).n || 0; if (n < have) throw err(`اتسلم ${have} جزء بالفعل`);
+  // v2.46.24 the doctor explained it in fewer parts than he said: the parts already sent ARE the lecture → it's delivered now (on the time the last part came)
+  if (!l.video_at && have > 0 && n === have) { const last = one('SELECT * FROM lecture_parts WHERE lecture_id=? ORDER BY n DESC LIMIT 1', l.id);
+    run('UPDATE lectures SET parts=?, video_file=?, video_uid=COALESCE(?, video_uid), video_at=? WHERE id=? AND video_at IS NULL', n, last.file_id, last.uid || null, last.at || Date.now(), l.id);
+    audit(u.id, 'lecture_parts', { id: l.id, parts: n, finished: true }); const aid = D.aid();
+    setImmediate(() => D.withAcademy(aid, async () => { await require('./autocoord').onDelivered(l.id, 'video').catch(e => console.error('parts deliver', e.message)); await require('./autocoord').videoArrived(l.id).catch(() => null); }).catch(e => console.error('parts done', e.message)));
+    return { ok: true, parts: n, finished: true }; }
   run('UPDATE lectures SET parts=? WHERE id=?', n, l.id); audit(u.id, 'lecture_parts', { id: l.id, parts: n }); return { ok: true, parts: n };
 }
 // a video arrives for a lecture with parts: kept as a part; the lecture is delivered only with the last one. → { last, n, of }
