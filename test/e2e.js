@@ -1692,6 +1692,8 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       const B = await admin.req('PATCH', '/api/ac/batches/' + b11.id, { auto: true, chan_id: '-1001234567890' }); ok(B.auto === 1 && B.chan_id === '-1001234567890', 'auto mode + private channel saved');
       const mp = await admin.req('PUT', `/api/ac/batches/${b11.id}/map`, { subject_id: pathoId, doctors: [d.id] }); ok(mp.length === 1 && mp[0].doctor_id === d.id && mp[0].ord === 1, 'main doctor for Pathology set');
       const ov = await admin.req('GET', '/api/ac/overview'); ok(ov.batches.find(b => b.id === b11.id).mapping.length === 1 && ov.can_decide, 'overview shows the batch setup');
+      { const sd = ov.subj_docs || {}; const want = DB.withAcademy(1, () => DB.all("SELECT ds.subject_id sid, u.name FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.status='approved' AND u.active=1 AND u.role='doctor' ORDER BY ds.subject_id, COALESCE(ds.rank, 999), u.name")); const exp = {}; want.forEach(x => (exp[x.sid] = exp[x.sid] || []).push(x.name));
+        ok(JSON.stringify(sd) === JSON.stringify(exp), 'v2.46.25 overview carries each subject\'s general doctor order (shown when a batch has no list of its own)'); }
       ok((await walaa.req('GET', '/api/ac/overview')).can_decide === false, 'coordinator sees student services only');
       DB.run('UPDATE doctors SET capacity=50, suspended=0 WHERE user_id=?', d.id); DB.run("DELETE FROM leave_requests WHERE doctor_id=?", d.id);
       // a new file → straight to the main doctor

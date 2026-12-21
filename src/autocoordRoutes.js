@@ -27,6 +27,8 @@ module.exports = function register(route) {
       cfg: u.role === 'admin' ? { ...c, auto_ok: AC.setting ? AC.setting('ac_auto_ok') === '1' : false } : { video_auto: c.video_auto, auto_ok: AC.setting ? AC.setting('ac_auto_ok') === '1' : false }, ai: require('./claude').enabled(), can_decide: ['admin', 'supervisor'].includes(u.role), can_review: u.role === 'coordinator', /* v2.46.5 the batch follower takes the decisions of his batches (القرارات) */
       batches: bs.map(b => { const hid = new Set(AC.hiddenSubjects(b.id)); return { ...b, mapping: AC.mapping(b.id), subjects: [...new Set([...modSubj, ...used].filter(x => x.batch_id === b.id && !hid.has(x.subject_id)).map(x => x.subject_id))] }; }),
       subjects: all('SELECT id, name FROM subjects WHERE active=1 ORDER BY name'),
+      /* v2.46.25 the subject's general order (subjects page): used when a batch has no list of its own */
+      subj_docs: (() => { const m = {}; try { all("SELECT ds.subject_id sid, u.name FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.status='approved' AND u.active=1 AND u.role='doctor' ORDER BY ds.subject_id, COALESCE(ds.rank, 999), u.name").forEach(x => (m[x.sid] = m[x.sid] || []).push(x.name)); } catch {} return m; })(),
       doctors: all("SELECT u.id, u.name FROM users u WHERE u.role='doctor' AND u.active=1 ORDER BY u.name"),
       modules: (() => { try { return all(`SELECT id, batch_id, name, status, chan_id FROM modules${ids ? ` WHERE batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY batch_id, ord, id`); } catch { return []; } })(),
       pending: AC.pending(u), history: AC.history(u),
