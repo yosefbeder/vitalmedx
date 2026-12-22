@@ -454,6 +454,8 @@ function alerts(u) {
   }
   if (u.role !== 'doctor' && u.role !== 'cs') for (const b of batchRows(u)) if (b.exam_alert) out.push({ type: 'exam', batch_id: b.id, text: `امتحان ${b.code} بعد ${b.exam_days} يوم ومفيش مراجعات`, at: 0 });
   if (u.role === 'admin') {
+    // v2.47.1 a class already subscribing in the next year on Nerdio → time for «🎓 سنة دراسية جديدة»
+    try { const y = require('./customers').yearHint(); if (y) out.push({ type: 'year', text: `🎓 شكلها سنة دراسية جديدة: ${y.n} طالب من دفعة ${y.no} بقوا في ${y.batch} من اشتراكاتهم على نيرديو. لما السنة تبدأ دوس «🎓 سنة دراسية جديدة»`, at: 0 }); } catch { /* */ }
     for (const p of all("SELECT p.id, u.name FROM penalties p JOIN users u ON u.id=p.user_id WHERE p.status='proposed'")) out.push({ type: 'penalty', penalty_id: p.id, text: `قرار على ${p.name} مستني اعتمادك`, at: 0 });
     for (const p of all("SELECT p.id, u.name FROM penalties p JOIN users u ON u.id=p.user_id WHERE p.objection IS NOT NULL AND p.reply IS NULL")) out.push({ type: 'penalty', penalty_id: p.id, text: `${p.name} قدّم اعتراض`, at: 0 });
     for (const t of all("SELECT t.user_id, t.problem, t.problem_at, u.name FROM transfer_msgs t JOIN users u ON u.id=t.user_id WHERE t.problem IS NOT NULL AND t.confirmed_at IS NULL AND t.problem_at>?", now() - 7 * DAY)) out.push({ type: 'transfer', user_id: t.user_id, text: `${t.name}: مشكلة في التحويل · ${t.problem.slice(0, 60)}`, at: t.problem_at });

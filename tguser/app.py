@@ -525,6 +525,11 @@ async def contact_name(req):
         ph = "+" + phone.lstrip("+").replace(" ", "")
         r = await c(functions.contacts.ImportContactsRequest([types.InputPhoneContact(client_id=random.randint(1, 2**31), phone=ph, first_name=first, last_name=last)]))
         if not r.users:
+            # v2.47.1 a number with no Telegram (or hidden): not left in the account's contacts
+            try:
+                await c(functions.contacts.DeleteByPhonesRequest(phones=[ph]))
+            except Exception:
+                pass
             return bad("not_found", "no Telegram account for this phone", 404)
         return ok(user_id=r.users[0].id)
     return bad("peer", "unknown person", 404)

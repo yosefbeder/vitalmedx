@@ -48,16 +48,20 @@ async function students() { // every student of this academy's Nerdio account, w
 }
 // one Nerdio user → what we need about his money (also used by the CS staff bot)
 const dueOf = i => Date.parse(i.dueDate || i.dueAt || i.date || '') || null;
+const lastPaid = e => { const v = (e.payments || []).filter(p => p && p.status === 'CONFIRMED' && p.createdAt).map(p => Date.parse(p.createdAt)).filter(Boolean); return v.length ? Math.max(...v) : null; };
+// v2.47.1 Nerdio's enrollment has no date of its own: its first confirmed payment, else any payment, else its first installment
+function firstAt(e) { const ps = (e.payments || []).filter(p => p && p.createdAt), t = xs => { const v = xs.map(p => Date.parse(p.createdAt)).filter(Boolean); return v.length ? Math.min(...v) : null; };
+  return t(ps.filter(p => p.status === 'CONFIRMED')) || t(ps) || (() => { const v = (e.installments || []).map(dueOf).filter(Boolean); return v.length ? Math.min(...v) : null; })(); }
 function studentOf(u, author) {
   if (author) u = { ...u, enrollments: (u.enrollments || []).filter(e => !e.course || !e.course.author || !e.course.author.id || e.course.author.id === author) }; // v2.44 another author's course never counts
   const enr = (u.enrollments || []).map(e => ({ id: e.id, course: e.courseId, title: (e.course || {}).title || '', paid: e.amountPaidCent || 0, total: e.totalAmountCent || 0, free: !!e.isFree || !!e.forgivenAt || !!(e.bundlePurchase && e.bundlePurchase.isFree), remaining: e.remainingAmountCent || 0, expired: !!e.isExpired,
-    overdue: (e.installments || []).some(i => i && i.status === 'OVERDUE'), since: Math.min(...(e.installments || []).filter(i => i && i.status === 'OVERDUE').map(dueOf).filter(Boolean), Infinity),
-    bundle: e.bundlePurchaseId || null, at: Date.parse(e.createdAt || '') || null })); // v2.47 a bundle's money is on every course of it: counted once (see once())
+    overdue: (e.installments || []).some(i => i && i.status === 'OVERDUE'), odn: (e.installments || []).filter(i => i && i.status === 'OVERDUE').length, since: Math.min(...(e.installments || []).filter(i => i && i.status === 'OVERDUE').map(dueOf).filter(Boolean), Infinity),
+    bundle: e.bundlePurchaseId || null, at: Date.parse(e.createdAt || e.enrolledAt || '') || firstAt(e), lp: lastPaid(e) })); // v2.47 a bundle's money is on every course of it: counted once (see once())
   const once = (f) => { const seen = new Set(); return enr.reduce((a, e) => { if (e.bundle) { if (seen.has(e.bundle)) return a; seen.add(e.bundle); } return a + f(e); }, 0); };
   const since = Math.min(...enr.map(e => e.since), Infinity);
   const own = author && (u.enrollments || []).length !== undefined, debtOwn = once(e => (e.free ? 0 : e.remaining || 0));
   return { id: u.id, name: u.fullName || '', username: u.telegramUsername || null, phone: u.mobileNumber || null, overdue: own ? enr.filter(e => e.overdue).length : u.overdueInstallmentsCount || 0, debt: own ? debtOwn : (u.financialSummary || {}).debtCent || 0, currency: (u.financialSummary || {}).currency || (enr[0] && (u.enrollments[0] || {}).currency) || null,
-    allowed: u.installmentsAllowed !== false, since: Number.isFinite(since) ? since : null, paid: once(e => e.paid || 0), enr, tg: u.telegramChatId ? Number(u.telegramChatId) || null : null, joined: Date.parse(u.createdAt || '') || null };
+    allowed: u.installmentsAllowed !== false, odn: once(e => e.odn || 0), since: Number.isFinite(since) ? since : null, paid: once(e => e.paid || 0), enr, tg: u.telegramChatId ? Number(u.telegramChatId) || null : null, joined: Date.parse(u.createdAt || '') || null };
 }
 // the module running now and every module before it, per batch (only modules linked to a Nerdio course)
 function modulePairs() {
@@ -71,9 +75,14 @@ function modulePairs() {
 }
 // v2.47 students linked to their chat on the academy account («👥 العملاء»): reached by their Telegram id (no username / phone needed),
 // and the account keeps showing them by their code («KF226-014 محمد») when a phone has to be used
-function linkMap() { try { const C = require('./customers'); C.ensure(); return new Map(all('SELECT nerdio_id, tg_user, code, name, tg_user IN (SELECT user_id FROM tgc_chats) chat FROM cust WHERE nerdio_id IS NOT NULL AND (tg_user IS NOT NULL OR code IS NOT NULL)').map(c => [c.nerdio_id, { tg: c.tg_user, chat: !!c.chat, label: C.label(c) }])); } catch { return new Map(); } }
+function linkMap() { try { const C = require('./customers'); C.ensure(); return new Map(all('SELECT *, (tg_user IN (SELECT user_id FROM tgc_chats) OR tg_by IN (\'phone\',\'bot\')) chat FROM cust WHERE nerdio_id IS NOT NULL AND (tg_user IS NOT NULL OR code IS NOT NULL OR ban=1)').map(c => [c.nerdio_id, { tg: c.tg_user, chat: !!c.chat, label: C.label(c), ban: !!c.ban }])); } catch { return new Map(); } } // v2.47.1 the whole row: his name carries his state; ⛔ students get no group messages
 async function audience(kind, f = {}) {
-  const lm = linkMap(), st = (await module.exports.students()).map(s => { const l = lm.get(s.id); return l ? { ...s, tg_link: l.tg || null, tg_chat: l.chat, tg_label: l.label || null } : s; }); // (through exports so a test can stand in for Nerdio)
+  // v2.47.1 «📊 حالة العملاء»: a message to the students of one mark (or several), whoever we know (Nerdio's or the registration bot's)
+  if ((kind === 'custom' || kind === 'feedback') && f.states && f.states.length) { const C = require('./customers'), seen = new Set(), out = [];
+    for (const k of f.states) for (const c of C.stateRows(null, k)) { if (seen.has(c.id) || c.ban) continue; seen.add(c.id);
+      out.push({ id: c.nerdio_id || 'c' + c.id, name: c.name || c.reg_name || '', username: null, phone: c.phone || null, enr: [], tg_link: c.tg_user || null, tg_chat: !!(c.tg_user && (c.tg_by === 'phone' || c.tg_by === 'bot' || one('SELECT 1 x FROM tgc_chats WHERE user_id=?', c.tg_user))), tg_label: C.label(c) || null, info: {} }); }
+    return out; }
+  const lm = linkMap(), st = (await module.exports.students()).filter(s => !(lm.get(s.id) || {}).ban).map(s => { const l = lm.get(s.id); return l ? { ...s, tg_link: l.tg || null, tg_chat: l.chat, tg_label: l.label || null } : s; }); // (through exports so a test can stand in for Nerdio)
   if (kind === 'overdue') return st.filter(s => s.overdue > 0 || s.enr.some(e => e.overdue)).filter(s => !f.courses || s.enr.some(e => f.courses.includes(e.course))).map(s => ({ ...s, info: { amount: money(s.debt, s.currency), courses: s.enr.filter(e => e.remaining > 0).map(e => e.title).slice(0, 3) } }));
   if (kind === 'winback') { const out = [];
     // v2.41 paid in ANY earlier module of the batch (not only the one right before) and not in the current one

@@ -26,6 +26,9 @@ module.exports = function register(route) {
   route('PUT', '/api/customers/settings', async ({ u, body }) => { admin(u); return wrap(() => C().saveSettings(u, body || {})); });
   route('POST', '/api/customers/sync', async ({ u }) => { admin(u); return C().kick({ day: true }); });
   route('POST', '/api/customers/history', async ({ u, body }) => { admin(u); if (!u.owner_id) fail(403, 'لمالك المنصة بس'); return wrap(() => C().importHistory(u, body.rows)); });
+  // v2.47.1 «🎓 سنة دراسية جديدة»: first what would change, then (the admin confirms) every class number goes up a year with its students
+  route('GET', '/api/customers/year', async ({ u }) => { admin(u); return C().yearPlan(); });
+  route('POST', '/api/customers/year', async ({ u, body }) => { admin(u); return wrap(() => C().newYear(u, (body || {}).rows)); });
   route('GET', '/api/customers/by-nerdio/:nid', async ({ u, p }) => { staff(u); return wrap(async () => { const c = await C().fromNerdio(str(p.nid, 80)); if (!c) fail(404, 'الطالب مش موجود على نيرديو'); return C().card(c.id, u); }); });
   route('GET', '/api/customers', async ({ u, q }) => { staff(u); const s = str(q.q, 80); return s ? C().search(s, u, 50) : C().list(u, { filter: str(q.filter, 20) || 'all', batch: int(q.batch) }); });
   route('GET', '/api/customers/:id', async ({ u, p }) => { staff(u); return wrap(() => C().file(idOf(p), u)); });
@@ -36,5 +39,7 @@ module.exports = function register(route) {
     if (body.name != null && str(body.name, 60)) r = C().setName(u, id, body.name, 'dash');
     if (body.code != null && str(body.code, 30)) r = C().setCode(u, id, body.code, 'dash');
     if ('tg_user' in body) { if (!['admin', 'cs'].includes(u.role)) fail(403, 'لخدمة العملاء والأدمن'); r = C().setLink(u, id, body.tg_user || null, 'dash'); }
+    if ('unlink2' in body) { if (!['admin', 'cs'].includes(u.role)) fail(403, 'لخدمة العملاء والأدمن'); r = C().unlink2(u, id, body.unlink2, 'dash'); } // v2.47.1
+    if ('ban' in body) r = C().setBan(u, id, !!body.ban, body.ban_reason, 'dash'); // v2.47.1 ⛔
     return r || C().card(id, u); }); });
 };

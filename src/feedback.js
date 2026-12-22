@@ -81,7 +81,7 @@ async function alertOpen(f, again = false) {
   const bot = require('./bot'), by = D.one('SELECT name FROM users WHERE id=?', f.by) || {};
   const b = f.batch_id ? D.one('SELECT b.code, b.supervisor_id, b.coordinator_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.id=?', f.batch_id) : null;
   const ids = new Set([...D.all("SELECT id FROM users WHERE role='admin' AND active=1").map(x => x.id), ...handlers(), ...(b ? [b.supervisor_id, f.to_coord ? b.coordinator_id : null].filter(Boolean) : [])]);
-  const txt = `${again ? '⏰ لسه مفتوح: ' : ''}${CAT[f.category]} فيدباك #${f.id} من ${by.name || '—'}${b ? `\nالدفعة: ${b.code} · ${b.uni}` : ''}\n\n${preview(f)}\n\nاتعامل معاه وقفله من الداشبورد ← «الفيدباك».`; let sent = false;
+  const txt = `${again ? '⏰ لسه مفتوح: ' : ''}${CAT[f.category]} فيدباك #${f.id} من ${by.name || f.src || '—'}${b ? `\nالدفعة: ${b.code} · ${b.uni}` : ''}\n\n${preview(f)}\n\nاتعامل معاه وقفله من الداشبورد ← «الفيدباك».`; let sent = false;
   for (const id of ids) { const u = D.one('SELECT tg_id FROM users WHERE id=? AND active=1', id); if (u && u.tg_id) { await bot.send(u.tg_id, txt).catch(() => null); sent = true; } }
   if (!sent && bot.sendAdmin) await bot.sendAdmin(txt).catch(() => null);
 }
