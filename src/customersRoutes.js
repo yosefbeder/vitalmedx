@@ -1,0 +1,40 @@
+'use strict';
+// v2.47 routes for «👥 العملاء»: the students' codes, their file, the academy account's chats (read only), recommendations, settings.
+// Customer service, supervisors (their batches) and the admin. Phone numbers only for customer service and the admin.
+const D = require('./db');
+const { fail } = require('./actions');
+const int = v => (v == null || v === '' ? null : Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : null);
+const str = (v, n = 200) => (v == null ? '' : String(v).trim().slice(0, n));
+
+module.exports = function register(route) {
+  const C = () => require('./customers');
+  const staff = u => { if (!['admin', 'cs', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); };
+  const admin = u => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); };
+  const wrap = async fn => { try { return await fn(); } catch (e) { if (e.status) fail(e.status, e.message); throw e; } };
+  const idOf = p => int(p.id) || fail(404, 'مش موجود');
+
+  route('GET', '/api/customers/summary', async ({ u }) => { staff(u); return C().summary(u); });
+  route('GET', '/api/customers/recs', async ({ u, q }) => { if (!['admin', 'cs', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return C().recs(u, { day: /^\d{4}-\d{2}-\d{2}$/.test(q.day || '') ? q.day : null }); });
+  route('PATCH', '/api/customers/recs/:id', async ({ u, p, body }) => { if (!['admin', 'cs', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return wrap(() => C().recDecide(u, idOf(p), body.status === 'done' ? 'done' : 'skip')); });
+  route('POST', '/api/customers/recs/send', async ({ u }) => { admin(u); return wrap(async () => { D.run("INSERT INTO settings(key,value) VALUES('cust_rec_day',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", require('./logic').dayStr()); return C().recsMorning(); }); });
+  route('GET', '/api/customers/issues', async ({ u, q }) => { staff(u); return C().issues(u, { status: ['open', 'solved', 'info', 'old'].includes(q.status) ? q.status : null, cat: str(q.cat, 20) || null, batch: int(q.batch) }); });
+  route('PATCH', '/api/customers/issues/:id', async ({ u, p, body }) => { staff(u); return wrap(() => C().setIssue(u, idOf(p), str(body.status, 10))); });
+  route('GET', '/api/customers/insights', async ({ u }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'للأدمن والمشرف'); return C().insights(u); });
+  route('GET', '/api/customers/telegram', async ({ u }) => { admin(u); return C().tgStats(); });
+  route('GET', '/api/customers/chats', async ({ u, q }) => { if (!['admin', 'cs'].includes(u.role)) fail(403, 'لخدمة العملاء والأدمن'); return C().chatsUnlinked(str(q.q, 60)); });
+  route('GET', '/api/customers/settings', async ({ u }) => { admin(u); return C().settings(); });
+  route('PUT', '/api/customers/settings', async ({ u, body }) => { admin(u); return wrap(() => C().saveSettings(u, body || {})); });
+  route('POST', '/api/customers/sync', async ({ u }) => { admin(u); return C().kick({ day: true }); });
+  route('POST', '/api/customers/history', async ({ u, body }) => { admin(u); if (!u.owner_id) fail(403, 'لمالك المنصة بس'); return wrap(() => C().importHistory(u, body.rows)); });
+  route('GET', '/api/customers/by-nerdio/:nid', async ({ u, p }) => { staff(u); return wrap(async () => { const c = await C().fromNerdio(str(p.nid, 80)); if (!c) fail(404, 'الطالب مش موجود على نيرديو'); return C().card(c.id, u); }); });
+  route('GET', '/api/customers', async ({ u, q }) => { staff(u); const s = str(q.q, 80); return s ? C().search(s, u, 50) : C().list(u, { filter: str(q.filter, 20) || 'all', batch: int(q.batch) }); });
+  route('GET', '/api/customers/:id', async ({ u, p }) => { staff(u); return wrap(() => C().file(idOf(p), u)); });
+  route('POST', '/api/customers/:id/code', async ({ u, p }) => { staff(u); return wrap(() => C().makeCode(u, idOf(p), 'dash')); });
+  // ✏️ the code: another batch (a new code) / the name / a code typed by hand / the chat it belongs to
+  route('PATCH', '/api/customers/:id', async ({ u, p, body }) => { staff(u); const id = idOf(p); return wrap(() => {
+    let r = null; if (body.batch_id != null && body.batch_id !== '') r = C().setBatch(u, id, int(body.batch_id), 'dash');
+    if (body.name != null && str(body.name, 60)) r = C().setName(u, id, body.name, 'dash');
+    if (body.code != null && str(body.code, 30)) r = C().setCode(u, id, body.code, 'dash');
+    if ('tg_user' in body) { if (!['admin', 'cs'].includes(u.role)) fail(403, 'لخدمة العملاء والأدمن'); r = C().setLink(u, id, body.tg_user || null, 'dash'); }
+    return r || C().card(id, u); }); });
+};

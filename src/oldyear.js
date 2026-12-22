@@ -86,7 +86,7 @@ function bankReady() { // formatted sets → qbank (only answered, non-starred q
   for (const it of all('SELECT o.*, s.status sst FROM old_items o JOIN coll_sets s ON s.id=o.set_id WHERE o.banked=0 AND s.status IN (\'ready\',\'review\',\'published\')')) {
     const m = one('SELECT * FROM modules WHERE id=?', it.module_id); if (!m) continue; run('DELETE FROM qbank WHERE guide_id IS NULL AND lecture_id IS NULL AND module_id=? AND data LIKE ?', m.id, `%"old_item":${it.id}%`);
     for (const q of all('SELECT * FROM coll_items WHERE set_id=? AND star=0 AND answer IS NOT NULL', it.set_id)) { const opts = JSON.parse(q.options || '[]'); if (opts.length < 2 || !/^[A-H]$/.test(q.answer)) continue;
-      const sid = (one('SELECT id FROM subjects WHERE lower(name)=lower(?)', q.subject || '') || {}).id || null;
+      const sid = require('./subjmerge').canon((one('SELECT id FROM subjects WHERE lower(name)=lower(?)', q.subject || '') || {}).id) || null;
       run("INSERT INTO qbank(guide_id,lecture_id,batch_id,module_id,subject_id,kind,data,at) VALUES(NULL,?,?,?,?,'mcq',?,?)", q.lecture_id || null, m.batch_id, m.id, sid, JSON.stringify({ q: q.q, options: opts, answer: q.answer, why: '', old: true, old_item: it.id, subject_name: q.subject }), Date.now()); n++; }
     run('UPDATE old_items SET banked=1 WHERE id=?', it.id);
   }

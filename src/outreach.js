@@ -27,6 +27,7 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS stu_notes(id INTEGER PRIMARY KEY, nerdio_id TEXT NOT NULL, text TEXT NOT NULL, by INTEGER, at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS stu_notes_n ON stu_notes(nerdio_id);`);
   D.cur().exec('DELETE FROM tg_inbox WHERE tg_user IN (777000, 42777)'); // v2.41 drop any Telegram service message kept before (login codes)
+  for (const [c, t] of [['to_user', 'INTEGER'], ['to_name', 'TEXT']]) try { D.cur().exec(`ALTER TABLE out_msgs ADD COLUMN ${c} ${t}`); } catch { /* there */ } // v2.47 sent by the student's Telegram id (linked in «👥 العملاء»)
 }
 const cfg = () => ({ daily: Number(setting('out_daily') || 40), from: setting('out_from') || '10:00', to: setting('out_to') || '21:00', gap: [Number(setting('out_gap_min') || 60), Number(setting('out_gap_max') || 180)], offer: setting('out_offer') || '', on: setting('out_on') !== '0', wb_days: Math.max(14, Number(setting('out_wb_days') || 14)), od_days: Number(setting('out_od_days') || 3), noreply_days: Number(setting('out_noreply_days') || 3) });
 const mask = p => (p ? '…' + String(p).slice(-3) : null);
@@ -49,12 +50,14 @@ async function students() { // every student of this academy's Nerdio account, w
 const dueOf = i => Date.parse(i.dueDate || i.dueAt || i.date || '') || null;
 function studentOf(u, author) {
   if (author) u = { ...u, enrollments: (u.enrollments || []).filter(e => !e.course || !e.course.author || !e.course.author.id || e.course.author.id === author) }; // v2.44 another author's course never counts
-  const enr = (u.enrollments || []).map(e => ({ id: e.id, course: e.courseId, title: (e.course || {}).title || '', paid: e.amountPaidCent || 0, total: e.totalAmountCent || 0, free: !!e.isFree || !!e.forgivenAt, remaining: e.remainingAmountCent || 0, expired: !!e.isExpired,
-    overdue: (e.installments || []).some(i => i && i.status === 'OVERDUE'), since: Math.min(...(e.installments || []).filter(i => i && i.status === 'OVERDUE').map(dueOf).filter(Boolean), Infinity) }));
+  const enr = (u.enrollments || []).map(e => ({ id: e.id, course: e.courseId, title: (e.course || {}).title || '', paid: e.amountPaidCent || 0, total: e.totalAmountCent || 0, free: !!e.isFree || !!e.forgivenAt || !!(e.bundlePurchase && e.bundlePurchase.isFree), remaining: e.remainingAmountCent || 0, expired: !!e.isExpired,
+    overdue: (e.installments || []).some(i => i && i.status === 'OVERDUE'), since: Math.min(...(e.installments || []).filter(i => i && i.status === 'OVERDUE').map(dueOf).filter(Boolean), Infinity),
+    bundle: e.bundlePurchaseId || null, at: Date.parse(e.createdAt || '') || null })); // v2.47 a bundle's money is on every course of it: counted once (see once())
+  const once = (f) => { const seen = new Set(); return enr.reduce((a, e) => { if (e.bundle) { if (seen.has(e.bundle)) return a; seen.add(e.bundle); } return a + f(e); }, 0); };
   const since = Math.min(...enr.map(e => e.since), Infinity);
-  const own = author && (u.enrollments || []).length !== undefined, debtOwn = enr.reduce((a, e) => a + (e.free ? 0 : e.remaining || 0), 0);
+  const own = author && (u.enrollments || []).length !== undefined, debtOwn = once(e => (e.free ? 0 : e.remaining || 0));
   return { id: u.id, name: u.fullName || '', username: u.telegramUsername || null, phone: u.mobileNumber || null, overdue: own ? enr.filter(e => e.overdue).length : u.overdueInstallmentsCount || 0, debt: own ? debtOwn : (u.financialSummary || {}).debtCent || 0, currency: (u.financialSummary || {}).currency || (enr[0] && (u.enrollments[0] || {}).currency) || null,
-    allowed: u.installmentsAllowed !== false, since: Number.isFinite(since) ? since : null, paid: enr.reduce((a, e) => a + (e.paid || 0), 0), enr };
+    allowed: u.installmentsAllowed !== false, since: Number.isFinite(since) ? since : null, paid: once(e => e.paid || 0), enr, tg: u.telegramChatId ? Number(u.telegramChatId) || null : null, joined: Date.parse(u.createdAt || '') || null };
 }
 // the module running now and every module before it, per batch (only modules linked to a Nerdio course)
 function modulePairs() {
@@ -66,8 +69,11 @@ function modulePairs() {
   }
   return out;
 }
+// v2.47 students linked to their chat on the academy account («👥 العملاء»): reached by their Telegram id (no username / phone needed),
+// and the account keeps showing them by their code («KF226-014 محمد») when a phone has to be used
+function linkMap() { try { const C = require('./customers'); C.ensure(); return new Map(all('SELECT nerdio_id, tg_user, code, name, tg_user IN (SELECT user_id FROM tgc_chats) chat FROM cust WHERE nerdio_id IS NOT NULL AND (tg_user IS NOT NULL OR code IS NOT NULL)').map(c => [c.nerdio_id, { tg: c.tg_user, chat: !!c.chat, label: C.label(c) }])); } catch { return new Map(); } }
 async function audience(kind, f = {}) {
-  const st = await module.exports.students(); // (through exports so a test can stand in for Nerdio)
+  const lm = linkMap(), st = (await module.exports.students()).map(s => { const l = lm.get(s.id); return l ? { ...s, tg_link: l.tg || null, tg_chat: l.chat, tg_label: l.label || null } : s; }); // (through exports so a test can stand in for Nerdio)
   if (kind === 'overdue') return st.filter(s => s.overdue > 0 || s.enr.some(e => e.overdue)).filter(s => !f.courses || s.enr.some(e => f.courses.includes(e.course))).map(s => ({ ...s, info: { amount: money(s.debt, s.currency), courses: s.enr.filter(e => e.remaining > 0).map(e => e.title).slice(0, 3) } }));
   if (kind === 'winback') { const out = [];
     // v2.41 paid in ANY earlier module of the batch (not only the one right before) and not in the current one
@@ -117,7 +123,7 @@ const KIND_L = { overdue: 'الأقساط المتأخرة', winback: 'ما جد
 const gapDays = kind => kind === 'winback' ? Math.max(14, Number(setting('out_wb_days') || 14)) : kind === 'overdue' ? Math.max(1, Number(setting('out_od_days') || 3)) : 1;
 const recent = kind => new Set(all("SELECT student FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE c.kind=? AND (m.sent_at>? OR (m.status='queued' AND c.status IN ('running','paused')))", kind, Date.now() - gapDays(kind) * 86400e3).map(x => x.student));
 async function preview(kind, f = {}) {
-  ensure(); const aud = await audience(kind, f), reach = aud.filter(s => s.username || s.phone), r = rng(Date.now());
+  ensure(); const aud = await audience(kind, f), reach = aud.filter(s => s.username || s.phone || s.tg_chat), r = rng(Date.now());
   const dup = recent(kind);
   const fresh = reach.filter(s => !dup.has(s.id));
   return { kind, label: KIND_L[kind], gap_days: gapDays(kind), total: aud.length, reachable: reach.length, no_contact: aud.length - reach.length, recent: reach.length - fresh.length, will_send: fresh.length,
@@ -128,8 +134,8 @@ async function create(u, kind, f = {}) {
   if (!await TU.ready()) throw err('حساب تليجرام الأكاديمية مش متسجل دخول. ادخل عليه من الإعدادات الأول');
   const aud = await audience(kind, f), dup = recent(kind);
   const T = Date.now(), id = Number(run('INSERT INTO out_camps(kind,title,message,offer,filter,status,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)', kind, f.title || KIND_L[kind], kind === 'custom' || kind === 'feedback' ? String(f.message).slice(0, 3000) : null, kind === 'winback' ? (f.offer ?? cfg().offer) || null : null, JSON.stringify(f), 'running', u ? u.id : null, T).lastInsertRowid);
-  let n = 0, nc = 0; for (const s of aud) { if (dup.has(s.id)) continue; const reach = s.username || s.phone; if (!reach) nc++;
-    run('INSERT INTO out_msgs(camp_id,student,name,username,phone,info,status) VALUES(?,?,?,?,?,?,?)', id, s.id, s.name, s.username, s.phone, JSON.stringify(s.info || {}), reach ? 'queued' : 'no_tg'); n++; }
+  let n = 0, nc = 0; for (const s of aud) { if (dup.has(s.id)) continue; const reach = s.username || s.phone || s.tg_chat; if (!reach) nc++;
+    run('INSERT INTO out_msgs(camp_id,student,name,username,phone,info,status,to_user,to_name) VALUES(?,?,?,?,?,?,?,?,?)', id, s.id, s.name || null, s.username || null, s.phone || null, JSON.stringify(s.info || {}), reach ? 'queued' : 'no_tg', s.tg_link || null, s.tg_label || null); n++; }
   D.audit && u && D.audit(u.id, 'outreach_create', { id, kind, n });
   return { id, queued: n - nc, no_contact: nc };
 }
@@ -150,7 +156,7 @@ async function sendNext() {
   const m = one("SELECT m.*, c.kind, c.message, c.offer FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE m.status='queued' AND c.status='running' ORDER BY c.id, m.id LIMIT 1"); if (!m) return false;
   const last = (one("SELECT text FROM out_msgs WHERE status='sent' ORDER BY sent_at DESC LIMIT 1") || {}).text;
   const text = compose(m.kind, m, m, rng(m.id + ':' + Date.now()), last); if (!text) { run("UPDATE out_msgs SET status='failed', error='empty' WHERE id=?", m.id); return true; }
-  try { const r = await TU.send(m.username ? '@' + m.username : m.phone, text, m.name);
+  try { const r = await TU.send(m.username ? '@' + m.username : m.phone, text, m.to_name || m.name, m.to_user); // v2.47 his Telegram id first (linked), then @username / phone
     run("UPDATE out_msgs SET status='sent', text=?, tg_user=?, sent_at=? WHERE id=?", text, r.user_id || null, Date.now(), m.id);
   } catch (e) {
     if (e.status === 429) { set('out_next', Date.now() + Math.max(600, e.wait || 3600) * 1000); try { require('./health').log('outreach', e.message); } catch { /* */ } return false; }

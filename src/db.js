@@ -183,6 +183,8 @@ if (!db.prepare("SELECT 1 FROM settings WHERE key='notes_from'").get()) { const 
 db.exec(`CREATE TABLE IF NOT EXISTS lecture_parts(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL, n INTEGER NOT NULL, file_id TEXT NOT NULL, uid TEXT, at INTEGER NOT NULL, UNIQUE(lecture_id, n));
   CREATE TABLE IF NOT EXISTS price_req(id INTEGER PRIMARY KEY, lecture_id INTEGER NOT NULL, doctor_id INTEGER NOT NULL, price REAL NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', decided_by INTEGER, decided_at INTEGER, final_price REAL, final_reason TEXT, at INTEGER NOT NULL);`);
 for (const r of db.prepare("SELECT id FROM users WHERE link_code LIKE 'OW-%'").all()) db.prepare('UPDATE users SET link_code=? WHERE id=?').run(vmCode(), r.id); // owners link to the bot like everyone
+addCol('subjects', 'merged_into', 'INTEGER'); // v2.47 two names for the same subject (Genetics / Genitics) merged into one: the old name points to the one kept
+addCol('batches', 'batch_no', 'TEXT'); // v2.47 the batch's number in the public channels (KF226, UQ47…): the start of every student's code
 // v2.46.12 faster pages: indexes on what every page filters by (made once, cheap)
 for (const x of ['lec_sent ON lectures(sent_at)', 'lec_bsent ON lectures(batch_id, sent_at)', 'tk_st ON tickets(status, batch_id)', 'tk_batch ON tickets(batch_id, created_at)', 'lf_recv ON lfiles(received_at)', 'audit_user ON audit(user_id, at)', 'pl_lec ON price_log(lecture_id)']) { try { db.exec('CREATE INDEX IF NOT EXISTS ' + x); } catch { /* the table is made later */ } }
 }

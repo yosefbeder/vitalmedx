@@ -2894,7 +2894,8 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
           await admin.req('POST', '/api/subjects', { name: 'Cardiolgy 2611' }).then(() => ok(false, 'similar'), e => ok(e.status === 409 && /شبهها/.test(e.message || JSON.stringify(e.body || {})), 'v2.46.11 a subject like one that exists → warned'));
           const sx = (await admin.req('POST', '/api/subjects', { name: 'Cardiolgy 2611', force: '1' })).id; A1(() => DB.run('UPDATE lectures SET subject_id=? WHERE id=?', sx, d1.id));
           ok((await admin.req('GET', '/api/subjects/similar')).groups.some(g => g.some(s => s.id === sk) && g.some(s => s.id === sx)), 'v2.46.11 the look-alike subjects are listed for merging');
-          await admin.req('POST', '/api/subjects/merge', { keep: sk, drop: sx }); ok(!A1(() => DB.one('SELECT 1 x FROM subjects WHERE id=?', sx)) && A1(() => DB.one('SELECT subject_id FROM lectures WHERE id=?', d1.id)).subject_id === sk, 'v2.46.11 merged: the lectures move to the kept subject');
+          await admin.req('POST', '/api/subjects/merge', { keep: sk, drop: sx }); { const gone = A1(() => DB.one('SELECT * FROM subjects WHERE id=?', sx)); ok(gone && gone.active === 0 && gone.merged_into === sk && !(await admin.req('GET', '/api/subjects/similar')).groups.some(g => g.some(s => s.id === sx)) && A1(() => DB.one('SELECT subject_id FROM lectures WHERE id=?', d1.id)).subject_id === sk, 'v2.46.11 merged: the lectures move to the kept subject (v2.47 the old name stays hidden, pointing to the kept one)');
+            ok(A1(() => require(path.join(root, 'src/subjmerge')).canonRow(DB.one('SELECT * FROM subjects WHERE id=?', sx))).id === sk, 'v2.47 the old name lands on the kept subject'); }
           await walaa.req('POST', '/api/subjects/merge', { keep: sk, drop: sk }).then(() => ok(false, 'walaa merge'), e => ok(e.status === 403, 'v2.46.11 only the admin / supervisor merges'));
           A1(() => DB.run('DELETE FROM subjects WHERE id=?', sk));
           // 9) the doctor's points: no «ملف الأسئلة 0/0», its weight is not lost
@@ -3119,11 +3120,15 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       await walaa.req('GET', '/api/ai/guide-costs').then(() => ok(false), e => ok(e.status === 403, 'costs: owner only'));
       const big = fs.statSync(ga.pub_path).size; ok(big < 3e6, 'platform copy stays small (light watermark)');
       // --- the academy's Telegram account (fake container), the «Nerdio» folder, messages to students
-      const TGU = []; let inboxRows = [];
+      const TGU = []; let inboxRows = []; const TGD = { chats: [], groups: [], hist: {} }; // v2.47 the academy account's chats (read only)
       const tgu = http.createServer((req, res) => { const ch = []; req.on('data', c => ch.push(c)); req.on('end', () => { const b = ch.length ? JSON.parse(Buffer.concat(ch).toString()) : {}; const p0 = req.url.split('?')[0]; TGU.push({ p: p0, b, key: req.headers['x-key'] }); res.setHeader('content-type', 'application/json');
         if (p0 === '/status') return res.end(JSON.stringify({ ok: true, authorized: true, me: { id: 1, name: 'Med-x Academy', username: 'medxacademy' } }));
         if (p0 === '/send') return /nouser/.test(b.to) ? (res.statusCode = 404, res.end(JSON.stringify({ ok: false, code: 'not_found' }))) : res.end(JSON.stringify({ ok: true, user_id: 777000 + TGU.filter(x => x.p === '/send').length, msg_id: 5 }));
         if (p0 === '/inbox') { const r = inboxRows; inboxRows = []; return res.end(JSON.stringify({ ok: true, rows: r })); }
+        if (p0 === '/dialogs') return res.end(JSON.stringify({ ok: true, chats: TGD.chats, groups: TGD.groups }));
+        if (p0 === '/history') { const qs = new URL(req.url, 'http://x').searchParams, uid = Number(qs.get('user_id')), after = Number(qs.get('after') || 0), last = Number(qs.get('last') || 0), ms = (TGD.hist[uid] || []).filter(m => last || m.id > after); return res.end(JSON.stringify({ ok: true, msgs: last ? ms.slice(-last) : ms })); }
+        if (p0 === '/chat/stats') return res.end(JSON.stringify({ ok: true, members: 150, days: [{ day: '2026-12-20', msgs: 30, senders: 12, views: 0 }, { day: '2026-12-21', msgs: 10, senders: 4, views: 0 }] }));
+        if (p0 === '/contact/name') return res.end(JSON.stringify({ ok: true, user_id: b.user_id || 990777 }));
         if (p0 === '/channel/create') return res.end(JSON.stringify({ ok: true, id: 1000 + TGU.filter(x => x.p === '/channel/create').length, access_hash: 1 }));
         if (p0 === '/stats') return res.end(JSON.stringify({ ok: true, members: 200, posts: (b.ids || []).map((id, i) => ({ id, views: 100 + i * 50, forwards: i, reactions: 5 + i, voters: null })) }));
         return res.end(JSON.stringify({ ok: true, msg_id: 9, count: (b.channel_ids || []).length })); }); });
@@ -3250,6 +3255,123 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       const nr = await cs.req('GET', '/api/outreach-noreply'); ok(nr.rows.some(r => r.name === 'Nouf Badr' && /300 ريال/.test(r.late) && r.sent >= 1), 'v2.41 sheet of late students who don\'t answer (late, since when, paid before, messages)');
       await sup.req('POST', '/api/students/installments', { all: true, allowed: false }).then(() => ok(false), e => ok(e.status === 403, 'v2.46.8 blocking installments is customer service\'s (not the supervisor)'));
       const ba = await A1(() => ORm.setInstallments(aU, ORm.noReply().rows.map(r => r.id), false)); ok(ba.done >= 1 && (await cs.req('GET', '/api/outreach-noreply')).rows.find(r => r.id === 's1').blocked, 'v2.41 block installments for all of them at once');
+      { // ===== v2.47 «👥 العملاء»: codes, linking, the academy account read (only), the student's file, recommendations, the registration bot =====
+        const CU = require('../src/customers'), T0 = Date.now(), D1 = 864e5; process.env.VMX_TGC_GAP = '0';
+        A1(() => { CU.ensure(); DB.run("INSERT INTO settings(key,value) VALUES('cust_on','0') ON CONFLICT(key) DO UPDATE SET value='0'"); for (const t of ['cust', 'cust_old', 'cust_seq', 'cust_log', 'tgc_chats', 'tgc_issues', 'tgc_groups', 'cust_recs']) DB.run(`DELETE FROM ${t}`); }); // the server's own nightly run stays out of the way; the students the CS-bot tests above opened are cleared
+        const cNew = A1(() => DB.all("SELECT id FROM modules WHERE nerdio_course_id='C-NEW'")); A1(() => DB.run("UPDATE modules SET nerdio_course_id=NULL WHERE nerdio_course_id='C-NEW'"));
+        const bno = code => A1(() => DB.one('SELECT batch_no FROM batches WHERE code=?', code)).batch_no;
+        ok(bno('1-1') === 'KF226' && bno('1-4') === 'KF223' && bno('N1-1') === 'NUR227' && bno('2-2') === 'UQ46' && bno('2-3') === 'UQ45' && bno('4-3') === 'MJ16' && !bno('1-0'), 'v2.47 the batch numbers we know are filled in (only where the university matches)');
+        ok(!bno('N3-1'), 'v2.47 an unknown batch stays without a number');
+        await admin.req('PATCH', `/api/batches/${b11.id}`, { batch_no: 'UQ46' }).then(() => ok(false, 'dup batch no'), e => ok(e.status === 400, 'v2.47 a batch number is never on two batches'));
+        await admin.req('PUT', '/api/customers/settings', { batch_nos: [{ id: b11.id, batch_no: 'kf 2 2 6' }] }); ok(bno('1-1') === 'KF226', 'v2.47 a batch number typed any way is cleaned');
+        await admin.req('PUT', '/api/customers/settings', { batch_nos: [{ id: b11.id, batch_no: '2KF' }] }).then(() => ok(false, 'bad no'), e => ok(e.status === 400, 'v2.47 a batch number starts with a letter'));
+        const mNowC = A1(() => DB.one("SELECT * FROM modules WHERE nerdio_course_id='C-NOW'")), mOldC = A1(() => DB.one("SELECT * FROM modules WHERE nerdio_course_id='C-OLD'"));
+        ok(mNowC && mNowC.batch_id === b11.id && mOldC && mOldC.batch_id === b11.id, 'v2.47 test modules in 1-1');
+        const o1 = ORm.students; ORm.students = async () => [
+          { id: 's101', name: 'Mohamed Ali', phone: '+966511000101', tg: 880101, joined: T0 - 200 * D1, paid: 50000, debt: 0, overdue: 0, currency: 'SAR', enr: [{ course: 'C-NOW', title: 'CVS', paid: 30000, at: T0 - 10 * D1 }, { course: 'C-OLD', title: 'Old', paid: 20000, at: T0 - 100 * D1 }] },
+          { id: 's102', name: 'Sara Hasan', phone: '0511000102', joined: T0 - 100 * D1, paid: 10000, debt: 20000, overdue: 1, currency: 'SAR', enr: [{ course: 'C-NOW', title: 'CVS', paid: 10000, remaining: 20000, overdue: true, at: T0 - 20 * D1 }] },
+          { id: 's103', name: 'Omar X', phone: '+966511000103', joined: T0 - 50 * D1, paid: 0, debt: 0, overdue: 0, currency: 'SAR', enr: [] },
+          { id: 's104', name: 'Lina Y', phone: '+201011000104', joined: T0 - 300 * D1, paid: 20000, debt: 0, overdue: 0, currency: 'SAR', enr: [{ course: 'C-OLD', title: 'Old', paid: 20000, at: T0 - 120 * D1 }] }];
+        const docX = A1(() => Number(DB.run("INSERT INTO users(name,email,pass,role,active,created_at) VALUES('د. حمدي الشرقاوي','sharq247@test.app','x','doctor',0,?)", T0).lastInsertRowid));
+        TGD.chats = [{ user_id: 880101, name: 'Mohamed', username: 'moh101', top_id: 3, last_at: T0 - 2 * D1 }, { user_id: 880102, name: 'سارة', phone: '966511000102', contact: true, top_id: 1, last_at: T0 - 2 * D1 }, { user_id: 880105, name: 'Unknown', top_id: 1, last_at: T0 - 30 * 36e5 }];
+        TGD.groups = [{ chat_id: -100777, title: 'دفعة KF226 العامة', type: 'group', members: 150 }];
+        TGD.hist = { 880101: [{ id: 1, out: 0, text: 'السلام عليكم، الفيديو مش شغال عندي من امبارح', at: T0 - 3 * D1 }, { id: 2, out: 1, text: 'هنحلها', at: T0 - 3 * D1 + 36e5 }, { id: 3, out: 0, text: 'د. الشرقاوي شرحه ممتاز جدا ربنا يكرمه', at: T0 - 2 * D1 }],
+          880102: [{ id: 1, out: 0, text: 'بكام الاشتراك في المديول الجديد؟', at: T0 - 2 * D1 }], 880105: [{ id: 1, out: 0, text: 'رقمي 0511000103 ومش عارف ادخل الحساب', at: T0 - 30 * 36e5 }] };
+        const tgu0 = TGU.length, sy = await A1(() => CU.syncAll({ day: true, budget: 60e3 })), cu = id => A1(() => DB.one('SELECT * FROM cust WHERE nerdio_id=?', id));
+        ok(sy.students === 4 && sy.codes === 3 && cu('s104').code === 'KF226-001' && cu('s101').code === 'KF226-002' && cu('s102').code === 'KF226-003' && !cu('s103').code, 'v2.47 a code per student by his batch\'s number, the oldest first; no batch → no code ' + JSON.stringify(sy));
+        ok(cu('s101').tg_user === 880101 && cu('s101').tg_by === 'nerdio' && cu('s102').tg_user === 880102 && cu('s102').tg_by === 'contact' && cu('s103').tg_user === 880105 && cu('s103').tg_by === 'chat_phone', 'v2.47 linked: Nerdio\'s Telegram id → the chat\'s phone → a phone typed in the chat');
+        const names = TGU.slice(tgu0).filter(x => x.p === '/contact/name'); ok(names.some(x => x.b.user_id === 880101 && x.b.first_name === 'KF226-002' && x.b.last_name === 'Mohamed') && names.some(x => x.b.first_name === 'KF226-003'), 'v2.47 the academy account shows them as «KF226-002 Mohamed»');
+        ok(!TGU.slice(tgu0).some(x => ['/send', '/reply', '/read'].includes(x.p)), 'v2.47 reading the account sends nothing and marks nothing as read');
+        const iss = A1(() => DB.all('SELECT * FROM tgc_issues ORDER BY id'));
+        ok(iss.some(i => i.user_id === 880101 && i.cat === 'problem' && i.topic === 'video' && i.status === 'solved') && iss.some(i => i.user_id === 880101 && i.doctor_id === docX && i.tone === 'pos' && i.status === 'info'), 'v2.47 a problem answered (and not raised again) is solved; praise of a doctor is kept');
+        ok(iss.some(i => i.user_id === 880102 && i.cat === 'inquiry' && i.status === 'open') && iss.some(i => i.user_id === 880105 && i.cat === 'problem' && i.topic === 'login' && i.cust_id === cu('s103').id), 'v2.47 an inquiry without an answer stays open; the problem knows its student');
+        ok(A1(() => DB.one('SELECT batch_id, members FROM tgc_groups WHERE chat_id=-100777')).batch_id === b11.id, 'v2.47 a group with the batch number in its name is linked to the batch');
+        // the nightly sync never undoes what a person changed
+        A1(() => CU.setName(aU, cu('s101').id, 'محمد علي', 'dash')); await A1(() => CU.syncStudents()); ok(cu('s101').name === 'محمد علي' && cu('s101').m_name === 1, 'v2.47 a name changed by hand (✋) stays after the nightly sync');
+        // the dashboard
+        const sm = await cs.req('GET', '/api/customers/summary'); ok(sm.students === 4 && sm.coded === 3 && sm.nocode === 1 && sm.no_batch_no.some(b => b.code === 'N3-1'), 'v2.47 summary: students, codes, the batches without a number');
+        const f1 = await cs.req('GET', '/api/customers?q=KF226-002'); ok(f1.length === 1 && f1[0].phone === '+966511000101' && /wa\.me\/966511000101/.test(f1[0].wa || ''), 'v2.47 search by code → customer service sees the phone + WhatsApp');
+        const f2 = await sup.req('GET', '/api/customers?q=0511000102'); ok(f2.length === 1 && f2[0].code === 'KF226-003' && !/511000102/.test(JSON.stringify(f2)), 'v2.47 search by phone; the supervisor never sees the number');
+        await walaa.req('GET', '/api/customers/summary').then(() => ok(false, 'walaa'), e => ok(e.status === 403, 'v2.47 batch followers have no customers page'));
+        const nc = await cs.req('GET', '/api/customers?filter=nocode'); ok(nc.length === 1 && nc[0].name === 'Omar X' && nc[0].wa, 'v2.47 the list of students without a code (with WhatsApp)');
+        const fl = await admin.req('GET', '/api/customers/' + cu('s101').id); ok(fl.code === 'KF226-002' && fl.issues.length >= 2 && fl.log.some(l => l.what === 'name') && fl.tg.url === 'https://t.me/moh101', 'v2.47 the student\'s file: code, problems, who changed what ' + JSON.stringify({ c: fl.code, i: fl.issues.length, l: fl.log.map(x => x.what), u: fl.tg && fl.tg.url }));
+        const flm = await A1(() => CU.file(cu('s101').id, aU)); ok(flm.msgs && flm.msgs.length === 3 && flm.msgs[0].text.includes('الفيديو'), 'v2.47 the file shows his last messages on the academy account (read only)');
+        await cs.req('PATCH', '/api/customers/' + cu('s102').id, { code: 'KF226-002' }).then(() => ok(false, 'dup code'), e => ok(e.status === 400, 'v2.47 a code is never given twice'));
+        // 🔎 كود طالب on the customer-service bot
+        tgCalls.length = 0; await cm({ text: '🔎 كود طالب' }); await cm({ text: 'KF226-003' }); ok(said(/KF226-003/) && said(/Sara Hasan/) && said(/تليجرام: «سارة»/) && tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes('cs:ce:' + cu('s102').id)), 'v2.47 «🔎 كود طالب»: the code → the student, his chat, ✏️ edit');
+        tgCalls.length = 0; await cm({ text: '🔎 كود طالب' }); await cm({ text: '0511000101' }); ok(said(/KF226-002/), 'v2.47 the phone → his code');
+        await cc('cs:ck:' + cu('s102').id); tgCalls.length = 0; await cm({ text: 'kf226-777' }); ok(cu('s102').code === 'KF226-777' && cu('s102').m_code === 1 && A1(() => DB.one("SELECT * FROM cust_old WHERE code='KF226-003'")), 'v2.47 a code typed by hand (the old one kept)');
+        tgCalls.length = 0; await cm({ text: '🔎 كود طالب' }); await cm({ text: 'KF226-003' }); ok(said(/KF226-003 قديم، اتغيّر لـ KF226-777/), 'v2.47 the old code still finds him');
+        const b22 = A1(() => DB.one("SELECT * FROM batches WHERE code='2-2'")); await cc(`cs:cbb:${cu('s102').id}-${b22.id}`); ok(cu('s102').code === 'UQ46-001' && cu('s102').batch_id === b22.id && cu('s102').m_batch === 1, 'v2.47 another batch → a new code by its number');
+        tgCalls.length = 0; await cc('cs:cg:' + cu('s103').id); ok(said(/مالوش دفعة/) && tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes(`cs:cbb:${cu('s103').id}-${b11.id}`)), 'v2.47 «🆔 اعمله كود» without a batch → pick the batch');
+        await cc(`cs:cbb:${cu('s103').id}-${b11.id}`); ok(/^KF226-00\d$/.test(cu('s103').code || ''), 'v2.47 then the code');
+        tgCalls.length = 0; await cc('cs:u:NU1'); ok(said(/🆔 KF226-/) && A1(() => DB.one("SELECT code FROM cust WHERE nerdio_id='NU1'")).code, 'v2.47 «✏️ تعديل مستخدم» shows his code too (made if missing)');
+        // recommendations: one per student a day, to customer service, ✅ / ⏭, then what happened
+        const rs = A1(() => CU.buildRecs('2099-01-01')), rk = id => rs.find(r => r.cust_id === cu(id).id);
+        ok(rk('s102') && rk('s102').kind === 'unanswered' && rk('s103') && rk('s103').kind === 'unanswered' && rk('s104') && rk('s104').kind === 'not_renewed' && !rk('s101') && rs.every(r => r.owner === 'cs' && /معاك فريق/.test(r.msg)), 'v2.47 morning recommendations: who, why, a formal message ' + JSON.stringify(rs.map(r => [r.cust_id, r.kind])));
+        ok(rs.filter(r => r.cust_id === cu('s102').id).length === 1, 'v2.47 one recommendation per student a day');
+        tgCalls.length = 0; for (const r of rs) await A1(() => CU.sendRec(r)); const rmsg = tgCalls.find(c => /ترشيح #/.test(c.body.text || '') && /cs:r:d:/.test(JSON.stringify(c.body.reply_markup || {}))); ok(rmsg && /إنت اللي تقرر/.test(rmsg.body.text) && !/\+966/.test(rmsg.body.text), 'v2.47 sent on the customer-service bot with ✅ / ⏭ (information only, no phone)');
+        await cc(`cs:r:d:${rk('s104').id}`); ok(A1(() => DB.one('SELECT status FROM cust_recs WHERE id=?', rk('s104').id)).status === 'done', 'v2.47 ✅ اتعمل');
+        A1(() => { DB.run('UPDATE cust_recs SET done_at=? WHERE id=?', T0 - D1, rk('s104').id); DB.run("UPDATE cust SET last_paid_at=? WHERE nerdio_id='s104'", T0 - 36e5); CU.outcomes(); }); ok(A1(() => DB.one('SELECT outcome FROM cust_recs WHERE id=?', rk('s104').id)).outcome === 'subscribed', 'v2.47 then: he subscribed');
+        // a group message goes by the linked Telegram id (no username / phone needed)
+        A1(() => { DB.run("UPDATE settings SET value='0' WHERE key='out_next'"); DB.run("UPDATE settings SET value='500' WHERE key='out_daily'"); DB.run("INSERT INTO settings(key,value) VALUES('out_daily','500') ON CONFLICT(key) DO UPDATE SET value='500'"); });
+        const pv2 = await A1(() => ORm.preview('custom', { message: 'أهلًا {name}', courses: ['C-OLD'] })); ok(pv2.reachable >= 2, 'v2.47 linked students count as reachable');
+        const cp2 = await A1(() => ORm.create(aU, 'custom', { message: 'أهلًا {name}', courses: ['C-OLD'] })), om = A1(() => DB.all('SELECT * FROM out_msgs WHERE camp_id=?', cp2.id));
+        ok(om.some(m => m.student === 's101' && m.to_user === 880101 && m.to_name === 'KF226-002 محمد'), 'v2.47 queued with his Telegram id and his code name');
+        A1(() => DB.run("UPDATE out_msgs SET status='skipped' WHERE status='queued' AND camp_id<>?", cp2.id)); const s0 = TGU.length; for (let i = 0; i < 3; i++) { A1(() => DB.run("UPDATE settings SET value='0' WHERE key='out_next'")); await A1(() => ORm.sendNext()); }
+        ok(TGU.slice(s0).some(x => x.p === '/send' && x.b.user_id === 880101), 'v2.47 sent by his Telegram id');
+        ORm.students = o1;
+        // the registration bot: name → his own phone → batch → code
+        await admin.req('PUT', '/api/bots/reg', { token: '777333:' + 'R'.repeat(35) }); const rb = DB.core.prepare('SELECT * FROM reg_bots WHERE aid=1').get(); ok(rb && rb.username, 'v2.47 the registration bot linked');
+        let rn = 1; const ru = (o, from = 990001) => fetch(`http://127.0.0.1:${PORT}/tg/rg/1/${rb.secret}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': rb.secret }, body: JSON.stringify({ update_id: rn++, ...o }) }).then(() => sleep(250));
+        const rm = (o, from = 990001) => ru({ message: { message_id: rn, chat: { id: from, type: 'private' }, from: { id: from }, date: 1, ...o } }, from);
+        tgCalls.length = 0; await rm({ text: '/start' }); ok(said(/اكتب اسمك الكامل/), 'v2.47 the bot asks the name');
+        await rm({ text: 'Khaled Nour' }); ok(tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes('request_contact')), 'v2.47 then «📱 شارك رقمي»');
+        tgCalls.length = 0; await rm({ contact: { user_id: 990002, phone_number: '966511000199' } }); ok(said(/لازم تشارك رقمك إنت/), 'v2.47 someone else\'s number is refused');
+        tgCalls.length = 0; await rm({ contact: { user_id: 990001, phone_number: '966511000199' } }); const kb = tgCalls.find(c => /rg:b:/.test(JSON.stringify(c.body.reply_markup || {}))); ok(kb && JSON.stringify(kb.body.reply_markup).includes(`rg:b:${b11.id}`), 'v2.47 not on Nerdio yet → he picks his batch');
+        tgCalls.length = 0; await ru({ callback_query: { id: 'rq', from: { id: 990001 }, data: `rg:b:${b11.id}`, message: { message_id: 5, chat: { id: 990001 } } } }); await sleep(300);
+        const kc = A1(() => DB.one("SELECT * FROM cust WHERE reg_at IS NOT NULL AND phone_t='511000199'")); ok(kc && /^KF226-\d{3}$/.test(kc.code) && kc.tg_user === 990001 && kc.tg_by === 'bot' && said(new RegExp('كودك: ' + kc.code)), 'v2.47 registered: his code, linked to his own Telegram');
+        tgCalls.length = 0; await rm({ text: '/start' }); ok(said(/إنت متسجل بالفعل/), 'v2.47 registered once');
+        // insights / Telegram numbers / history import / settings
+        const ins = await admin.req('GET', '/api/customers/insights'); ok(ins.doctors.some(d => d.doctor_id === docX && d.pos >= 1) && ins.batches.some(b => b.id === b11.id && b.members === 150 && b.groups.length === 1), 'v2.47 doctors in the students\' words, batch groups');
+        const tgs = await admin.req('GET', '/api/customers/telegram'); ok(tgs.chats === 3 && tgs.asked === 1 && tgs.waiting >= 2, 'v2.47 Telegram numbers: chats, inquiries, waiting for an answer');
+        await cs.req('GET', '/api/customers/telegram').then(() => ok(false, 'cs tg'), e => ok(e.status === 403, 'v2.47 the Telegram numbers are the admin\'s'));
+        const hi = await admin.req('POST', '/api/customers/history', { rows: [{ phone: '+201011000104', ly_mods: 2, ly_paid: 900 }, { phone: '0000' }] }); ok(hi.updated === 1 && hi.not_found === 1 && A1(() => CU.loyal(DB.one("SELECT * FROM cust WHERE nerdio_id='s104'"))), 'v2.47 last year\'s history → ⭐ loyal');
+        ok(/\[العملاء\] \d+ طالب/.test(A1(() => CU.reportText(T0 - D1, T0 + D1))), 'v2.47 a line in the daily report');
+        // ===== v2.47 revisions: an exempted batch / module never warns =====
+        const b42 = A1(() => DB.one("SELECT * FROM batches WHERE code='4-2'")), mx = A1(() => Number(DB.run("INSERT INTO modules(batch_id,name,status,term,ord,created_at) VALUES(?,?,'open','first',1,?)", b42.id, 'Exempt Mod', T0).lastInsertRowid));
+        A1(() => DB.run('INSERT INTO module_exams(module_id,date,title,created_at) VALUES(?,?,?,?)', mx, require('../src/logic').dayStr(T0 + 2 * D1), 'mid', T0));
+        const ea = () => A1(() => require('../src/logic').batchRows({ role: 'admin', id: 0 }).find(b => b.id === b42.id)).exam_alert;
+        ok(ea() === true, 'v2.47 a batch with an exam and no revisions warns'); A1(() => DB.run("UPDATE batches SET rev_mode='none' WHERE id=?", b42.id)); ok(ea() === false, 'v2.47 exempted: no «مفيش مراجعات»');
+        ok(!A1(() => require('../src/modules').batchIssues(b42.id)).some(x => /المراجعات/.test(x.text)), 'v2.47 exempted: not in the batch\'s issues');
+        await A1(() => require('../src/modules').tick()); ok(!A1(() => DB.one("SELECT 1 x FROM alert_log WHERE key LIKE 'mx:' || (SELECT id FROM module_exams WHERE module_id=?) || ':%'", mx)), 'v2.47 exempted: no «finish the revisions» message before the exam');
+        ok((await admin.req('GET', '/api/exams')).find(e => e.module_id === mx).no_rev === true, 'v2.47 the exams page shows it exempted');
+        A1(() => { DB.run("UPDATE batches SET rev_mode=NULL WHERE id=?", b42.id); DB.run('UPDATE modules SET no_rev=1 WHERE id=?', mx); }); ok(ea() === false, 'v2.47 an exempted module: no warning either');
+        A1(() => DB.run('UPDATE modules SET no_rev=0 WHERE id=?', mx)); ok(ea() === true, 'v2.47 back on: warned again');
+        A1(() => DB.run("UPDATE module_exams SET coord_done_at=? WHERE module_id=?", T0, mx)); ok(ea() === false, 'v2.47 «✅ المراجعات خلصت» for this exam → no «مفيش مراجعات»'); A1(() => DB.run('UPDATE module_exams SET coord_done_at=NULL WHERE module_id=?', mx));
+        const dR = A1(() => DB.one("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY id")).id, lR = A1(() => Number(DB.run("INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,module_id,video_at) VALUES(?,?,?,?,'theory','new','Revesion of the module',0,?,1,?,?)", DB.nextId('lectures'), b42.id, dR, b42.coordinator_id, T0 - D1, mx, T0 - 36e5).lastInsertRowid));
+        ok(ea() === false, 'v2.47 a revision explained (even sent as a lecture named «Revesion…», even with no second file) → no warning');
+        ok(!/«ابعت مراجعة»|>ابعت مراجعة</.test(fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8')), 'v2.47 the bell\'s button opens the exams page (it never looked like it sends anything)');
+        A1(() => DB.run('DELETE FROM lectures WHERE id=?', lR));
+        // ===== v2.47 a lecture uploaded on Nerdio by hand («✅ اترفعت») never goes up a second time; nothing on Nerdio is ever deleted =====
+        { const NEm = require('../src/nerdio'), lU = A1(() => Number(DB.run("INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,video_file,video_at,video_ok_at,q_at,q_ok_at,uploaded_at,uploaded_by,up_dash) VALUES(?,?,?,?,'theory','new','Hand uploaded 247',0,?,1,'VF247',?,?,?,?,?,?,1)", DB.nextId('lectures'), b11.id, dR, b11.coordinator_id, T0, T0, T0, T0, T0, T0, aU.id).lastInsertRowid));
+          A1(() => { NEm.ensure(); DB.run('INSERT OR IGNORE INTO nerdio_jobs(lecture_id,created_at) VALUES(?,?)', lU, T0); }); const jU = A1(() => DB.one('SELECT * FROM nerdio_jobs WHERE lecture_id=?', lU)), nx0 = nxCalls.length;
+          ok(await A1(() => NEm.push(jU)) === true && /اترفعت بالإيد/.test(A1(() => DB.one('SELECT error FROM nerdio_jobs WHERE id=?', jU.id)).error) && nxCalls.length === nx0, 'v2.47 uploaded by hand → no second copy on Nerdio');
+          A1(() => { DB.run('DELETE FROM nerdio_jobs WHERE lecture_id=?', lU); DB.run('DELETE FROM lectures WHERE id=?', lU); }); }
+        ok(!fs.readdirSync(path.join(__dirname, '..', 'src')).some(f => /delete:contents/.test(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8'))), 'v2.47 the platform never deletes a lecture\'s content on Nerdio');
+        A1(() => { DB.run('DELETE FROM module_exams WHERE module_id=?', mx); DB.run('DELETE FROM modules WHERE id=?', mx); });
+        // ===== v2.47 doctors: one order everywhere (the batch's own list first), never changed by itself; look-alike subjects merged keep the order =====
+        const docs2 = A1(() => DB.all("SELECT id, name FROM users WHERE role='doctor' AND active=1 ORDER BY id LIMIT 2")), sj = A1(() => Number(DB.run("INSERT INTO subjects(name,active,created_at) VALUES('Hepatology 247',1,?)", T0).lastInsertRowid));
+        A1(() => { for (const [i, d] of docs2.entries()) DB.run("INSERT OR REPLACE INTO doctor_subjects(doctor_id,subject_id,level,status,rank,created_at) VALUES(?,?,'good','approved',?,?)", d.id, sj, i + 1, T0); AC.ensure(); AC.setMapping(b11.id, sj, [docs2[1].id, docs2[0].id]); });
+        const cg = await admin.req('GET', `/api/subjects/${sj}/candidates`), cb = await admin.req('GET', `/api/subjects/${sj}/candidates?batch_id=${b11.id}`);
+        ok(cg.doctors[0].id === docs2[0].id && cb.src === 'batch' && cb.doctors[0].id === docs2[1].id && cb.doctors[0].role === 'الأساسي', 'v2.47 adding a lecture: the batch\'s own order (not the subject\'s general one)');
+        const sjB = A1(() => Number(DB.run("INSERT INTO subjects(name,active,created_at) VALUES('Hepatolgy 247',1,?)", T0).lastInsertRowid)); A1(() => AC.setMapping(b11.id, sjB, [docs2[0].id]));
+        ok((await admin.req('GET', '/api/subjects/similar')).groups.some(g => g.some(x => x.id === sj) && g.some(x => x.id === sjB)), 'v2.47 a typo of a subject is listed with it');
+        await admin.req('POST', '/api/subjects/merge', { keep: sj, drop: sjB }); const mp = A1(() => DB.all('SELECT doctor_id FROM batch_doctors WHERE batch_id=? AND subject_id=? ORDER BY ord', b11.id, sj)).map(x => x.doctor_id);
+        ok(mp.join() === [docs2[1].id, docs2[0].id].join() && A1(() => DB.one('SELECT merged_into FROM subjects WHERE id=?', sjB)).merged_into === sj, 'v2.47 merged: the batch keeps the order you set; the old name points to the kept one');
+        ok(A1(() => require('../src/subjmerge').canon(sjB)) === sj && !fs.readFileSync(path.join(__dirname, '..', 'src', 'autocoord.js'), 'utf8').includes('setMapping(f.batch_id, sid, [did, ...cur])'), 'v2.47 the platform never changes the order you set by itself');
+        A1(() => { DB.run('DELETE FROM batch_doctors WHERE subject_id IN (?,?)', sj, sjB); DB.run('DELETE FROM doctor_subjects WHERE subject_id IN (?,?)', sj, sjB); DB.run('DELETE FROM subjects WHERE id IN (?,?)', sj, sjB); for (const x of cNew) DB.run("UPDATE modules SET nerdio_course_id='C-NEW' WHERE id=?", x.id); });
+      }
       NXM.read = oRead; NXM.change = oChange; NXM.connected = oConn; NXM.course = oCourse;
       // --- last year's module: same file → no new explanation, changed → the differences; Nerdio-only lectures are known
       const OY = require('../src/oldyear');

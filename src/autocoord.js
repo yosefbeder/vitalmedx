@@ -178,13 +178,14 @@ async function onFile(f, opts = {}) {
 }
 /* ---------------- v2.42 the platform learns from the team ---------------- */
 function learnStep(step, suggested, decision, u, f) { try { require('./docindex').ensure(); run('INSERT INTO cmp_decisions(ref,other,pct,suggested,decision,step,by_id,at) VALUES(?,?,?,?,?,?,?,?)', f ? 'f' + f.id : '', null, null, suggested, decision, step, u ? u.id : null, Date.now()); } catch (e) { console.error('learn', e.message); } }
-// the doctor picked at the start: the suggestion kept or changed. Picked the same other doctor twice for a subject of a batch → he becomes the main doctor of it
+// the doctor picked at the start: the suggestion kept or changed. v2.47 picked the same other doctor twice → the supervisor is told once; the order he set never changes by itself
 function learnDoctor(u, f, j, d, did) {
   learnStep('doctor', 'main', d.main && Number(d.main) === Number(did) ? 'main' : 'other', u, f);
-  try { if (!d.main || Number(d.main) === Number(did)) return; const sid = f.subject_id || (f.subject_name ? (one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id : null); if (!sid) return;
+  try { if (!d.main || Number(d.main) === Number(did)) return; const sid = f.subject_id || (f.subject_name ? require('./subjmerge').canon((one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id) : null); if (!sid) return;
     const last = all("SELECT j.data, j.result FROM ac_jobs j JOIN lfiles lf ON lf.id=j.lfile_id WHERE j.kind='docpick' AND j.status='done' AND j.batch_id=? AND (lf.subject_id=? OR lower(lf.subject_name)=lower(?)) ORDER BY j.id DESC LIMIT 2", f.batch_id, sid, subjName(sid));
-    const nm = uname(did); if (last.length === 2 && last.every(x => String(x.result || '').includes(nm))) { const cur = all('SELECT doctor_id FROM batch_doctors WHERE batch_id=? AND subject_id=? ORDER BY ord', f.batch_id, sid).map(x => x.doctor_id).filter(x => x !== did);
-      setMapping(f.batch_id, sid, [did, ...cur]); tell(f.batch_id, `🧠 اتعلمت: ${dr(nm)} بقى الدكتور الأساسي لمادة ${subjName(sid)} في الدفعة دي (اخترته مرتين ورا بعض). تقدر تغيّره من فريق المتابعة ← الدفعات والدكاترة.`).catch(() => null); } } catch (e) { console.error('learn doctor', e.message); }
+    const nm = uname(did); if (last.length === 2 && last.every(x => String(x.result || '').includes(nm))) {
+      // v2.47 what the admin set stays as it is: the platform only says so (it never changes the order by itself)
+      const k = `learn:${f.batch_id}:${sid}:${did}`; if (!one('SELECT 1 FROM alert_log WHERE key=?', k)) { run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', k, Date.now()); deciders(f.batch_id).forEach(x => require('./bot').send(x.tg_id, `💡 مادة ${subjName(sid)} في دفعة ${(batch(f.batch_id) || {}).code || ''}: الفريق اختار ${dr(nm)} بدل الأساسي مرتين ورا بعض.\nالترتيب اللي انت حاطه زي ما هو. لو عايزه يبقى الأساسي، غيّره من «👨‍⚕️ الدكاترة لكل مادة».`).catch(() => null)); } } } catch (e) { console.error('learn doctor', e.message); }
 }
 /* ---------------- v2.42 compare by content (current files → last year → Nerdio), gate before anything else ---------------- */
 const cmpOn = () => setting('cmp_v2') !== '0';
@@ -351,7 +352,7 @@ const confirmOn = () => setting('doctor_confirm') !== '0';
 async function askDoctor(f) {
   if (!confirmOn()) return; f = one('SELECT * FROM lfiles WHERE id=?', f.id) || f; if (f.doc_ok) return;
   if (one("SELECT 1 FROM ac_jobs WHERE kind='docpick' AND lfile_id=? AND status='pending'", f.id)) return;
-  const b = batch(f.batch_id), sid = f.subject_id || (f.subject_name ? (one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id : null);
+  const b = batch(f.batch_id), sid = f.subject_id || (f.subject_name ? require('./subjmerge').canon((one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id) : null);
   const { main, rest } = candidates(f.batch_id, sid), subj = sid ? subjName(sid) : (f.subject_name || 'من غير مادة'), opts = [main, ...rest].filter(Boolean).slice(0, 6);
   const j = job('docpick', f.batch_id, { main: main && main.id, options: opts.map(x => x.id) }, { lfile_id: f.id, key: `docpick:${f.id}` }); if (!j) return;
   const av = x => x.ok ? `متاح · ${x.avail.open} مفتوحة` : whyNot(x.avail, '').trim() || 'مش متاح';
@@ -366,7 +367,7 @@ async function assign(f, opts = {}) {
   if (f.type === 'unknown') { run('UPDATE lfiles SET team_go_at=NULL, team_go_by=NULL WHERE id=?', f.id); return tellAll(f.batch_id, `❓ الملف ${f.id} «${f.clean_title || f.title || ''}» جاهز بس نوعه «مش عارف». افتحه من الملفات الواردة ← ✏️ تعديل ← اختار النوع (نظري / عملي / مراجعة)، وبعدين «كمّل تلقائي».`); } // v2.46.15 never a guessed kind
   if (f.doc_ok) { run('UPDATE lfiles SET wait_doc=NULL WHERE id=?', f.id); const d = one("SELECT id FROM users WHERE id=? AND role='doctor' AND active=1", f.doc_ok); if (d) return sendTo(f, d.id, { why: 'الدكتور اللي اتأكد في الأول' }); }
   else if (confirmOn() && !opts.direct) { run('UPDATE lfiles SET wait_doc=1 WHERE id=?', f.id); if (!one("SELECT 1 FROM ac_jobs WHERE kind='docpick' AND lfile_id=? AND status='pending'", f.id)) await askDoctor(f); return; } // waits for the confirmation
-  const b = batch(f.batch_id), sid = f.subject_id || (f.subject_name ? (one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id : null);
+  const b = batch(f.batch_id), sid = f.subject_id || (f.subject_name ? require('./subjmerge').canon((one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id) : null);
   const { main, rest } = candidates(f.batch_id, sid), subj = sid ? subjName(sid) : (f.subject_name || 'من غير مادة');
   if (main && main.ok) return sendTo(f, main.id, { why: 'الدكتور الأساسي للمادة' });
   const alt = main ? rest.find(x => x.ok) : null; // v2.46.10 the backup in order; nobody set → the team picks (no random doctor)
@@ -1030,7 +1031,7 @@ async function prepManual(lid, files, uid) {
   return { ok: true, guide: g ? g.id : null };
 }
 // v2.45 «🚀 الفريق يكمّلها»: a file in any batch (also the manual ones): the doctor is chosen (or the suggested one), and the rest is automatic (clean → questions / explanation → review as set → to the doctor)
-const sidOf = f => f.subject_id || (f.subject_name ? (one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id : null);
+const sidOf = f => f.subject_id || (f.subject_name ? require('./subjmerge').canon((one('SELECT id FROM subjects WHERE lower(name)=lower(?)', f.subject_name) || {}).id) : null);
 // v2.46 learned: the team chose the same doctor (instead of the suggested one) 2+ times for this subject in this batch → he is the suggestion now
 function learnedDoctor(bid, sid) { ensure(); const r = one(`SELECT to_id, COUNT(*) n FROM ld_changes WHERE kind='doctor' AND batch_id=? AND ${sid ? 'subject_id=?' : 'subject_id IS NULL'} AND at>? GROUP BY to_id ORDER BY n DESC, MAX(at) DESC LIMIT 1`, ...(sid ? [bid, sid] : [bid]), Date.now() - 120 * L.DAY); return r && r.n >= 2 && one("SELECT 1 x FROM users WHERE id=? AND role='doctor' AND active=1", r.to_id) ? r : null; }
 // v2.46.5 the subjects to choose from for a batch: its doctors' subjects, its modules', what it was taught

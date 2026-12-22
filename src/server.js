@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.46.25';
+const VERSION = '2.47.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -288,6 +288,7 @@ route('PATCH', '/api/batches/:id', async ({ u, body, p }) => {
   if (u.role === 'admin') {
     for (const [k, f] of [['year', v => str(v, 40)], ['code', v => str(v, 20)], ['supervisor_id', int], ['coordinator_id', int], ['expected_subs', int], ['active', int]])
       if (k in body) run(`UPDATE batches SET ${k}=? WHERE id=?`, f(body[k]), id);
+    if ('batch_no' in body) { try { require('./customers').setBatchNo(id, body.batch_no); } catch (e) { fail(e.status || 400, e.message); } } // v2.47 the batch's number (KF226…): the start of its students' codes
   }
   return { ok: true };
 });
@@ -1441,12 +1442,17 @@ route('POST', '/api/subject-requests/:id', async ({ u, p, body }) => { try { ret
 route('GET', '/api/subject-requests', async ({ u }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); return require('./subjreq').pending(); });
 route('DELETE', '/api/my-subjects/:sid', async ({ u, p }) => { need(u, 'doctor'); run('DELETE FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', u.id, int(p.sid)); return { ok: true }; });
 // who should take a lecture of this subject: ranked + availability
-route('GET', '/api/subjects/:id/candidates', async ({ u, p }) => {
+route('GET', '/api/subjects/:id/candidates', async ({ u, p, q }) => {
   if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح');
-  const rows = all("SELECT ds.doctor_id id, COALESCE(ds.staff_level, ds.level) level, ds.rank, u.name, u.tg_id FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.subject_id=? AND ds.status='approved' AND u.active=1 ORDER BY COALESCE(ds.rank, 999), u.name", int(p.id));
-  const out = rows.map(r => { const a = L.docAvail(r.id); return { id: r.id, name: r.name, level: r.level, rank: r.rank, linked: !!r.tg_id, suspended: !!a.suspended, today: a.today, left: Math.max(0, a.cap - a.today), ...(u.owner_id ? { cap: a.cap } : {}), late: a.late, open: a.open, leave: a.leave ? { to: a.leave.to_day, reason: a.leave.reason } : null, reduced: a.reduced ? { to: a.reduced.to_day, ...(u.owner_id ? { cap: a.cap } : {}) } : null, free: !a.leave && !a.full && !a.suspended }; });
-  const best = out.find(x => x.free && !x.late) || out.find(x => x.free) || null;
-  return { doctors: out, suggested: best && best.id };
+  const bid = int(q.batch_id); let rows, src = 'subject';
+  // v2.47 one order everywhere: the batch's own list («👨‍⚕️ الدكاترة لكل مادة») first, then the subject's general order — the same as the leaders' files and the team bot
+  if (bid && canBatch(u, bid)) { const AC = require('./autocoord'); AC.ensure(); const c = AC.candidates(bid, int(p.id)), lv = id => (one('SELECT COALESCE(staff_level, level) l FROM doctor_subjects WHERE doctor_id=? AND subject_id=?', id, int(p.id)) || {}).l || null;
+    rows = (c.main ? [c.main, ...c.rest] : []).map(x => ({ id: x.id, name: x.name, level: lv(x.id), rank: null, tg_id: (one('SELECT tg_id FROM users WHERE id=?', x.id) || {}).tg_id, role: x.role })); if (one('SELECT 1 x FROM batch_doctors WHERE batch_id=? AND subject_id=?', bid, int(p.id))) src = 'batch'; }
+  if (!rows) rows = all("SELECT ds.doctor_id id, COALESCE(ds.staff_level, ds.level) level, ds.rank, u.name, u.tg_id FROM doctor_subjects ds JOIN users u ON u.id=ds.doctor_id WHERE ds.subject_id=? AND ds.status='approved' AND u.active=1 ORDER BY COALESCE(ds.rank, 999), u.name", int(p.id));
+  const out = rows.map(r => { const a = L.docAvail(r.id); return { id: r.id, name: r.name, level: r.level, rank: r.rank, linked: !!r.tg_id, suspended: !!a.suspended, today: a.today, left: Math.max(0, a.cap - a.today), ...(u.owner_id ? { cap: a.cap } : {}), late: a.late, open: a.open, leave: a.leave ? { to: a.leave.to_day, reason: a.leave.reason } : null, reduced: a.reduced ? { to: a.reduced.to_day, ...(u.owner_id ? { cap: a.cap } : {}) } : null, free: !a.leave && !a.full && !a.suspended, role: r.role || null }; });
+  // v2.47 the suggestion is the one you set (the main), unless he can't today → the next one in YOUR order
+  const best = out.find(x => x.free) || null;
+  return { doctors: out, suggested: best && best.id, src };
 });
 
 /* ---------------- leave / fewer lectures requests ---------------- */
@@ -1641,6 +1647,7 @@ route('GET', '/api/bots', async ({ u }) => {
     { kind: 'leaders', name: 'بوت الليدرز', what: 'الليدرز (والفريق) يبعتوا المحاضرات والجداول والرسايل والفيدباك', bot: LD.botOf(D.aid()).username || null, can: true },
     { kind: 'cs', name: 'بوت خدمة العملاء (للفريق)', what: 'لخدمة العملاء والمشرفين: حالة محاضرة، تعديل مستخدم على نيرديو (ريست جهاز، باسورد، إضافة لمديول، تأجيل أقساط، منع التقسيط)، لينك مديول، الرسائل الثابتة، سؤال للدكتور', bot: require('./csbot').botOf(D.aid()).username || null, can: true },
     { kind: 'feedback', name: 'بوت الفيدباك', what: 'الطلبة يبعتوا رأيهم ومشاكلهم', bot: FB.botOf(D.aid()).username || null, can: true },
+    { kind: 'reg', name: 'بوت تسجيل الطلبة', what: 'الطالب يكتب اسمه ويشارك رقمه، فياخد كوده (زي KF226-014) ومحادثته على حساب الأكاديمية تتسمّى بيه', bot: require('./customers').regBotOf(D.aid()).username || null, can: true }, // v2.47
   ];
   if (owner) { try { const c = require('./bank').cfg(); out.push({ kind: 'recruit', name: 'بوت التقديم للدكاترة', what: 'الدكاترة الجداد يقدّموا ويبعتوا عيناتهم (من غير اسم الأكاديمية)', bot: c.bot_username || null, can: true }); } catch { /* no bank */ } }
   return { bots: out, account: await require('./tguser').status() };
@@ -1652,6 +1659,7 @@ route('PUT', '/api/bots/:kind', async ({ u, p, body }) => {
   if (k === 'leaders') return go(() => LD.setBot(D.aid(), t));
   if (k === 'cs') return go(() => require('./csbot').setBot(D.aid(), t));
   if (k === 'feedback') return go(() => FB.setBot(D.aid(), t));
+  if (k === 'reg') return go(() => require('./customers').setRegBot(D.aid(), t)); // v2.47
   if (k === 'recruit') { needOwner(u); return go(() => require('./bank').setBot(t)); }
   fail(400, 'بوت غير معروف');
 });
@@ -1689,6 +1697,7 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
 });
 require('./v240Routes')(route); // v2.40 guide instructions, model per university, costs
 require('./v240Ops')(route); // v2.40 Telegram account, outreach, CS bot, last-year modules
+require('./customersRoutes')(route); // v2.47 «👥 العملاء»
 require('./v242Routes')(route);
 require('./v243Routes')(route); require('./v244Routes')(route); require('./v245Routes')(route); // v2.45 revisions every 3 lectures, batch automatic settings
 require('./ncareRoutes')(route); // v2.44.1 «دكاترة Nerdio» (owner only)
@@ -1738,6 +1747,13 @@ const server = http.createServer(async (req, res) => {
       if (!b.token || csm[2] !== b.secret || req.headers['x-telegram-bot-api-secret-token'] !== b.secret) return send(res, 404, 'not found');
       const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}'); send(res, 200, { ok: true });
       return timed('🤖 بوت خدمة العملاء', CSB.onUpdate(Number(csm[1]), upd)).catch(e => console.error('cs update', e));
+    }
+    const rgm = /^\/tg\/rg\/(\d+)\/([a-f0-9]{48})$/.exec(pathname); // v2.47 the students' registration bot
+    if (rgm) {
+      const CU = require('./customers'), b = CU.regBotOf(Number(rgm[1]));
+      if (!b.token || rgm[2] !== b.secret || req.headers['x-telegram-bot-api-secret-token'] !== b.secret) return send(res, 404, 'not found');
+      const upd = JSON.parse((await readBody(req)).toString('utf8') || '{}'); send(res, 200, { ok: true });
+      return timed('🤖 بوت تسجيل الطلبة', CU.regUpdate(Number(rgm[1]), upd)).catch(e => console.error('reg update', e));
     }
     const ab = /^\/tg\/a(\d+)\/([A-Za-z0-9_-]{16,})$/.exec(pathname);
     if (ab) {

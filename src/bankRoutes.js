@@ -92,7 +92,7 @@ module.exports = function register(route) {
       const uid = D.withAcademy(a.id, () => D.tx(() => {
         const code = A.linkCode(); const r = D.run('INSERT INTO users(name,email,pass,role,phone,whatsapp,tg_username,link_code,created_at) VALUES(?,?,?,?,?,?,?,?,?)', d.name, email, A.hash(pass), 'doctor', d.phone, d.wa, d.tg_user, code, Date.now());
         const id = Number(r.lastInsertRowid); D.run('INSERT INTO doctors(user_id,price_theory,price_practical,price_revision,capacity) VALUES(?,?,?,?,?)', id, 0, 0, 0, d.daily || 3);
-        for (const sn of J(d.subjects)) { const s = D.one('SELECT id FROM subjects WHERE name=?', sn); if (s) D.run("INSERT OR IGNORE INTO doctor_subjects(doctor_id,subject_id,status,created_at) VALUES(?,?,'approved',?)", id, s.id, Date.now()); }
+        for (const sn of J(d.subjects)) { const s = require('./subjmerge').canonRow(D.one('SELECT * FROM subjects WHERE name=?', sn)); if (s) D.run("INSERT OR IGNORE INTO doctor_subjects(doctor_id,subject_id,status,created_at) VALUES(?,?,'approved',?)", id, s.id, Date.now()); }
         return id;
       }));
       const lc = D.withAcademy(a.id, () => (D.one('SELECT link_code FROM users WHERE id=?', uid) || {}).link_code);

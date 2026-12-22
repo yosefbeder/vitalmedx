@@ -37,8 +37,8 @@ async function tg(method, body) {
 }
 const say = (chat, text, extra = {}) => tg('sendMessage', { chat_id: chat, text: L.toEn(String(text)).slice(0, 4000), ...extra });
 const ik = rows => ({ reply_markup: { inline_keyboard: rows } });
-const M = { lec: '📚 حالة محاضرة', stu: '✏️ تعديل مستخدم', link: '🔗 لينك مديول', fixed: '📋 الرسائل الثابتة', q: '❓ سؤال للدكتور', x: '✖️ إلغاء' };
-const menu = () => ({ reply_markup: { keyboard: [[{ text: M.stu }, { text: M.link }], [{ text: M.fixed }, { text: M.x }]], resize_keyboard: true, is_persistent: true } }); // v2.46.8 Nerdio things only; «حالة محاضرة» and «سؤال للدكتور» are on the team bot
+const M = { lec: '📚 حالة محاضرة', stu: '✏️ تعديل مستخدم', link: '🔗 لينك مديول', fixed: '📋 الرسائل الثابتة', q: '❓ سؤال للدكتور', code: '🔎 كود طالب', x: '✖️ إلغاء' };
+const menu = () => ({ reply_markup: { keyboard: [[{ text: M.stu }, { text: M.code }], [{ text: M.link }, { text: M.fixed }], [{ text: M.x }]], resize_keyboard: true, is_persistent: true } }); // v2.47 «🔎 كود طالب» // v2.46.8 Nerdio things only; «حالة محاضرة» and «سؤال للدكتور» are on the team bot
 const ROLES = ['cs', 'admin', 'supervisor'];
 const staffOf = chat => one(`SELECT * FROM users WHERE tg_id=? AND active=1 AND role IN (${ROLES.map(() => '?').join(',')})`, String(chat), ...ROLES);
 const st = chat => one('SELECT * FROM cs_staff WHERE tg_id=?', String(chat));
@@ -107,9 +107,13 @@ async function onUpdate(aid, upd) {
     if (text === M.stu) { setStep(chat, 'phone'); return say(chat, 'اكتب رقم الطالب (أي شكل: 05… أو +966… أو 01…):'); }
     if (text === M.link) { setStep(chat, 'link'); return say(chat, 'اكتب كود المديول أو اسمه (مثلًا 2.2.3 أو 223 أو circulatory):'); }
     if (text === M.fixed) return fixedMenu(chat);
+    if (text === M.code) { setStep(chat, 'code_q'); return say(chat, '🔎 اكتب رقم الطالب، أو كوده (زي KF226-014)، أو اسمه:'); } // v2.47
     const body = text || m.caption || '';
     if (!step || step === 'confirm') { const B = require('./bot'), tc = B.codeOf(text); if (tc) { const r = B.ticketCard(u, tc); if (r) return say(chat, r.text); } } // v2.46.2 «#200» → that question / problem from the start
     if (step === 'phone' && text) return phoneIn(chat, u, text);
+    if (step === 'code_q' && text) return codeSearch(chat, u, text); // v2.47 the student's code, both ways
+    if (step === 'cust_name' && text) return custEdit(chat, u, d.cid, C => C.setName(u, d.cid, text, 'bot'));
+    if (step === 'cust_code' && text) return custEdit(chat, u, d.cid, C => C.setCode(u, d.cid, text, 'bot'));
     if (step === 'lec' && (m.document || m.photo)) return lectureByFile(chat, u, d, m); // v2.44 the file itself
     if (step === 'lec' && text) return lectureAnswer(chat, u, d, text);
     if (step === 'q' && body) return questionSave(chat, u, d, body);
@@ -134,6 +138,15 @@ async function onCb(q) {
     case 'b': return pickModule(chat, u, d.for, Number(v));
     case 'm': { const mid = Number(v) || null; setStep(chat, d.for, { ...d, module_id: mid }); return say(chat, d.for === 'q' ? 'اكتب سؤال الطالب (واسم المحاضرة لو السؤال عليها):' : 'اكتب اسم المحاضرة (بأي شكل، مش لازم مظبوط):'); }
     case 'u': return showStudent(chat, u, v);
+    case 'cu': return custCard(chat, u, Number(v)); // v2.47 the student's code card
+    case 'cg': return custEdit(chat, u, Number(v), C => C.makeCode(u, Number(v), 'bot'));
+    case 'ce': return say(chat, '✏️ تعديل الكود · اختار:', ik([[{ text: '🔁 غيّر الدفعة (كود جديد)', callback_data: `cs:cb:${v}` }], [{ text: '✍️ غيّر الاسم', callback_data: `cs:cn:${v}` }], [{ text: '⌨️ اكتب الكود بإيدك', callback_data: `cs:ck:${v}` }], [{ text: '⬅️ رجوع', callback_data: `cs:cu:${v}` }]]));
+    case 'cb': { const bs = myBatches(u).map(b => one('SELECT id, code, batch_no FROM batches WHERE id=?', b.id)).filter(b => b && b.batch_no); if (!bs.length) return say(chat, 'مفيش دفعات ليها رقم لسه. الأدمن يحط أرقام الدفعات من «👥 العملاء» ← الإعدادات.', menu());
+      const rows = []; for (let i = 0; i < bs.length; i += 2) rows.push(bs.slice(i, i + 2).map(b => ({ text: `${b.code} · ${b.batch_no}`, callback_data: `cs:cbb:${v}-${b.id}` }))); return say(chat, '🎓 الدفعة الجديدة؟ (الكود هيتغير لكود جديد بالدفعة دي، والقديم بيفضل متسجل)', ik(rows)); }
+    case 'cbb': { const [cid, bid] = v.split('-').map(Number); return custEdit(chat, u, cid, C => C.setBatch(u, cid, bid, 'bot')); }
+    case 'cn': setStep(chat, 'cust_name', { cid: Number(v) }); return say(chat, '✍️ اكتب الاسم الصح:');
+    case 'ck': setStep(chat, 'cust_code', { cid: Number(v) }); return say(chat, '⌨️ اكتب الكود (حروف إنجليزي وأرقام، زي KF226-014):');
+    case 'r': { const [a, id] = v.split(':'); try { const r = require('./customers').recDecide(u, Number(id), a === 'd' ? 'done' : 'skip'); if (q.message) await tg('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }); return say(chat, r.msg); } catch (e) { return say(chat, '⚠️ ' + e.message); } } // v2.47 a recommendation
     case 'dv': return confirmAsk(chat, u, d, 'dev', '📱 أعمل ريست للجهاز للطالب ده؟ هيقدر يفتح من جهاز جديد.');
     case 'pw': return confirmAsk(chat, u, d, 'pw', '🔑 أعمل باسورد جديد للطالب ده؟ الباسورد القديم هيقف، وهبعتلك الجديد هنا تبعته له.');
     case 'ib': return confirmAsk(chat, u, d, d.allowed ? 'block' : 'allow', d.allowed ? '🚫 أمنع التقسيط عن الطالب ده؟ (هيقدر يشترك كاش بس)' : '✅ أرجّع التقسيط للطالب ده؟');
@@ -217,8 +230,41 @@ async function showStudent(chat, u, id, nu0) {
   const enr = x.enr.filter(e => !e.expired).slice(0, 8).map(e => `• ${e.title}${e.free ? ' (مجاني)' : ` · دفع ${money(e.paid, x.currency)} من ${money(e.total, x.currency)}`}${e.remaining > 0 ? ` · باقي ${money(e.remaining, x.currency)}` : ''}${e.overdue ? ' ⚠️ متأخر' : ''}`);
   const txt = `👤 ${nu.fullName || ''}\n📞 ${nu.mobileNumber || '—'}\n💳 ${x.debt > 0 ? `عليه ${money(x.debt, x.currency)}${x.overdue ? ` (${x.overdue} قسط متأخر)` : ''}` : 'مفيش عليه فلوس'} · التقسيط: ${x.allowed ? 'مسموح' : 'ممنوع'}\n📱 أجهزة: ${(nu.sessions || []).length}\n\n📚 المديولات:\n${enr.join('\n') || '—'}${riskText(rs, nu.id)}`;
   const boss = ['admin', 'cs'].includes(u.role), inst = instText(nu); // v2.46.8 Nerdio things (block installments…) are customer service's
-  return say(chat, txt + inst, ik([[{ text: '📱 ريست الجهاز', callback_data: 'cs:dv' }, { text: '🔑 باسورد جديد', callback_data: 'cs:pw' }], [{ text: '➕ إضافة لمديول', callback_data: 'cs:add' }, { text: '⏳ مهلة / ترحيل أقساط', callback_data: 'cs:pp' }],
-    [...(boss ? [{ text: x.allowed ? '🚫 منع التقسيط' : '✅ رجّع التقسيط', callback_data: 'cs:ib' }] : []), { text: '📝 ملاحظة', callback_data: 'cs:nt' }]]));
+  let cu = null; try { cu = require('./customers').ofNerdioUser(nu); } catch (e) { console.error('cs cust', e.message); } // v2.47 his code + chat on the academy account
+  const ck = cu ? require('./customers').card(cu.id, u) : null, cline = ck ? `\n🆔 ${ck.code || 'مالوش كود لسه'}${ck.loyal ? ` · ⭐ عميل دائم (${(ck.mods || 0) + (ck.ly_mods || 0)} مديولات)` : ''}${ck.tg ? `\n💬 تليجرام: ${ck.tg.chat ? `«${ck.tg.name || ''}»${ck.tg.last_at ? ` · آخر رسالة ${L.dayStr(ck.tg.last_at)}` : ''}` : 'مربوط بس مفيش محادثة لسه'}` : '\n💬 مش مربوط بمحادثة على حساب الأكاديمية'}${ck.open_issues ? `\n⚠️ مشاكل لسه ماتحلتش: ${ck.open_issues}` : ''}` : '';
+  const rows = [[{ text: '📱 ريست الجهاز', callback_data: 'cs:dv' }, { text: '🔑 باسورد جديد', callback_data: 'cs:pw' }], [{ text: '➕ إضافة لمديول', callback_data: 'cs:add' }, { text: '⏳ مهلة / ترحيل أقساط', callback_data: 'cs:pp' }],
+    [...(boss ? [{ text: x.allowed ? '🚫 منع التقسيط' : '✅ رجّع التقسيط', callback_data: 'cs:ib' }] : []), { text: '📝 ملاحظة', callback_data: 'cs:nt' }], ...(ck ? [[ck.code ? { text: '✏️ تعديل الكود', callback_data: `cs:ce:${ck.id}` } : { text: '🆔 اعمله كود', callback_data: `cs:cg:${ck.id}` }]] : [])];
+  return sayUrl(chat, txt + cline + inst, rows, ck && ck.tg && ck.tg.url);
+}
+/* ---------- v2.47 🔎 the student's code (phone / code / name → everything about him) ---------- */
+// a «💬 افتح المحادثة» button: Telegram refuses some (privacy) → the same message without it, the link written instead
+async function sayUrl(chat, text, rows, url) {
+  if (!url) return say(chat, text, ik(rows)); const r = await say(chat, text, ik([[{ text: '💬 افتح المحادثة', url }], ...rows])); if (r) return r;
+  return say(chat, `${text}\n💬 المحادثة: ${url}`, ik(rows));
+}
+async function codeSearch(chat, u, text) {
+  const C = require('./customers'); let xs = C.search(text, u, 8);
+  if (!xs.length && digits(L.toEn(text)).length >= 8) { try { for (const nu of (await findAll(text)).slice(0, 3)) C.ofNerdioUser(nu); xs = C.search(text, u, 8); } catch (e) { return say(chat, '⚠️ نيرديو مش متاح دلوقتي: ' + e.message, menu()); } }
+  if (!xs.length) { setStep(chat, 'code_q'); return say(chat, 'مش لاقي طالب بالرقم / الكود / الاسم ده. اكتب تاني أو دوس «✖️ إلغاء».'); }
+  if (xs.length === 1) return custCard(chat, u, xs[0].id, xs[0]);
+  setStep(chat, null); return say(chat, `لقيت ${xs.length}. أنهي واحد؟`, ik(xs.map(x => [{ text: `${x.code || '—'} · ${x.name || ''}${x.batch ? ' · ' + x.batch.code : ''}`.slice(0, 60), callback_data: `cs:cu:${x.id}` }])));
+}
+async function custCard(chat, u, cid, hit) {
+  const C = require('./customers'); let k = C.card(cid, u); if (!k) return say(chat, 'الطالب ده مش موجود.', menu());
+  let nu = null; if (k.nerdio_id) { try { nu = await userById(k.nerdio_id); if (nu) { C.ofNerdioUser(nu); k = C.card(cid, u); } } catch { /* the nightly numbers */ } }
+  setStep(chat, 'cust', { cid, nid: k.nerdio_id, name: k.name });
+  const x = nu ? OR().studentOf(nu, require('./v244').authorOf([nu])) : null, mods = x ? new Set(x.enr.filter(e => !e.free && e.paid > 0).map(e => e.course)).size : k.mods, cur = x ? x.currency : k.currency;
+  const debt = x ? x.debt : k.debt, od = x ? x.overdue : k.overdue, old = hit && hit.via === 'old_code' && hit.old_code ? `🔁 الكود ${hit.old_code} قديم، اتغيّر لـ ${k.code}\n` : '';
+  const txt = `${old}🆔 ${k.code || '⚠️ مالوش كود لسه'}${k.manual.code ? ' ✋' : ''}\n👤 ${k.name || '—'}${k.manual.name ? ' ✋' : ''}\n🎓 الدفعة: ${k.batch ? `${k.batch.code}${k.batch.no ? ' · ' + k.batch.no : ''}` : '—'}${k.manual.batch ? ' ✋' : ''}
+📞 نيرديو: ${k.phone || '—'}${nu && nu.fullName && nu.fullName !== k.name ? ` · الاسم على نيرديو: ${nu.fullName}` : ''}${k.nerdio_id ? '' : ' (مالوش حساب على نيرديو لسه)'}
+💳 ${k.nerdio_id ? `اشترك في ${mods} مديول · ${debt > 0 ? `عليه ${money(debt, cur)}${od ? ` (${od} قسط متأخر)` : ''}` : 'مفيش عليه فلوس'}` : '—'}${k.loyal ? `\n⭐ عميل دائم (${(k.mods || 0) + (k.ly_mods || 0)} مديولات${k.ly_mods ? `، منهم ${k.ly_mods} السنة اللي فاتت` : ''})` : ''}${k.discount ? `\n🎁 مرشّح لخصم (معلومة بس، القرار ليك): ${k.discount}` : ''}
+💬 تليجرام: ${k.tg ? (k.tg.chat ? `«${k.tg.name || ''}»${k.tg.last_at ? ` · آخر رسالة ${L.dayStr(k.tg.last_at)}` : ''}${k.tg.waiting_since ? ' · ⏳ مستني رد' : ''}` : 'مربوط بس مفيش محادثة لسه') : 'مش مربوط بمحادثة على حساب الأكاديمية'}${k.open_issues ? `\n⚠️ مشاكل لسه ماتحلتش: ${k.open_issues}` : ''}${k.old_codes.length ? `\n🔁 أكواد قديمة: ${k.old_codes.map(o => `${o.code} (اتغيّر لـ ${o.new_code || '—'})`).join('، ')}` : ''}`;
+  const rows = [[...(k.nerdio_id ? [{ text: '✏️ تعديل مستخدم', callback_data: `cs:u:${k.nerdio_id}` }] : []), k.code ? { text: '✏️ تعديل الكود', callback_data: `cs:ce:${k.id}` } : { text: '🆔 اعمله كود', callback_data: `cs:cg:${k.id}` }]];
+  return sayUrl(chat, txt, rows, k.tg && k.tg.url);
+}
+async function custEdit(chat, u, cid, fn) {
+  try { fn(require('./customers')); setStep(chat, null); await say(chat, '✓ اتسجل. لو الطالب ليه محادثة على حساب الأكاديمية، اسمها هيتغير لوحده.'); return custCard(chat, u, cid); }
+  catch (e) { if (e.code === 'need_batch') { setStep(chat, null); await say(chat, '🎓 الطالب ده مالوش دفعة لسه. اختار دفعته:'); return onCb({ id: '0', data: `cs:cb:${cid}`, from: { id: chat }, message: null }); } setStep(chat, null); return say(chat, '⚠️ ' + e.message, menu()); }
 }
 // v2.45 the installments of each course as Nerdio has them: number · amount · due date · paid or late
 function instText(nu) {
@@ -413,4 +459,4 @@ function reportText(r0, r1) { try { ensure(); const n = all('SELECT action, COUN
   return `[بوت خدمة العملاء] ${n.map(x => `${AL[x.action] || x.action} ${x.n}`).join(' · ')} · طلبات نيرديو مستنية ${one("SELECT COUNT(*) n FROM cs_tasks WHERE status='open'").n}`; } catch { return ''; } }
 // kept for older callers
 const convs = () => []; const answer = async () => { throw err('البوت بقى لفريق خدمة العملاء بس'); }; const close = () => ({ ok: true }); const onAccountDM = async () => false;
-module.exports = { taskDecide, instText, ensure, botOf, onUpdate, setBot, view, tick, reportText, M, findAll, userById, matchModules, fixedList, saveFixed, log, logOf, tasks, taskDone, links, setLink, convs, answer, close, onAccountDM, staffOf };
+module.exports = { say, custCard, codeSearch, taskDecide, instText, ensure, botOf, onUpdate, setBot, view, tick, reportText, M, findAll, userById, matchModules, fixedList, saveFixed, log, logOf, tasks, taskDone, links, setLink, convs, answer, close, onAccountDM, staffOf };

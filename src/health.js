@@ -100,6 +100,11 @@ async function full(T, fix, safe, ok, problems, fixed) {
     if (!nc && !ne && !ov) ok.push('[القنوات والمديولات] كله مظبوط'); });
   await safe('الطلبة', async () => { const of = n("SELECT COUNT(*) n FROM stu_follow WHERE status='open' AND at<?", T - 48 * H); if (of) problems.push(`📋 [الطلبة] ${of} طالب في «طلبات تحتاج متابعة» من أكتر من يومين`);
     const ib = setting('tg_inbox_off') === '1' ? 0 : n("SELECT COUNT(*) n FROM tg_inbox WHERE status='new' AND at<?", T - 24 * H); /* v2.46.18 stopped by the owner */ if (ib) problems.push(`📥 [الطلبة] ${ib} رسالة طالب مستنية رد من أكتر من يوم`); if (!of && !ib) ok.push('[الطلبة] مفيش طلبة مستنيين'); });
+  await safe('العملاء', async () => { const CU = require('./customers'); CU.ensure(); // v2.47
+    const rb = CU.regBotOf(D.aid()).token, r = await tgOk(rb); if (r === false) problems.push('🤖 [العملاء] بوت تسجيل الطلبة مش بيرد'); else if (r) ok.push('[العملاء] بوت تسجيل الطلبة شغال');
+    if (setting('cust_on') !== '0' && setting('cust_sync_day')) { const st = CU.state(); if (st.at && T - st.at > 36 * H && !st.running) problems.push(`👥 [العملاء] قراية حساب تليجرام والطلبة ماتحدّثتش من ${L.dayStr(st.at)}`); else if (st.at) ok.push(`[العملاء] آخر تحديث ${L.dayStr(st.at)} ${L.localHM(st.at)}`);
+      if (st.tg_error) problems.push(`👥 [العملاء] قراية حساب تليجرام وقفت: ${String(st.tg_error).slice(0, 80)}`); }
+    const nb = all("SELECT code FROM batches WHERE active=1 AND (batch_no IS NULL OR batch_no='')"); if (nb.length) problems.push(`🆔 [العملاء] ${nb.length} دفعة مالهاش رقم (طلبتها مش هياخدوا كود): ${nb.map(b => b.code).join('، ')}`); });
   await safe('الأمان', async () => { const nt = all("SELECT name FROM users WHERE role IN ('admin','supervisor') AND active=1 AND tg_id IS NULL AND owner_id IS NULL"); if (nt.length && setting('tfa_on') !== '0') problems.push(`🔐 [الأمان] ${nt.length} أدمن/مشرف مش رابط تليجرام، فمش هيوصله كود الدخول (${nt.slice(0, 3).map(x => x.name).join('، ')})`); else ok.push('[الأمان] كل الأدمن والمشرفين بيوصلهم كود الدخول');
     if (!process.env.PUBLIC_URL) problems.push('🌐 [الأمان] PUBLIC_URL مش متحط على السيرفر (الأزرار اللي بتفتح الداشبورد من تليجرام مش هتشتغل)');
     if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET === 'dev-secret-change-me') problems.push('🔑 [الأمان] SESSION_SECRET على السيرفر هو الافتراضي — لازم يتغير'); });

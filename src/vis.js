@@ -4,6 +4,7 @@
 // Hidden = gone from the menu AND refused by the server.
 const D = require('./db');
 const CATALOG = [
+  { key: 'nav_customers', group: 'الصفحات', label: '👥 العملاء', roles: ['supervisor'] }, // v2.47
   { key: 'nav_plans', group: 'الصفحات', label: '📅 جداول المذاكرة', roles: ['supervisor', 'coordinator'] },
   { key: 'nav_leaders', group: 'الصفحات', label: '📥 الليدرز والملفات', roles: ['supervisor', 'coordinator'] },
   { key: 'nav_exams', group: 'الصفحات', label: '📅 الامتحانات', roles: ['supervisor', 'coordinator'] },
@@ -42,7 +43,7 @@ function save(b) {
 const PATHS = [
   [/^\/api\/ac\/guides|^\/api\/ac\/guide-fixes|^\/api\/ac\/lectures\/\d+\/summary/, 'svc_sum'], [/^\/api\/ac\/qbank/, 'svc_qb'], [/^\/api\/ac\/(bank|collections)/, 'svc_bank'],
   [/^\/api\/oldyear/, 'svc_old'], [/^\/api\/ac\/(plans|study-plan)/, 'svc_plan'], [/^\/api\/ac\/(lec-plan|gaps)/, 'svc_gaps'],
-  [/^\/api\/ac\/pub/, 'ac_pub'], [/^\/api\/nerdio\/(modules|suggest|sheet)/, 'ac_nerdio'],
+  [/^\/api\/ac\/pub/, 'ac_pub'], [/^\/api\/nerdio\/(modules|suggest|sheet)/, 'ac_nerdio'], [/^\/api\/customers/, 'nav_customers'], // v2.47
 ];
 function guard(u, pathname) { if (!u || !ROLES.includes(u.role)) return null; for (const [re, k] of PATHS) if (re.test(pathname) && hidden(u, k)) return k; return null; }
 module.exports = { CATALOG, GRANTS, hidden, hideList, grants, can, view, save, guard };

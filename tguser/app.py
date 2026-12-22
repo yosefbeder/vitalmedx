@@ -218,8 +218,15 @@ async def resolve(c, to, name=None):
 
 async def send(req):
     b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
+    u = None
+    if b.get("user_id"):  # v2.47 a student linked to his chat: by his Telegram id (no username or phone needed)
+        try:
+            u = await c.get_input_entity(int(b.get("user_id")))
+        except (ValueError, TypeError):
+            u = None
     try:
-        u = await resolve(c, b.get("to"), b.get("name"))
+        if not u and b.get("to"):
+            u = await resolve(c, b.get("to"), b.get("name"))
     except (ValueError, errors.UsernameNotOccupiedError, errors.UsernameInvalidError):
         u = None
     if not u:
@@ -228,7 +235,7 @@ async def send(req):
         m = await c.send_message(u, str(b.get("text") or "")[:4000])
     except (errors.UserPrivacyRestrictedError, errors.UserIsBlockedError, errors.InputUserDeactivatedError) as e:
         return bad("privacy", type(e).__name__, 403)
-    return ok(user_id=u.id, username=getattr(u, "username", None), msg_id=m.id)
+    return ok(user_id=getattr(u, "id", None) or getattr(u, "user_id", None), username=getattr(u, "username", None), msg_id=m.id)
 
 
 async def reply(req):  # answer someone who already wrote to us (by user id)
@@ -409,6 +416,120 @@ async def channel_dms(req):  # v2.44.6 «Direct Messages» of the channels this 
     return ok(supported=True, channels=seen, msgs=out)
 
 
+def _name_of(e):
+    return " ".join(x for x in [getattr(e, "first_name", None), getattr(e, "last_name", None)] if x) or getattr(e, "title", None) or ""
+
+
+def _media(m):
+    return type(m.media).__name__ if m.media else None
+
+
+async def dialogs(req):
+    """v2.47 every private chat with a person (not bots, not the account itself): who and when. Only reads, marks nothing as read."""
+    acc = acc_of(req.query.get("acc")); c = await authorized(acc)
+    lim = max(1, min(int(req.query.get("limit") or 4000), 6000))
+    me = await c.get_me(); out = []; groups = []
+    async for d in c.iter_dialogs(limit=lim):
+        e = d.entity
+        try:
+            last_at = int(d.date.timestamp() * 1000) if d.date else None
+            if isinstance(e, types.User):
+                if getattr(e, "bot", False) or e.id == me.id or e.id in (777000, 42777) or getattr(e, "support", False):
+                    continue
+                m = d.message
+                out.append({"user_id": e.id, "name": _name_of(e), "username": getattr(e, "username", None), "phone": getattr(e, "phone", None),
+                            "contact": bool(getattr(e, "contact", False)), "top_id": d.message.id if d.message else 0, "last_at": last_at,
+                            "last_out": 1 if (m and m.out) else 0, "unread": d.unread_count or 0})
+            elif isinstance(e, (types.Chat, types.Channel)):
+                groups.append({"chat_id": d.id, "title": getattr(e, "title", ""), "type": "channel" if getattr(e, "broadcast", False) else "group",
+                               "members": getattr(e, "participants_count", None), "top_id": d.message.id if d.message else 0, "last_at": last_at,
+                               "username": getattr(e, "username", None), "admin": bool(getattr(e, "admin_rights", None) or getattr(e, "creator", False))})
+        except Exception:
+            traceback.print_exc()
+    return ok(chats=out, groups=groups)
+
+
+async def history(req):
+    """v2.47 the messages of one private chat (both ways) after a message id, oldest first. Only reads: nothing is marked as read."""
+    acc = acc_of(req.query.get("acc")); c = await authorized(acc)
+    uid = int(req.query.get("user_id")); after = int(req.query.get("after") or 0); lim = max(1, min(int(req.query.get("limit") or 400), 1000))
+    last = int(req.query.get("last") or 0)  # v2.47 the newest N messages (the student's file), still oldest first
+    try:
+        ent = await c.get_input_entity(uid)
+    except Exception:
+        return bad("peer", "unknown chat", 404)
+    out = []
+    it = c.iter_messages(ent, limit=min(last, 500)) if last else c.iter_messages(ent, min_id=after, limit=lim, reverse=True)
+    async for m in it:
+        if getattr(m, "action", None):
+            continue
+        out.append({"id": m.id, "out": 1 if m.out else 0, "text": (m.message or "")[:4000], "media": _media(m), "at": int(m.date.timestamp() * 1000)})
+    first_at = None
+    if last:
+        out.reverse()
+        if req.query.get("first"):  # v2.47 when the chat started (its very first message), for a chat read the first time from its newest messages
+            async for m in c.iter_messages(ent, limit=1, reverse=True):
+                first_at = int(m.date.timestamp() * 1000)
+    return ok(msgs=out, first_at=first_at)
+
+
+async def chat_stats(req):
+    """v2.47 a group or channel: members now, and how many messages / different senders per day (last N days). Only reads."""
+    acc = acc_of(req.query.get("acc")); c = await authorized(acc)
+    cid = int(req.query.get("chat_id")); days = max(1, min(int(req.query.get("days") or 30), 120))
+    try:
+        ent = await c.get_entity(cid)
+    except Exception:
+        return bad("chat", "unknown chat", 404)
+    members = getattr(ent, "participants_count", None)
+    try:
+        if isinstance(ent, types.Channel):
+            full = await c(functions.channels.GetFullChannelRequest(ent)); members = getattr(full.full_chat, "participants_count", members)
+        else:
+            full = await c(functions.messages.GetFullChatRequest(ent.id)); members = len(getattr(getattr(full.full_chat, "participants", None), "participants", []) or []) or members
+    except Exception:
+        pass
+    since = time.time() - days * 86400; per = {}; views = {}
+    async for m in c.iter_messages(ent, limit=5000):
+        t = m.date.timestamp()
+        if t < since:
+            break
+        if getattr(m, "action", None):
+            continue
+        day = time.strftime("%Y-%m-%d", time.gmtime(t + 3 * 3600))
+        d = per.setdefault(day, {"msgs": 0, "senders": set(), "views": 0})
+        d["msgs"] += 1; d["views"] += (m.views or 0)
+        sid = getattr(m.from_id, "user_id", None) if m.from_id else None
+        if sid:
+            d["senders"].add(sid)
+    return ok(members=members, days=[{"day": k, "msgs": v["msgs"], "senders": len(v["senders"]), "views": v["views"]} for k, v in sorted(per.items())])
+
+
+async def contact_name(req):
+    """v2.47 the name the academy account shows for a person (e.g. «KF226-014 محمد»): only this account sees it, the person doesn't.
+    By user id (someone who wrote to us) or by phone (someone who shared his number with the registration bot)."""
+    b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
+    first = str(b.get("first_name") or "").strip()[:64]; last = str(b.get("last_name") or "").strip()[:64]
+    if not first:
+        return bad("name", "empty name")
+    uid = b.get("user_id"); phone = str(b.get("phone") or "").strip()
+    try:
+        if uid:
+            ent = await c.get_input_entity(int(uid))
+            await c(functions.contacts.AddContactRequest(id=ent, first_name=first, last_name=last, phone="", add_phone_privacy_exception=False))
+            return ok(user_id=int(uid))
+    except (ValueError, TypeError):
+        if not phone:
+            return bad("peer", "unknown person", 404)
+    if phone:
+        ph = "+" + phone.lstrip("+").replace(" ", "")
+        r = await c(functions.contacts.ImportContactsRequest([types.InputPhoneContact(client_id=random.randint(1, 2**31), phone=ph, first_name=first, last_name=last)]))
+        if not r.users:
+            return bad("not_found", "no Telegram account for this phone", 404)
+        return ok(user_id=r.users[0].id)
+    return bad("peer", "unknown person", 404)
+
+
 async def inbox(req):
     acc = acc_of(req.query.get("acc")); after = int(req.query.get("after") or 0)
     rows = db.execute("SELECT id,msg_id,user_id,username,phone,name,text,media,at,out FROM inbox WHERE acc=? AND id>? ORDER BY id LIMIT 200", (acc, after)).fetchall()
@@ -429,7 +550,8 @@ app = web.Application(middlewares=[guard], client_max_size=4 * 1024 * 1024)
 app.add_routes([web.get("/healthz", healthz), web.get("/status", status), web.post("/login/start", login_start), web.post("/login/code", login_code),
                 web.post("/login/password", login_password), web.post("/logout", logout), web.post("/send", send), web.post("/reply", reply),
                 web.post("/channel/create", channel_create), web.post("/channel/post", channel_post), web.post("/folder", folder), web.get("/inbox", inbox), web.post("/stats", msg_stats),
-                web.post("/sendfile", send_file), web.post("/typing", typing), web.get("/folder/chats", folder_chats), web.get("/channel/dms", channel_dms)])
+                web.post("/sendfile", send_file), web.post("/typing", typing), web.get("/folder/chats", folder_chats), web.get("/channel/dms", channel_dms),
+                web.get("/dialogs", dialogs), web.get("/history", history), web.get("/chat/stats", chat_stats), web.post("/contact/name", contact_name)])
 app.on_startup.append(startup)
 
 if __name__ == "__main__":

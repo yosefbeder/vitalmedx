@@ -417,23 +417,27 @@ function daySummary(u, t = now()) {
     problemsOpen: tk.filter(x => x.kind === 'problem' && !x.closed_at).length,
   };
 }
+const REV_NAME = /(re?v[ie]?s[iy]?on|revison|\brevs?\b|review|مراجع)/i; // v2.47 «Revision», «Revesion», «Rev», «مراجعة»
 function batchRows(u) {
   const ids = batchIds(u);
   return all(`SELECT b.*, un.name uni, un.code ucode, s.name supervisor, c.name coordinator FROM batches b JOIN universities un ON un.id=b.university_id
     LEFT JOIN users s ON s.id=b.supervisor_id LEFT JOIN users c ON c.id=b.coordinator_id WHERE b.active=1 ${ids ? `AND b.id IN (${inList(ids)})` : ''} ORDER BY un.code, b.code`)
     .map(b => {
       // v2.19 module exams are the source now (old batch exams still counted if any)
-      let mex = []; try { require('./modules').ensure(); mex = all("SELECT e.id, e.date, m.name || COALESCE(' · ' || e.title, '') name FROM module_exams e JOIN modules m ON m.id=e.module_id WHERE m.batch_id=? AND e.date>=? ORDER BY e.date", b.id, dayStr()); } catch {}
+      let mex = []; try { require('./modules').ensure(); mex = all("SELECT e.id, e.date, m.name || COALESCE(' · ' || e.title, '') name, COALESCE(m.no_rev,0) no_rev, m.id module_id, e.coord_done_at, e.sup_ok_at FROM module_exams e JOIN modules m ON m.id=e.module_id WHERE m.batch_id=? AND e.date>=? ORDER BY e.date", b.id, dayStr()); } catch {}
       const exams = [...mex, ...all("SELECT id, date, name, 'b' src FROM exams WHERE batch_id=? AND date>=? ORDER BY date", b.id, dayStr())].sort((x, y) => x.date.localeCompare(y.date)); // v2.46.11 the module exams (a batch with no modules yet keeps its own until it has one)
       b.exam_date = exams[0] ? exams[0].date : null; b.exam_note = exams[0] ? exams[0].name : null; b.exams = exams;
       const ls = all('SELECT * FROM lectures WHERE batch_id=?', b.id), sb = latestSubs(b.id);
       const days = b.exam_date ? Math.ceil((Date.parse(b.exam_date + 'T00:00:00Z') - Date.parse(dayStr() + 'T00:00:00Z')) / DAY) : null;
-      const revisions = ls.filter(l => l.type === 'revision' && delivered(l)).length;
+      // v2.47 a revision counts once the doctor explained it (the video): with the notes there's often no second file, so «delivered» never came and the batch was warned «مفيش مراجعات» with its revisions done
+      const revisions = ls.filter(l => l.type === 'revision' && l.video_at).length, ex0 = exams[0] || null;
+      // the exam's module (or the batch): a revision explained, or sent to the doctor lately; also one sent as an ordinary lecture named «Revision / مراجعة»
+      const revNear = ls.filter(l => (l.type === 'revision' || REV_NAME.test(l.name || '')) && (l.video_at || l.sent_at > now() - 60 * DAY) && (!ex0 || !ex0.module_id || !l.module_id || l.module_id === ex0.module_id)).length;
       const nxs = (() => { try { return one("SELECT SUM(s.subs) n, MAX(s.at) at FROM module_subs s JOIN modules m ON m.id=s.module_id WHERE m.batch_id=? AND m.status='open' AND m.nerdio_ok=1 AND s.course_id=m.nerdio_course_id AND s.subs IS NOT NULL", b.id) /* v2.46.13 the last numbers we have, even if the last try failed */; } catch { return null; } })(); // v2.46.12 from Nerdio every day (the running modules)
       return { ...b, subs: nxs && nxs.n != null ? nxs.n : sb[0]?.count ?? null, subs_src: nxs && nxs.n != null ? 'nerdio' : 'hand', subs_prev: nxs && nxs.n != null ? null : sb[1]?.count ?? null, subs_day: nxs && nxs.n != null ? dayStr(nxs.at) : sb[0]?.day ?? null, lectures: ls.filter(l => delivered(l) && l.type !== 'revision').length,
         revisions, qfiles: ls.filter(l => l.q_at && !l.no_q).length, lateNow: ls.filter(l => lectureState(l) === 'late').length,
         problems: (one("SELECT COUNT(*) n FROM tickets WHERE kind='problem' AND batch_id=? AND closed_at IS NULL", b.id) || {}).n,
-        exam_days: days, exam_alert: days != null && days >= 0 && days <= num('exam_alert_days') && revisions === 0 };
+        exam_days: days, exam_alert: days != null && days >= 0 && days <= num('exam_alert_days') && revNear === 0 && b.rev_mode !== 'none' && !(ex0 && (ex0.no_rev || ex0.coord_done_at || ex0.sup_ok_at)) }; // v2.47 exempted / revisions confirmed for this exam → no warning // v2.47 a batch / module exempted from revisions never warns «مفيش مراجعات»
     });
 }
 function alerts(u) {

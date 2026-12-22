@@ -336,7 +336,7 @@ async function prompt(chat, d) {
 // v2.28 the leader adds a subject that isn't in the list yet: checked against the list first, then added for everyone
 async function addSubject(chat, ld, d, name, force) {
   name = L.toEn(String(name || '')).replace(/\s+/g, ' ').trim().slice(0, 60); if (name.length < 2) return say(chat, 'اكتب اسم المادة (حرفين على الأقل):');
-  const same = one('SELECT * FROM subjects WHERE name=? COLLATE NOCASE', name) || subjectsAll().find(x => normText(x.name) === normText(name));
+  const same = require('./subjmerge').canonRow(one('SELECT * FROM subjects WHERE name=? COLLATE NOCASE', name)) || subjectsAll().find(x => normText(x.name) === normText(name)); // v2.47 a merged name lands on the subject kept
   if (same) { setState(chat, 'idle'); if (!same.active) run('UPDATE subjects SET active=1 WHERE id=?', same.id); return pickSubject(chat, d, same.id); }
   const close = rank(name, subjectsAll(), x => x.name, 0.55).slice(0, 3);
   if (close.length && !force) { setState(chat, 'idle', { raw: name }); return say(chat, `فيه مادة شبهها. هي واحدة من دول؟`, ik([...close.map(h => [{ text: h.name, callback_data: `ld:s:${h.id}` }]), [{ text: `لأ، ضيف «${name.slice(0, 30)}» جديدة`, callback_data: 'ld:sf' }]])); }

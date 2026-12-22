@@ -43,7 +43,7 @@ function academyPart(a, w, parts) {
       } catch (e) { out.push('[الموديولات] مقدرناش نجيبها: ' + e.message); }
     }
     if (parts.ops && !parts.leaders) { try { const t = require('./leaders').reportText(w.from, w.to); if (t) out.push(t); } catch {} }
-    if (parts.ops || parts.subs) for (const mod of ['./outreach', './csbot', './oldyear']) { try { const t = require(mod).reportText(w.from, w.to); if (t) out.push(t); } catch { /* optional */ } } // v2.40 students on Telegram, CS bot, last year's modules
+    if (parts.ops || parts.subs) for (const mod of ['./outreach', './csbot', './oldyear', './customers']) { try { const t = require(mod).reportText(w.from, w.to); if (t) out.push(t); } catch { /* optional */ } } // v2.40 students on Telegram, CS bot, last year's modules
     if (parts.doctors) {
       out.push('[الدكاترة] الاسم | المواد (والمستوى) | محاضرات | اتسلمت | الالتزام بالمواعيد | نقطه من 100 (تفاصيل) | تقييم الفيديوهات من ماسكين الدفعات | الريت اليومي | متأخر دلوقتي | أسئلة طلبة رد عليها');
       const QA = L.QA || [];
@@ -145,7 +145,7 @@ let usageReady = 0;
 // v2.39 one line per AI request: when, who (a person or «تلقائي»), what for, on what, tokens, cost
 const { AsyncLocalStorage } = require('node:async_hooks'); const actor = new AsyncLocalStorage(); // the dashboard user behind the request (set by the server per request)
 const KIND = [[/careful medical educator/, 'guide', 'دليل محاضرة'], [/إخفاء هوية جامعة|لوجوهات الجامعات/, 'clean', 'تنضيف ملف (اسم الجامعة/اللوجو)'], [/past-year|medical examiner/, 'collection', 'تجميعة أسئلة'], [/study schedules|friendly Egyptian medical tutor/, 'plan', 'جدول مذاكرة'],
-  [/المشرف العام/, 'overseer', 'تقرير المشرف العام'], [/single word: OK/, 'test', 'تجربة المفتاح'], [/قناة تليجرام لطلبة/, 'pubchan', 'بوست القناة العامة'], [/جداول محاضرات/, 'timetable', 'قراية جدول المحاضرات'], [/نمو واحتفاظ/, 'growth', 'تحليل الاشتراكات'], [/ملخص|summar/i, 'summary', 'ملخص'], [/أسئلة|questions/i, 'qreview', 'مراجعة أسئلة']];
+  [/المشرف العام/, 'overseer', 'تقرير المشرف العام'], [/single word: OK/, 'test', 'تجربة المفتاح'], [/قناة تليجرام لطلبة/, 'pubchan', 'بوست القناة العامة'], [/جداول محاضرات/, 'timetable', 'قراية جدول المحاضرات'], [/نمو واحتفاظ/, 'growth', 'تحليل الاشتراكات'], [/ملخص|summar/i, 'summary', 'ملخص'], [/أسئلة|questions/i, 'qreview', 'مراجعة أسئلة'], [/بتصنّف رسايل طلبة/, 'customers', 'تحليل رسايل الطلبة']];
 const kindOf = (sys, chat) => { for (const [re, k, n] of KIND) if (re.test(sys || '')) return [k, n]; return chat ? ['claude', 'سؤال لـ Claude في الداشبورد'] : ['other', 'تاني']; };
 function logCall(model, tin, tout, cost, system, opts) {
   try { D.cur().exec('CREATE TABLE IF NOT EXISTS ai_calls(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT, what TEXT, ref TEXT, by_id INTEGER, by_name TEXT, model TEXT, tin INTEGER, tout INTEGER, cost REAL); CREATE INDEX IF NOT EXISTS ai_calls_at ON ai_calls(at);');

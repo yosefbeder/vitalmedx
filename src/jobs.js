@@ -139,7 +139,8 @@ async function remindersInner() {
 }
 function dailySummaryText() {
   let fr = ''; try { fr = require('./flowreport').text(); } catch (e) { console.error('flow report', e.message); }
-  return L.dailyReportText(L.dailyReport({ role: 'admin', id: 0 })) + (fr ? '\n\n' + fr : '') + '\n\nالتفاصيل وبرومبت التحليل في اللوحة: التقارير.';
+  let cu = ''; try { cu = require('./customers').reportText(L.dayStart(), Date.now()); } catch { /* */ } // v2.47 a line about the students
+  return L.dailyReportText(L.dailyReport({ role: 'admin', id: 0 })) + (fr ? '\n\n' + fr : '') + (cu ? '\n\n' + cu : '') + '\n\nالتفاصيل وبرومبت التحليل في اللوحة: التقارير.';
 }
 async function backup() {
   const tag = D.aid() === 1 ? '' : `a${D.aid()}-`, file = path.join(DATA_DIR, `backup-${tag}${L.dayStr()}.db`);
@@ -269,6 +270,7 @@ async function tickOne() {
     try { await require('./outreach').tick(); } catch (e) { console.error('outreach', e); }
     try { await require('./tgfolder').tick(); } catch (e) { console.error('tg folder', e); }
     try { await require('./csbot').tick(); } catch (e) { console.error('cs bot', e); }
+    try { await require('./customers').tick(); } catch (e) { console.error('customers', e.message); } // v2.47 «👥 العملاء»: the nightly read (in the background) + the morning recommendations
     try { await require('./flowreport').tick(); } catch (e) { console.error('flow report', e); }
     try { await require('./docfollow').tick(); } catch (e) { console.error('doc follow', e); }
     try { await require('./v244').tick(); } catch (e) { console.error('v244', e); } // morning message, video watching

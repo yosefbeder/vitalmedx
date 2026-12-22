@@ -122,7 +122,7 @@ async function syncModule(mid) {
   const addedHere = [], addedThere = [];
   for (const [k, name] of there) {
     let sub = here.get(k);
-    if (!sub) { sub = byCanon.get(k); if (!sub) { run('INSERT OR IGNORE INTO subjects(name,active,created_at) VALUES(?,1,?)', name, Date.now()); sub = one('SELECT id, name FROM subjects WHERE name=? COLLATE NOCASE', name); }
+    if (!sub) { sub = require('./subjmerge').canonRow(byCanon.get(k) ? one('SELECT * FROM subjects WHERE id=?', byCanon.get(k).id) : null); if (!sub) { run('INSERT OR IGNORE INTO subjects(name,active,created_at) VALUES(?,1,?)', name, Date.now()); sub = one('SELECT id, name FROM subjects WHERE name=? COLLATE NOCASE', name); }
       run('INSERT OR IGNORE INTO module_subjects(module_id,subject_id) VALUES(?,?)', mid, sub.id); addedHere.push(name); }
     run('INSERT INTO nerdio_subj(module_id,subject_id,nerdio_subject) VALUES(?,?,?) ON CONFLICT(module_id,subject_id) DO UPDATE SET nerdio_subject=excluded.nerdio_subject', mid, sub.id, name);
   }
@@ -269,6 +269,8 @@ async function push(j, opts = {}) {
 }
 async function push0(j, opts = {}) {
   ensure(); const c = cfg(), l = one('SELECT * FROM lectures WHERE id=?', j.lecture_id); if (!l) return run("UPDATE nerdio_jobs SET status='error', error=? WHERE id=?", 'المحاضرة اتمسحت', j.id);
+  // v2.47 someone uploaded it on Nerdio by hand and marked it «✅ اترفعت»: no second copy from here. Nothing on Nerdio is ever deleted by the platform
+  if (l.uploaded_by && l.up_dash && !opts.again && !opts.force) { run("UPDATE nerdio_jobs SET status='sent', error=? WHERE id=?", '✋ اترفعت بالإيد قبل كده: مااترفعتش تاني', j.id); return true; }
   const fail = async msg => { run("UPDATE nerdio_jobs SET status='error', tries=tries+1, error=? WHERE id=?", msg, j.id); const n0 = (one('SELECT tries FROM nerdio_jobs WHERE id=?', j.id) || {}).tries || 0;
     if (n0 === 3) await require('./autocoord').tell(l.batch_id, `⚠️ مسؤول رفع الملفات: «${l.name}» مارفعتش (${msg}). صلّحها من «🔗 نيرديو» في فريق المتابعة وهتترفع لوحدها.`).catch(() => null);
     if (n0 === 6) await require('./autocoord').tellAll(l.batch_id, `⛔ مسؤول رفع الملفات: «${l.name}» وقفت بعد 6 محاولات ومش هتتعاد لوحدها تاني (${msg}).\n${j._done && j._done.video ? 'الفيديو اترفع، والباقي (الملف / الكويز) لأ. ' : ''}بص عليها في نيرديو، وبعدين دوس «🔁 جرّب تاني» من صفحة المحاضرة أو «🔗 نيرديو».`).catch(() => null); // v2.46.24 a clear stop
@@ -413,7 +415,7 @@ function configure(b) {
 }
 function mapModule(id, name, courseId) { ensure(); if (courseId !== undefined) run('UPDATE modules SET nerdio_course_id=?, nerdio_ok=? WHERE id=?', courseId || null, courseId ? 1 : 0, id); if (name !== undefined) run('UPDATE modules SET nerdio_module=? WHERE id=?', String(name || '').trim().slice(0, 120) || null, id); }
 function mapSubject(mid, sid, name) { ensure(); const n = String(name || '').trim().slice(0, 120); if (n) run('INSERT INTO nerdio_subj(module_id,subject_id,nerdio_subject) VALUES(?,?,?) ON CONFLICT(module_id,subject_id) DO UPDATE SET nerdio_subject=excluded.nerdio_subject', mid, sid, n); else run('DELETE FROM nerdio_subj WHERE module_id=? AND subject_id=?', mid, sid); }
-async function retry(id) { ensure(); run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL WHERE id=?", id); const j = one('SELECT * FROM nerdio_jobs WHERE id=?', id); if (!j) throw Object.assign(new Error('مش موجود'), { status: 404 }); return push(j); }
+async function retry(id) { ensure(); run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL WHERE id=?", id); const j = one('SELECT * FROM nerdio_jobs WHERE id=?', id); if (!j) throw Object.assign(new Error('مش موجود'), { status: 404 }); return push(j, { again: true }); } // v2.47 a person asked: it goes up even if it was marked uploaded by hand
 async function sendNow(lectureId) { ensure(); const l = one('SELECT * FROM lectures WHERE id=?', lectureId); if (!ready4(l)) throw Object.assign(new Error('المحاضرة لسه متعتمدتش (الفيديو والأسئلة)'), { status: 400 }); run('INSERT OR IGNORE INTO nerdio_jobs(lecture_id,created_at) VALUES(?,?)', l.id, Date.now()); return retry(one('SELECT id FROM nerdio_jobs WHERE lecture_id=?', l.id).id); }
 // runs in the background (a video can take minutes, longer than the browser waits)
 function startTest(lid, courseId, by, subject) {
