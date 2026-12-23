@@ -937,19 +937,29 @@ function markGap(u, bid, x, mark, note) {
   return { ok: true };
 }
 const gapMarks = bid => { ensure(); try { return all('SELECT g.*, u.name by_name FROM gap_marks g LEFT JOIN users u ON u.id=g.by_id WHERE g.batch_id=? ORDER BY g.at DESC', bid); } catch { return []; } };
+// v2.47.3 by module, from Nerdio every day (nobody types a number): the batch's running module(s) now, the change since a week / a month
+// ago, and each module against the one before it. A batch with no Nerdio numbers still uses the numbers typed by hand.
 function retention(bids) {
   const out = [];
   for (const bid of bids) { const b = batch(bid); if (!b || !b.active) continue;
-    const s = all('SELECT day, count FROM subs WHERE batch_id=? ORDER BY day DESC, id DESC LIMIT 60', bid); if (!s.length) { out.push({ batch_id: bid, code: b.code, risk: 'unknown', text: 'الاشتراكات مش متسجلة' }); continue; }
-    const now = s[0], at = days => s.find(x => Date.parse(x.day) <= Date.parse(now.day) - days * L.DAY);
-    const w = at(7), mth = at(28), dw = w ? now.count - w.count : null, dm = mth ? now.count - mth.count : null;
+    let ms = []; try { ms = require('./nerdio').modSubs(bid); } catch { /* no Nerdio here */ }
+    const cur = ms.filter(m => m.state === 'running' && m.now != null), sum = (xs, k) => (xs.every(x => x[k] != null) ? xs.reduce((a, x) => a + x[k], 0) : null);
+    let now, dw, dm, w, mth, day, src = 'nerdio';
+    if (cur.length) { const n = cur.reduce((a, x) => a + x.now, 0); dw = sum(cur, 'week'); dm = sum(cur, 'month'); now = { count: n }; w = dw != null ? { count: n - dw } : null; mth = dm != null ? { count: n - dm } : null; day = L.weekStr(); }
+    else { src = 'hand'; const s = all('SELECT day, count FROM subs WHERE batch_id=? ORDER BY day DESC, id DESC LIMIT 60', bid);
+      if (!s.length) { out.push({ batch_id: bid, code: b.code, risk: 'unknown', text: ms.length ? 'مفيش مديول شغال دلوقتي' : 'مفيش أرقام من نيرديو للدفعة دي', modules: ms, src: null }); continue; }
+      now = s[0]; const at = days => s.find(x => Date.parse(x.day) <= Date.parse(now.day) - days * L.DAY); w = at(7); mth = at(28); dw = w ? now.count - w.count : null; dm = mth ? now.count - mth.count : null; day = now.day; }
+    // the batch's newest running module (2+ weeks in) with a quarter fewer subscribers than the one before it
+    const newest = cur.filter(m => m.start).sort((a, b) => b.start.localeCompare(a.start))[0];
+    const fell = newest && newest.prev && newest.prev.now >= 5 && Date.parse(newest.start) <= Date.now() - 14 * L.DAY && newest.now < newest.prev.now * 0.75 ? [newest] : [];
     const T = Date.now(), ls = all('SELECT * FROM lectures WHERE batch_id=? AND sent_at>?', bid, T - 30 * L.DAY), Dl = L.deadline();
     const late = ls.filter(l => !l.excused && !l.deferred && ((l.video_at || T) - l.sent_at > Dl)).length;
     const probs = one("SELECT COUNT(*) n FROM tickets WHERE batch_id=? AND kind='problem' AND created_at>?", bid, T - 30 * L.DAY).n;
     let neg = 0; try { neg = one("SELECT COUNT(*) n FROM feedback WHERE batch_id=? AND category IN ('bad','problem') AND created_at>?", bid, T - 30 * L.DAY).n; } catch {}
-    const drop = (dw != null && w && dw / Math.max(1, w.count) <= -0.05) || (dm != null && mth && dm / Math.max(1, mth.count) <= -0.1);
+    const drop = (dw != null && w && dw / Math.max(1, w.count) <= -0.05) || (dm != null && mth && dm / Math.max(1, mth.count) <= -0.1) || fell.length > 0;
     const risk = drop || (ls.length && late / ls.length > 0.25) || probs >= 5 || neg >= 3 ? 'high' : (dw != null && dw < 0) || late > 0 || probs ? 'mid' : 'low';
-    out.push({ batch_id: bid, code: b.code, now: now.count, day: now.day, week: dw, month: dm, expected: b.expected_subs, late, lectures: ls.length, problems: probs, negative: neg, risk });
+    out.push({ batch_id: bid, code: b.code, now: now.count, day, week: dw, month: dm, expected: b.expected_subs, late, lectures: ls.length, problems: probs, negative: neg, risk, src, modules: ms,
+      fell: fell.map(m => `${m.name} ${m.now} مشترك، واللي قبله (${m.prev.name}) كان ${m.prev.now}`) });
   }
   return out.sort((a, b) => ({ high: 0, mid: 1, low: 2, unknown: 3 })[a.risk] - ({ high: 0, mid: 1, low: 2, unknown: 3 })[b.risk]);
 }
@@ -1005,7 +1015,7 @@ async function tick() {
     for (const g of gaps(bid)) { const j = job('gap', bid, g, { key: g.plan ? `gap:${bid}:plan:${g.id}` : `gap:${bid}:${g.subject}:${g.kind}:${g.num || L.dayStr().slice(0, 7)}` });
         if (j) { const kbg = { inline_keyboard: [...(g.kind === 'missing' ? [[{ text: '♻️ اتشرحت قبل كده', callback_data: `ac:gq:${j.id}` }, { text: '🚫 ملغية', callback_data: `ac:gc:${j.id}` }]] : []), [{ text: '✓ تمام، عارف', callback_data: `ac:gx:${j.id}` }]] }; await tell(bid, `🔎 مسؤول المتابعة · دفعة ${b.code}\n${g.text}`, kbg); for (const fu of followers(bid)) if (!deciders(bid).some(x => String(x.tg_id) === String(fu.tg_id))) await bot().send(fu.tg_id, `🔎 محاضرة ناقصة · دفعة ${b.code}\n${g.text}`, { reply_markup: kbg }).catch(() => null);
           if (g.kind === 'missing') try { const LD = require('./leaders'); for (const ld of all('SELECT * FROM leaders WHERE batch_id=? AND active=1 AND tg_id IS NOT NULL', bid)) await LD.say(ld.tg_id, g.plan ? `🙏 يا ${ld.name}، ناقصنا محاضرة «${g.title}»${g.subject && g.subject !== '—' ? ` (${g.subject})` : ''}${g.date ? ` اللي كانت يوم ${g.date}` : ''}. لو نزلت ابعتهالنا هنا.` : `🙏 يا ${ld.name}، ناقصنا ${g.subject} Lec ${g.num}. لو نزلت ابعتهالنا هنا.`).catch(() => null); } catch {} } }
-    const r = retention([bid])[0]; if (r && r.risk === 'high') { const j = job('subs', bid, r, { key: `subs:${bid}:${L.dayStr().slice(0, 7)}:${r.day}` }); if (j) await tell(bid, `⚠️ مسؤول الاشتراكات: الاشتراكات في خطر · دفعة ${b.code}\nدلوقتي ${r.now}${r.week != null ? ` · الأسبوع ده ${r.week >= 0 ? '+' : ''}${r.week}` : ''}${r.month != null ? ` · الشهر ده ${r.month >= 0 ? '+' : ''}${r.month}` : ''}\nمحاضرات متأخرة ${r.late}/${r.lectures} · مشاكل ${r.problems}${r.negative ? ` · فيدباك سلبي ${r.negative}` : ''}\nالاقتراحات في الداشبورد ← فريق المتابعة ← الاشتراكات.`); }
+    const r = retention([bid])[0]; if (r && r.risk === 'high') { const j = job('subs', bid, r, { key: `subs:${bid}:${L.dayStr().slice(0, 7)}:${r.day}` }); if (j) await tell(bid, `⚠️ مسؤول الاشتراكات: الاشتراكات في خطر · دفعة ${b.code}\nدلوقتي ${r.now}${r.week != null ? ` · الأسبوع ده ${r.week >= 0 ? '+' : ''}${r.week}` : ''}${r.month != null ? ` · الشهر ده ${r.month >= 0 ? '+' : ''}${r.month}` : ''}${r.fell && r.fell.length ? '\n' + r.fell.map(x => '📉 ' + x).join('\n') : ''}\nمحاضرات متأخرة ${r.late}/${r.lectures} · مشاكل ${r.problems}${r.negative ? ` · فيدباك سلبي ${r.negative}` : ''}\nالاقتراحات في الداشبورد ← فريق المتابعة ← الاشتراكات.`); }
   }
 }
 const pending = u => { ensure(); const ids = L.batchIds(u); return all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status='pending' AND j.kind<>'daily'${ids ? ` AND j.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : ''} ORDER BY j.id DESC LIMIT 200`).filter(j => u.role !== 'coordinator' || canDecide(u, j)).map(j => ({ ...j, data: (d => (j.kind === 'nxshow' && !d.basis && j.lfile_id ? (() => { try { const f = one('SELECT * FROM lfiles WHERE id=?', j.lfile_id); return f ? { ...d, basis: nxBasis(f, null) } : d; } catch { return d; } })() : d))(JSON.parse(j.data || '{}')), file: j.lfile_id ? one('SELECT id, title, subject_id, subject_name, file_name, link, module_id, type FROM lfiles WHERE id=?', j.lfile_id) : null, lecture: j.lecture_id ? one('SELECT id, name, doctor_id FROM lectures WHERE id=?', j.lecture_id) : null })); };
@@ -1091,7 +1101,7 @@ async function fixMissed(u, jid, slide, hint) {
   const fs = require('node:fs'), path = require('node:path'), CLN = require('./clean'), b = batch(f.batch_id), uni = b && b.university_id;
   // words written in the hint that look like a name / abbreviation → the university's other names
   const toks = [...new Set([...String(hint).matchAll(/«([^»]{2,60})»|"([^"]{2,60})"|\b([A-Z][A-Z0-9&\-]{1,9})\b/g)].map(m => (m[1] || m[2] || m[3] || '').trim()).filter(t => t.length >= 2 && !/^(PDF|PPT|LOGO)$/i.test(t)))];
-  if (uni && toks.length) { CLN.ensureAliases(); const cur = String((one('SELECT aliases FROM universities WHERE id=?', uni) || {}).aliases || ''); run('UPDATE universities SET aliases=? WHERE id=?', [...new Set([...cur.split(/[\n,،]+/).map(x => x.trim()).filter(Boolean), ...toks])].join('\n').slice(0, 2000), uni); }
+  if (uni && toks.length) { CLN.ensureAliases(); const cur = String((one('SELECT aliases FROM universities WHERE id=?', uni) || {}).aliases || ''); run('UPDATE universities SET aliases=? WHERE id=?', [...new Set([...cur.split(/[\n,،]+/).map(x => x.trim()).filter(Boolean), ...toks])].join('\n').slice(0, 2000), uni); CLN.resetCache(); }
   const buf = await cleanBuf(f); if (!buf) throw Object.assign(new Error('مفيش ملف'), { status: 400 });
   const name = (f.clean_path && f.clean_name) || f.file_name || 'file', mime = (f.clean_path && f.clean_mime) || f.mime;
   const r = await CLN.fixSlide(buf, name, mime, slide, hint, { uni, batch_id: f.batch_id, lfile_id: 'f' + f.id });

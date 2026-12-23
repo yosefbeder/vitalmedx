@@ -44,8 +44,23 @@ function termRe(list = terms()) {
   // «University / College of Medicine / جامعة / كلية» glued to a removed name go with it
   return new RegExp(`(?:(?:جامعة|جامعه|كلية|كليه)\\s+)?(?:${parts.join('|')})(?:\\s+(?:[Uu]niversity|[Cc]ollege(?:\\s+of\\s+[Mm]edicine)?|[Uu]niv\\.?))?`, 'gu');
 }
+// v2.47.3 the big pattern (every Saudi university name + the academy's own) was built again on every title: ~10ms each, so a page
+// with a thousand students took seconds. Now it's built once and again only when the academy's universities / extra words change;
+// and a title already cleaned is remembered.
+// The check itself (are the universities / extra words still the same?) is done once per turn of the event loop for each academy,
+// not once per title, and again right after anything changes them (resetCache).
+const trC = new Map(), trTurn = new Set(); let trSched = false;
+function termReCached() { const aid = D.aid(); let c = trC.get(aid); if (c && trTurn.has(aid)) return c; ensureAliases(); let sig = '';
+  try { sig = `${D.setting('clean_terms') || ''}|${(D.one("SELECT group_concat(name || '|' || COALESCE(aliases,''), '\n') s FROM universities") || {}).s || ''}`; } catch { try { sig = `${D.setting('clean_terms') || ''}|${(D.one("SELECT group_concat(name, '\n') s FROM universities") || {}).s || ''}`; } catch { sig = '?'; } }
+  if (!c || c.key !== sig) { c = { key: sig, re: termRe(), memo: new Map() }; trC.set(aid, c); }
+  trTurn.add(aid); if (!trSched) { trSched = true; setImmediate(() => { trTurn.clear(); trSched = false; }); } return c; }
+const resetCache = () => { trTurn.clear(); };
 function cleanTitle(t) {
-  const out = String(t || '').replace(termRe(), ' ').replace(/[\s\-_|·•,،]{2,}/g, m => (/[-_|·•]/.test(m) ? ' - ' : ' ')).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/^[\s\-_|·•,،]+|[\s\-_|·•,،]+$/g, '').replace(/\(\s*\)|\[\s*\]/g, '').replace(/\s{2,}/g, ' ').trim();
+  const src = String(t || ''); if (!src) return ''; const C = termReCached(), hit = C.memo.get(src); if (hit !== undefined) return hit;
+  const v = cleanTitle0(src, C.re); if (C.memo.size > 5000) C.memo.clear(); C.memo.set(src, v); return v;
+}
+function cleanTitle0(t, re) {
+  const out = String(t || '').replace(re, ' ').replace(/[\s\-_|·•,،]{2,}/g, m => (/[-_|·•]/.test(m) ? ' - ' : ' ')).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/^[\s\-_|·•,،]+|[\s\-_|·•,،]+$/g, '').replace(/\(\s*\)|\[\s*\]/g, '').replace(/\s{2,}/g, ' ').trim();
   return out || String(t || '').trim();
 }
 
@@ -255,4 +270,4 @@ async function fixSlide(buf, name, mime, slide, hint, ctx = {}) {
   }
   return { buf, report: ['⚠️ نوع الملف ده مينفعش يتصلّح بالطريقة دي'], changed: false };
 }
-module.exports = { fixSlide, seenDecide, askSup, uniLogos, addUniLogo, delUniLogo, suggestAliases, ensureAliases, terms, termRe, cleanTitle, cleanFile, cleanOffice, cleanPdf, pdfFromJpegs, hasPoppler };
+module.exports = { resetCache, fixSlide, seenDecide, askSup, uniLogos, addUniLogo, delUniLogo, suggestAliases, ensureAliases, terms, termRe, cleanTitle, cleanFile, cleanOffice, cleanPdf, pdfFromJpegs, hasPoppler };

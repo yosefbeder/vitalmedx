@@ -534,8 +534,54 @@ async def contact_name(req):
             except Exception:
                 pass
             return bad("not_found", "no Telegram account for this phone", 404)
-        return ok(user_id=r.users[0].id)
+        uid0 = r.users[0].id
+        if b.get("keep") is False:
+            # v2.47.3 only to know whose number it is (an Egyptian number): not left in the account's contacts
+            try:
+                await c(functions.contacts.DeleteContactsRequest(id=[types.InputUser(r.users[0].id, r.users[0].access_hash)]))
+            except Exception:
+                pass
+        return ok(user_id=uid0)
     return bad("peer", "unknown person", 404)
+
+
+async def contacts_list(req):
+    """v2.47.3 the academy account's contacts: id, the name it saved, the number (when Telegram shows it), username. Read only."""
+    acc = acc_of(req.query.get("acc")); c = await authorized(acc)
+    r = await c(functions.contacts.GetContactsRequest(hash=0))
+    out = []
+    for u in getattr(r, "users", []) or []:
+        if getattr(u, "bot", False) or getattr(u, "deleted", False):
+            continue
+        out.append({"user_id": u.id, "first_name": u.first_name or "", "last_name": u.last_name or "", "phone": u.phone or None, "username": u.username or None})
+    return ok(contacts=out)
+
+
+async def contacts_drop(req):
+    """v2.47.3 people taken out of the account's contacts (their chats stay), and kept from seeing the account's stories
+    («إخفاء قصصي عن»). Nothing is sent to them. A few at a time; Telegram's «wait» stops it."""
+    b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
+    ids = [int(x) for x in (b.get("user_ids") or [])][:100]; done = []; failed = []
+    for uid in ids:
+        try:
+            ent = await c.get_input_entity(uid)
+            if b.get("stories", True):
+                try:
+                    await c(functions.contacts.BlockRequest(id=ent, my_stories_from=True))  # the stories list only, NOT a block
+                except errors.FloodWaitError:
+                    raise
+                except Exception as e:
+                    failed.append({"user_id": uid, "step": "stories", "error": str(e)[:120]})
+            if b.get("delete", True):
+                await c(functions.contacts.DeleteContactsRequest(id=[ent]))
+            done.append(uid)
+        except errors.FloodWaitError as e:
+            # Telegram says wait: what's done so far is reported, the rest waits
+            return ok(done=done, failed=failed, wait=int(getattr(e, "seconds", 0) or 3600))
+        except Exception as e:
+            failed.append({"user_id": uid, "step": "delete", "error": str(e)[:120]})
+        await asyncio.sleep(float(b.get("gap") or 1.5))
+    return ok(done=done, failed=failed)
 
 
 async def inbox(req):
@@ -559,7 +605,7 @@ app.add_routes([web.get("/healthz", healthz), web.get("/status", status), web.po
                 web.post("/login/password", login_password), web.post("/logout", logout), web.post("/send", send), web.post("/reply", reply),
                 web.post("/channel/create", channel_create), web.post("/channel/post", channel_post), web.post("/folder", folder), web.get("/inbox", inbox), web.post("/stats", msg_stats),
                 web.post("/sendfile", send_file), web.post("/typing", typing), web.get("/folder/chats", folder_chats), web.get("/channel/dms", channel_dms),
-                web.get("/dialogs", dialogs), web.get("/history", history), web.get("/chat/stats", chat_stats), web.post("/contact/name", contact_name)])
+                web.get("/dialogs", dialogs), web.get("/history", history), web.get("/chat/stats", chat_stats), web.post("/contact/name", contact_name), web.get("/contacts", contacts_list), web.post("/contacts/drop", contacts_drop)])
 app.on_startup.append(startup)
 
 if __name__ == "__main__":

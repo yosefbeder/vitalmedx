@@ -167,6 +167,11 @@ async function onCb(q) {
     case 'cq': setStep(chat, 'cust_chatq', { cid: Number(v) }); return say(chat, '🔗 حوّل (Forward) هنا أي رسالة من محادثة الطالب على حساب الأكاديمية، وهتتربط على طول.\nأو اكتب اسم المحادثة / اليوزر / جزء منه:'); // v2.47.1 · v2.47.2 by a forwarded message
     case 'fl': { const [cid, uid] = v.split('-').map(Number); return custEdit(chat, u, cid, C => C.setLink(u, cid, uid, 'bot')); } // v2.47.2
     case 'cl': { const [cid, uid] = v.split('-').map(Number); return custEdit(chat, u, cid, C => C.setLink(u, cid, uid, 'bot')); }
+    // v2.47.3 🔗 الربط بالاسم: ✅ it's him / ❌ it isn't
+    case 'nm': { const [a, id] = v.split(':'); const C = require('./customers');
+      try { const r = C.nmDecide(u, Number(id), a === 'y'); if (q.message) await tg('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: C.nmKb(u) } }).catch(() => {});
+        if (r.done) return say(chat, 'الاقتراح ده اتقرر قبل كده ✓'); return a === 'y' && r.card ? custCard(chat, u, r.card.id) : say(chat, '❌ تمام، مش هيتربطوا ومش هيتقترحوا تاني.'); }
+      catch (e) { return say(chat, '⚠️ ' + e.message); } }
     case 'cx': setStep(chat, 'cust_ban', { cid: Number(v) }); return say(chat, '⛔ ممنوع التعامل · اكتب السبب (مثلًا: تسريب محاضرات، إيصال مزوّر، قلة أدب):');
     case 'cx0': return custEdit(chat, u, Number(v), C => C.setBan(u, Number(v), false, '', 'bot'));
     case 'ck': setStep(chat, 'cust_code', { cid: Number(v) }); return say(chat, '⌨️ اكتب الكود (حروف إنجليزي وأرقام، زي KF226-014):');
@@ -363,7 +368,7 @@ async function addModule(chat, u, d, mid) {
 }
 async function addPrice(chat, u, d, cents) {
   const nd = { ...d, price: cents }; setStep(chat, 'add_pay', nd);
-  if (d.allowed === false || one('SELECT 1 FROM stu_block WHERE nerdio_id=? AND blocked=1', d.nid)) return askStart(chat, { ...nd, pay: 'cash', n: 1, cash_only: 1 });
+  if (d.allowed === false || one('SELECT 1 FROM stu_block WHERE nerdio_id=? AND blocked=1 AND COALESCE(ok,1)=1', d.nid)) return askStart(chat, { ...nd, pay: 'cash', n: 1, cash_only: 1 });
   return say(chat, 'الدفع إزاي؟', ik([[{ text: '💵 كاش', callback_data: 'cs:ay:cash' }, { text: '💳 تقسيط', callback_data: 'cs:ay:inst' }]]));
 }
 async function addSummary(chat, u, d) {

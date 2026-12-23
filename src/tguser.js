@@ -43,5 +43,8 @@ const lastMsgs = (userId, n) => call('GET', `/history?user_id=${Number(userId)}&
 // a chat read for the first time: its newest messages + when it started (a long chat's old years aren't read one by one)
 const firstRead = (userId, n) => call('GET', `/history?user_id=${Number(userId)}&last=${Math.min(500, Number(n) || 300)}&first=1`, null, { timeout: 5 * 60e3 }).then(j => ({ msgs: j.msgs || [], first_at: j.first_at || null }));
 const chatStats = (chatId, days) => call('GET', `/chat/stats?chat_id=${encodeURIComponent(chatId)}&days=${Number(days) || 30}`, null, { timeout: 5 * 60e3 });
-const contactName = x => call('POST', '/contact/name', { user_id: x.user_id || undefined, phone: x.phone || undefined, first_name: x.first_name, last_name: x.last_name || '' });
-module.exports = { firstRead, lastMsgs, dialogs, history, chatStats, contactName, stats, call, status, ready, loginStart, loginCode, loginPassword, logout, send, reply, channelCreate, post, folder, inbox, outFile, acc, MSG };
+const contactName = x => call('POST', '/contact/name', { user_id: x.user_id || undefined, phone: x.phone || undefined, first_name: x.first_name, last_name: x.last_name || '', ...(x.keep === false ? { keep: false } : {}) });
+// v2.47.3 the account's contacts (read) · out of the contacts and kept from seeing the account's stories (their chats stay)
+const contactsList = () => call('GET', '/contacts', null, { timeout: 120e3 }).then(j => j.contacts || []);
+const contactsDrop = (ids, o = {}) => call('POST', '/contacts/drop', { user_ids: ids, delete: o.delete !== false, stories: o.stories !== false }, { timeout: 300e3 });
+module.exports = { contactsList, contactsDrop, firstRead, lastMsgs, dialogs, history, chatStats, contactName, stats, call, status, ready, loginStart, loginCode, loginPassword, logout, send, reply, channelCreate, post, folder, inbox, outFile, acc, MSG };

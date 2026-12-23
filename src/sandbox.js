@@ -22,7 +22,7 @@ function create(u) {
   if (one('SELECT 1 FROM universities WHERE code=?', CODE)) throw err(`فيه جامعة كودها ${CODE} ومش تجريبية: غيّر كودها الأول`);
   require('./modules').ensure(); const A = require('./auth'), T = Date.now(), day = n => new Date(T + n * 864e5 + 3 * 3600e3).toISOString().slice(0, 10), miss = [];
   const out = tx(() => {
-    const uid = Number(run('INSERT INTO universities(code,name,test) VALUES(?,?,1)', CODE, '🧪 جامعة تجريبية').lastInsertRowid);
+    const uid = Number(run('INSERT INTO universities(code,name,test) VALUES(?,?,1)', CODE, '🧪 جامعة تجريبية').lastInsertRowid); try { require('./clean').resetCache(); } catch { /* */ }
     const sub = n => (one('SELECT id FROM subjects WHERE name=?', n) || { id: Number(run('INSERT INTO subjects(name,created_at) VALUES(?,?)', n, T).lastInsertRowid) }).id;
     const docs = DOCS.map(([name, sn, rank], i) => { const email = `sandbox.doctor${i + 1}@test.local`; let d = one('SELECT id FROM users WHERE email=?', email);
       if (!d) { d = { id: Number(run("INSERT INTO users(name,email,pass,role,salary,created_at,test) VALUES(?,?,?,'doctor',0,?,1)", name, email, A.hash(require('crypto').randomBytes(18).toString('hex')), T).lastInsertRowid) };
@@ -58,7 +58,7 @@ function remove(u) {
     cut('lfiles', 'id', fids); cut('lectures', 'id', lids); cut('modules', 'id', mids); cut('batches', 'id', bids);
     for (const id of subs) if (!one('SELECT 1 FROM doctor_subjects WHERE subject_id=?', id) && !one('SELECT 1 FROM lectures WHERE subject_id=?', id)) run('DELETE FROM subjects WHERE id=?', id);
     for (const id of docs) { if (one('SELECT 1 FROM lectures WHERE doctor_id=?', id)) { run('UPDATE users SET active=0 WHERE id=?', id); continue; } run('DELETE FROM doctors WHERE user_id=?', id); run('DELETE FROM users WHERE id=?', id); }
-    run('DELETE FROM universities WHERE id=?', U.id);
+    run('DELETE FROM universities WHERE id=?', U.id); try { require('./clean').resetCache(); } catch { /* */ }
   });
   D.audit && D.audit(u.id, 'sandbox_remove', { university: U.id, lectures: lids.length, files: fids.length });
   return { ok: true, removed: { batches: bids.length, modules: mids.length, lectures: lids.length, files: fids.length, doctors: docs.length, rows: n }, nerdio_courses: mods.map(m => m.nerdio_course_id).filter(Boolean) };

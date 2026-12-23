@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.47.2';
+const VERSION = '2.47.3';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -261,10 +261,10 @@ route('GET', '/api/universities', async ({ u }) => { need(u, 'admin', 'superviso
 // v2.45 delete a university (only when no batch is under it) · its other names / abbreviations for the cleaning
 route('DELETE', '/api/universities/:id', async ({ u, p }) => { need(u, 'admin'); const id = int(p.id), x = one('SELECT * FROM universities WHERE id=?', id) || fail(404, 'الجامعة مش موجودة');
   const n = (one('SELECT COUNT(*) n FROM batches WHERE university_id=?', id) || {}).n || 0; if (n) fail(400, `مينفعش تتمسح: تحتها ${n} دفعة. انقل الدفعات أو امسحها الأول.`);
-  run('DELETE FROM universities WHERE id=?', id); audit(u.id, 'uni_delete', { id, name: x.name }); return { ok: true }; });
-route('POST', '/api/universities', async ({ u, body }) => { need(u, 'admin'); const r = run('INSERT INTO universities(code,name) VALUES(?,?)', req1(str(body.code, 20), 'الكود'), req1(str(body.name, 100), 'الاسم')); return { id: Number(r.lastInsertRowid) }; });
+  run('DELETE FROM universities WHERE id=?', id); require('./clean').resetCache(); audit(u.id, 'uni_delete', { id, name: x.name }); return { ok: true }; });
+route('POST', '/api/universities', async ({ u, body }) => { need(u, 'admin'); const r = run('INSERT INTO universities(code,name) VALUES(?,?)', req1(str(body.code, 20), 'الكود'), req1(str(body.name, 100), 'الاسم')); require('./clean').resetCache(); return { id: Number(r.lastInsertRowid) }; });
 route('PATCH', '/api/universities/:id', async ({ u, body, p }) => { need(u, 'admin'); require('./clean').ensureAliases(); if (str(body.code, 20) && one('SELECT 1 FROM universities WHERE code=? AND id<>?', str(body.code, 20), int(p.id))) fail(400, 'الكود ده مستخدم لجامعة تانية'); run('UPDATE universities SET code=COALESCE(?,code), name=COALESCE(?,name) WHERE id=?', str(body.code, 20), str(body.name, 100), int(p.id));
-  if (typeof body.aliases === 'string' || Array.isArray(body.aliases)) run('UPDATE universities SET aliases=? WHERE id=?', [...new Set((Array.isArray(body.aliases) ? body.aliases : String(body.aliases).split(/[\n,،]+/)).map(s => String(s).trim()).filter(s => s.length >= 2))].join('\n').slice(0, 2000), int(p.id)); return { ok: true }; });
+  if (typeof body.aliases === 'string' || Array.isArray(body.aliases)) run('UPDATE universities SET aliases=? WHERE id=?', [...new Set((Array.isArray(body.aliases) ? body.aliases : String(body.aliases).split(/[\n,،]+/)).map(s => String(s).trim()).filter(s => s.length >= 2))].join('\n').slice(0, 2000), int(p.id)); require('./clean').resetCache(); return { ok: true }; });
 route('GET', '/api/batches', async ({ u }) => { need(u, 'admin', 'supervisor', 'coordinator', 'cs'); return L.batchRows(u); });
 route('POST', '/api/batches', async ({ u, body }) => {
   need(u, 'admin');
@@ -428,7 +428,7 @@ route('GET', '/api/fb', async ({ u, q }) => {
   if (!fbCan(u)) fail(403, 'مش مسموح'); FB.ensure();
   const cat = FB.CAT[q.cat] ? q.cat : null, rows = all(`SELECT f.*, a.name by_name, c.name closed_name, bt.code batch_code FROM feedback f LEFT JOIN users a ON a.id=f.by LEFT JOIN users c ON c.id=f.closed_by LEFT JOIN batches bt ON bt.id=f.batch_id ${cat ? 'WHERE f.category=?' : ''} ORDER BY (f.status='open') DESC, f.id DESC LIMIT 300`, ...(cat ? [cat] : []));
   const counts = Object.fromEntries(Object.keys(FB.CAT).map(k => [k, (one('SELECT COUNT(*) n FROM feedback WHERE category=?', k) || {}).n || 0]));
-  return { cats: FB.CAT, counts, open: (one("SELECT COUNT(*) n FROM feedback WHERE status='open'") || {}).n || 0, list: rows.map(f => ({ ...f, items: JSON.parse(f.items || '[]').map((i, n) => ({ kind: i.kind, text: i.text || '', name: i.name || null, n })) })),
+  return { cats: FB.CAT, counts, open: (one("SELECT COUNT(*) n FROM feedback WHERE status='open'") || {}).n || 0, list: rows.map(f => ({ ...f, student: (() => { try { return f.src_key ? require('./customers').fbStudent(f.src_key, u) : null; } catch { return null; } })(), items: JSON.parse(f.items || '[]').map((i, n) => ({ kind: i.kind, text: i.text || '', name: i.name || null, n })) })), // v2.47.3 who sent it (from his chat) and his chat
     bot: FB.botOf(D.aid()).username || null, can_close: u.role === 'admin' || FB.handlers().includes(u.id) };
 });
 route('PATCH', '/api/fb/:id', async ({ u, p, body }) => {
@@ -459,7 +459,7 @@ route('PUT', '/api/fb-settings', async ({ u, body }) => {
 const BC = require('./broadcast');
 const bcOk = (u, kind) => (kind === 'leaders' ? ['admin', 'supervisor'].includes(u.role) : kind === 'team' ? u.role === 'admin' : false);
 route('GET', '/api/broadcast/:kind', async ({ u, p }) => { if (!bcOk(u, p.kind)) fail(403, 'مش مسموح'); return { segments: BC.segments(p.kind, u), log: BC.log(p.kind) }; });
-route('POST', '/api/broadcast/:kind', async ({ u, p, body }) => { if (!bcOk(u, p.kind)) fail(403, 'مش مسموح'); try { const r = await BC.send(p.kind, u, String(body.seg || ''), body.text); audit(u.id, 'broadcast_' + p.kind, { seg: body.seg, total: r.total }); return { id: r.id, total: r.total }; } catch (e) { fail(e.status || 400, e.message); } });
+route('POST', '/api/broadcast/:kind', async ({ u, p, body }) => { if (!bcOk(u, p.kind)) fail(403, 'مش مسموح'); try { const r = await BC.send(p.kind, u, Array.isArray(body.segs) && body.segs.length ? body.segs.slice(0, 60) : String(body.seg || ''), body.text); audit(u.id, 'broadcast_' + p.kind, { seg: Array.isArray(body.segs) && body.segs.length ? body.segs.slice(0, 60).join(',') : body.seg, total: r.total }); return { id: r.id, total: r.total }; } catch (e) { fail(e.status || 400, e.message); } });
 /* v2.27 الليدرز والملفات */
 const LD = require('./leaders');
 const ldSee = u => ['admin', 'supervisor', 'coordinator', 'cs'].includes(u.role);
@@ -904,6 +904,9 @@ route('GET', '/api/prompt', async ({ u, q }) => { need(u, 'admin'); return { tex
 
 /* subscriptions & shift notes */
 route('GET', '/api/subs', async ({ u, q }) => { need(u, 'admin', 'cs', 'supervisor', 'coordinator'); const bid = int(q.batch); if (bid && !canBatch(u, bid)) fail(403, 'مش مسموح'); return all(`SELECT s.*, b.code FROM subs s JOIN batches b ON b.id=s.batch_id ${bid ? 'WHERE s.batch_id=?' : ''} ORDER BY s.day DESC, s.id DESC LIMIT 300`, ...(bid ? [bid] : [])); });
+// v2.47.3 each batch's modules with their subscribers from Nerdio (every day): now, a week / a month ago, against the module before
+route('GET', '/api/subs/modules', async ({ u }) => { need(u, 'admin', 'cs', 'supervisor', 'coordinator'); const ids = L.batchIds(u), NX = require('./nerdio');
+  return all('SELECT id, code, year, expected_subs FROM batches WHERE active=1 ORDER BY code').filter(b => !ids || ids.includes(b.id)).map(b => ({ id: b.id, code: b.code, year: b.year, expected: b.expected_subs || null, modules: NX.modSubs(b.id) })).filter(b => b.modules.length); });
 route('POST', '/api/subs', async ({ u, body }) => {
   need(u, 'admin', 'cs');
   const rows = Array.isArray(body.rows) ? body.rows : [body], day = str(body.day, 10) || L.dayStr();

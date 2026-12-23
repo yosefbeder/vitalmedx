@@ -23,6 +23,12 @@ module.exports = function register(route) {
   route('PATCH', '/api/customers/issues/:id', async ({ u, p, body }) => { staff(u); return wrap(() => C().setIssue(u, idOf(p), str(body.status, 10))); });
   route('GET', '/api/customers/insights', async ({ u }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'للأدمن والمشرف'); return C().insights(u); });
   route('GET', '/api/customers/telegram', async ({ u }) => { admin(u); return C().tgStats(); });
+  // v2.47.3 🤔 the hesitant (🔗 got the link / 💰 asked the price, didn't subscribe) · 🔗 الربط بالاسم: the suggestions, ✅ / ❌
+  const bl = v => (v ? String(v).split(',').map(x => int(x)).filter(Boolean).slice(0, 60) : null);
+  route('GET', '/api/customers/hesitant', async ({ u, q }) => { staff(u); return wrap(() => C().hesitant(u, ['link', 'price'].includes(q.kind) ? q.kind : null, { batches: bl(q.batches) })); });
+  route('GET', '/api/customers/next', async ({ u }) => { staff(u); return wrap(() => ({ modules: C().nextList(u), msg: C().NEXT_MSG })); }); // v2.47.3 📅
+  route('GET', '/api/customers/nm', async ({ u }) => { staff(u); return wrap(() => C().nmList(u)); });
+  route('PATCH', '/api/customers/nm/:id', async ({ u, p, body }) => { staff(u); return wrap(() => C().nmDecide(u, idOf(p), !!(body && body.ok))); });
   route('GET', '/api/customers/chats', async ({ u, q }) => { if (!['admin', 'cs'].includes(u.role)) fail(403, 'لخدمة العملاء والأدمن'); return C().chatsUnlinked(str(q.q, 60)); });
   route('GET', '/api/customers/settings', async ({ u }) => { admin(u); return C().settings(); });
   route('PUT', '/api/customers/settings', async ({ u, body }) => { admin(u); return wrap(() => C().saveSettings(u, body || {})); });
@@ -32,7 +38,7 @@ module.exports = function register(route) {
   route('GET', '/api/customers/year', async ({ u }) => { admin(u); return C().yearPlan(); });
   route('POST', '/api/customers/year', async ({ u, body }) => { admin(u); return wrap(() => C().newYear(u, (body || {}).rows)); });
   route('GET', '/api/customers/by-nerdio/:nid', async ({ u, p }) => { staff(u); return wrap(async () => { const c = await C().fromNerdio(str(p.nid, 80)); if (!c) fail(404, 'الطالب مش موجود على نيرديو'); return C().card(c.id, u); }); });
-  route('GET', '/api/customers', async ({ u, q }) => { staff(u); const s = str(q.q, 80); return s ? C().search(s, u, 50) : C().list(u, { filter: str(q.filter, 20) || 'all', batch: int(q.batch) }); });
+  route('GET', '/api/customers', async ({ u, q }) => { staff(u); const s = str(q.q, 80); return s ? C().search(s, u, 50) : C().list(u, { filter: str(q.filter, 20) || 'all', batch: int(q.batch), batches: bl(q.batches) }); }); // v2.47.3 several batches
   route('GET', '/api/customers/:id', async ({ u, p }) => { staff(u); return wrap(() => C().file(idOf(p), u)); });
   route('POST', '/api/customers/:id/code', async ({ u, p }) => { staff(u); return wrap(() => C().makeCode(u, idOf(p), 'dash')); });
   // ✏️ the code: another batch (a new code) / the name / a code typed by hand / the chat it belongs to

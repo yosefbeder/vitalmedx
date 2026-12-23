@@ -1157,7 +1157,7 @@ function menuRows(u) { const r = menuRows0(u); return u.owner_id ? r : [[{ text:
 function menuRows0(u) {
   const b = (text, a) => ({ text, callback_data: `mn:${a}` });
   if (u.role === 'doctor') return [[b('📋 مهامي', 'tasks'), b('❓ أسئلتي', 'myq')], [b('💰 حسابي', 'money'), b('⭐ تقييمي', 'rate')], [b('🔁 ابعت مراجعة من عندي', 'rev')], [b('🗓️ إجازة / تقليل محاضرات', 'lv')], [b('📈 طلب تعديل الريت', 'rtq'), b('💬 ابعت رسالة', 'msg')]];
-  if (u.role === 'cs') return [[b('➕ سؤال جديد', 'newq'), b('📨 ردود مستنية تتبعت', 'dlv')], [b('📚 حالة محاضرة', 'lst'), b('❓ الأسئلة المفتوحة', 'tk')], [b('👥 تسجيل اشتراكات', 'subs'), b('💬 ابعت رسالة', 'msg')]];
+  if (u.role === 'cs') return [[b('➕ سؤال جديد', 'newq'), b('📨 ردود مستنية تتبعت', 'dlv')], [b('📚 حالة محاضرة', 'lst'), b('❓ الأسئلة المفتوحة', 'tk')], [b('👥 الاشتراكات', 'subs'), b('💬 ابعت رسالة', 'msg')]];
   const staff = [[b('➕ محاضرة جديدة', 'new'), b('⏰ المتأخر', 'late')], [b('✅ مستني اعتماد', 'appr'), b('⬆️ مستني رفع', 'upl')], [b('❓ الأسئلة والمشاكل', 'tk'), b('📅 امتحان', 'exam')], [b('🗃 ملفات السنة اللي فاتت', 'oldy')]];
   if (u.role === 'coordinator') return [...staff, [b('📝 مهام اليوم', 'ck'), b('💬 ابعت رسالة', 'msg')]];
   if (u.role === 'supervisor') return [...staff, [b('📊 التقرير اليومي', 'rep'), b('💬 ابعت رسالة', 'msg')]];
@@ -1406,6 +1406,9 @@ async function onFlowCallback(q, from, chat) {
   if (k === 'ex' || k === 'sb') {
     if (k === 'ex' && !staff) return ans(q, 'مش مسموح'); if (k === 'sb' && !['cs', 'admin'].includes(user.role)) return ans(q, 'مش مسموح');
     if (!inScope(user, a)) return ans(q); await ans(q); const bt = one('SELECT code FROM batches WHERE id=?', Number(a)) || {};
+    if (k === 'sb') { // v2.47.3 the numbers come from Nerdio every day, by module: shown, nothing to type
+      let ms = []; try { ms = require('./nerdio').modSubs(Number(a)); } catch { /* */ } const sg = v => (v == null ? '' : ` (${v > 0 ? '+' : ''}${v})`);
+      return editMsg(q, ms.length ? `👥 اشتراكات دفعة ${bt.code} (من نيرديو، بتتحدث لوحدها كل يوم):\n\n${ms.map(m => `${m.state === 'running' ? '▶️' : m.state === 'soon' ? '⏳' : '✓'} ${m.name}: ${m.now ?? '—'}${m.now != null ? ` (مدفوع ${m.paid ?? 0} · مجاني ${m.free ?? 0})` : ''}${m.week != null ? ` · الأسبوع${sg(m.week)}` : ''}${m.prev && m.now != null ? ` · عن ${m.prev.name}${sg(m.vs_prev)}` : ''}`).join('\n')}` : `دفعة ${bt.code}: مفيش مديولات متربطة بنيرديو لسه.`); }
     setFlow(from, k === 'ex' ? 'exam' : 'subs', 'text', { batch_id: Number(a) });
     return editMsg(q, k === 'ex' ? `امتحان دفعة ${bt.code}\nاكتب التاريخ واسم الامتحان، زي: 2026-12-11 باطنة` : `اشتراكات دفعة ${bt.code}\nاكتب عدد المشتركين:`);
   }
@@ -1469,7 +1472,7 @@ async function menuAction(a, user, chat, tg) {
     case 'dlv': { const ts = all('SELECT * FROM tickets WHERE returned_at IS NOT NULL AND delivered_at IS NULL AND closed_at IS NULL ORDER BY priority DESC, returned_at LIMIT 10');
       if (!ts.length) return send(chat, 'مفيش ردود مستنية تتبعت ✓');
       for (const t of ts) await notifyCsReturn(t); return; }
-    case 'subs': { if (!['cs', 'admin'].includes(user.role)) return; const bs = L.batchRows(user); return send(chat, 'اشتراكات أنهي دفعة؟', kb(pairs(bs.map(b => ({ text: `${b.code}${b.subs != null ? ` (آخر: ${b.subs})` : ''}`.slice(0, 40), callback_data: `sb:${b.id}` }))))); }
+    case 'subs': { if (!['cs', 'admin'].includes(user.role)) return; const bs = L.batchRows(user); return send(chat, 'اشتراكات أنهي دفعة؟ (الأرقام من نيرديو لوحدها)', kb(pairs(bs.map(b => ({ text: `${b.code}${b.subs != null ? ` (آخر: ${b.subs})` : ''}`.slice(0, 40), callback_data: `sb:${b.id}` }))))); }
     case 'pen': { const ps = all("SELECT p.*, u.name FROM penalties p JOIN users u ON u.id=p.user_id WHERE p.status='proposed' ORDER BY p.created_at LIMIT 10");
       if (!ps.length) return send(chat, 'مفيش قرارات مستنية ✓');
       for (const p of ps) await send(chat, `${p.name}\n${p.kind}${p.amount ? ` · ${money(p.amount)}` : ''}\nالسبب: ${p.reason}`, kb([[{ text: 'اعتماد ✓', callback_data: `pa:${p.id}:ok` }, { text: 'رفض', callback_data: `pa:${p.id}:no` }]]));

@@ -378,6 +378,7 @@ async function tick() {
   try {
   await syncAll().catch(e => console.error('nerdio sync', e.message));
   if (new Date().getUTCHours() >= 3) await subsSync().catch(e => console.error('nerdio subs', e.message)); // v2.46.11 once a day
+  await remindSync().catch(e => console.error('nerdio remind', e.message)); // v2.47.3
   if (c.mcp && NX().connected()) await quizLate().catch(e => console.error('nerdio quiz', e.message)); // v2.46.14 also for lectures sent by hand («ارفعها»)
   try { await require('./nxreview').tick(); } catch (e) { console.error('nx review', e.message); } // v2.46.14 «📋 مراجعة الرفع»
   try { await require('./nxlog').tick(); } catch (e) { console.error('nx log', e.message); } // v2.46.21 «📜 سجل نيرديو»
@@ -430,7 +431,10 @@ async function unhide(contentId) { ensure(); await NX().change('patch:contents/[
 async function hide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: true }); try { run('UPDATE nx_contents SET hidden=1 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_hide', { content: contentId }); return { ok: true }; } // v2.46.5 «محتاجة شرح جديد» after an automatic show
 /* ---------- v2.46.11 Nerdio subscribers per module, every day ---------- */
 // For every module linked to a Nerdio course: subscribers, paid, free, new yesterday, and who has an installment past its date. Saved per module, shown in the batches page and the universities bank.
-function subsEnsure() { run('CREATE TABLE IF NOT EXISTS module_subs(module_id INTEGER PRIMARY KEY, course_id TEXT, subs INTEGER, paid INTEGER, free INTEGER, new_y INTEGER, overdue INTEGER, expired INTEGER, at INTEGER, error TEXT)'); }
+function subsEnsure() { run('CREATE TABLE IF NOT EXISTS module_subs(module_id INTEGER PRIMARY KEY, course_id TEXT, subs INTEGER, paid INTEGER, free INTEGER, new_y INTEGER, overdue INTEGER, expired INTEGER, at INTEGER, error TEXT)');
+  // v2.47.3 every day's number kept (a week ago, a month ago); started with the last numbers there are
+  if (!one("SELECT 1 x FROM sqlite_master WHERE name='module_subs_day'")) { D.cur().exec('CREATE TABLE module_subs_day(module_id INTEGER NOT NULL, day TEXT NOT NULL, subs INTEGER, paid INTEGER, free INTEGER, PRIMARY KEY(module_id, day))');
+    try { const L = require('./logic'); for (const r of all('SELECT * FROM module_subs WHERE subs IS NOT NULL AND at IS NOT NULL')) run('INSERT OR IGNORE INTO module_subs_day(module_id,day,subs,paid,free) VALUES(?,?,?,?,?)', r.module_id, L.dayStr(r.at), r.subs, r.paid, r.free); } catch (e) { console.error('subs history', e.message); } } }
 function subsOf(rows, t = Date.now()) { const L = require("./logic"), today0 = L.dayStart(t), y0 = today0 - 864e5, o = { subs: 0, paid: 0, free: 0, new_y: 0, overdue: 0, expired: 0 };
   for (const e of rows || []) { const bp = e.bundlePurchase || {}; if (e.isExpired || bp.isExpired) { o.expired++; continue; } o.subs++;
     const free = !!(e.isFree || bp.isFree || e.forgivenAt || bp.forgivenAt); if (free) o.free++; else o.paid++;
@@ -444,9 +448,39 @@ async function subsSync({ force = false } = {}) { ensure(); subsEnsure(); const 
   for (const m of all('SELECT m.id, m.nerdio_course_id c FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 AND m.nerdio_course_id IS NOT NULL')) {
     try { const rows = []; for (let pg = 1; pg <= 40; pg++) { const r = await NX().read('get:courses/[courseId]/enrollments', { courseId: m.c }, { page: String(pg), limit: '100' }); const d = (r && (r.data || (r.body && r.body.data))) || []; rows.push(...d);
         const meta = (r && (r.metadata || (r.body && r.body.metadata))) || {}; if (!d.length || pg >= (meta.totalPages || 1)) break; }
-      const o = subsOf(rows); run('INSERT INTO module_subs(module_id,course_id,subs,paid,free,new_y,overdue,expired,at,error) VALUES(?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(module_id) DO UPDATE SET course_id=excluded.course_id, subs=excluded.subs, paid=excluded.paid, free=excluded.free, new_y=excluded.new_y, overdue=excluded.overdue, expired=excluded.expired, at=excluded.at, error=NULL', m.id, m.c, o.subs, o.paid, o.free, o.new_y, o.overdue, o.expired, Date.now()); n++; }
+      const o = subsOf(rows); run('INSERT INTO module_subs(module_id,course_id,subs,paid,free,new_y,overdue,expired,at,error) VALUES(?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(module_id) DO UPDATE SET course_id=excluded.course_id, subs=excluded.subs, paid=excluded.paid, free=excluded.free, new_y=excluded.new_y, overdue=excluded.overdue, expired=excluded.expired, at=excluded.at, error=NULL', m.id, m.c, o.subs, o.paid, o.free, o.new_y, o.overdue, o.expired, Date.now()); n++;
+      run('INSERT INTO module_subs_day(module_id,day,subs,paid,free) VALUES(?,?,?,?,?) ON CONFLICT(module_id,day) DO UPDATE SET subs=excluded.subs, paid=excluded.paid, free=excluded.free', m.id, day, o.subs, o.paid, o.free); } // v2.47.3 the day's number kept
     catch (e) { run('INSERT INTO module_subs(module_id,course_id,at,error) VALUES(?,?,?,?) ON CONFLICT(module_id) DO UPDATE SET error=excluded.error', m.id, m.c, Date.now(), String(e.message || e).slice(0, 200)); } }
   if (!n && !force) set('nx_subs_day', ''); /* v2.46.14 nothing came (the link was down): try again later today, not tomorrow */ return { ok: true, modules: n }; }
 function subsList() { subsEnsure(); return Object.fromEntries(all('SELECT * FROM module_subs').map(r => [r.module_id, r])); }
+// v2.47.3 «الاشتراكات» by module, from Nerdio every day (nobody types a number): each module of the batch in order — subscribers now
+// (paid / free), the change since a week and a month ago, and against the module before it
+function modSubs(bid, T = Date.now()) { subsEnsure(); const L = require('./logic'), today = L.dayStr(T), d7 = L.dayStr(T - 7 * 864e5), d28 = L.dayStr(T - 28 * 864e5), clean = t => require('./clean').cleanTitle(t || '');
+  const at = (mid, d) => { const r = one('SELECT subs FROM module_subs_day WHERE module_id=? AND day<=? AND subs IS NOT NULL ORDER BY day DESC LIMIT 1', mid, d); return r ? r.subs : null; };
+  const out = [], DAY = 864e5, days = r => (r.start && r.end ? (Date.parse(r.end) - Date.parse(r.start)) / DAY : null);
+  for (const m of all('SELECT id, name, code, status, start_date s, end_date e, nerdio_course_id c FROM modules WHERE batch_id=? AND nerdio_course_id IS NOT NULL AND COALESCE(nerdio_ok,1)=1 ORDER BY term, ord, id', bid)) {
+    const x = one('SELECT * FROM module_subs WHERE module_id=? AND course_id=?', m.id, m.c), now = x && x.subs != null ? x.subs : null, w = now != null ? at(m.id, d7) : null, mo = now != null ? at(m.id, d28) : null;
+    const state = m.status === 'done' || m.status === 'closed' || (m.e && m.e < today) ? 'done' : m.s && m.s > today ? 'soon' : 'running';
+    out.push({ id: m.id, name: clean(m.name), code: m.code || null, start: m.s || null, end: m.e || null, state, now, paid: x ? x.paid : null, free: x ? x.free : null, new_y: x ? x.new_y : null, overdue: x ? x.overdue : null, at: x ? x.at : null, error: x && x.error ? x.error : null,
+      week: w != null ? now - w : null, month: mo != null ? now - mo : null, prev: null, vs_prev: null, vs_prev_pct: null }); }
+  // «the module before it»: the one that ended just before this one started (a week or two of overlap is fine) — never a module running
+  // alongside it, nor a long track that runs all term (both need their dates; 4 months or less)
+  for (const r of out) { const dr = days(r); if (r.now == null || dr == null || dr > 120) continue; const s0 = Date.parse(r.start);
+    const p = out.filter(q => q !== r && q.now != null && days(q) != null && days(q) <= 120 && Date.parse(q.start) < s0 && q.end < r.end && Date.parse(q.end) <= s0 + 14 * DAY && Date.parse(q.end) >= s0 - 45 * DAY).sort((a, b) => b.start.localeCompare(a.start))[0];
+    if (p) { r.prev = { name: p.name, now: p.now }; r.vs_prev = r.now - p.now; r.vs_prev_pct = p.now > 0 ? Math.round((r.now / p.now - 1) * 100) : null; } }
+  return out; }
+// v2.47.3 Nerdio's own reminder before an installment is due (it sends it, not us): turned on once for every course linked to a module
+// that takes installments and has none set (3 days and a day before, «nx_remind_days»); a course that already has its days is left as is.
+// A refused course is tried again after a week.
+async function remindSync() { ensure(); if (setting('nx_remind_on') === '0' || !NX().connected()) return null;
+  const days = String(setting('nx_remind_days') || '3,1').split(',').map(Number).filter(x => x >= 1 && x <= 90).slice(0, 5); if (!days.length) return null;
+  let done = {}; try { done = JSON.parse(setting('nx_remind') || '{}') || {}; } catch { /* */ } const T = Date.now(), out = { on: 0, had: 0, failed: 0 }; let n = 0;
+  for (const m of all('SELECT DISTINCT m.nerdio_course_id c FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 AND m.nerdio_course_id IS NOT NULL')) {
+    const d = done[m.c]; if (d && (d.ok || T - (d.at || 0) < 7 * 864e5)) continue; if (n++ >= 25) break;
+    try { const r = await NX().read('get:courses/dashboard/[courseId]', { courseId: m.c }); const c = (r && (r.course || r.body || r)) || {};
+      if (c.installmentEnabled === false || (Array.isArray(c.installmentReminderDays) && c.installmentReminderDays.length)) { done[m.c] = { ok: 1, at: T, had: 1 }; out.had++; continue; }
+      await NX().change('patch:courses/dashboard/[courseId]', { courseId: m.c }, { installmentReminderDays: days }); done[m.c] = { ok: 1, at: T }; out.on++; }
+    catch (e) { done[m.c] = { ok: 0, at: T, error: String(e.message || e).slice(0, 120) }; out.failed++; } }
+  set('nx_remind', JSON.stringify(done)); return out; }
 
-module.exports = { autoState, videoOnly, cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { modSubs, remindSync, autoState, videoOnly, cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };

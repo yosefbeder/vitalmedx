@@ -22,11 +22,13 @@ const WEEKLY = { ideas: 'أفكار لتنشيط الاشتراكات (المش�
 const TZ = process.env.TZ_NAME || 'Africa/Cairo';
 // every number is written in English digits: ٠١٢٣ / ۰۱۲۳ → 0123
 const toEn = s => (typeof s === 'string' ? s.replace(/[\u0660-\u0669]/g, d => d.charCodeAt(0) - 0x660).replace(/[\u06F0-\u06F9]/g, d => d.charCodeAt(0) - 0x6F0).replace(/\u066B/g, '.').replace(/\u066C/g, ',') : s);
-const dayStr = (t = now()) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(t);
+// v2.47.3 one formatter each, made once (making one every call cost ~70µs: a page of a thousand students spent a quarter second on dates)
+let DF_DAY = null, DF_OFF = null, DF_HM = null;
+const dayStr = (t = now()) => (DF_DAY || (DF_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }))).format(t);
 function weekStr(t = now()) { const d = new Date(dayStr(t) + 'T00:00:00Z'); const dow = (d.getUTCDay() + 1) % 7; d.setUTCDate(d.getUTCDate() - dow); return 'W' + d.toISOString().slice(0, 10); } // week starts Saturday
-function tzOffset(t) { const p = new Intl.DateTimeFormat('en-US', { timeZone: TZ, timeZoneName: 'longOffset' }).formatToParts(t).find(x => x.type === 'timeZoneName').value; return p === 'GMT' ? '+00:00' : p.slice(3); }
+function tzOffset(t) { const p = (DF_OFF || (DF_OFF = new Intl.DateTimeFormat('en-US', { timeZone: TZ, timeZoneName: 'longOffset' }))).formatToParts(t).find(x => x.type === 'timeZoneName').value; return p === 'GMT' ? '+00:00' : p.slice(3); }
 const dayStart = (t = now()) => Date.parse(dayStr(t) + 'T00:00:00' + tzOffset(t)); // ms of local midnight
-const localHM = (t = now()) => new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(t);
+const localHM = (t = now()) => (DF_HM || (DF_HM = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }))).format(t);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const ratio = (a, b, dflt = 1) => (b ? a / b : dflt);
 

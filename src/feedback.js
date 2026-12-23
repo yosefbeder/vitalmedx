@@ -82,7 +82,9 @@ async function alertOpen(f, again = false) {
   const b = f.batch_id ? D.one('SELECT b.code, b.supervisor_id, b.coordinator_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.id=?', f.batch_id) : null;
   const ids = new Set([...D.all("SELECT id FROM users WHERE role='admin' AND active=1").map(x => x.id), ...handlers(), ...(b ? [b.supervisor_id, f.to_coord ? b.coordinator_id : null].filter(Boolean) : [])]);
   const txt = `${again ? '⏰ لسه مفتوح: ' : ''}${CAT[f.category]} فيدباك #${f.id} من ${by.name || f.src || '—'}${b ? `\nالدفعة: ${b.code} · ${b.uni}` : ''}\n\n${preview(f)}\n\nاتعامل معاه وقفله من الداشبورد ← «الفيدباك».`; let sent = false;
-  for (const id of ids) { const u = D.one('SELECT tg_id FROM users WHERE id=? AND active=1', id); if (u && u.tg_id) { await bot.send(u.tg_id, txt).catch(() => null); sent = true; } }
+  // v2.47.3 from a student's chat: who he is and his chat (the team can tell him once it's fixed)
+  const who = us => { if (!f.src_key) return ''; try { const st = require('./customers').fbStudent(f.src_key, us); if (!st) return ''; return `\n👤 الطالب: ${[st.code, st.name].filter(Boolean).join(' · ') || 'على تليجرام'}${st.url && /^https:/.test(st.url) ? `\n💬 محادثته: ${st.url}` : ''}`; } catch { return ''; } };
+  for (const id of ids) { const u = D.one('SELECT id, role, tg_id FROM users WHERE id=? AND active=1', id); if (u && u.tg_id) { await bot.send(u.tg_id, txt + who(u)).catch(() => null); sent = true; } }
   if (!sent && bot.sendAdmin) await bot.sendAdmin(txt).catch(() => null);
 }
 async function tick() { ensure(); const h = remindHours() * L.H; for (const f of D.all("SELECT * FROM feedback WHERE status='open' AND COALESCE(reminded_at, created_at) < ?", Date.now() - h)) { D.run('UPDATE feedback SET reminded_at=? WHERE id=?', Date.now(), f.id); await alertOpen(f, true); } }

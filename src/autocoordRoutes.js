@@ -61,7 +61,7 @@ module.exports = function register(route) {
     if (body.rules !== undefined) AC.set('ac_rules', String(body.rules || '').trim().slice(0, 4000) || AC.DEF_RULES);
     if (body.video_auto !== undefined) AC.set('ac_video_auto', body.video_auto ? '1' : '0');
     if (body.auto_ok !== undefined) AC.set('ac_auto_ok', body.auto_ok ? '1' : '0'); // v2.46.6 «الاعتماد التلقائي بعد التسليم»
-    if (body.clean_terms !== undefined) AC.set('clean_terms', String(body.clean_terms || '').slice(0, 4000));
+    if (body.clean_terms !== undefined) { AC.set('clean_terms', String(body.clean_terms || '').slice(0, 4000)); require('./clean').resetCache(); }
     for (const k of ['rev_days', 'rev_before', 'gap_days']) if (body[k] !== undefined) { const n = int(body[k]); if (n == null || n < 1 || n > 60) fail(400, 'رقم الأيام لازم من 1 لـ 60'); AC.set('ac_' + k, n); }
     D.audit(u.id, 'ac_config'); return AC.cfg();
   });

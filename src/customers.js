@@ -64,6 +64,15 @@ function ensure() {
   for (const [k, t] of [['round', 'INTEGER NOT NULL DEFAULT 1'], ['dg_chat', 'TEXT'], ['dg_mid', 'INTEGER'], ['dg_bot', 'TEXT'], ['wrong_reason', 'TEXT']]) if (!one("SELECT 1 x FROM pragma_table_info('cust_recs') WHERE name=?", k)) D.cur().exec(`ALTER TABLE cust_recs ADD COLUMN ${k} ${t}`);
   for (const [k, t] of [['odn', 'INTEGER NOT NULL DEFAULT 0'], ['inst_off', 'INTEGER NOT NULL DEFAULT 0'], ['ban', 'INTEGER NOT NULL DEFAULT 0'], ['test', 'INTEGER NOT NULL DEFAULT 0'], ['ban_reason', 'TEXT'], ['ban_at', 'INTEGER'], ['ban_by', 'INTEGER']]) if (!one("SELECT 1 x FROM pragma_table_info('cust') WHERE name=?", k)) D.cur().exec(`ALTER TABLE cust ADD COLUMN ${k} ${t}`);
   try { require('./modules').ensure(); require('./nerdio').ensure(); OR().ensure(); } catch { /* */ }
+  // v2.47.3 🤔 who asked about the price (💰) / got a module's subscription link (🔗, which module) and didn't subscribe · a chat's old
+  // messages looked at once for links · a chat matched to a student by its name (🔗 الربط بالاسم): the suggestion and what was decided
+  for (const [k, t] of [['price_at', 'INTEGER'], ['link_at', 'INTEGER'], ['link_mod', 'INTEGER'], ['link_url', 'TEXT'], ['lk_scan', 'INTEGER'], ['nm_at', 'INTEGER']]) if (!one("SELECT 1 x FROM pragma_table_info('tgc_chats') WHERE name=?", k)) D.cur().exec(`ALTER TABLE tgc_chats ADD COLUMN ${k} ${t}`);
+  D.cur().exec(`CREATE TABLE IF NOT EXISTS cust_nm(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, cust_id INTEGER NOT NULL, sure INTEGER NOT NULL DEFAULT 0, why TEXT, status TEXT NOT NULL DEFAULT 'sug', at INTEGER, by INTEGER, done_at INTEGER, sent_at INTEGER, UNIQUE(user_id, cust_id));
+    CREATE INDEX IF NOT EXISTS cust_nm_s ON cust_nm(status);`);
+  // v2.47.3 🇪🇬 the Egyptian numbers taken out of the account's contacts (and kept from its stories): never added back
+  D.cur().exec('CREATE TABLE IF NOT EXISTS tgc_drop(user_id INTEGER PRIMARY KEY, phone TEXT, name TEXT, at INTEGER)');
+  try { require('./leaders').ensure(); if (!one("SELECT 1 x FROM pragma_table_info('leaders') WHERE name='tg_named'")) D.cur().exec('ALTER TABLE leaders ADD COLUMN tg_named TEXT'); } catch { /* */ }
+  if (!setting('v2473_price')) { set('v2473_price', '1'); try { run("UPDATE tgc_chats SET price_at=(SELECT MAX(i.at) FROM tgc_issues i WHERE i.user_id=tgc_chats.user_id AND i.cat='inquiry' AND i.topic='payment') WHERE price_at IS NULL"); } catch (e) { console.error('v2473 price', e.message); } }
   if (!setting('v247_batchno')) { set('v247_batchno', '1'); try { prefill(); } catch (e) { console.error('batch numbers', e.message); } }
   if (!setting('v2472_own')) { set('v2472_own', '1'); try { ownMark(); } catch (e) { console.error('own account', e.message); } }
   if (!setting('v2471_reclass')) { set('v2471_reclass', '1'); try { reclass(); } catch (e) { console.error('reclass', e.message); }
@@ -106,6 +115,24 @@ function assignCode(c, by, via) {
 //   ⭐ a lasting customer (2+ modules, this year or last) + subscription (below, stateOf) + money: ⚠️ one late installment · 🚩 more than one late (v2.47.2 installments blocked is 🔒 on its own), doesn't answer our
 //   installment messages, or a subscription that ended unpaid after a while.
 let curC = { at: 0, aid: 0, m: null }, nrC = { at: 0, aid: 0, s: null };
+// v2.47.3 when the last complete reading of Nerdio's students started: an account it didn't return any more (deleted on Nerdio / not a
+// student any more) is gone — out of every count and list, and nothing is done to it on Nerdio
+const seenFull = () => Number(setting('cust_seen_full') || 0);
+const goneC = c => !!(c && c.nerdio_id && ((c.seen_at && seenFull() && c.seen_at < seenFull() - 60e3) || /^deleted user$/i.test(String(c.name || '').trim())));
+// v2.47.3 👮 our leaders (the ones on «الليدرز», registered with us or not): by their Telegram (the leaders bot) or their number
+// v2.47.3 a check asked many times in one go (a page of a thousand students): once per turn of the event loop, per academy
+const perTurn = new Map(); let ptSched = false;
+const turnOnce = (k, f) => { const kk = `${D.aid()}|${k}`; if (perTurn.has(kk)) return perTurn.get(kk); const v = f(); perTurn.set(kk, v);
+  if (!ptSched) { ptSched = true; setImmediate(() => { perTurn.clear(); ptSched = false; }); } return v; };
+let ldC = { sig: null, aid: 0, tg: new Set(), ph: new Set() };
+function leaderSets() { let sig = ''; try { const x = turnOnce('ld', () => one("SELECT COUNT(*) n, COALESCE(MAX(id),0) m, COALESCE(SUM(active),0) a, COALESCE(SUM(LENGTH(COALESCE(tg_id,''))+LENGTH(COALESCE(phone,''))),0) t FROM leaders")); sig = `${x.n}|${x.m}|${x.a}|${x.t}`; } catch { return ldC.aid === D.aid() ? ldC : { tg: new Set(), ph: new Set() }; }
+  if (ldC.aid === D.aid() && ldC.sig === sig) return ldC; const tg = new Set(), ph = new Set();
+  try { for (const l of all("SELECT tg_id, phone FROM leaders WHERE active=1 AND COALESCE(kind,'leader')='leader'")) { if (l.tg_id) tg.add(String(l.tg_id)); const t = tail(l.phone); if (t) ph.add(t); } } catch { /* no leaders here */ }
+  ldC = { sig, aid: D.aid(), tg, ph }; return ldC; }
+const leadersReset = () => { ldC = { sig: null, aid: 0, tg: new Set(), ph: new Set() }; perTurn.clear(); };
+const isLeader = c => { if (!c) return false; const s = leaderSets(); if (!s.tg.size && !s.ph.size) return false;
+  if (c.tg_user && s.tg.has(String(c.tg_user))) return true; if (c.phone_t && s.ph.has(String(c.phone_t))) return true;
+  return !!(c.id && s.tg.size && all('SELECT user_id FROM cust_tg2 WHERE cust_id=?', c.id).some(x => s.tg.has(String(x.user_id)))); };
 // each batch's modules (with a Nerdio course) in order, and where today falls: the module(s) running now, or the gap after one ended.
 // A module whose end date passed is over, even if it was left open.
 function batchMods() {
@@ -154,18 +181,22 @@ function stateOf(c, T = Date.now()) {
   if (c.last_paid_at) lines.push(`🗓 آخر دفعة: ${L.dayStr(c.last_paid_at)}`);
   if (c.debt > 0) lines.push(`💳 لسه عليه ${money(c.debt, c.currency)}${odn ? ` (${odn} قسط متأخر)` : ''}`);
   if (c.ban) lines.unshift(`⛔ ممنوع التعامل${c.ban_reason ? `: ${c.ban_reason}` : ''}`);
+  if (goneC(c)) return { emo: '🗑', gone: true, sub: '', pay: '', subscribed: false, cur: null, last_title: null, last_at: null, odn: 0, blocked: false, noreply: false, cut: 0, text: '🗑 حسابه مش موجود على نيرديو (اتمسح أو مش حساب طالب): مش بيتحسب في أي حاجة' };
   if (c.test) return { emo: '🧪', test: true, sub: '', pay: '', subscribed: false, cur: null, last_title: null, last_at: null, odn: 0, blocked: false, noreply: false, cut: 0, text: '🧪 حساب تجربة (مش طالب): كل اشتراكاته مجانية' };
-  return { emo: c.ban ? '⛔' : (star ? '⭐' : '') + sub + pay + (c.inst_off ? '🔒' : ''), star, ban: !!c.ban, ban_reason: c.ban_reason || null, sub, pay, subscribed: sub === '🩵' || sub === '🚀' || sub === '🎁', cur, last_title: last ? clean(last.t) : null, last_at: last ? last.a || null : null, odn, blocked: !!c.inst_off, noreply: nr, cut: cut.length, text: lines.join('\n') };
+  const lead = isLeader(c); if (lead) lines.unshift(sub === '🎁' ? '👮 ليدر عندنا (اشتراكه مجاني)' : '👮 ليدر عندنا');
+  const subE = lead ? (sub === '🎁' ? '👮' : sub + '👮') : sub;
+  return { emo: c.ban ? '⛔' : (star ? '⭐' : '') + subE + pay + (c.inst_off ? '🔒' : ''), lead, star, ban: !!c.ban, ban_reason: c.ban_reason || null, sub, pay, subscribed: sub === '🩵' || sub === '🚀' || sub === '🎁', cur, last_title: last ? clean(last.t) : null, last_at: last ? last.a || null : null, odn, blocked: !!c.inst_off, noreply: nr, cut: cut.length, text: lines.join('\n') };
 }
 const over0 = (x, T) => (x.e && x.e < T) || x.status === 'done' || x.status === 'closed';
 // v2.47.2 a subscription that ended (expired) without anything paid, and not free: he never really had it
 const unpaidX = e => !!e.x && !e.f && !(e.p > 0) && e.r > 0;
 // v2.47.1 «📊 حالة العملاء»: each mark on its own — how many, who, and a group message to just them
 // v2.47.2 ✅ everyone subscribed now (🩵 + 🚀 + 🎁) first; 🎁 subscribed for free
-const ST = { now: ['✅', 'مشتركين دلوقتي (الكل)'], sub: ['🩵', 'مشتركين (مش في اللي قبله)'], rocket: ['🚀', 'مكمّلين (الحالي واللي قبله)'], gift: ['🎁', 'مشتركين مجانًا'], wait: ['🙈', 'محتاجين يجددوا'], gone: ['😔', 'فوّتوا مديول'], new: ['🆕', 'عملاء محتملين'], star: ['⭐', 'عملاء مستدامين'], warn: ['⚠️', 'قسط متأخر'], red: ['🚩', 'مش ملتزمين (متأخرين)'], lock: ['🔒', 'ممنوع من التقسيط (كاش بس)'], ban: ['⛔', 'ممنوع التعامل'] };
-const stIs = (s, k) => !!s && (k === 'ban' ? s.ban : s.ban || s.test ? false : k === 'now' ? s.subscribed : k === 'star' ? s.star : k === 'warn' ? s.pay === '⚠️' : k === 'red' ? s.pay === '🚩' : k === 'lock' ? !!s.blocked : s.sub === ST[k][0]);
+const ST = { now: ['✅', 'مشتركين دلوقتي (الكل)'], sub: ['🩵', 'مشتركين (مش في اللي قبله)'], rocket: ['🚀', 'مكمّلين (الحالي واللي قبله)'], gift: ['🎁', 'مشتركين مجانًا'], lead: ['👮', 'الليدرز'], wait: ['🙈', 'محتاجين يجددوا'], gone: ['😔', 'فوّتوا مديول'], new: ['🆕', 'عملاء محتملين'], star: ['⭐', 'عملاء مستدامين'], warn: ['⚠️', 'قسط متأخر'], red: ['🚩', 'مش ملتزمين (متأخرين)'], lock: ['🔒', 'ممنوع من التقسيط (كاش بس)'], ban: ['⛔', 'ممنوع التعامل'] };
+const stIs = (s, k) => !!s && (k === 'ban' ? s.ban : s.ban || s.test || s.gone ? false : k === 'now' ? s.subscribed : k === 'star' ? s.star : k === 'warn' ? s.pay === '⚠️' : k === 'red' ? s.pay === '🚩' : k === 'lock' ? !!s.blocked : k === 'lead' ? !!s.lead : k === 'gift' ? s.sub === '🎁' && !s.lead : s.sub === ST[k][0]);
 function stateRows(u, key, batch) { ensure(); const sc = scopeIds(u), w = ['c.test=0', '(c.nerdio_id IS NOT NULL OR c.reg_at IS NOT NULL)'], a = [];
-  if (sc) w.push(`c.batch_id IN (${(sc.length ? sc : [0]).join(',')})`); if (batch) { w.push('c.batch_id=?'); a.push(Number(batch)); }
+  const bs = Array.isArray(batch) ? batch.map(Number).filter(Boolean) : batch ? [Number(batch)] : []; // v2.47.3 one batch or several
+  if (sc) w.push(`c.batch_id IN (${(sc.length ? sc : [0]).join(',')})`); if (bs.length) { w.push(`c.batch_id IN (${bs.map(() => '?').join(',')})`); a.push(...bs); }
   return all(`SELECT c.*, b.code bcode, b.batch_no FROM cust c LEFT JOIN batches b ON b.id=c.batch_id WHERE ${w.join(' AND ')} ORDER BY b.code, c.code`, ...a).filter(c => !key || stIs(stateOf(c), key)); }
 function stateCounts(u) { const out = Object.fromEntries(Object.keys(ST).map(k => [k, 0])); for (const c of stateRows(u)) { const s = stateOf(c); for (const k of Object.keys(ST)) if (stIs(s, k)) out[k]++; } return out; }
 // his first name only; a compound one stays whole (عبد الرحمن، أبو بكر، نور الدين، Abdul Rahman)
@@ -281,9 +312,11 @@ function upsertStudent(s, map, T = Date.now()) {
 }
 async function syncStudents() {
   const NX = require('./nerdiomcp'); if (!NX.connected()) return { skipped: 'nerdio' };
-  const st = await OR().students(), map = courseBatch(), T = Date.now(); let fresh = 0;
+  const T = Date.now(), st = await OR().students(), map = courseBatch(); let fresh = 0;
   for (const s of st) { const r = upsertStudent(s, map, T); if (r.fresh) fresh++; }
-  return { students: st.length, fresh };
+  if (st.length) set('cust_seen_full', String(T)); // v2.47.3 a complete reading: whoever it didn't return is gone
+  let uni = null; if (st.length) try { uni = require('./unis').fromNerdio(D.aid(), st); } catch (e) { console.error('uni from nerdio', e.message); } // v2.47.3 «🏛 بنك الجامعات» every day
+  return { students: st.length, fresh, ...(uni ? { uni } : {}) };
 }
 // one student right away (customer service opened him / the bot found him): from his Nerdio account
 function ofNerdioUser(nu) { ensure(); if (!nu || !nu.id) return null; upsertStudent(OR().studentOf(nu, require('./v244').authorOf([nu])), courseBatch());
@@ -381,18 +414,58 @@ function closer(text, media) {
 const needsAnswer = (m, k) => !(ACK.test(String(m.text || '').trim()) || closer(m.text, m.media) || (k && k.cat === 'praise'));
 const PHONE_RE = /(?:\+?966|00966|0)?5\d{8}|(?:\+?20|0020|0)?1[0125]\d{8}/g;
 // one chat, the messages after the last one read
+// v2.47.3 a Nerdio link we sent him (a module's subscription link): which module, when — 🔗 «خد اللينك وما اشتركش», and his batch for «الربط بالاسم»
+const NX_LINK = /https?:\/\/(?:www\.)?nerdio\.app\/[^\s)>\]"'»]+/i;
+let mlC = { sig: null, aid: 0, m: null };
+const slugOf = u => { try { return decodeURIComponent(new URL(u).pathname).replace(/\/+$/, '').split('/').filter(Boolean).pop().toLowerCase(); } catch { return null; } };
+function modLinks() { let sig = ''; try { const x = turnOnce('ml', () => one("SELECT COUNT(*) n, COALESCE(MAX(id),0) m, COALESCE(SUM(LENGTH(share_link)),0) t FROM modules WHERE share_link IS NOT NULL AND share_link<>''")); sig = `${x.n}|${x.m}|${x.t}`; } catch { /* */ }
+  if (mlC.aid === D.aid() && mlC.sig === sig) return mlC.m; const m = new Map();
+  try { for (const x of all("SELECT m.id, m.share_link FROM modules m JOIN batches b ON b.id=m.batch_id WHERE m.share_link IS NOT NULL AND m.share_link<>'' ORDER BY b.active DESC, m.id DESC")) { const k = slugOf(x.share_link); if (k && !m.has(k)) m.set(k, x.id); } } catch { /* */ }
+  mlC = { sig, aid: D.aid(), m }; return m; }
+const linkOf = text => { const x = NX_LINK.exec(String(text || '')); if (!x) return null; const url = x[0].replace(/[.,،!؟?]+$/, ''); return { url, mod: modLinks().get(slugOf(url)) || null }; };
+// v2.47.3 🇪🇬 Egyptian numbers out of the academy account's contacts — their chats stay, nothing is sent to them — and kept from its stories
+// («إخفاء قصصي عن»); the account doesn't see theirs (not contacts any more). Whoever's saved name has «تيم» / team stays. Never added back:
+// not when his name is updated, not when a student is linked by an Egyptian number (Telegram says whose it is, then it's taken out).
+const EGY = p => /^20\d{9,10}$/.test(digits(L.toEn(p || '')));
+const KEEP_W = /(^|[^\p{L}\p{N}])(ال)?(تيم|team)(?!\p{L})/iu; // «تيم» / «التيم» / «Team» / «تيم2» (not «تيماء»)
+const noContact = (uid, phone) => (setting('cust_egy_on') !== '0' && ((uid && !!one('SELECT 1 x FROM tgc_drop WHERE user_id=?', uid)) || EGY(phone)));
+async function egyClean(deadline, max = 100, T = Date.now()) {
+  if (setting('cust_egy_on') === '0' || Date.now() < Number(setting('cust_tg_wait') || 0)) return null; const out = { found: 0, dropped: 0, kept: 0 };
+  const xs = (await TU().contactsList()).filter(x => EGY(x.phone)); out.found = xs.length;
+  const go = xs.filter(x => { const keep = KEEP_W.test(`${x.first_name || ''} ${x.last_name || ''}`); if (keep) out.kept++; return !keep; }).slice(0, max);
+  for (let i = 0; i < go.length && Date.now() < deadline; i += 20) { const part = go.slice(i, i + 20);
+    try { const r = await TU().contactsDrop(part.map(x => x.user_id)); for (const uid of r.done || []) { const x = part.find(y => y.user_id === uid);
+      run('INSERT INTO tgc_drop(user_id,phone,name,at) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET at=excluded.at', uid, x && x.phone, x ? `${x.first_name || ''} ${x.last_name || ''}`.trim().slice(0, 80) : null, T); out.dropped++; }
+      if (r.wait) { tgWait({ status: 429, wait: r.wait }); break; } // Telegram said wait: the rest another time
+    }
+    catch (e) { tgWait(e); if (e.status === 429) break; console.error('cust egy', e.message); } }
+  set('cust_egy_last', JSON.stringify({ ...out, at: T })); return out; }
+// v2.47.3 the links we sent before this version (read once, the chats of the last 2 months, a few each hour, read-only)
+async function linkScan(deadline, max, T = Date.now()) { let n = 0;
+  for (const ch of all('SELECT * FROM tgc_chats WHERE staff=0 AND lk_scan IS NULL AND last_out_at>? ORDER BY last_at DESC LIMIT ?', T - 60 * DAY, max)) {
+    if (Date.now() > deadline) break; let ms; try { ms = await TU().lastMsgs(ch.user_id, 80); } catch (e) { if (e.status === 429) throw e; continue; }
+    let at = ch.link_at || null, url = ch.link_url || null, mod = ch.link_mod || null;
+    for (const m of ms || []) if (m.out) { const lk = linkOf(m.text); if (lk && m.at >= (at || 0)) { at = m.at; url = lk.url.slice(0, 300); mod = lk.mod || mod; } }
+    run('UPDATE tgc_chats SET lk_scan=1, link_at=?, link_url=?, link_mod=? WHERE user_id=?', at, url, mod, ch.user_id); n++;
+    await sleep(Number(process.env.VMX_TGC_GAP ?? 1200)); }
+  return n; }
+// v2.47.3 💰 asking what it costs / how to pay (not when a lecture is, not a link)
+const PRICE_RE = /(بكام|بكم|السعر|سعره|سعرها|الاسعار|الأسعار|كم سعر|كم السعر|التكلف|تكلفة|قيمة الاشتراك|الاشتراك كام|كم الاشتراك|تقسيط|قسط|اقساط|أقساط|طريق[هة] الدفع|طرق الدفع|ازاي ادفع|كيف ادفع|كيف اشترك|ازاي اشترك|عايز اشترك|ابغى اشترك|ابي اشترك|ودي اشترك|خصم|عرض|price|cost|how much)/i;
 function processChat(ch, msgs, T = Date.now()) {
   let { n_in, n_out, first_at, last_in_at, last_out_at, reply_first, reply_sum, reply_n, inquiry_at } = ch, pending = ch.waiting_since || null, made = 0, readId = ch.read_id;
+  let price_at = ch.price_at || null, link_at = ch.link_at || null, link_mod = ch.link_mod || null, link_url = ch.link_url || null;
   const c = ch.cust_id ? get(ch.cust_id) : null, phones = new Set();
   for (const m of msgs) {
     readId = Math.max(readId, m.id); if (!first_at || m.at < first_at) first_at = m.at;
-    if (m.out) { n_out++; last_out_at = Math.max(last_out_at || 0, m.at); if (pending) { const d = m.at - pending; if (reply_first == null) reply_first = d; reply_sum += d; reply_n++; pending = null; } continue; }
+    if (m.out) { n_out++; last_out_at = Math.max(last_out_at || 0, m.at); if (pending) { const d = m.at - pending; if (reply_first == null) reply_first = d; reply_sum += d; reply_n++; pending = null; }
+      const lk = linkOf(m.text); if (lk && m.at >= (link_at || 0)) { link_at = m.at; link_url = lk.url.slice(0, 300); link_mod = lk.mod || link_mod; } continue; }
     n_in++; last_in_at = Math.max(last_in_at || 0, m.at);
     const text = String(m.text || ''), k = classify(text);
     // «شكرًا / تمام / 👍» or praise doesn't wait for an answer (v2.47.2 nor anything that only closes the talk)
     if (!pending && needsAnswer(m, k)) pending = m.at;
     for (const p of L.toEn(text).replace(/[\s-]+/g, '').match(PHONE_RE) || []) phones.add(p);
     if (!k) continue; if (k.cat === 'inquiry') inquiry_at = Math.max(inquiry_at || 0, m.at);
+    if (k.cat === 'inquiry' && (k.topic === 'payment' || PRICE_RE.test(text))) price_at = Math.max(price_at || 0, m.at);
     const old = T - m.at > 30 * DAY, info = ['praise', 'doctor'].includes(k.cat);
     // the same thing said again in a few days is one problem, not two
     // v2.47.1 whatever it's about: one problem (one complaint) a student in 3 days; the clearer subject wins
@@ -401,8 +474,8 @@ function processChat(ch, msgs, T = Date.now()) {
     const r = run('INSERT OR IGNORE INTO tgc_issues(user_id,msg_id,cust_id,batch_id,cat,topic,doctor_id,tone,text,at,status,via) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', ch.user_id, m.id, c ? c.id : null, c ? c.batch_id : null, k.cat, k.topic, k.doctor_id, k.tone, text.slice(0, 600), m.at, info ? 'info' : old ? 'old' : 'open', 'kw');
     if (r.changes) made++;
   }
-  run(`UPDATE tgc_chats SET read_id=?, n_in=?, n_out=?, first_at=?, last_in_at=?, last_out_at=?, waiting_since=?, reply_first=?, reply_sum=?, reply_n=?, inquiry_at=?, updated_at=? WHERE user_id=?`,
-    readId, n_in, n_out, first_at || null, last_in_at || null, last_out_at || null, pending, reply_first ?? null, reply_sum, reply_n, inquiry_at || null, T, ch.user_id);
+  run(`UPDATE tgc_chats SET read_id=?, n_in=?, n_out=?, first_at=?, last_in_at=?, last_out_at=?, waiting_since=?, reply_first=?, reply_sum=?, reply_n=?, inquiry_at=?, price_at=?, link_at=?, link_mod=?, link_url=?, updated_at=? WHERE user_id=?`,
+    readId, n_in, n_out, first_at || null, last_in_at || null, last_out_at || null, pending, reply_first ?? null, reply_sum, reply_n, inquiry_at || null, price_at, link_at, link_mod, link_url, T, ch.user_id);
   // a phone he typed in the chat → his account (only if exactly one student has it and neither is linked)
   if (!ch.cust_id) for (const p of phones) { const cs = all('SELECT * FROM cust WHERE phone_t=? AND tg_user IS NULL AND m_link=0', tail(p)); if (cs.length === 1 && linkChat(cs[0], ch.user_id, 'chat_phone')) break; }
   return made;
@@ -486,7 +559,8 @@ async function readGroups(deadline) { let n = 0;
 /* ---------- the name the academy account shows: «KF226-014 محمد» ---------- */
 async function rename(c) {
   if (!c || !c.code || setting('cust_tg_name') === '0') return false; const want = label(c); if (c.tg_named === want) return true;
-  const known = c.tg_user && one('SELECT 1 x FROM tgc_chats WHERE user_id=?', c.tg_user); if (!known && !c.phone) return false;
+  const known = c.tg_user && one('SELECT phone FROM tgc_chats WHERE user_id=?', c.tg_user); if (!known && !c.phone) return false;
+  if (noContact(c.tg_user, known ? known.phone : null) || (!known && EGY(c.phone))) return false; // v2.47.3 🇪🇬 never back in the contacts
   try { const np = nameParts(c), r = await TU().contactName({ user_id: known ? c.tg_user : null, phone: c.phone || null, first_name: np.first, last_name: np.last });
     run('UPDATE cust SET tg_named=?, tg_named_at=? WHERE id=?', want, Date.now(), c.id);
     const got = r && Number(r.user_id); if (got && !c.tg_user && !c.m_link && !one('SELECT 1 x FROM cust WHERE tg_user=? AND id<>?', got, c.id)) { run("UPDATE cust SET tg_user=?, tg_by='phone', tg_at=? WHERE id=?", got, Date.now(), c.id); log(c.id, 'link', null, got, null, 'phone'); }
@@ -496,17 +570,23 @@ async function rename(c) {
 function renameSoon(cid) { const aid = D.aid(); setImmediate(() => D.withAcademy(aid, async () => { if (!await TU().ready()) return; await rename(get(cid)); }).catch(e => console.error('cust rename', e.message))); }
 async function renameAll(deadline, max) { let n = 0;
   // v2.47.1 every linked student whose name is out of date (a new code or a new state), the latest chats first
-  for (const c of all("SELECT c.* FROM cust c LEFT JOIN tgc_chats t ON t.user_id=c.tg_user WHERE c.code IS NOT NULL AND c.test=0 AND c.tg_user IS NOT NULL AND (t.user_id IS NOT NULL OR (c.tg_by IN ('phone','bot') AND c.phone IS NOT NULL)) ORDER BY COALESCE(t.last_at,0) DESC, c.updated_at DESC")) {
-    if (n >= max || Date.now() > deadline) break; if (c.tg_named === label(c)) continue;
+  for (const c of all("SELECT c.*, t.phone ch_phone FROM cust c LEFT JOIN tgc_chats t ON t.user_id=c.tg_user WHERE c.code IS NOT NULL AND c.test=0 AND c.tg_user IS NOT NULL AND (t.user_id IS NOT NULL OR (c.tg_by IN ('phone','bot') AND c.phone IS NOT NULL)) AND c.tg_user NOT IN (SELECT user_id FROM tgc_drop) ORDER BY COALESCE(t.last_at,0) DESC, c.updated_at DESC")) {
+    if (n >= max || Date.now() > deadline) break; if (c.tg_named === label(c) || noContact(c.tg_user, c.ch_phone)) continue;
     try { if (await rename(c)) n++; } catch (e) { tgWait(e); break; } await sleep(Number(process.env.VMX_TGC_GAP ?? 1200)); }
   // a student's other Telegram accounts: the same name
-  for (const x of all('SELECT t2.user_id, t2.named, t2.cust_id FROM cust_tg2 t2 JOIN tgc_chats t ON t.user_id=t2.user_id ORDER BY t.last_at DESC')) {
-    if (n >= max || Date.now() > deadline || setting('cust_tg_name') === '0') break; const c = get(x.cust_id); if (!c || !c.code) continue;
+  for (const x of all('SELECT t2.user_id, t2.named, t2.cust_id, t.phone ch_phone FROM cust_tg2 t2 JOIN tgc_chats t ON t.user_id=t2.user_id ORDER BY t.last_at DESC')) {
+    if (n >= max || Date.now() > deadline || setting('cust_tg_name') === '0') break; const c = get(x.cust_id); if (!c || !c.code || noContact(x.user_id, x.ch_phone)) continue;
     // «🩵 محمد KF226-014 (حساب 2)»: the same student, his second (third…) account
     const k = 1 + one('SELECT COUNT(*) n FROM cust_tg2 WHERE cust_id=? AND (at<(SELECT at FROM cust_tg2 WHERE user_id=?) OR (at=(SELECT at FROM cust_tg2 WHERE user_id=?) AND user_id<=?))', c.id, x.user_id, x.user_id, x.user_id).n, np = nameParts(c), last = np.last ? `${np.last} (حساب ${k})` : `(حساب ${k})`, want = `${np.first} ${last}`.trim();
     if (x.named === want) continue;
     try { await TU().contactName({ user_id: x.user_id, first_name: np.first, last_name: last }); run('UPDATE cust_tg2 SET named=? WHERE user_id=?', want, x.user_id); n++; } catch (e) { tgWait(e); if (e.status === 429) break; }
     await sleep(Number(process.env.VMX_TGC_GAP ?? 1200)); }
+  // v2.47.3 👮 a leader who isn't a student we know (no Nerdio account / not linked): his chat still says he's our leader («👮 رنيم ليدر 2-2»)
+  try { require('./leaders').ensure(); for (const l of all("SELECT l.id, l.name, l.tg_id, l.tg_named, l.phone, t.phone ch_phone, b.code bcode FROM leaders l JOIN tgc_chats t ON t.user_id=CAST(l.tg_id AS INTEGER) LEFT JOIN batches b ON b.id=l.batch_id WHERE l.active=1 AND COALESCE(l.kind,'leader')='leader' AND l.tg_id IS NOT NULL AND t.cust_id IS NULL AND NOT EXISTS (SELECT 1 FROM cust c WHERE c.tg_user=t.user_id) ORDER BY t.last_at DESC")) {
+    if (n >= max || Date.now() > deadline || setting('cust_tg_name') === '0') break; const first = `👮 ${fname(l.name) || 'ليدر'}`.slice(0, 64), last = `ليدر${l.bcode ? ' ' + l.bcode : ''}`, want = `${first} ${last}`;
+    if (l.tg_named === want || noContact(Number(l.tg_id), l.ch_phone || l.phone)) continue;
+    try { await TU().contactName({ user_id: Number(l.tg_id), first_name: first, last_name: last }); run('UPDATE leaders SET tg_named=? WHERE id=?', want, l.id); n++; } catch (e) { tgWait(e); if (e.status === 429) break; }
+    await sleep(Number(process.env.VMX_TGC_GAP ?? 1200)); } } catch (e) { if (!/no such/.test(e.message)) console.error('cust leaders names', e.message); }
   return n; }
 
 /* ---------- v2.47.1 students not linked yet: the academy account adds his number as a contact («KF226-014 محمد») and Telegram
@@ -520,7 +600,7 @@ async function phoneLink(deadline, max) {
       ORDER BY (ph_try IS NOT NULL), (COALESCE(mods,0)+COALESCE(ly_mods,0)) DESC, COALESCE(last_paid_at,0) DESC, id LIMIT ?`, T - 60 * DAY, max)) {
     if (Date.now() > deadline) break; const w = waOf(c.phone); if (!w) { run('UPDATE cust SET ph_try=? WHERE id=?', T, c.id); continue; }
     let r = null;
-    try { const np = nameParts(c); r = await TU().contactName({ phone: w.replace(/^https:\/\/wa\.me\//, ''), first_name: named ? np.first : (first(c.name) || c.code), last_name: named ? np.last : '' }); }
+    try { const np = nameParts(c), ph = w.replace(/^https:\/\/wa\.me\//, ''); r = await TU().contactName({ phone: ph, first_name: named ? np.first : (first(c.name) || c.code), last_name: named ? np.last : '', ...(noContact(null, ph) ? { keep: false } : {}) }); } // v2.47.3 🇪🇬 not left in the contacts
     catch (e) { if (e.status === 429) { out.wait = Number(e.wait) || 6 * 3600; tgWait({ status: 429, wait: out.wait }); break; } if (e.code === 'down' || e.code === 'login') break; }
     out.tried++; run('UPDATE cust SET ph_try=? WHERE id=?', Date.now(), c.id);
     const uid = r && Number(r.user_id);
@@ -547,6 +627,9 @@ function hourTick(T = Date.now()) {
     if (setting('cust_day_read') !== '0') { out.read = await readChats(dl, Number(setting('cust_hr_chats') || 80)); out.settled = settle(); out.linked = linkAll(); try { out.feedback = await toFeedback(); } catch (e) { console.error('cust feedback', e.message); } }
     if (Date.now() < Number(setting('cust_tg_wait') || 0)) return set('cust_hr', JSON.stringify(out));
     out.named = await renameAll(dl, Number(setting('cust_hr_names') || 25));
+    try { out.links = await linkScan(dl, Number(setting('cust_lk_chats') || 40)); } catch (e) { tgWait(e); } // v2.47.3 once: links we sent before
+    if (setting('cust_egy_day') !== L.dayStr() && Date.now() < dl) try { const r = await egyClean(dl); if (r) { out.egy = r; if (r.dropped >= (r.found - r.kept)) set('cust_egy_day', L.dayStr()); } } catch (e) { tgWait(e); console.error('cust egy', e.message); } // v2.47.3 🇪🇬
+    try { out.nm = nameLink(); if (out.nm && out.nm.sug) await nmNotify(); } catch (e) { console.error('cust name link', e.message); } // v2.47.3
     // linking by number: the day's count at most, a few each hour
     const max = Math.max(0, Math.min(300, Number(setting('cust_ph_max') || 60))), day = L.dayStr(), st = J(setting('cust_ph'), {}); // v2.47.2 up to 300 a day (all of them in two days); Telegram's «wait» still stops it
     if (st.day !== day) Object.assign(st, { day, n: 0, ok: 0 });
@@ -585,10 +668,131 @@ function kick(opts = {}) {
   setImmediate(() => D.withAcademy(aid, () => syncAll(opts)).catch(e => { console.error('customers sync', e.message); D.withAcademy(aid, () => set('cust_sync', JSON.stringify({ ...state(), running: false, error: String(e.message).slice(0, 200), at: Date.now() }))); }).finally(() => running.delete(aid)));
   return { started: true };
 }
+// v2.47.3 installments follow how he pays: every 🚩 (not committed) is blocked on Nerdio (cash only), and one the SYSTEM blocked who isn't 🚩
+// any more is let back. A person's block (the CS bot, the dashboard, Nerdio itself) is never undone here, and a 🚩 a person let back
+// stays let back for a month. An account Nerdio refuses (deleted / not a student) isn't tried again for a week.
+async function instAuto(T = Date.now()) {
+  if (setting('cust_inst_auto') === '0') return null; const NX = require('./nerdiomcp'); if (!NX.connected()) return null; OR().ensure();
+  // first time: whoever is blocked and 🚩 now was lined up on purpose — the system's
+  if (!setting('v2473_inst')) { for (const c of all('SELECT * FROM cust WHERE inst_off=1 AND test=0 AND nerdio_id IS NOT NULL')) { const st = stateOf(c, T); if (st && st.pay === '🚩' && !st.gone)
+    run('INSERT INTO stu_block(nerdio_id,name,blocked,by,at,ok,auto) VALUES(?,?,1,NULL,?,1,1) ON CONFLICT(nerdio_id) DO UPDATE SET auto=1, blocked=1, ok=1', c.nerdio_id, c.name, T); } set('v2473_inst', '1'); }
+  const lock = [], open = [];
+  for (const c of all('SELECT * FROM cust WHERE test=0 AND ban=0 AND nerdio_id IS NOT NULL')) { const st = stateOf(c, T); if (!st || st.test || st.gone) continue;
+    const b = one('SELECT * FROM stu_block WHERE nerdio_id=?', c.nerdio_id);
+    if (b && !b.ok && b.at > T - 7 * DAY && /غير موجود|مخصص للطلاب|not found|student/i.test(b.error || '')) continue;
+    if (st.pay === '🚩' && !c.inst_off) { if (b && !b.auto && !b.blocked && b.by && b.at > T - 30 * DAY) continue; lock.push(c); }
+    else if (st.pay !== '🚩' && c.inst_off && b && b.auto && b.blocked) open.push(c); }
+  const out = { locked: 0, opened: 0, failed: 0 }, one_ = async (c, allowed) => { const r = await OR().setInstallments(null, [c.nerdio_id], allowed, true);
+    if (r.done) { run('UPDATE cust SET inst_off=?, updated_at=? WHERE id=?', allowed ? 0 : 1, Date.now(), c.id); log(c.id, 'inst', allowed ? 1 : 0, allowed ? 0 : 1, null, 'auto'); out[allowed ? 'opened' : 'locked']++; } else out.failed++; }; // (their chat names follow with the others, slowly)
+  for (const c of lock.slice(0, 150)) await one_(c, false);
+  for (const c of open.slice(0, 150)) await one_(c, true);
+  if (out.locked || out.opened) set('cust_inst_last', JSON.stringify({ ...out, at: T }));
+  return out;
+}
+/* ---------- v2.47.3 🔗 الربط بالاسم: a chat nobody linked, matched to a student nobody linked, by what customer service named it
+   («جمان اولي فيصل», «نور تانيه ام القري», «مسار تاني فيصل» = تمريض فيصل, an old code «UAQ2-246»), its username («wateenalmulhim»)
+   and the module link we sent him (his batch). Sure (his name in the username / his full name, one on each side) → linked like by his
+   number. Likely (his first name + his batch, one on each side) → a suggestion customer service confirms (✅ / ❌). Anything with two
+   possible students is left alone. Nothing is sent to the student. ---------- */
+const AR_SK = { 'ب': 'b', 'ت': 't', 'ث': 't', 'ج': 'j', 'ح': 'h', 'خ': 'k', 'د': 'd', 'ذ': 'd', 'ر': 'r', 'ز': 'z', 'س': 's', 'ش': 's', 'ص': 's', 'ض': 'd', 'ط': 't', 'ظ': 'd', 'غ': 'j', 'ف': 'f', 'ق': 'k', 'ك': 'k', 'ل': 'l', 'م': 'm', 'ن': 'n', 'ه': 'h', 'ة': '' };
+// a name's consonants, the same for «جمان» and «Juman», «الملحم» and «almulhim» (vowels, ا و ي ع and «ال» left out)
+const sk = w => { let x = String(w || '').toLowerCase().trim(); if (!x) return '';
+  if (/[\u0600-\u06FF]/.test(x)) x = [...an(x).replace(/^ال(?=\S{3})/, '')].map(ch => AR_SK[ch] ?? '').join('');
+  else x = x.replace(/[^a-z]/g, '').replace(/^(al|el)(?=[a-z]{4})/, '').replace(/sh/g, 's').replace(/th/g, 't').replace(/kh/g, 'k').replace(/gh/g, 'j').replace(/dh/g, 'd').replace(/ph/g, 'f').replace(/q|c/g, 'k').replace(/g/g, 'j').replace(/x/g, 'ks').replace(/[aeiouwy]/g, '');
+  return x.replace(/(.)\1+/g, '$1').replace(/h$/, ''); };
+const YEAR_W = [[/(تحضيري|تحضيرى|foundation)/i, 0], [/(^|\s)(اولي|اولى|الاولي|الاولى|first|1st)(?=\s|$)/i, 1], [/(^|\s)(تانيه|تانيه|ثانيه|تاني|ثاني|second|2nd)(?=\s|$)/i, 2], [/(^|\s)(تالته|ثالثه|تالت|ثالث|third|3rd)(?=\s|$)/i, 3], [/(^|\s)(رابعه|رابع|fourth|4th)(?=\s|$)/i, 4], [/(^|\s)(خامسه|خامس|fifth)(?=\s|$)/i, 5], [/(^|\s)(سادسه|سادس|sixth)(?=\s|$)/i, 6]];
+const OLD_UNI = [[/^(uaq|uqu|uq)$/i, 'قري'], [/^(kf|kfu)$/i, 'فيصل'], [/^qnf$/i, 'قنفذه'], [/^mj$/i, 'مجمعه'], [/^(ks|ksau)$/i, 'حرس'], [/^amu$/i, 'معرفه']];
+const NOISE = /^(ليدر|ليدره|مجاني|مجانى|فري|free|ريسيت|reset|ادمن|admin|تيم|team|جامعه|سنه|دفعه|دكتور|دكتوره|د|dr|ام|ان|في|من|و|مسار|تمريض|nurse|nursing|leader|ksa)$/i;
+function parseChat(ch, bs) {
+  let t = an(L.toEn(String(ch.name || ''))).replace(/[^\p{L}\p{N}\s-]/gu, ' '), nurse = /تمريض|nurs/i.test(t), year = null; const unis = new Set();
+  if (/مسار\s*(ثاني|تاني)/.test(t)) { nurse = true; year = 1; unis.add('فيصل'); t = t.replace(/مسار\s*(ثاني|تاني)/, ' '); } // «مسار تاني فيصل» = تمريض فيصل (like a first year)
+  for (const [re, w] of UNI_AKA) if (re.test(t)) unis.add(w); unis.delete('تمريض'); // (nursing is its own flag)
+  if (year == null) for (const [re, y] of YEAR_W) if (re.test(t)) { year = y; break; }
+  const oc = /\b([a-z]{1,4})\s*(\d{1,3})\s*-\s*\d{1,4}\b/i.exec(t); let bno = null;
+  if (oc) { const pre = oc[1].toLowerCase(); for (const [re, w] of OLD_UNI) if (re.test(pre)) unis.add(w); const b = bs.find(x => String(x.batch_no || '').toLowerCase() === (pre + oc[2]).toLowerCase()); if (b) bno = b.id; }
+  const skipW = new Set(['فيصل', 'القري', 'قري', 'القرى', 'المعرفه', 'معرفه', 'المجمعه', 'مجمعه', 'الحرس', 'حرس', 'القنفذه', 'قنفذه', 'ام']);
+  const toks = t.replace(/\b[a-z]{1,4}\s*\d{1,3}\s*-\s*\d{1,4}\b/gi, ' ').split(/\s+/).filter(w => w && !/\d/.test(w) && !NOISE.test(w) && !skipW.has(w) && !YEAR_W.some(([re]) => re.test(' ' + w + ' ')) && w.length >= 2);
+  // which of our batches: an old code with our batch number, else university + year (+ nursing), else the module link we sent
+  let batches = bno ? [bno] : null;
+  if (!batches && unis.size && year != null) { const xs = bs.filter(b => { const ut = uniTokens(b.uni); return [...unis].some(w => ut.includes(w) || ut.some(x => x.includes(w))) && ut.includes('تمريض') === nurse && Number(String(b.code).split('-')[1]) === year; }); if (xs.length) batches = xs.map(b => b.id); }
+  if (!batches && ch.link_mod) { const m = one('SELECT batch_id FROM modules WHERE id=?', ch.link_mod); if (m && m.batch_id) batches = [m.batch_id]; }
+  return { toks, first: toks[0] || null, batches, uname: ch.username ? sk(ch.username.replace(/\d+/g, '')) : '' };
+}
+const skM = new Map(), skc = w => { let v = skM.get(w); if (v === undefined) { v = sk(w); if (skM.size > 20000) skM.clear(); skM.set(w, v); } return v; };
+const isAr = x => /[\u0600-\u06FF]/.test(x);
+// the same name: the same letters in one script, the same consonants across scripts (3+ of them; 2 only where the batch says it's him)
+const tokEq = (a, b, short) => { if (!a || !b) return false; if (isAr(a) && isAr(b)) return an(a).replace(/\s+/g, '').replace(/^ال/, '') === an(b).replace(/\s+/g, '').replace(/^ال/, '');
+  if (!isAr(a) && !isAr(b) && a.toLowerCase() === b.toLowerCase()) return true; const x = skc(a), y = skc(b); return x === y && (x.length >= 3 || (!!short && x.length === 2 && isAr(a) !== isAr(b))); };
+function nameLink(T = Date.now()) {
+  ensure(); if (setting('cust_nm_on') === '0') return null; const bs = all(REG_B), out = { auto: 0, sug: 0 };
+  const free = all('SELECT * FROM cust WHERE tg_user IS NULL AND test=0 AND ban=0 AND m_link=0 AND (nerdio_id IS NOT NULL OR reg_at IS NOT NULL)').filter(c => !goneC(c) && !isLeader(c))
+    .map(c => { const toks = an(String(c.name || c.reg_name || '')).replace(/[^\p{L}\s]/gu, ' ').split(/\s+/).filter(w => w.length >= 2 && !/^(بن|ابن|bin|ibn|بنت|bint|al|el)$/i.test(w)); return { c, toks, first: fname(c.name || c.reg_name), sks: toks.map(skc).filter(x => x.length >= 2) }; });
+  if (!free.length) return out; const no = new Set(all("SELECT user_id || ':' || cust_id k FROM cust_nm WHERE status IN ('no','sug')").map(x => x.k)), pending = new Set(all("SELECT user_id FROM cust_nm WHERE status='sug'").map(x => x.user_id));
+  const sure = new Map(), likely = new Map(); // chat → [student]
+  for (const ch of all("SELECT * FROM tgc_chats WHERE staff=0 AND cust_id IS NULL AND last_at>? AND NOT EXISTS (SELECT 1 FROM cust WHERE tg_user=tgc_chats.user_id) AND NOT EXISTS (SELECT 1 FROM cust_tg2 WHERE user_id=tgc_chats.user_id)", T - 400 * DAY)) {
+    if (pending.has(ch.user_id)) continue; const p = parseChat(ch, bs); if (!p.first && !p.uname) continue; const S = [], Lk = [];
+    for (const f of free) { if (no.has(ch.user_id + ':' + f.c.id)) continue; const inB = p.batches ? p.batches.includes(f.c.batch_id) : null; if (inB === false) continue;
+      // his name in the username: 2 of his names in it, 6+ letters of them, one of 3+ («wateenalmulhim» = wateen + almulhim)
+      const hit = p.uname.length >= 5 ? f.sks.filter(x => p.uname.includes(x)) : [], um = hit.length >= 2 && hit.join('').length >= 6 && hit.some(x => x.length >= 3);
+      const fm = !!p.first && tokEq(p.first, f.first || f.toks[0], inB); if (!fm && !um) continue; const nm = fm ? p.toks.filter(w => f.toks.some(x => tokEq(w, x))).length : 0;
+      if (um || (fm && nm >= 2)) S.push(f.c); else if (fm && inB) Lk.push(f.c); }
+    if (S.length === 1) sure.set(ch.user_id, S[0]); else if (!S.length && Lk.length === 1) likely.set(ch.user_id, Lk[0]); }
+  // one chat for one student: a student two chats point at is left alone (and a sure match wins over a likely one)
+  const cnt = new Map(); for (const m of [sure, likely]) for (const c of m.values()) cnt.set(c.id, (cnt.get(c.id) || 0) + 1);
+  for (const [uid, c] of sure) { if (cnt.get(c.id) !== 1) continue; if (linkChat(c, uid, 'name')) { run("INSERT OR IGNORE INTO cust_nm(user_id,cust_id,sure,why,status,at,done_at) VALUES(?,?,1,?,'auto',?,?)", uid, c.id, (one('SELECT name FROM tgc_chats WHERE user_id=?', uid) || {}).name || null, T, T); out.auto++; } }
+  for (const [uid, c] of likely) { if (cnt.get(c.id) !== 1) continue; const r = run("INSERT OR IGNORE INTO cust_nm(user_id,cust_id,sure,why,status,at) VALUES(?,?,0,?,'sug',?)", uid, c.id, (one('SELECT name FROM tgc_chats WHERE user_id=?', uid) || {}).name || null, T); if (r.changes) out.sug++; }
+  return out;
+}
+function nmList(u) { ensure(); if (!['admin', 'cs', 'supervisor'].includes(u.role)) throw err('مش مسموح', 403); const sc = scopeIds(u);
+  return all("SELECT n.*, t.name chat_name, t.username, c.code, c.name cname, c.batch_id, b.code bcode FROM cust_nm n JOIN tgc_chats t ON t.user_id=n.user_id JOIN cust c ON c.id=n.cust_id LEFT JOIN batches b ON b.id=c.batch_id WHERE n.status='sug' ORDER BY n.at DESC LIMIT 200")
+    .filter(x => !sc || sc.includes(x.batch_id)).map(x => ({ id: x.id, user_id: x.user_id, chat_name: x.chat_name, username: x.username, cust: { id: x.cust_id, code: x.code, name: x.cname, batch: x.bcode, emo: (stateOf(get(x.cust_id)) || {}).emo || '' }, at: x.at, url: chatLink(x.user_id, x.username, null) })); }
+function nmDecide(u, id, yes) { ensure(); const x = one('SELECT * FROM cust_nm WHERE id=?', id); if (!x) throw err('الاقتراح مش موجود', 404); if (x.status !== 'sug') return { status: x.status, done: true };
+  if (yes) { const o = one('SELECT id, code FROM cust WHERE (tg_user=? OR id=(SELECT cust_id FROM cust_tg2 WHERE user_id=?)) AND id<>?', x.user_id, x.user_id, x.cust_id); if (o) { run("UPDATE cust_nm SET status='no', by=?, done_at=? WHERE id=?", u.id, Date.now(), id); throw err(`المحادثة دي اتربطت بطالب تاني: ${o.code || ''}`.trim()); }
+    setLink(u, x.cust_id, x.user_id, 'name'); }
+  else mayEdit(u, get(x.cust_id));
+  run('UPDATE cust_nm SET status=?, by=?, done_at=? WHERE id=?', yes ? 'ok' : 'no', u.id, Date.now(), id); return { status: yes ? 'ok' : 'no', card: card(x.cust_id) }; }
+// the suggestions as buttons (customer service bot): who the chat looks like, ✅ it's him / ❌ it isn't
+function nmKb(u) { const rows = []; for (const x of nmList(u).slice(0, 8)) { const who = `${x.cust.code || ''} ${x.cust.name || ''}`.trim();
+    rows.push([x.username ? { text: `💬 ${String(x.chat_name || x.username).slice(0, 28)} ← ${cutU(who, 28)}`, url: `https://t.me/${x.username}` } : { text: `👤 ${String(x.chat_name || '').slice(0, 28)} ← ${cutU(who, 28)}`, callback_data: `cs:cu:${x.cust.id}` }]);
+    rows.push([{ text: '✅ هو', callback_data: `cs:nm:y:${x.id}` }, { text: '❌ مش هو', callback_data: `cs:nm:n:${x.id}` }]); }
+  return rows; }
+// new suggestions → customer service is told (at most every 6 hours), with the first ones as buttons
+async function nmNotify(T = Date.now()) { const n = (one("SELECT COUNT(*) n FROM cust_nm WHERE status='sug'") || {}).n || 0; if (!n || T - Number(setting('cust_nm_told') || 0) < 6 * H) return 0;
+  const CSB = require('./csbot'); if (!CSB.botOf || !CSB.botOf(D.aid()).token) return 0; let sent = 0;
+  for (const us of [all("SELECT * FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL"), all("SELECT * FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL ORDER BY id LIMIT 1")].find(x => x.length) || []) {
+    try { await CSB.tg('sendMessage', { chat_id: us.tg_id, text: `🔗 الربط بالاسم: فيه ${n} محادثة على حساب الأكاديمية شكلها طالب مش مربوط (الاسم والسنة والجامعة شبهه).\nاتأكد من كل واحد: ✅ هو / ❌ مش هو.\n(اللي متأكدين منه اتربط لوحده؛ واللي فيه أكتر من طالب شبهه مش بيتقترح)`, reply_markup: { inline_keyboard: nmKb(us) } }); sent++; } catch (e) { console.error('nm notify', e.message); } }
+  if (sent) set('cust_nm_told', String(T)); return sent; }
+// v2.47.3 the student behind a feedback taken from his chat («chat:<his Telegram id>:<message>»): his name / code, and his chat for the team
+function fbStudent(srcKey, u) { const m = /^chat:(\d+):/.exec(String(srcKey || '')); if (!m) return null; ensure(); const uid = Number(m[1]), ch = one('SELECT * FROM tgc_chats WHERE user_id=?', uid), c = custOfUser(uid);
+  const team = !!u && ['admin', 'cs', 'supervisor'].includes(u.role);
+  return { user_id: uid, cust_id: team && c ? c.id : null, code: c ? c.code : null, name: (c && c.name) || (ch && ch.name) || null, chat_name: ch ? ch.name : null, emo: c ? (stateOf(c) || {}).emo || '' : '',
+    url: team ? chatLink(uid, ch && ch.username, phoneOk(u) ? tgPhone(c, ch, uid) : null) : (ch && ch.username ? `https://t.me/${ch.username}` : null) }; }
+// v2.47.3 🤔 the hesitant, in two groups so the message fits what stopped them: 🔗 got a module's subscription link and didn't subscribe ·
+// 💰 asked what it costs / how to pay (never got a link) and didn't subscribe. Someone in both is 🔗. The last 45 days; he leaves once he
+// subscribes (to that module when we know it). A student already subscribed asking about his own installment isn't hesitant. Never a
+// leader, a ⛔, a test account or one gone from Nerdio.
+const HES_L = { link: '🔗 خد لينك الاشتراك وما اشتركش', price: '💰 سأل على السعر وما اشتركش' };
+const custOfUser = uid => one('SELECT * FROM cust WHERE tg_user=?', uid) || one('SELECT c.* FROM cust c JOIN cust_tg2 t ON t.cust_id=c.id WHERE t.user_id=?', uid) || one('SELECT c.* FROM cust c JOIN tgc_chats t ON t.cust_id=c.id WHERE t.user_id=?', uid);
+function hesitant(u, kind, f = {}, T = Date.now()) {
+  ensure(); const since = T - 45 * DAY, out = [], clean = t => require('./clean').cleanTitle(t || ''), sc = u ? scopeIds(u) : null, bset = f.batches && f.batches.length ? new Set(f.batches.map(Number)) : null;
+  for (const ch of all('SELECT * FROM tgc_chats WHERE staff=0 AND ((link_at>? AND link_at<?) OR (price_at>? AND price_at<?)) ORDER BY COALESCE(link_at, price_at) DESC', since, T - (f.fresh || 0), since, T - (f.fresh || 0))) {
+    const k = ch.link_at && ch.link_at > since ? 'link' : 'price'; if (kind && k !== kind) continue;
+    const at = k === 'link' ? ch.link_at : ch.price_at, c = custOfUser(ch.user_id); if (c && (c.ban || c.test || goneC(c) || isLeader(c))) continue;
+    const m = k === 'link' && ch.link_mod ? one('SELECT id, name, batch_id, nerdio_course_id FROM modules WHERE id=?', ch.link_mod) : null, cs = c ? J(c.courses, []) : [];
+    const subd = c && (m && m.nerdio_course_id ? cs.some(e => e.c === m.nerdio_course_id && !unpaidX(e)) : cs.some(e => !unpaidX(e) && (e.a || 0) >= at - 2 * DAY) || (k === 'price' && (stateOf(c, T) || {}).subscribed));
+    if (subd) continue; const bid = (c && c.batch_id) || (m && m.batch_id) || null;
+    if (sc && !(bid && sc.includes(bid))) continue; if (bset && !(bid && bset.has(bid))) continue;
+    const q = k === 'price' || ch.price_at ? one("SELECT text FROM tgc_issues WHERE user_id=? AND cat='inquiry' ORDER BY at DESC LIMIT 1", ch.user_id) : null;
+    out.push({ user_id: ch.user_id, kind: k, at, name: (c && c.name) || ch.name || '', chat_name: ch.name || null, username: ch.username || null, batch_id: bid, module: m ? clean(m.name) : null, also_price: k === 'link' && !!ch.price_at,
+      asked: q ? String(q.text || '').replace(PHONE_RE, '…').slice(0, 160) : null, cust: c ? { id: c.id, code: c.code, emo: (stateOf(c, T) || {}).emo || '' } : null,
+      url: chatLink(ch.user_id, ch.username, phoneOk(u) ? tgPhone(c, ch, ch.user_id) : null) }); }
+  return out; }
+function hesCounts(u) { const r = hesitant(u); return { link: r.filter(x => x.kind === 'link').length, price: r.filter(x => x.kind === 'price').length }; }
 async function syncAll(opts = {}) {
   ensure(); const t0 = Date.now(), out = { at: t0 }, night = !opts.day, deadline = t0 + (opts.budget || (night ? 150 : 20) * 60e3);
   try { Object.assign(out, await syncStudents()); } catch (e) { out.nerdio_error = String(e.message).slice(0, 160); }
   let codes = 0; for (const c of all('SELECT * FROM cust WHERE code IS NULL AND batch_id IS NOT NULL ORDER BY COALESCE(joined, created_at), id')) if (assignCode(c, null, 'auto')) codes++; out.codes = codes;
+  if (!out.nerdio_error) try { const r = await instAuto(); if (r) out.inst = r; } catch (e) { console.error('cust inst', e.message); } // v2.47.3
   if (await TU().ready()) {
     try { Object.assign(out, await syncChats()); out.linked = linkAll();
       Object.assign(out, { read: await readChats(deadline, Number(setting('cust_hist_chats') || (night ? 800 : 150))) }); out.settled = settle(); out.linked += linkAll();
@@ -618,7 +822,47 @@ async function tick() {
   if (ok && setting('cust_rec2_on') !== '0' && rt2 > rt && hm >= rt2 && hm < addHM(rt2, 180) && setting('cust_rec_day2') !== day) { set('cust_rec_day2', day); due.push(2); }
   // in the background (his last messages are looked at again first): the other jobs don't wait; the morning before the night
   if (due.length) { const aid = D.aid(); setImmediate(() => D.withAcademy(aid, async () => { for (const rd of due) { try { await recsRound(rd); } catch (e) { console.error('cust recs ' + rd, e.message); } } }).catch(e => console.error('cust recs', e.message))); }
+  // v2.47.3 the weekly reports (Sunday from 10:00): the recommendations' results · leaders who have it free and don't send · and each day the
+  // modules starting soon (who hasn't subscribed yet, a message ready)
+  const wk = L.weekStr ? L.weekStr() : day, sun = new Intl.DateTimeFormat('en-US', { timeZone: L.TZ, weekday: 'short' }).format(new Date()) === 'Sun';
+  if (sun && hm >= '10:00' && hm < '20:00' && setting('cust_week') !== wk && !running.get(D.aid())) { set('cust_week', wk); const aid = D.aid();
+    setImmediate(() => D.withAcademy(aid, async () => { try { await weeklyRecs(); } catch (e) { console.error('cust week recs', e.message); } try { await leadersIdle(); } catch (e) { console.error('cust week leaders', e.message); } }).catch(() => {})); }
+  if (hm >= '10:00' && hm < '20:00' && setting('cust_next_day') !== day) { set('cust_next_day', day); const aid = D.aid(); setImmediate(() => D.withAcademy(aid, () => nextTell()).catch(e => console.error('cust next', e.message))); }
 }
+// to the admin(s) on the team bot
+async function toAdmins(text) { const B = require('./bot'); let n = 0; for (const a of all("SELECT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL")) { try { await B.send(a.tg_id, text); n++; } catch { /* */ } } if (!n && B.sendAdmin) try { await B.sendAdmin(text); n = 1; } catch { /* */ } return n; }
+// v2.47.3 📈 the recommendations of the last 7 days: how many, done, answered, subscribed — by kind and by person
+function recsWeek(T = Date.now()) { ensure(); const from = L.dayStr(T - 7 * DAY), to = L.dayStr(T - DAY);
+  const rs = all("SELECT r.kind, r.status, r.outcome, r.owner_id, u.name owner FROM cust_recs r LEFT JOIN users u ON u.id=r.owner_id WHERE r.day>=? AND r.day<=?", from, to), c = f => rs.filter(f).length;
+  const sum = xs => ({ n: xs.length, done: xs.filter(r => r.status === 'done').length, wrong: xs.filter(r => r.status === 'wrong').length, replied: xs.filter(r => r.outcome === 'replied' || r.outcome === 'subscribed').length, subscribed: xs.filter(r => r.outcome === 'subscribed').length });
+  const by = k => Object.entries(rs.reduce((a, r) => ((a[r[k] || '—'] ||= []).push(r), a), {})).map(([key, xs]) => ({ key, ...sum(xs) })).sort((a, b) => b.n - a.n);
+  return { from, to, ...sum(rs), kinds: by('kind').map(x => ({ ...x, label: REC_L[x.key] || x.key })), people: by('owner'), skipped: c(r => r.status === 'skip') }; }
+async function weeklyRecs() { const w = recsWeek(); if (!w.n) return 0;
+  const t = `📈 الترشيحات الأسبوع اللي فات (${w.from} → ${w.to})\n${w.n} ترشيح · اتعمل ${w.done} · ردّوا ${w.replied} · اشتركوا ${w.subscribed}${w.wrong ? ` · ❌ غلط ${w.wrong}` : ''}${w.skipped ? ` · اتخطى ${w.skipped}` : ''}\n\nحسب النوع:\n${w.kinds.map(k => `• ${k.label}: ${k.n} · اتعمل ${k.done} · ردّوا ${k.replied} · اشتركوا ${k.subscribed}`).join('\n')}\n\nحسب الشخص:\n${w.people.map(p => `• ${p.key}: ${p.n} · اتعمل ${p.done} · اشتركوا ${p.subscribed}`).join('\n')}`;
+  return toAdmins(t.slice(0, 3900)); }
+// v2.47.3 👮 our leaders who aren't doing their part (no file for 30 days / never linked the leaders bot), the ones who have it free first
+function leadersIdleList() { ensure(); let a = {}; try { a = require('./leaders').assess(30); } catch { return []; } const out = [];
+  for (const b of Object.values(a)) for (const x of b.leaders || []) { if (!['none', 'unlinked'].includes(x.k)) continue; const l = one("SELECT * FROM leaders WHERE id=? AND active=1 AND COALESCE(kind,'leader')='leader'", x.id); if (!l) continue;
+    const c = (l.tg_id && one('SELECT * FROM cust WHERE tg_user=?', Number(l.tg_id))) || (tail(l.phone) && one('SELECT * FROM cust WHERE phone_t=?', tail(l.phone))) || null, st = c ? stateOf(c) : null;
+    out.push({ id: l.id, name: l.name, batch: b.code, k: x.k, label: x.label, why: (x.why || []).join('، '), free: st ? st.sub === '🎁' : null, paying: st ? ['🩵', '🚀'].includes(st.sub) : null, code: c ? c.code : null }); }
+  return out.sort((p, q) => (q.free === true) - (p.free === true)); }
+async function leadersIdle() { const xs = leadersIdleList(); if (!xs.length) return 0; const free = xs.filter(x => x.free);
+  const t = `👮 ليدرز مش بيبعتوا (آخر 30 يوم): ${xs.length}${free.length ? ` · منهم ${free.length} واخدين المديول مجانًا` : ''}\n\n${xs.map(x => `• ${x.name} · دفعة ${x.batch} · ${x.label}${x.why ? `: ${x.why}` : ''}${x.free ? ' · 🎁 مجاني على نيرديو' : x.paying ? ' · بيدفع' : ''}`).join('\n')}\n\nالقرار ليك: يكمّل ولا يتغيّر.`;
+  return toAdmins(t.slice(0, 3900)); }
+// v2.47.3 📅 a module starting in the next 7 days: who paid an earlier module of the batch and isn't in this one yet — the admin is told
+// once a module (one message, the list in «👥 العملاء ← 📅 المديول الجاي» with a message ready to send, the module's link in it)
+function nextList(u, T = Date.now()) { ensure(); const out = [], today = L.dayStr(T), sc = u ? scopeIds(u) : null;
+  for (const m of all("SELECT m.*, b.code bcode FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 AND m.nerdio_course_id IS NOT NULL AND m.start_date>=? AND m.start_date<=? ORDER BY m.start_date", today, L.dayStr(T + 14 * DAY))) {
+    if (sc && !sc.includes(m.batch_id)) continue; const prev = new Set(all("SELECT nerdio_course_id c FROM modules WHERE batch_id=? AND id<>? AND nerdio_course_id IS NOT NULL AND (start_date IS NULL OR start_date<?)", m.batch_id, m.id, m.start_date).map(x => x.c));
+    const xs = all('SELECT * FROM cust WHERE batch_id=? AND test=0 AND ban=0', m.batch_id).filter(c => { if (goneC(c) || isLeader(c)) return false; const cs = J(c.courses, []);
+      return !cs.some(e => e.c === m.nerdio_course_id && !unpaidX(e)) && cs.some(e => prev.has(e.c) && !e.f && e.p > 0); });
+    out.push({ id: m.id, name: require('./clean').cleanTitle(m.name), code: m.code, batch: m.bcode, batch_id: m.batch_id, start: m.start_date, link: m.share_link || null, n: xs.length,
+      students: xs.map(c => ({ id: c.id, code: c.code, name: c.name, emo: (stateOf(c, T) || {}).emo || '', tg: !!c.tg_user })) }); }
+  return out; }
+const NEXT_MSG = 'السلام عليكم يا {name}، مديول {module} هيبدأ يوم {start} إن شاء الله، وحبينا نبلغ حضرتك بدري.\nلينك الاشتراك: {link}\nلو محتاج أي مساعدة إحنا موجودين.';
+async function nextTell(T = Date.now()) { const told = J(setting('cust_next_told'), {}), xs = nextList(null, T).filter(m => m.n && m.start <= L.dayStr(T + 7 * DAY) && !told[m.id]); if (!xs.length) return 0;
+  for (const m of xs) told[m.id] = T; set('cust_next_told', JSON.stringify(told));
+  return toAdmins(`📅 مديولات قربت تبدأ ولسه فيه طلبة ما اشتركوش (كانوا مشتركين في اللي قبلها):\n${xs.map(m => `• ${m.name} · دفعة ${m.batch} · بيبدأ ${m.start}: ${m.n} طالب${m.link ? '' : ' (لسه مالوش لينك مشاركة)'}`).join('\n')}\n\nالقايمة والرسالة جاهزة في الداشبورد ← 👥 العملاء ← 📅 المديول الجاي، وإنت تدوس إرسال.`); }
 
 /* ================= v2.47.1 a new school year: every batch number goes up a year with its students ================= */
 // A student's code is his for life (KF224-031). The number (KF224) is his class: it sits on «1-3 تالتة» this year and on «1-4 رابعة» next
@@ -672,7 +916,9 @@ function yearHint(fresh) {
 }
 
 /* ================= recommendations (information: the owner decides) ================= */
-const REC_L = { unanswered: '💬 مستني رد', problem: '🛠 مشكلة لسه مفتوحة', complaint: '⚠️ شكوى لسه مفتوحة', asked: '❓ سأل وما اشتركش', not_renewed: '🔁 ما جددش', overdue: '💳 عليه أقساط متأخرة', after_complaint: '🤝 متابعة بعد شكوى', loyal_next: '⭐ عميل دائم قبل المديول الجاي' };
+// v2.47.3 sales recommendations never go to our leaders
+const SALES = new Set(['asked', 'price', 'link', 'not_renewed', 'loyal_next']);
+const REC_L = { price: '💰 سأل على السعر وما اشتركش', link: '🔗 خد اللينك وما اشتركش', fixed: '✅ مشكلته اتحلت: قوله', unanswered: '💬 مستني رد', problem: '🛠 مشكلة لسه مفتوحة', complaint: '⚠️ شكوى لسه مفتوحة', asked: '❓ سأل وما اشتركش', not_renewed: '🔁 ما جددش', overdue: '💳 عليه أقساط متأخرة', after_complaint: '🤝 متابعة بعد شكوى', loyal_next: '⭐ عميل دائم قبل المديول الجاي' };
 const MSG = {
   unanswered: 'السلام عليكم يا {n}، معاك فريق {a}. نعتذر عن التأخير في الرد على حضرتك. إزاي نقدر نساعدك؟',
   problem: 'السلام عليكم يا {n}، معاك فريق {a}. حبينا نطمّن إن المشكلة اللي كلمتنا عنها اتحلت. لو لسه موجودة إحنا في الخدمة.',
@@ -682,6 +928,9 @@ const MSG = {
   overdue: 'السلام عليكم يا {n}، معاك فريق {a}. نحب نفكّر حضرتك بالقسط المتأخر. لو فيه أي استفسار بخصوص الدفع إحنا في الخدمة.',
   after_complaint: 'السلام عليكم يا {n}، معاك فريق {a}. حبينا نطمّن إن حضرتك راضي عن حل المشكلة اللي كلمتنا عنها.',
   loyal_next: 'السلام عليكم يا {n}، معاك فريق {a}. شكرًا إنك معانا من بدري. المديول الجاي قرّب، وحبينا نبلغ حضرتك أول بأول.',
+  price: 'السلام عليكم يا {n}، معاك فريق {a}. حضرتك سألت عن الاشتراك، وحبينا نوضّح لحضرتك السعر وطرق الدفع المتاحة. لو عندك أي سؤال إحنا موجودين.',
+  link: 'السلام عليكم يا {n}، معاك فريق {a}. بعتنا لحضرتك لينك الاشتراك، وحبينا نطمّن إنه اشتغل معاك. لو واجهتك أي مشكلة في الاشتراك أو الدفع إحنا موجودين نساعدك.',
+  fixed: 'السلام عليكم يا {n}، معاك فريق {a}. حبينا نبلغ حضرتك إن الملاحظة اللي بعتها لنا اتحلت. شكرًا إنك قلت لنا، ولو فيه أي حاجة تانية إحنا موجودين.',
 };
 const msgFor = (kind, name) => MSG[kind].replace('{n}', first(name) || 'دكتور').replace('{a}', brand());
 // who takes it: customer service (in turns), the batch's follower (content / doctor) or its supervisor (complaints)
@@ -701,13 +950,19 @@ function buildRecs(day = L.dayStr(), T = Date.now(), round = 1) {
   if (one('SELECT 1 x FROM cust_recs WHERE day=? AND round=?', day, round)) return mine();
   const want = [], seen = new Set(round === 2 ? all('SELECT COALESCE(cust_id, -user_id) k FROM cust_recs WHERE day=?', day).map(x => x.k) : []), rc = new Map(), recent = kind => { if (!rc.has(kind)) rc.set(kind, new Set(all("SELECT COALESCE(cust_id, -user_id) k FROM cust_recs WHERE kind=? AND (day>=? OR (status='wrong' AND day>=?))", kind, L.dayStr(T - 7 * DAY), L.dayStr(T - 30 * DAY)).map(x => x.k))); return rc.get(kind); }; // v2.47.2 «❌ غلط»: not again for a month
   // one recommendation per student a day (the most important), and not the same kind again within a week
-  const push = (kind, c, uid, reason, topic) => { const k = c ? c.id : -uid; if (!k || seen.has(k) || recent(kind).has(k) || (c && (c.ban || c.test))) return; seen.add(k); want.push({ kind, c, uid, reason, topic }); };
+  const push = (kind, c, uid, reason, topic) => { const k = c ? c.id : -uid; if (!k || seen.has(k) || recent(kind).has(k) || (c && (c.ban || c.test || goneC(c) || (SALES.has(kind) && isLeader(c))))) return; seen.add(k); want.push({ kind, c, uid, reason, topic }); };
   const cOf = uid => one('SELECT * FROM cust WHERE id=(SELECT cust_id FROM tgc_chats WHERE user_id=?)', uid), nm = (c, ch) => (c && c.name) || (ch && ch.name) || '';
   // 1) wrote to us and nobody answered (3+ hours)
   for (const ch of all('SELECT * FROM tgc_chats WHERE staff=0 AND waiting_since IS NOT NULL AND waiting_since<? AND waiting_since>? ORDER BY waiting_since', T - 3 * H, T - 14 * DAY)) push('unanswered', cOf(ch.user_id), ch.user_id, `كتب لنا من ${L.dayStr(ch.waiting_since)} ${L.localHM(ch.waiting_since)} ومحدش رد عليه`);
+  // v2.47.3 ✅ what we fixed (a person closed his bad feedback / problem / complaint): tell him — the last 3 days
+  try { for (const f of all("SELECT id, src_key, closed_at, resolution FROM feedback WHERE status='closed' AND closed_by IS NOT NULL AND category IN ('bad','problem') AND src_key LIKE 'chat:%' AND closed_at>? ORDER BY closed_at DESC", T - 3 * DAY)) {
+    const uid = Number(String(f.src_key).split(':')[1]); if (uid) push('fixed', custOfUser(uid), uid, `فيدباك #${f.id} اتحل يوم ${L.dayStr(f.closed_at)}${f.resolution ? `: ${String(f.resolution).slice(0, 100)}` : ''}`); } } catch { /* no feedback here */ }
+  for (const is of all("SELECT * FROM tgc_issues WHERE cat IN ('problem','complaint') AND status='solved' AND solved_by IS NOT NULL AND solved_at>? ORDER BY solved_at DESC", T - 3 * DAY)) push('fixed', is.cust_id ? get(is.cust_id) : custOfUser(is.user_id), is.user_id, `${CAT_L[is.cat]} اتحلت يوم ${L.dayStr(is.solved_at)}: «${String(is.summary || is.text).slice(0, 100)}»`);
   // 2) a problem / complaint still open after a day
   for (const is of all("SELECT * FROM tgc_issues WHERE status='open' AND cat IN ('complaint','problem') AND at<? AND at>? ORDER BY cat='complaint' DESC, at", round === 2 ? T - 3 * H : T - DAY, T - 14 * DAY)) push(is.cat, is.cust_id ? get(is.cust_id) : null, is.user_id, `${CAT_L[is.cat]} (${TOPIC_L[is.topic] || 'تاني'}) من ${L.dayStr(is.at)}: «${String(is.summary || is.text).slice(0, 120)}»`, is.topic);
   if (round === 1) {
+  // v2.47.3 🔗 got a module's link / 💰 asked the price, a day ago or more, and didn't subscribe
+  for (const h of hesitant(null, null, { fresh: DAY }, T)) if (h.at < T - DAY && h.at > T - 14 * DAY) push(h.kind, h.cust ? get(h.cust.id) : null, h.user_id, h.kind === 'link' ? `خد لينك الاشتراك${h.module ? ` (${h.module})` : ''} يوم ${L.dayStr(h.at)} ولسه ما اشتركش${h.also_price ? ' · وكان سأل على السعر' : ''}` : `سأل على السعر يوم ${L.dayStr(h.at)}${h.asked ? `: «${h.asked.slice(0, 80)}»` : ''} ولسه ما اشتركش`);
   // 3) asked about subscribing and didn't subscribe in the batch's module now (v2.47.2 a free subscription counts)
   const cur = curModules();
   for (const ch of all('SELECT * FROM tgc_chats WHERE staff=0 AND inquiry_at>? AND inquiry_at<? ORDER BY inquiry_at DESC', T - 14 * DAY, T - DAY)) { const c = cOf(ch.user_id), p = c && c.batch_id ? cur.get(c.batch_id) : null;
@@ -740,7 +995,7 @@ function recText(r, st) { const c = r.cust_id ? get(r.cust_id) : null, ch = r.us
 // message, his chat and ✅ / ⏭ — and the list marks him ✅ once done (from the bot or the dashboard)
 // v2.47.2 one customer-service account for everyone (shifts): up to 60 a round, all of them in its one message
 const recMax = () => Math.max(5, Math.min(200, Number(setting('cust_rec_max') || 60))), recPer = () => Math.max(1, Math.min(60, Number(setting('cust_rec_per') || 60)));
-const REC_E = { unanswered: '💬', problem: '🛠', complaint: '⚠️', asked: '❓', not_renewed: '🔁', overdue: '💳', after_complaint: '🤝', loyal_next: '⭐' };
+const REC_E = { price: '💰', link: '🔗', fixed: '✅', unanswered: '💬', problem: '🛠', complaint: '⚠️', asked: '❓', not_renewed: '🔁', overdue: '💳', after_complaint: '🤝', loyal_next: '⭐' };
 const ROUND_L = { 1: '🌅 ترشيحات الصبح', 2: '🌙 ترشيحات الليل (الجديد بس)' };
 // a cut that never splits an emoji in two (Telegram refuses half a character)
 const cutU = (t, n) => Array.from(String(t || '')).slice(0, n).join('');
@@ -900,12 +1155,13 @@ function search(q, u, lim = 20) {
 function list(u, f = {}) {
   ensure(); const sc = scopeIds(u), w = ['1=1'], a = [];
   if (sc) w.push(`c.batch_id IN (${(sc.length ? sc : [0]).join(',')})`);
-  if (f.batch) { w.push('c.batch_id=?'); a.push(Number(f.batch)); }
+  const bsel = f.batches && f.batches.length ? f.batches.map(Number) : f.batch ? [Number(f.batch)] : null; // v2.47.3 one batch or several
+  if (bsel) { w.push(`c.batch_id IN (${bsel.map(() => '?').join(',')})`); a.push(...bsel); }
   if (f.filter === 'nocode') w.push('c.code IS NULL'); if (f.filter === 'notg') w.push('c.tg_user IS NULL');
   if (f.filter === 'loyal') w.push('(COALESCE(c.mods,0)+COALESCE(c.ly_mods,0))>=2'); if (f.filter === 'manual') w.push('(c.m_code+c.m_name+c.m_link+c.m_batch)>0'); if (f.filter === 'reg') w.push('c.reg_at IS NOT NULL');
   if (f.filter === 'test') w.push('c.test=1'); else w.push('c.test=0'); // v2.47.1 «🧪 حسابات تجربة» only when asked
   if (f.filter === 'nonerdio') w.push('c.nerdio_id IS NULL'); if (f.filter !== 'all' && f.filter !== 'nonerdio' && f.filter !== 'reg') w.push('(c.nerdio_id IS NOT NULL OR c.reg_at IS NOT NULL)');
-  const stk = /^st_(\w+)$/.exec(f.filter || ''), rows = stk && ST[stk[1]] ? stateRows(u, stk[1], f.batch) : all(`SELECT c.*, b.code bcode, b.batch_no FROM cust c LEFT JOIN batches b ON b.id=c.batch_id WHERE ${w.join(' AND ')} ORDER BY c.code IS NULL DESC, b.code, c.code LIMIT 1000`, ...a);
+  const stk = /^st_(\w+)$/.exec(f.filter || ''), rows = stk && ST[stk[1]] ? stateRows(u, stk[1], bsel) : all(`SELECT c.*, b.code bcode, b.batch_no FROM cust c LEFT JOIN batches b ON b.id=c.batch_id WHERE ${w.join(' AND ')} ORDER BY c.code IS NULL DESC, b.code, c.code LIMIT 1000`, ...a);
   return rows.map(c => ({ id: c.id, code: c.code, name: c.name, emo: (stateOf(c) || {}).emo || '', url: c.tg_user ? chatUrl(c.tg_user, null) : null, batch: c.bcode, batch_no: c.batch_no, phone: phoneOk(u) ? c.phone : null, wa: phoneOk(u) ? waOf(c.phone) : null, tg: !!c.tg_user, tg_by: c.tg_by, mods: c.mods, ly_mods: c.ly_mods, loyal: loyal(c), overdue: c.overdue, nerdio: !!c.nerdio_id, manual: !!(c.m_code || c.m_name || c.m_link || c.m_batch) }));
 }
 async function file(id, u) {
@@ -956,6 +1212,10 @@ function summary(u) {
     no_batch_no: all("SELECT id, code FROM batches WHERE active=1 AND (batch_no IS NULL OR batch_no='')").filter(b => !sc || sc.includes(b.id)) };
   s.notg = n(`SELECT COUNT(*) n FROM cust WHERE test=0 AND (nerdio_id IS NOT NULL OR reg_at IS NOT NULL) AND tg_user IS NULL${inB}`);
   try { s.states = stateCounts(u); s.st_labels = ST; } catch (e) { console.error('cust states', e.message); }
+  // v2.47.3 🤔 the hesitant · 🔗 name suggestions waiting · what the installments rule did last
+  try { s.hes = hesCounts(u); } catch (e) { console.error('cust hes', e.message); }
+  try { s.nm = nmList(u).length; s.nm_auto = n("SELECT COUNT(*) n FROM cust_nm WHERE status='auto'"); } catch { /* */ }
+  s.inst_last = J(setting('cust_inst_last'), null);
   s.by_phone = n(`SELECT COUNT(*) n FROM cust WHERE test=0 AND tg_by='phone'${inB}`); s.ph_left = n(`SELECT COUNT(*) n FROM cust WHERE test=0 AND code IS NOT NULL AND tg_user IS NULL AND m_link=0 AND phone IS NOT NULL AND ph_try IS NULL${inB}`); return s;
 }
 function recs(u, f = {}) { ensure(); const w = ['r.day=?'], a = [f.day || L.dayStr()]; if (u.role === 'coordinator') { w.push('r.owner_id=?'); a.push(u.id); } else if (u.role === 'supervisor') { const sc = scopeIds(u); w.push(`(r.owner_id=? OR c.batch_id IN (${(sc.length ? sc : [0]).join(',')}))`); a.push(u.id); }
@@ -972,6 +1232,7 @@ function reportText(r0, r1) {
 /* ================= settings ================= */
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 function settings() { ensure(); return { on: setting('cust_on') !== '0', tg_name: setting('cust_tg_name') !== '0', ph_on: setting('cust_ph_on') !== '0', ph_max: Number(setting('cust_ph_max') || 60), ph: J(setting('cust_ph'), {}), ai: setting('cust_ai') === '1', ai_cap: Number(setting('cust_ai_cap') || 3), rec_on: setting('cust_rec_on') !== '0', rec_time: setting('cust_rec_time') || '09:30', rec2_on: setting('cust_rec2_on') !== '0', rec_time2: setting('cust_rec_time2') || '21:00', rec_max: recMax(), rec_per: recPer(),
+  inst_auto: setting('cust_inst_auto') !== '0', nm_on: setting('cust_nm_on') !== '0', egy_on: setting('cust_egy_on') !== '0', egy: J(setting('cust_egy_last'), null), // v2.47.3
   sync_from: setting('cust_sync_from') || '02:00', sync_to: setting('cust_sync_to') || '06:00', final: setting('cust_final') || FINAL_DEF, welcome: setting('cust_welcome') || WELCOME_DEF, reg_bot: regBotOf(D.aid()).username || null,
   batches: all('SELECT b.id, b.code, b.batch_no, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.active=1 ORDER BY un.name, b.code'), groups: all('SELECT chat_id, title, type, members, batch_id, m_batch FROM tgc_groups ORDER BY title') }; }
 function saveSettings(u, b = {}) {
@@ -981,6 +1242,7 @@ function saveSettings(u, b = {}) {
   // v2.47.2 the night round after the morning one (when it's on)
   if ((b.rec2_on !== undefined ? !!b.rec2_on : setting('cust_rec2_on') !== '0') && String(b.rec_time2 ?? (setting('cust_rec_time2') || '21:00')) <= String(b.rec_time ?? (setting('cust_rec_time') || '09:30'))) throw err('معاد ترشيحات الليل لازم يبقى بعد معاد الصبح');
   if ((b.ai !== undefined || b.ai_cap !== undefined) && !u.owner_id) throw err('لمالك المنصة بس', 403);
+  flag('cust_inst_auto', b.inst_auto); flag('cust_nm_on', b.nm_on); flag('cust_egy_on', b.egy_on); // v2.47.3
   flag('cust_on', b.on); flag('cust_tg_name', b.tg_name); flag('cust_rec_on', b.rec_on); flag('cust_rec2_on', b.rec2_on); flag('cust_ph_on', b.ph_on); if (b.ph_max !== undefined) set('cust_ph_max', Math.max(0, Math.min(300, Math.trunc(Number(b.ph_max)) || 0))); if (b.ai !== undefined) { if (!u.owner_id) throw err('لمالك المنصة بس', 403); flag('cust_ai', b.ai); }
   if (b.ai_cap !== undefined) { if (!u.owner_id) throw err('لمالك المنصة بس', 403); set('cust_ai_cap', Math.max(0, Math.min(20, Number(b.ai_cap) || 0))); }
   for (const [k, key] of [['rec_time', 'cust_rec_time'], ['rec_time2', 'cust_rec_time2'], ['sync_from', 'cust_sync_from'], ['sync_to', 'cust_sync_to']]) if (b[k] !== undefined) set(key, b[k]);
@@ -1138,5 +1400,5 @@ async function setRegBot(aid, token) {
   return { ok: true, username: me.result.username };
 }
 
-module.exports = { regRules, regMatch, cutU, ST, stateRows, stateCounts, isTest, ownAcc, ownMark, unpaidX, toFeedback, fbKind, setBan, setLink2, unlink2, addLink2, stateReset: () => { curC.at = 0; nrC.at = 0; }, fname, stateOf, nameParts, batchGuess, regHook, phoneLink, hourTick, yearPlan, newYear, yearHint, reclass, ofNerdioUser, ensure, prefill, setBatchNo, nextCode, assignCode, setCode, setName, setBatch, makeCode, setLink, upsertStudent, syncStudents, fromNerdio, syncChats, linkAll, classify, processChat, settle, readChats, rename, renameAll, aiPass, kick, syncAll, tick, state,
+module.exports = { leadersReset, recsWeek, weeklyRecs, leadersIdleList, leadersIdle, nextList, nextTell, NEXT_MSG, egyClean, fbStudent, hesitant, hesCounts, HES_L, nameLink, nmList, nmDecide, nmKb, nmNotify, instAuto, isLeader, goneC, linkOf, parseChat, sk, tokEq, linkScan, regRules, regMatch, cutU, ST, stateRows, stateCounts, isTest, ownAcc, ownMark, unpaidX, toFeedback, fbKind, setBan, setLink2, unlink2, addLink2, stateReset: () => { curC.at = 0; nrC.at = 0; }, fname, stateOf, nameParts, batchGuess, regHook, phoneLink, hourTick, yearPlan, newYear, yearHint, reclass, ofNerdioUser, ensure, prefill, setBatchNo, nextCode, assignCode, setCode, setName, setBatch, makeCode, setLink, upsertStudent, syncStudents, fromNerdio, syncChats, linkAll, classify, processChat, settle, readChats, rename, renameAll, aiPass, kick, syncAll, tick, state,
   buildRecs, recsMorning, recsRound, recsNow, recWrong, recheckWaiting, closer, chatLink, sendRec, sendDigest, refreshDigest, digestText, recOpen, recDecide, outcomes, card, search, list, file, issues, setIssue, insights, tgStats, summary, recs, chatsUnlinked, reportText, settings, saveSettings, importHistory, regBotOf, regUpdate, setRegBot, label, loyal, REC_L, CAT_L, TOPIC_L, running };

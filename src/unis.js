@@ -130,6 +130,8 @@ function universities(aid, from, to) {
   const us = unisOf(aid), bs = batchesOf(aid), rows = courseRows(aid, from, to).filter(c => !c.ignore), out = [];
   const db = D.open(aid), probs = Object.fromEntries(db.prepare("SELECT batch_id, COUNT(*) n FROM tickets WHERE kind='problem' AND closed_at IS NULL GROUP BY batch_id").all().map(r => [r.batch_id, r.n]));
   const subsLast = Object.fromEntries(db.prepare('SELECT batch_id, count FROM subs s WHERE id=(SELECT MAX(id) FROM subs WHERE batch_id=s.batch_id)').all().map(r => [r.batch_id, r.count]));
+  // v2.47.3 the batch's running module(s) on Nerdio (every day) before any number typed by hand
+  let subsNx = {}; try { subsNx = Object.fromEntries(db.prepare("SELECT m.batch_id, SUM(s.subs) n FROM module_subs s JOIN modules m ON m.id=s.module_id WHERE m.status='open' AND COALESCE(m.nerdio_ok,1)=1 AND s.course_id=m.nerdio_course_id AND s.subs IS NOT NULL GROUP BY m.batch_id").all().map(r => [r.batch_id, r.n])); } catch { /* no Nerdio numbers here */ }
   for (const u of us) {
     const cs = rows.filter(c => c.university_id === u.id); const meta = one('SELECT * FROM uni_meta WHERE aid=? AND university_id=?', aid, u.id) || {};
     const ub = bs.filter(b => b.university_id === u.id);
@@ -163,25 +165,64 @@ function universities(aid, from, to) {
     if (meta.risk_manual) { reasons.unshift(`إنت معلّمها «خطر عالي»${meta.risk_reason ? `: ${meta.risk_reason}` : ''}`); lvl += 3; }
     const level = lvl >= 3 ? 'high' : lvl >= 1 ? 'mid' : 'low';
     const rec = meta.risk_manual || (profit != null && profit < 0 && reasons.length > 1) ? 'راجع الاستمرار فيها' : profit != null && profit < 0 ? 'قلّل التكلفة أو ارفع السعر' : reasons.some(r => /الموديول اللي فات/.test(r)) ? 'شوف سبب نزول الاشتراكات (الدكاترة/السعر/المواعيد)' : remain && total_ever && remain / total_ever >= 0.25 ? 'لمّ الأقساط المتأخرة' : 'كمّل';
-    out.push({ id: u.id, name: u.name, code: u.code, currency: cur, rate: rate ? Math.round(rate * 100) / 100 : null, batches: ub.map(b => ({ id: b.id, code: b.code, year: b.year, expected: b.expected_subs, subs_cs: subsLast[b.id] ?? null, exam: b.exam_date, problems: probs[b.id] || 0 })),
+    out.push({ id: u.id, name: u.name, code: u.code, currency: cur, rate: rate ? Math.round(rate * 100) / 100 : null, batches: ub.map(b => ({ id: b.id, code: b.code, year: b.year, expected: b.expected_subs, subs_cs: subsNx[b.id] ?? subsLast[b.id] ?? null, subs_src: subsNx[b.id] != null ? 'nerdio' : subsLast[b.id] != null ? 'hand' : null, exam: b.exam_date, problems: probs[b.id] || 0 })),
       courses: cs.length, students: phones.size, paid, net_egp: net, remain, owing: cs.reduce((s, c) => s + c.owing, 0), cost: meta.cost ?? null, cost_period_egp: costEgp != null ? Math.round(costEgp) : null, profit, risk: { level, score: lvl, reasons, manual: !!meta.risk_manual, reason: meta.risk_reason || '' }, recommendation: rec, note: meta.note || '', modules: mods, open_problems: openP });
   }
   return out.sort((a, b) => b.risk.score - a.risk.score || b.net_egp - a.net_egp);
 }
 function overview(from, to) {
   return D.academies().map(a => { const us = universities(a.id, from, to); return { aid: a.id, academy: a.name, universities: us, unmapped: unmapped(a.id).length, last_import: one('SELECT * FROM uni_imports WHERE aid=? ORDER BY id DESC', a.id) || null,
+    nx_at: (() => { try { return D.withAcademy(a.id, () => Number(D.setting('uni_nx_at') || 0)) || null; } catch { return null; } })(), // v2.47.3 filled from Nerdio by itself
     totals: { students: us.reduce((s, u) => s + u.students, 0), net_egp: us.reduce((s, u) => s + u.net_egp, 0), high: us.filter(u => u.risk.level === 'high').length } }; });
 }
 function reportText(from, to) {
-  const L_ = [`[بنك الجامعات] ${from || 'من الأول'} → ${to || 'لحد النهارده'} · المبالغ من تقارير نيرديو المرفوعة، بالأقساط وتواريخها`];
+  const L_ = [`[بنك الجامعات] ${from || 'من الأول'} → ${to || 'لحد النهارده'} · المبالغ من نيرديو (بتتحدث لوحدها كل يوم، أو من تقرير نيرديو المرفوع)، بالأقساط وتواريخها`];
   for (const a of overview(from, to)) {
     L_.push('', `== ${a.academy} == ${a.universities.length} جامعة · ${a.totals.students} طالب · صافي ${a.totals.net_egp.toLocaleString('en')} ج${a.unmapped ? ` · ${a.unmapped} كورس لسه مش متربط بجامعة` : ''}${a.last_import ? ` · آخر رفع ${new Date(a.last_import.at).toISOString().slice(0, 10)}` : ' · لسه ما اترفعش تقرير'}`);
     for (const u of a.universities) {
       L_.push(`- ${u.name} (${u.currency}) | طلبة ${u.students} | المدفوع في الفترة ${Math.round(u.paid).toLocaleString('en')} ${u.currency} | الصافي ${u.net_egp.toLocaleString('en')} ج | متبقي على الطلبة ${Math.round(u.remain).toLocaleString('en')} ${u.currency} (${u.owing} طالب)${u.cost != null ? ` | التكلفة التقريبية ${u.cost}/شهر` : ''}${u.profit != null ? ` | الربح ${u.profit.toLocaleString('en')} ج` : ''} | مشاكل الطلبة ${u.open_problems} | الخطر: ${({ high: 'عالي', mid: 'متوسط', low: 'قليل' })[u.risk.level]}${u.risk.reasons.length ? ' — ' + u.risk.reasons.join(' · ') : ''} | التوصية: ${u.recommendation}`);
-      for (const b of u.batches) L_.push(`   دفعة ${b.code} ${b.year}: المتوقع ${b.expected || '—'} · آخر عدد من خدمة العملاء ${b.subs_cs ?? '—'}${b.exam ? ` · امتحان ${b.exam}` : ''} · مشاكل ${b.problems}`);
+      for (const b of u.batches) L_.push(`   دفعة ${b.code} ${b.year}: المتوقع ${b.expected || '—'} · المشتركين دلوقتي ${b.subs_cs ?? '—'}${b.exam ? ` · امتحان ${b.exam}` : ''} · مشاكل ${b.problems}`);
       for (const m of u.modules) L_.push(`   موديول ${m.name}${m.batch ? ` [${m.batch}]` : ''}${m.academy_module ? ` = «${m.academy_module.name}» (ترتيبه ${m.academy_module.ord}${m.academy_module.parallel ? ' بالتوازي' : ''} · ${({ first: 'ترم أول', second: 'ترم تاني', year: 'طول السنة' })[m.academy_module.term] || ''} · ${m.academy_module.start || '?'} → ${m.academy_module.end || '?'} · ${m.academy_module.phase}${m.academy_module.pct != null ? ` ${m.academy_module.pct}%` : ''}${m.academy_module.exams.length ? ` · امتحانات: ${m.academy_module.exams.map(e => `${e.date}${e.title ? ' ' + e.title : ''}${e.reviews_done ? ' (المراجعات اتأكدت)' : ''}`).join('، ')}` : ''})` : ''}: ${m.students} طالب${m.kept_from_prev != null ? ` (كمّل منهم ${m.kept_from_prev} من ${m.prev_students} في اللي قبله)` : ''} · جديد في الفترة ${m.new_in_period} · صافي ${m.net_egp.toLocaleString('en')} ج${m.lectures ? ` · ${m.lectures} محاضرة (${m.per_lecture} ج للمحاضرة)` : ''}`);
     }
   }
   return L_.join('\n');
 }
-module.exports = { batchModules, modPhase, guessModule, parse, importFile, unmapped, universities, overview, reportText, unisOf, batchesOf, modOf, one, all, run };
+/* ---------------- v2.47.3 from Nerdio itself, every day (no sheet to upload) ----------------
+   Every module linked to a Nerdio course: its students (by phone), what each paid and still owes, and each confirmed payment with its
+   date (Nerdio's EGP for it when there is one). A bundle's money is split over its courses. Commissions aren't in it (gross). An academy
+   that uploaded the full sheet in the last 60 days keeps the sheet's numbers (exact, with fees). */
+const fmtAt = ms => (ms ? `${L.dayStr(ms)} ${L.localHM(ms)}:00` : null);
+function fromNerdio(aid, st) {
+  if (one('SELECT 1 x FROM uni_imports WHERE aid=? AND at>?', aid, Date.now() - 60 * 864e5)) return { skipped: 'sheet' };
+  const mods = D.withAcademy(aid, () => { try { require('./modules').ensure(); } catch { /* */ } return D.all("SELECT m.id, m.name, m.code, m.batch_id, m.nerdio_course_id c, b.university_id FROM modules m JOIN batches b ON b.id=m.batch_id WHERE m.nerdio_course_id IS NOT NULL AND COALESCE(m.nerdio_ok,1)=1"); });
+  if (!mods.length) return { modules: 0 };
+  // SAR→EGP from Nerdio's own conversions (for a payment that has none)
+  let rs = 0, rn = 0; for (const s of st) for (const e of s.enr || []) for (const p of e.pays || []) if (p.egp && e.cur === 'SAR' && p.a) { rs += p.egp / p.a; rn++; }
+  const rate = rn ? rs / rn : 13.3, T = Date.now(); let sN = 0, pN = 0;
+  C.exec('BEGIN');
+  try {
+    for (const m of mods) { const key = `nx|${aid}|${m.c}`, rows = [];
+      for (const s of st) { const es = (s.enr || []).filter(e => e.course === m.c); if (!es.length) continue;
+        for (const e of es) { if (e.expired && !(e.paid > 0) && !e.free) continue; // ended without a riyal paid: never his
+          const share = e.bundle ? 1 / Math.max(1, (s.enr || []).filter(x => x.bundle === e.bundle).length) : 1; rows.push({ s, e, share }); } }
+      const cur = rows.filter(r => r.e.cur === 'SAR').length >= rows.filter(r => r.e.cur === 'EGP').length ? 'SAR' : 'EGP', u = c => Math.round(c) / 100;
+      const tot = k => rows.reduce((a, r) => a + (r.e[k] || 0) * r.share, 0), paid = tot('paid'), remain = tot('remaining'), total = tot('total'), egpPaid = rows.reduce((a, r) => a + (r.e.pays || []).reduce((b, p) => b + (p.egp != null ? p.egp : (r.e.cur === 'SAR' ? p.a * rate : p.a)), 0) * r.share, 0);
+      run(`INSERT INTO uni_courses(key,aid,account,name,currency,subs,egp_total,egp_paid,egp_remain,sar_total,sar_paid,sar_remain,comm,paymob,vat,net,updated_at,import_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,0,?,?,NULL)
+        ON CONFLICT(key) DO UPDATE SET name=excluded.name, currency=excluded.currency, subs=excluded.subs, egp_total=excluded.egp_total, egp_paid=excluded.egp_paid, egp_remain=excluded.egp_remain, sar_total=excluded.sar_total, sar_paid=excluded.sar_paid, sar_remain=excluded.sar_remain, net=excluded.net, updated_at=excluded.updated_at`,
+        key, aid, 'نيرديو (تلقائي)', `${m.name}${m.code ? ' ' + m.code : ''}`, cur, rows.length, cur === 'EGP' ? u(total) : 0, u(egpPaid), cur === 'EGP' ? u(remain) : u(remain * rate), cur === 'SAR' ? u(total) : 0, cur === 'SAR' ? u(paid) : 0, cur === 'SAR' ? u(remain) : 0, u(egpPaid), T);
+      run('INSERT INTO uni_map(key,university_id,batch_id,module,module_id,auto) VALUES(?,?,?,?,?,0) ON CONFLICT(key) DO UPDATE SET university_id=excluded.university_id, batch_id=excluded.batch_id, module_id=excluded.module_id, module=COALESCE(uni_map.module, excluded.module)', key, m.university_id, m.batch_id, m.code || modOf(m.name), m.id);
+      run('DELETE FROM uni_students WHERE course_key=?', key); run('DELETE FROM uni_payments WHERE course_key=?', key);
+      for (const r of rows) { const ph = phoneKey(r.s.phone) || 'nx' + r.s.id, at = (r.e.pays || []).map(p => p.at).filter(Boolean); sN++;
+        run('INSERT INTO uni_students(course_key,phone,name,cur,total,paid,remain,first_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(course_key,phone) DO UPDATE SET paid=uni_students.paid+excluded.paid, total=uni_students.total+excluded.total, remain=uni_students.remain+excluded.remain',
+          key, ph, r.s.name || null, r.e.cur || cur, u((r.e.total || 0) * r.share), u((r.e.paid || 0) * r.share), u((r.e.remaining || 0) * r.share), fmtAt(at.length ? Math.min(...at) : r.e.at));
+        let n = (one('SELECT MAX(n) n FROM uni_payments WHERE course_key=? AND phone=?', key, ph) || {}).n || 0;
+        for (const p of r.e.pays || []) { pN++; n++; const egp = p.egp != null ? p.egp : (r.e.cur === 'SAR' ? p.a * rate : p.a);
+          run('INSERT INTO uni_payments(course_key,phone,n,cur,amount,amount_egp,kind,comm,paymob,vat,at) VALUES(?,?,?,?,?,?,?,0,0,0,?)', key, ph, n, r.e.cur || cur, u(p.a * r.share), u(egp * r.share), 'nerdio', fmtAt(p.at)); } } }
+    // a module that isn't linked any more: its numbers go
+    const keep = new Set(mods.map(m => `nx|${aid}|${m.c}`)); for (const x of all("SELECT key FROM uni_courses WHERE aid=? AND key LIKE 'nx|%'", aid)) if (!keep.has(x.key)) { run('DELETE FROM uni_courses WHERE key=?', x.key); run('DELETE FROM uni_students WHERE course_key=?', x.key); run('DELETE FROM uni_payments WHERE course_key=?', x.key); run('DELETE FROM uni_map WHERE key=?', x.key); }
+    C.exec('COMMIT');
+  } catch (e) { C.exec('ROLLBACK'); throw e; }
+  D.withAcademy(aid, () => D.run("INSERT INTO settings(key,value) VALUES('uni_nx_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(T)));
+  return { modules: mods.length, students: sN, payments: pN };
+}
+module.exports = { fromNerdio, batchModules, modPhase, guessModule, parse, importFile, unmapped, universities, overview, reportText, unisOf, batchesOf, modOf, one, all, run };

@@ -28,6 +28,7 @@ function ensure() {
     CREATE INDEX IF NOT EXISTS stu_notes_n ON stu_notes(nerdio_id);`);
   D.cur().exec('DELETE FROM tg_inbox WHERE tg_user IN (777000, 42777)'); // v2.41 drop any Telegram service message kept before (login codes)
   for (const [c, t] of [['to_user', 'INTEGER'], ['to_name', 'TEXT']]) try { D.cur().exec(`ALTER TABLE out_msgs ADD COLUMN ${c} ${t}`); } catch { /* there */ } // v2.47 sent by the student's Telegram id (linked in «👥 العملاء»)
+  try { D.cur().exec('ALTER TABLE stu_block ADD COLUMN auto INTEGER NOT NULL DEFAULT 0'); } catch { /* there */ } // v2.47.3 1 = the system blocked him (🚩); 0 = a person did
 }
 const cfg = () => ({ daily: Number(setting('out_daily') || 40), from: setting('out_from') || '10:00', to: setting('out_to') || '21:00', gap: [Number(setting('out_gap_min') || 60), Number(setting('out_gap_max') || 180)], offer: setting('out_offer') || '', on: setting('out_on') !== '0', wb_days: Math.max(14, Number(setting('out_wb_days') || 14)), od_days: Number(setting('out_od_days') || 3), noreply_days: Number(setting('out_noreply_days') || 3) });
 const mask = p => (p ? '…' + String(p).slice(-3) : null);
@@ -63,7 +64,9 @@ function studentOf(u, author) {
   const T = Date.now(), lateOf = e => (freeOf(e) ? [] : instOf(e).filter(i => instLate(i, T)));
   const enr = (u.enrollments || []).map(e => ({ id: e.id, course: e.courseId, title: (e.course || {}).title || '', paid: e.amountPaidCent || 0, total: e.totalAmountCent || 0, free: !!e.isFree || !!e.forgivenAt || !!(e.bundlePurchase && e.bundlePurchase.isFree), remaining: e.remainingAmountCent || 0, expired: !!e.isExpired,
     overdue: lateOf(e).length > 0, odn: lateOf(e).length, since: Math.min(...lateOf(e).map(dueOf).filter(Boolean), Infinity),
-    bundle: e.bundlePurchaseId || null, at: Date.parse(e.createdAt || e.enrolledAt || '') || firstAt(e), lp: lastPaid(e) })); // v2.47 a bundle's money is on every course of it: counted once (see once())
+    bundle: e.bundlePurchaseId || null, at: Date.parse(e.createdAt || e.enrolledAt || '') || firstAt(e), lp: lastPaid(e), cur: e.currency || null,
+    // v2.47.3 each confirmed payment (its own currency, and Nerdio's EGP) — «🏛 بنك الجامعات» without a sheet
+    pays: (e.payments || []).filter(p => p && p.status === 'CONFIRMED' && p.createdAt).map(p => ({ a: p.originalAmountCent ?? p.amountCent ?? 0, egp: p.originalCurrency ? p.amountCent || 0 : (e.currency === 'EGP' ? p.amountCent || 0 : null), at: Date.parse(p.createdAt) || null })) })); // v2.47 a bundle's money is on every course of it: counted once (see once())
   const once = (f) => { const seen = new Set(); return enr.reduce((a, e) => { if (e.bundle) { if (seen.has(e.bundle)) return a; seen.add(e.bundle); } return a + f(e); }, 0); };
   const since = Math.min(...enr.map(e => e.since), Infinity);
   const own = author && (u.enrollments || []).length !== undefined, debtOwn = once(e => (e.free ? 0 : e.remaining || 0));
@@ -82,11 +85,19 @@ function modulePairs() {
 }
 // v2.47 students linked to their chat on the academy account («👥 العملاء»): reached by their Telegram id (no username / phone needed),
 // and the account keeps showing them by their code («KF226-014 محمد») when a phone has to be used
-function linkMap() { try { const C = require('./customers'); C.ensure(); return new Map(all('SELECT *, (tg_user IN (SELECT user_id FROM tgc_chats) OR tg_by IN (\'phone\',\'bot\')) chat FROM cust WHERE nerdio_id IS NOT NULL AND (tg_user IS NOT NULL OR code IS NOT NULL OR ban=1)').map(c => [c.nerdio_id, { tg: c.tg_user, chat: !!c.chat, label: C.label(c), ban: !!c.ban }])); } catch { return new Map(); } } // v2.47.1 the whole row: his name carries his state; ⛔ students get no group messages
+function linkMap() { try { const C = require('./customers'); C.ensure(); return new Map(all('SELECT *, (tg_user IN (SELECT user_id FROM tgc_chats) OR tg_by IN (\'phone\',\'bot\')) chat FROM cust WHERE nerdio_id IS NOT NULL').map(c => [c.nerdio_id, { tg: c.tg_user, chat: !!c.chat, label: c.code ? C.label(c) : null, ban: !!c.ban, batch: c.batch_id || null }])); } catch { return new Map(); } } // v2.47.1 the whole row: his name carries his state; ⛔ students get no group messages
 async function audience(kind, f = {}) {
   // v2.47.1 «📊 حالة العملاء»: a message to the students of one mark (or several), whoever we know (Nerdio's or the registration bot's)
+  // v2.47.3 🤔 the hesitant (🔗 got the link / 💰 asked the price, didn't subscribe): by their chat on the academy account, known students or not
+  if ((kind === 'custom' || kind === 'feedback') && f.hes) { const C = require('./customers');
+    return C.hesitant(null, f.hes, { batches: f.batches }).map(h => ({ id: h.cust ? (one('SELECT nerdio_id FROM cust WHERE id=?', h.cust.id) || {}).nerdio_id || 'c' + h.cust.id : 'u' + h.user_id, name: h.name || '', username: h.username || null, phone: null, enr: [], tg_link: h.user_id, tg_chat: true,
+      tg_label: h.cust ? C.label(one('SELECT * FROM cust WHERE id=?', h.cust.id)) || null : null, info: {} })); }
+  // v2.47.3 📅 a module starting soon: who paid an earlier module of the batch and isn't in it yet
+  if ((kind === 'custom' || kind === 'feedback') && f.next) { const C = require('./customers'), m = C.nextList(null).find(x => x.id === f.next); if (!m) return [];
+    return m.students.map(x => one('SELECT * FROM cust WHERE id=?', x.id)).filter(Boolean).map(c => ({ id: c.nerdio_id || 'c' + c.id, name: c.name || c.reg_name || '', username: null, phone: c.phone || null, enr: [], tg_link: c.tg_user || null,
+      tg_chat: !!(c.tg_user && (c.tg_by === 'phone' || c.tg_by === 'bot' || one('SELECT 1 x FROM tgc_chats WHERE user_id=?', c.tg_user))), tg_label: C.label(c) || null, info: {} })); }
   if ((kind === 'custom' || kind === 'feedback') && f.states && f.states.length) { const C = require('./customers'), seen = new Set(), out = [];
-    for (const k of f.states) for (const c of C.stateRows(null, k)) { if (seen.has(c.id) || c.ban) continue; seen.add(c.id);
+    for (const k of f.states) for (const c of C.stateRows(null, k, f.batches)) { if (seen.has(c.id) || c.ban) continue; seen.add(c.id);
       out.push({ id: c.nerdio_id || 'c' + c.id, name: c.name || c.reg_name || '', username: null, phone: c.phone || null, enr: [], tg_link: c.tg_user || null, tg_chat: !!(c.tg_user && (c.tg_by === 'phone' || c.tg_by === 'bot' || one('SELECT 1 x FROM tgc_chats WHERE user_id=?', c.tg_user))), tg_label: C.label(c) || null, info: {} }); }
     return out; }
   const lm = linkMap(), st = (await module.exports.students()).filter(s => !(lm.get(s.id) || {}).ban).map(s => { const l = lm.get(s.id); return l ? { ...s, tg_link: l.tg || null, tg_chat: l.chat, tg_label: l.label || null } : s; }); // (through exports so a test can stand in for Nerdio)
@@ -97,7 +108,7 @@ async function audience(kind, f = {}) {
       const pm = [...p.prevs].reverse().find(m => s.enr.some(e => e.course === m.nerdio_course_id && !e.free && e.paid > 0)); if (!pm) continue;
       out.push({ ...s, info: { prev: require('./clean').cleanTitle(pm.name), cur: require('./clean').cleanTitle(p.cur.name), batch: p.batch } }); }
     return out; }
-  if (kind === 'custom' || kind === 'feedback') { let xs = st.filter(s => (!f.courses || s.enr.some(e => f.courses.includes(e.course))) && (!f.not_courses || !s.enr.some(e => f.not_courses.includes(e.course))) && (f.pay !== 'debt' || s.debt > 0) && (f.pay !== 'overdue' || s.overdue > 0) && (f.pay !== 'paid' || s.debt === 0));
+  if (kind === 'custom' || kind === 'feedback') { let xs = st.filter(s => (!f.batches || f.batches.includes((lm.get(s.id) || {}).batch)) && (!f.courses || s.enr.some(e => f.courses.includes(e.course))) && (!f.not_courses || !s.enr.some(e => f.not_courses.includes(e.course))) && (f.pay !== 'debt' || s.debt > 0) && (f.pay !== 'overdue' || s.overdue > 0) && (f.pay !== 'paid' || s.debt === 0));
     // v2.44 a random sample of N students per module (feedback from a few, not everyone)
     const N = Math.max(0, Math.min(500, Number(f.sample) || 0)); if (N && f.courses && f.courses.length) { const r = rng(String(f.seed || Date.now())), pickN = (a, n) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b.slice(0, n); }, seen = new Set(), out = [];
       for (const c of f.courses) for (const s of pickN(xs.filter(s => s.enr.some(e => e.course === c) && !seen.has(s.id)), N)) { seen.add(s.id); out.push(s); } xs = out; }
@@ -253,12 +264,15 @@ function noReply() {
   }
   return { days, rows: out };
 }
-async function setInstallments(u, ids, allowed) {
+// v2.47.3 Nerdio now takes {allowed} (it refused {installmentsAllowed}) · auto: the system did it (🚩), not a person
+async function setInstallments(u, ids, allowed, auto = false) {
   ensure(); const NX = require('./nerdiomcp'); if (!NX.connected()) throw err('نيرديو مش مربوط للأكاديمية دي'); const res = [];
   for (const id of ids.slice(0, 500)) { const nm = (one('SELECT name FROM stu_late WHERE nerdio_id=?', id) || {}).name || null;
-    try { await NX.change('patch:users/[id]/installments', { id }, { installmentsAllowed: !!allowed });
-      run('INSERT INTO stu_block(nerdio_id,name,blocked,by,at,ok,error) VALUES(?,?,?,?,?,1,NULL) ON CONFLICT(nerdio_id) DO UPDATE SET blocked=excluded.blocked, by=excluded.by, at=excluded.at, ok=1, error=NULL, name=COALESCE(excluded.name,name)', id, nm, allowed ? 0 : 1, u ? u.id : null, Date.now()); res.push({ id, ok: true });
-    } catch (e) { run('INSERT INTO stu_block(nerdio_id,name,blocked,by,at,ok,error) VALUES(?,?,?,?,?,0,?) ON CONFLICT(nerdio_id) DO UPDATE SET blocked=excluded.blocked, by=excluded.by, at=excluded.at, ok=0, error=excluded.error', id, nm, allowed ? 0 : 1, u ? u.id : null, Date.now(), String(e.message).slice(0, 200)); res.push({ id, ok: false, error: e.message }); } }
+    try { await NX.change('patch:users/[id]/installments', { id }, { allowed: !!allowed });
+      run('INSERT INTO stu_block(nerdio_id,name,blocked,by,at,ok,error,auto) VALUES(?,?,?,?,?,1,NULL,?) ON CONFLICT(nerdio_id) DO UPDATE SET blocked=excluded.blocked, by=excluded.by, at=excluded.at, ok=1, error=NULL, auto=excluded.auto, name=COALESCE(excluded.name,name)', id, nm, allowed ? 0 : 1, u ? u.id : null, Date.now(), auto ? 1 : 0); res.push({ id, ok: true });
+      try { run('UPDATE cust SET inst_off=?, updated_at=? WHERE nerdio_id=?', allowed ? 0 : 1, Date.now(), id); } catch { /* «👥 العملاء» not set up */ } // v2.47.3 🔒 right away
+    // v2.47.3 a refused change leaves what Nerdio has as it was (only the error is kept)
+    } catch (e) { run('INSERT INTO stu_block(nerdio_id,name,blocked,by,at,ok,error) VALUES(?,?,?,?,?,0,?) ON CONFLICT(nerdio_id) DO UPDATE SET at=excluded.at, ok=0, error=excluded.error', id, nm, allowed ? 1 : 0, u ? u.id : null, Date.now(), String(e.message).slice(0, 200)); res.push({ id, ok: false, error: e.message }); } }
   if (u && D.audit) D.audit(u.id, allowed ? 'installments_allow' : 'installments_block', { n: ids.length, ok: res.filter(x => x.ok).length });
   return { done: res.filter(x => x.ok).length, failed: res.filter(x => !x.ok) };
 }
@@ -268,7 +282,7 @@ function risk(nu) {
   if (x.overdue > 0 || x.enr.some(e => e.overdue)) out.push({ k: 'late_now', text: `عليه أقساط متأخرة دلوقتي: ${money(x.debt, x.currency) || ''}${x.since ? ` (متأخر من ${new Date(x.since).toISOString().slice(0, 10)})` : ''}` });
   const h = one('SELECT * FROM stu_late WHERE nerdio_id=?', id);
   if (h && h.cleared_at && !out.length) out.push({ k: 'late_before', text: `اتأخر في الأقساط قبل كده${h.times > 1 ? ` (${h.times} مرات)` : ''}، آخرها لحد ${new Date(h.cleared_at).toISOString().slice(0, 10)}` });
-  const b = one('SELECT * FROM stu_block WHERE nerdio_id=? AND blocked=1', id); if (!x.allowed || b) out.push({ k: 'blocked', text: 'ممنوع من التقسيط (كاش بس)' });
+  const b = one('SELECT * FROM stu_block WHERE nerdio_id=? AND blocked=1 AND COALESCE(ok,1)=1', id); if (!x.allowed || b) out.push({ k: 'blocked', text: 'ممنوع من التقسيط (كاش بس)' });
   const nr = noReply().rows.find(r => r.id === id); if (nr) out.push({ k: 'noreply', text: `مبيردش علينا: اتبعتله ${nr.sent} ${nr.sent === 1 ? 'رسالة' : 'رسايل'} عن الأقساط ومردش` });
   else { const m = one("SELECT COUNT(*) n FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE c.kind='overdue' AND m.student=? AND m.status='sent' AND m.reply_at IS NULL", id); if (m && m.n >= 2) out.push({ k: 'noreply', text: `اتبعتله ${m.n} رسايل عن الأقساط من غير رد` }); }
   const ns = all('SELECT n.text, n.at, u.name FROM stu_notes n LEFT JOIN users u ON u.id=n.by WHERE n.nerdio_id=? ORDER BY n.id DESC LIMIT 3', id); for (const n of ns) out.push({ k: 'note', text: `ملاحظة${n.name ? ` من ${n.name}` : ''}: ${n.text}` });

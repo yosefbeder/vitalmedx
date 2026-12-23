@@ -23,11 +23,14 @@ function teamSegments() {
 function segments(kind, u) { return (kind === 'leaders' ? leaderSegments(u) : teamSegments()).map(s => ({ key: s.key, label: s.label, n: s.list.length })); }
 function log(kind) { ensure(); return D.all('SELECT b.*, u.name by_name FROM broadcasts b LEFT JOIN users u ON u.id=b.by WHERE b.kind=? ORDER BY b.id DESC LIMIT 30', kind); }
 
+// v2.47.3 one group or several (e.g. two batches' leaders): everyone in any of them, each once
 async function send(kind, u, key, text) {
   ensure(); text = String(text || '').trim().slice(0, 3500); if (text.length < 5) throw Object.assign(new Error('اكتب الرسالة'), { status: 400 });
-  const seg = (kind === 'leaders' ? leaderSegments(u) : teamSegments()).find(s => s.key === key); if (!seg || !seg.list.length) throw Object.assign(new Error('مفيش حد في المجموعة دي'), { status: 400 });
+  const keys = (Array.isArray(key) ? key : [key]).map(String).filter(Boolean), all_ = kind === 'leaders' ? leaderSegments(u) : teamSegments(), segs = all_.filter(s => keys.includes(s.key));
+  const seen = new Set(), list = []; for (const sg of segs) for (const x of sg.list) { const k = String(x.tg_id || x.id); if (seen.has(k)) continue; seen.add(k); list.push(x); }
+  const seg = { key: segs.map(s => s.key).join(','), label: segs.map(s => s.label).join(' + '), list }; if (!segs.length || !list.length) throw Object.assign(new Error('مفيش حد في المجموعة دي'), { status: 400 });
   if (kind === 'leaders' && !require('./leaders').botOf(D.aid()).token) throw Object.assign(new Error('بوت الليدرز مش متربط'), { status: 400 });
-  const aid = D.aid(), id = Number(D.run('INSERT INTO broadcasts(kind,seg,label,text,by,at,total) VALUES(?,?,?,?,?,?,?)', kind, key, seg.label, text, u.id, Date.now(), seg.list.length).lastInsertRowid);
+  const aid = D.aid(), id = Number(D.run('INSERT INTO broadcasts(kind,seg,label,text,by,at,total) VALUES(?,?,?,?,?,?,?)', kind, seg.key, seg.label.slice(0, 300), text, u.id, Date.now(), seg.list.length).lastInsertRowid);
   const job = D.withAcademy(aid, async () => { let ok = 0, bad = 0;
     for (const x of seg.list) {
       const t = text.replace(/\{الاسم\}/g, x.name || '');

@@ -178,9 +178,26 @@ function usageTable() { if (usageReady === D.aid()) return; usageReady = D.aid()
 function logUsage(model, tin, tout, factor = 1) {
   try { usageTable(); const [pi, po] = priceOf(model), cost = (tin * pi + tout * po) / 1e6 * factor;
     D.run('INSERT INTO ai_usage(day,model,calls,tin,tout,cost) VALUES(?,?,1,?,?,?) ON CONFLICT(day,model) DO UPDATE SET calls=calls+1, tin=tin+excluded.tin, tout=tout+excluded.tout, cost=cost+excluded.cost', L.dayStr(), model, tin || 0, tout || 0, cost);
-    const lim = Number(getS('ai_budget') || 0); if (lim > 0 && monthSpend() >= lim) block('budget', `وصلنا الحد الشهري (${lim}$)`); return cost; } catch (e) { console.error('ai usage', e.message); return 0; }
+    capCheck(); return cost; } catch (e) { console.error('ai usage', e.message); return 0; }
 }
 const monthSpend = () => { usageTable(); return Number((D.one('SELECT SUM(cost) c FROM ai_usage WHERE day>=?', L.dayStr().slice(0, 8) + '01') || {}).c || 0); };
+// v2.47.3 each key has its own monthly limit and its own spend: «ai_budget» the first key's, «ai_budget2» the second's. The second key
+// is always the other company, so a model's company says which key spent it (a model of neither company counts on the first key).
+// One key at its limit stops and the other carries on (the owner is told once a month); both at their limits → everything waits, as before.
+const slotOf = c => (c && c.source && String(c.source).endsWith('2') ? 2 : 1);
+const capOf = slot => Number(getS(slot === 2 ? 'ai_budget2' : 'ai_budget') || 0);
+function keySpend(slot) { usageTable(); const c1 = aiCfg(), c2 = aiCfg2(); let s1 = 0, s2 = 0;
+  for (const r of D.all('SELECT model, SUM(cost) c FROM ai_usage WHERE day>=? GROUP BY model', L.dayStr().slice(0, 8) + '01')) { const p = modelProv(r.model); if (c2 && p && p === c2.provider && (!c1 || p !== c1.provider)) s2 += r.c || 0; else s1 += r.c || 0; }
+  return slot === 2 ? s2 : s1; }
+const overCap = c => { if (!c) return false; const s = slotOf(c), cap = capOf(s); return cap > 0 && keySpend(s) >= cap; };
+// every key there is at its limit
+function capBlocked() { const c1 = aiCfg(); if (!c1) return false; const c2 = aiCfg2(), o1 = overCap(c1); return c2 && c2.key !== c1.key ? o1 && overCap(c2) : o1; }
+const keyName = c => (c && c.provider === 'openai' ? 'ChatGPT' : 'Claude');
+function capCheck() { const c1 = aiCfg(), c2 = aiCfg2();
+  if (capBlocked()) { const both = c2 && c2.key !== (c1 || {}).key; return block('budget', both ? `المفتاحين وصلوا حدهم الشهري (${keyName(c1)} ${capOf(1)}$ · ${keyName(c2)} ${capOf(2)}$)` : `وصلنا الحد الشهري (${capOf(1)}$)`); }
+  for (const c of [c1, c2]) if (c && overCap(c)) { const s = slotOf(c), k = `aicap:${D.aid()}:${s}:${L.dayStr().slice(0, 7)}`; try { if (D.one('SELECT 1 FROM alert_log WHERE key=?', k)) continue; D.run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', k, Date.now()); } catch { continue; }
+    let name = ''; try { name = (D.academy(D.aid()) || {}).name || ''; } catch { /* single academy */ }
+    try { require('./bot').sendAdmin(`⚠️ مفتاح الـ AI ${s === 2 ? 'التاني' : 'الأساسي'} (${keyName(c)})${name ? ` · ${name}` : ''} وصل حده الشهري (${keySpend(s).toFixed(2)}$ من ${capOf(s)}$)، فوقف لحد أول الشهر. الشغل كمّل على المفتاح ${s === 2 ? 'الأساسي' : 'التاني'}. تقدر تزوّد الحد من الإعدادات.`).catch(() => null); } catch { /* bot off */ } } }
 function usage() {
   usageTable(); const m0 = L.dayStr().slice(0, 8) + '01';
   const month = D.one('SELECT SUM(calls) calls, SUM(tin) tin, SUM(tout) tout, SUM(cost) cost FROM ai_usage WHERE day>=?', m0) || {};
@@ -199,7 +216,7 @@ function block(kind, msg) {
 }
 function unblock() { setS('ai_blocked', null); }
 // unblock by itself once the key or the limit changed
-function autoUnblock() { const b = blockedInfo(); if (!b) return; const c = aiCfg(); if (!c) return; if (c.key && String(c.key).slice(-4) !== b.key4) return unblock(); if (b.kind === 'budget') { const lim = Number(getS('ai_budget') || 0); if (!lim || lim > monthSpend()) unblock(); } }
+function autoUnblock() { const b = blockedInfo(); if (!b) return; const c = aiCfg(); if (!c) return; if (c.key && String(c.key).slice(-4) !== b.key4) return unblock(); if (b.kind === 'budget' && !capBlocked()) unblock(); }
 const outOfCredit = (status, msg) => status === 402 || /insufficient_quota|exceeded your current quota|credit balance|billing|payment required|quota|spend[_ ]limit|limit_exceeded|usage limit|hard limit/i.test(msg || ''); // v2.46.16 + «api_key_spend_limit_exceeded» (the limit set on the key)
 const badKey = (status, msg) => status === 401 || /invalid[_ ]api[_ ]key|incorrect api key|authentication/i.test(msg || '');
 async function askAnthropic(c, system, messages, maxTokens, tmo = 180e3) {
@@ -232,12 +249,13 @@ async function askOpenAI(c, system, messages, maxTokens, tmo = 240e3) {
 // opts.timeout (ms) for long jobs; opts.meter {cost, tin, tout, calls} adds this call's usage (per-file cost)
 async function ask(system, messages, maxTokens = 3000, opts = {}) {
   autoUnblock(); if (blocked()) return null; const c0 = aiCfg(); if (!c0) return null; let c = cfgFor(opts.model) || c0;
+  if (overCap(c)) { const alt = slotOf(c) === 2 ? c0 : aiCfg2(); if (alt && alt.key !== c.key && !overCap(alt)) c = alt; else { capCheck(); return null; } } // v2.47.3 at its monthly limit
   const call = cc => cc.provider === 'openai' ? askOpenAI(cc, system, messages, maxTokens, opts.timeout) : askAnthropic(cc, system, messages, maxTokens, opts.timeout);
   try {
     let r = await call(c).catch(e => ({ err: 'net', msg: e.message }));
     // v2.44 the other key takes over (credit over, key refused, the service down) so no file waits
     if (r.err && setting2('ai_fallback') !== '0') { const c2 = c.source && c.source.endsWith('2') ? aiCfg() : aiCfg2();
-      if (c2 && c2.key !== c.key && (outOfCredit(r.err, r.msg) || badKey(r.err, r.msg) || r.err === 'net' || r.err === 429 || r.err >= 500)) { const first = r; r = await call(c2).catch(e => ({ err: 'net', msg: e.message }));
+      if (c2 && c2.key !== c.key && !overCap(c2) && (outOfCredit(r.err, r.msg) || badKey(r.err, r.msg) || r.err === 'net' || r.err === 429 || r.err >= 500)) { const first = r; r = await call(c2).catch(e => ({ err: 'net', msg: e.message }));
         if (!r.err) { try { require('./health').log('ai', `${c.provider} ${first.err} → ${c2.provider} ${c2.model}`); } catch {} fallbackNote(c, c2, first); c = c2; } else r = first; } }
     if (r.err) { console.error('ai', c.provider, r.err, r.msg); if (outOfCredit(r.err, r.msg)) block('credit', r.msg); else if (badKey(r.err, r.msg)) block('key', r.msg); try { require('./health').log('ai', `${c.provider} ${r.err}: ${String(r.msg || '').slice(0, 160)}`); } catch {} return null; }
     const cost = logUsage(c.model, r.tin, r.tout); logCall(c.model, r.tin, r.tout, cost, system, opts); if (opts.meter) { const m = opts.meter; m.cost = (m.cost || 0) + (cost || 0); m.tin = (m.tin || 0) + (r.tin || 0); m.tout = (m.tout || 0) + (r.tout || 0); m.calls = (m.calls || 0) + 1; } return r.text;
@@ -259,7 +277,7 @@ async function listModelsOf(c) {
   } catch (e) { if (e.status) throw e; throw Object.assign(new Error('مقدرتش أوصل للحساب: ' + e.message), { status: 502 }); }
 }
 /* ---------- v2.40 Batch API (OpenAI): half price, ready within 24h — for archive guides that aren't urgent ---------- */
-const canBatch = () => { const c = aiCfg(); return !!(c && c.provider === 'openai'); };
+const canBatch = () => { const c = aiCfg(); return !!(c && c.provider === 'openai' && !overCap(c)); };
 async function batchSubmit(reqs) { // [{ id, system, content, maxTokens, model }]
   autoUnblock(); if (blocked()) throw Object.assign(new Error('مفتاح الـ AI واقف'), { status: 503, held: true });
   const c = aiCfg(); if (!c || c.provider !== 'openai') throw Object.assign(new Error('الـ Batch شغال مع مفتاح ChatGPT بس'), { status: 400 });
@@ -291,11 +309,12 @@ async function batchPoll(id, meta = {}) {
   return { done: true, results, failed };
 }
 // owner settings (the key itself is never sent back, only its last 4 characters)
-function getConfig() { const c = aiCfg(), c2 = aiCfg2(); return { provider2: c2 ? c2.provider : null, model2: c2 ? c2.model : null, key2_set: !!(getS('ai_key2') || '').trim(), key2_4: (getS('ai_key2') || '').trim().slice(-4) || null, fallback: getS('ai_fallback') !== '0', provider: c ? c.provider : null, source: c ? c.source : null, model: c ? c.model : null, key_set: !!(getS('ai_key') || '').trim(), key4: (getS('ai_key') || '').trim().slice(-4) || null, server_key: !!(process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY), budget: Number(getS('ai_budget') || 0), price_in: Number(getS('ai_price_in') || 0) || priceOf(c && c.model)[0], price_out: Number(getS('ai_price_out') || 0) || priceOf(c && c.model)[1], blocked: blockedInfo(), usage: usage() }; }
+function getConfig() { const c = aiCfg(), c2 = aiCfg2(); return { provider2: c2 ? c2.provider : null, model2: c2 ? c2.model : null, key2_set: !!(getS('ai_key2') || '').trim(), key2_4: (getS('ai_key2') || '').trim().slice(-4) || null, fallback: getS('ai_fallback') !== '0', provider: c ? c.provider : null, source: c ? c.source : null, model: c ? c.model : null, key_set: !!(getS('ai_key') || '').trim(), key4: (getS('ai_key') || '').trim().slice(-4) || null, server_key: !!(process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY), budget: Number(getS('ai_budget') || 0), budget2: Number(getS('ai_budget2') || 0), spend1: Math.round(keySpend(1) * 100) / 100, spend2: c2 ? Math.round(keySpend(2) * 100) / 100 : null, over1: overCap(c), over2: c2 ? overCap(c2) : false, price_in: Number(getS('ai_price_in') || 0) || priceOf(c && c.model)[0], price_out: Number(getS('ai_price_out') || 0) || priceOf(c && c.model)[1], blocked: blockedInfo(), usage: usage() }; }
 function setConfig2(b) {
   if (b.key2 !== undefined) { const k = String(b.key2 || '').trim(); if (k && !/^sk-[A-Za-z0-9_\-]{20,}$/.test(k)) throw Object.assign(new Error('المفتاح التاني شكله غلط. لازم يبدأ بـ sk-'), { status: 400 }); const c1 = aiCfg(); if (k && c1 && provOf(k) === c1.provider) throw Object.assign(new Error('المفتاح التاني لازم يكون من الشركة التانية (لو الأساسي ChatGPT يبقى ده Claude والعكس)'), { status: 400 }); setS('ai_key2', k || null); }
   if (b.model2 !== undefined) setS('ai_model2', String(b.model2 || '').trim().slice(0, 60) || null);
   if (b.fallback !== undefined) setS('ai_fallback', b.fallback ? null : '0');
+  if (b.budget2 !== undefined) { const v = Number(b.budget2); if (!(v >= 0)) throw Object.assign(new Error('الحد لازم رقم'), { status: 400 }); setS('ai_budget2', v || null); autoUnblock(); } // v2.47.3 the second key's own monthly limit
 }
 function setConfig(b) { setConfig2(b);
   if (b.key !== undefined) { const k = String(b.key || '').trim(); if (k && !/^sk-[A-Za-z0-9_\-]{20,}$/.test(k)) throw Object.assign(new Error('المفتاح شكله غلط. لازم يبدأ بـ sk-'), { status: 400 }); setS('ai_key', k || null); if (k) setS('ai_provider', /^sk-ant-/.test(k) ? 'anthropic' : 'openai'); unblock(); }
@@ -344,4 +363,4 @@ async function askWith(cfg, system, messages, maxTokens = 3000, opts = {}) {
   if (r.err) { console.error('ai(own)', c.provider, r.err, r.msg); return null; }
   const pr = priceOf(c.model); r.cost = pr ? (r.tin * pr[0] + r.tout * pr[1]) / 1e6 : 0; if (opts.meter) { opts.meter.cost = (opts.meter.cost || 0) + r.cost; } return r.text;
 }
-module.exports = { askWith, provOf, aiCfg2, cfgFor, modelProv, limits, kindBlocked, spendDaily, listModels, canBatch, batchSubmit, batchPoll, knownPrice, customPrices, logUsage, logCall, actor, callLog, priceOf, provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };
+module.exports = { keySpend, overCap, capBlocked, askWith, provOf, aiCfg2, cfgFor, modelProv, limits, kindBlocked, spendDaily, listModels, canBatch, batchSubmit, batchPoll, knownPrice, customPrices, logUsage, logCall, actor, callLog, priceOf, provider, toOpenAI, aiCfg, blocked, blockedInfo, block, unblock, usage, getConfig, setConfig, test, monthSpend, hooks, ask, PARTS, buildReport, chat, dailyBrief, tick, enabled, one, all, run };

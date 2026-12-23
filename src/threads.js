@@ -105,7 +105,7 @@ function markupFor(tg) {
 }
 async function refreshIds(ids) { for (const id of new Set(ids.filter(Boolean))) { const u = one('SELECT * FROM users WHERE id=? AND active=1', id); if (u) await refresh(u).catch(e => console.error('kb', e)); } }
 // everyone a ticket concerns
-function peopleOf(t) {
+function peopleOf(t) { if (!t) return []; // (a ticket deleted meanwhile)
   const b = one('SELECT coordinator_id, supervisor_id FROM batches WHERE id=?', t.batch_id) || {};
   return [t.created_by, t.doctor_id, b.coordinator_id, b.supervisor_id, ...all("SELECT id FROM users WHERE role='cs' AND active=1").map(x => x.id)];
 }
