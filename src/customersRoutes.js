@@ -15,8 +15,10 @@ module.exports = function register(route) {
 
   route('GET', '/api/customers/summary', async ({ u }) => { staff(u); return C().summary(u); });
   route('GET', '/api/customers/recs', async ({ u, q }) => { if (!['admin', 'cs', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return C().recs(u, { day: /^\d{4}-\d{2}-\d{2}$/.test(q.day || '') ? q.day : null }); });
-  route('PATCH', '/api/customers/recs/:id', async ({ u, p, body }) => { if (!['admin', 'cs', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return wrap(() => C().recDecide(u, idOf(p), body.status === 'done' ? 'done' : 'skip')); });
-  route('POST', '/api/customers/recs/send', async ({ u }) => { admin(u); return wrap(async () => { D.run("INSERT INTO settings(key,value) VALUES('cust_rec_day',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", require('./logic').dayStr()); return C().recsMorning(); }); });
+  route('PATCH', '/api/customers/recs/:id', async ({ u, p, body }) => { if (!['admin', 'cs', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return wrap(() => (body.status === 'wrong' ? C().recWrong(u, idOf(p), body.reason) : C().recDecide(u, idOf(p), body.status === 'done' ? 'done' : 'skip'))); }); // v2.47.2 «❌ ترشيح غلط» + why
+  // v2.47.2 the morning's, what's waiting, or the night's — the chats are looked at again first (can take a minute): after 25 s the answer is «on its way»
+  route('POST', '/api/customers/recs/send', async ({ u }) => { admin(u); const job = Promise.resolve(wrap(() => C().recsNow())); job.catch(e => console.error('cust recs now', e && e.message));
+    return Promise.race([job, new Promise(ok => setTimeout(() => ok({ started: true }), Number(process.env.VMX_RECS_WAIT || 25000)).unref())]); });
   route('GET', '/api/customers/issues', async ({ u, q }) => { staff(u); return C().issues(u, { status: ['open', 'solved', 'info', 'old'].includes(q.status) ? q.status : null, cat: str(q.cat, 20) || null, batch: int(q.batch) }); });
   route('PATCH', '/api/customers/issues/:id', async ({ u, p, body }) => { staff(u); return wrap(() => C().setIssue(u, idOf(p), str(body.status, 10))); });
   route('GET', '/api/customers/insights', async ({ u }) => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'للأدمن والمشرف'); return C().insights(u); });

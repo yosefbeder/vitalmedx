@@ -435,7 +435,7 @@ function subsOf(rows, t = Date.now()) { const L = require("./logic"), today0 = L
   for (const e of rows || []) { const bp = e.bundlePurchase || {}; if (e.isExpired || bp.isExpired) { o.expired++; continue; } o.subs++;
     const free = !!(e.isFree || bp.isFree || e.forgivenAt || bp.forgivenAt); if (free) o.free++; else o.paid++;
     const c = Date.parse(e.createdAt || ''); if (c >= y0 && c < today0) o.new_y++;
-    const ins = [...(e.installments || []), ...(bp.installments || [])]; if (!free && ins.some(i => Date.parse(i.dueDate || '') < today0 && !(i.payment && i.payment.status === 'CONFIRMED'))) o.overdue++; }
+    const ins = require('./outreach').instOf(e); if (!free && ins.some(i => Date.parse(i.dueDate || '') < today0 && !(i.payment && i.payment.status === 'CONFIRMED'))) o.overdue++; } // v2.47.2 a bundle's course: the bundle's installments only
   return o; }
 async function subsSync({ force = false } = {}) { ensure(); subsEnsure(); const L = require('./logic'), day = L.dayStr();
   if (!force && setting('nx_subs_day') === day) return { skipped: true }; if (!NX().connected()) return { error: 'Nerdio مش متوصل' };

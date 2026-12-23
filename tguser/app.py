@@ -421,6 +421,9 @@ def _name_of(e):
 
 
 def _media(m):
+    # v2.47.2 a sticker says «got it» (no answer needed); any other file or photo may need one
+    if getattr(m, "sticker", None):
+        return "sticker"
     return type(m.media).__name__ if m.media else None
 
 

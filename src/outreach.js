@@ -48,19 +48,26 @@ async function students() { // every student of this academy's Nerdio account, w
 }
 // one Nerdio user → what we need about his money (also used by the CS staff bot)
 const dueOf = i => Date.parse(i.dueDate || i.dueAt || i.date || '') || null;
+// v2.47.2 Nerdio leaves an installment's status empty: late = its day is over and it isn't paid (its payment confirmed); «OVERDUE» if it says so.
+// A course of a bundle: only the bundle's installments count (Nerdio's own per-course ones there are not the real ones).
+const instPaid = i => !!i && ((i.payment && /^(CONFIRM|SUCCE|ACCEPT|APPROV|PAID|COMPLETE)/i.test(String(i.payment.status || ''))) || /^(PAID|CONFIRMED|COMPLETED)$/i.test(String(i.status || '')));
+const instLate = (i, T = Date.now()) => !!i && (i.status === 'OVERDUE' || (!instPaid(i) && !/^(CANCEL|VOID|WAIVE|FORGIV)/i.test(String(i.status || '')) && (dueOf(i) || Infinity) + 864e5 <= T));
+const instOf = e => (e.bundlePurchase || e.bundlePurchaseId ? (e.bundlePurchase && e.bundlePurchase.installments) || [] : e.installments || []);
+const freeOf = e => !!e.isFree || !!e.forgivenAt || !!(e.bundlePurchase && (e.bundlePurchase.isFree || e.bundlePurchase.forgivenAt));
 const lastPaid = e => { const v = (e.payments || []).filter(p => p && p.status === 'CONFIRMED' && p.createdAt).map(p => Date.parse(p.createdAt)).filter(Boolean); return v.length ? Math.max(...v) : null; };
 // v2.47.1 Nerdio's enrollment has no date of its own: its first confirmed payment, else any payment, else its first installment
 function firstAt(e) { const ps = (e.payments || []).filter(p => p && p.createdAt), t = xs => { const v = xs.map(p => Date.parse(p.createdAt)).filter(Boolean); return v.length ? Math.min(...v) : null; };
   return t(ps.filter(p => p.status === 'CONFIRMED')) || t(ps) || (() => { const v = (e.installments || []).map(dueOf).filter(Boolean); return v.length ? Math.min(...v) : null; })(); }
 function studentOf(u, author) {
   if (author) u = { ...u, enrollments: (u.enrollments || []).filter(e => !e.course || !e.course.author || !e.course.author.id || e.course.author.id === author) }; // v2.44 another author's course never counts
+  const T = Date.now(), lateOf = e => (freeOf(e) ? [] : instOf(e).filter(i => instLate(i, T)));
   const enr = (u.enrollments || []).map(e => ({ id: e.id, course: e.courseId, title: (e.course || {}).title || '', paid: e.amountPaidCent || 0, total: e.totalAmountCent || 0, free: !!e.isFree || !!e.forgivenAt || !!(e.bundlePurchase && e.bundlePurchase.isFree), remaining: e.remainingAmountCent || 0, expired: !!e.isExpired,
-    overdue: (e.installments || []).some(i => i && i.status === 'OVERDUE'), odn: (e.installments || []).filter(i => i && i.status === 'OVERDUE').length, since: Math.min(...(e.installments || []).filter(i => i && i.status === 'OVERDUE').map(dueOf).filter(Boolean), Infinity),
+    overdue: lateOf(e).length > 0, odn: lateOf(e).length, since: Math.min(...lateOf(e).map(dueOf).filter(Boolean), Infinity),
     bundle: e.bundlePurchaseId || null, at: Date.parse(e.createdAt || e.enrolledAt || '') || firstAt(e), lp: lastPaid(e) })); // v2.47 a bundle's money is on every course of it: counted once (see once())
   const once = (f) => { const seen = new Set(); return enr.reduce((a, e) => { if (e.bundle) { if (seen.has(e.bundle)) return a; seen.add(e.bundle); } return a + f(e); }, 0); };
   const since = Math.min(...enr.map(e => e.since), Infinity);
   const own = author && (u.enrollments || []).length !== undefined, debtOwn = once(e => (e.free ? 0 : e.remaining || 0));
-  return { id: u.id, name: u.fullName || '', username: u.telegramUsername || null, phone: u.mobileNumber || null, overdue: own ? enr.filter(e => e.overdue).length : u.overdueInstallmentsCount || 0, debt: own ? debtOwn : (u.financialSummary || {}).debtCent || 0, currency: (u.financialSummary || {}).currency || (enr[0] && (u.enrollments[0] || {}).currency) || null,
+  return { id: u.id, name: u.fullName || '', username: u.telegramUsername || null, phone: u.mobileNumber || null, overdue: own ? once(e => (e.overdue ? 1 : 0)) : u.overdueInstallmentsCount || 0, debt: own ? debtOwn : (u.financialSummary || {}).debtCent || 0, currency: (u.financialSummary || {}).currency || (enr[0] && (u.enrollments[0] || {}).currency) || null,
     allowed: u.installmentsAllowed !== false, odn: once(e => e.odn || 0), since: Number.isFinite(since) ? since : null, paid: once(e => e.paid || 0), enr, tg: u.telegramChatId ? Number(u.telegramChatId) || null : null, joined: Date.parse(u.createdAt || '') || null };
 }
 // the module running now and every module before it, per batch (only modules linked to a Nerdio course)
@@ -293,4 +300,4 @@ function reportText(r0, r1) {
     return out.join('\n');
   } catch { return ''; }
 }
-module.exports = { inboxOff, inboxOnOff, studentOf, syncLate, noReply, setInstallments, risk, addNote, notes, history, gapDays, ensure, cfg, preview, create, setStatus, camp, list, msgs, noContact, inbox, answer, close, tick, readInbox, sendNext, reportText, compose, rng, KIND_L, audience, students, modulePairs };
+module.exports = { instLate, instPaid, instOf, inboxOff, inboxOnOff, studentOf, syncLate, noReply, setInstallments, risk, addNote, notes, history, gapDays, ensure, cfg, preview, create, setStatus, camp, list, msgs, noContact, inbox, answer, close, tick, readInbox, sendNext, reportText, compose, rng, KIND_L, audience, students, modulePairs };

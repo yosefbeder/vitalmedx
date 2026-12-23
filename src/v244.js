@@ -51,7 +51,7 @@ function payState(u, author) {
   const enr = (u.enrollments || []).filter(e => !author || !e.course || !e.course.author || e.course.author.id === author);
   const pays = enr.flatMap(e => (e.payments || []).map(p => ({ ...p, course: (e.course || {}).title || '' }))).sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0));
   const last = pays[0] || null, recent = last && Date.now() - Date.parse(last.createdAt || 0) < 5 * 864e5 ? last : null;
-  const debt = enr.reduce((s, e) => s + (e.isFree || e.forgivenAt ? 0 : (e.remainingAmountCent || 0)), 0), overdue = enr.some(e => (e.installments || []).some(i => i && i.status === 'OVERDUE'));
+  const debt = enr.reduce((s, e) => s + (e.isFree || e.forgivenAt ? 0 : (e.remainingAmountCent || 0)), 0), overdue = enr.some(e => !(e.isFree || e.forgivenAt) && require('./outreach').instOf(e).some(i => require('./outreach').instLate(i))); // v2.47.2 Nerdio leaves the status empty: by the date
   const state = recent && okPay(recent.status) ? 'ok' : recent && pendPay(recent.status) ? 'pending' : recent && /REJECT|FAIL|DECLIN|CANCEL/i.test(recent.status) ? 'rejected' : !debt && !overdue ? 'clear' : 'unknown';
   return { state, last: recent && { status: recent.status, course: recent.course, at: recent.createdAt, amount: (recent.originalAmountCent || recent.amountCent || 0) / 100, currency: recent.originalCurrency || recent.currency }, debt: debt / 100, overdue };
 }

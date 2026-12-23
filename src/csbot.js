@@ -124,9 +124,14 @@ async function onUpdate(aid, upd) {
     if (step === 'cust_name' && text) return custEdit(chat, u, d.cid, C => C.setName(u, d.cid, text, 'bot'));
     if (step === 'cust_code' && text) return custEdit(chat, u, d.cid, C => C.setCode(u, d.cid, text, 'bot'));
     if (step === 'cust_ban' && text) return custEdit(chat, u, d.cid, C => C.setBan(u, d.cid, true, text, 'bot')); // v2.47.1 ⛔ with the reason
+    if (step === 'rec_wrong' && text) { if (text.trim().length < 3) return say(chat, 'اكتب السبب في جملة:'); setStep(chat, null); try { const r = await require('./customers').recWrong(u, d.id, text); return say(chat, r.msg, menu()); } catch (e) { return say(chat, '⚠️ ' + e.message, menu()); } } // v2.47.2 «❌ ترشيح غلط»
+    // v2.47.2 a message forwarded from a student's chat (on the academy account): his card; not linked yet → his code / number links him
+    const fo = m.forward_origin || null, fwdUid = (fo && fo.type === 'user' && fo.sender_user && fo.sender_user.id) || (m.forward_from && m.forward_from.id) || null, fwdName = (fo && fo.type === 'hidden_user' && fo.sender_user_name) || m.forward_sender_name || null;
+    if ((fwdUid || fwdName) && !['lec', 'q', 'note'].includes(step)) return fwdIn(chat, u, step, d, fwdUid ? Number(fwdUid) : null, fwdName);
+    if (step === 'fwd_link' && text) return fwdLink(chat, u, d.uid, text);
     if (step === 'cust_chatq' && text) { const xs = require('./customers').chatsUnlinked(text).slice(0, 12); // v2.47.1 link a chat by its name on the academy account
       if (!xs.length) return say(chat, 'مفيش محادثة مش مربوطة بالاسم ده. اكتب جزء تاني من الاسم زي ما هو ظاهر على حساب الأكاديمية:');
-      setStep(chat, null); return say(chat, '🔗 اختار المحادثة:', ik(xs.map(x => [{ text: `${x.name || x.user_id}${x.username ? ' @' + x.username : ''}`.slice(0, 60), callback_data: `cs:cl:${d.cid}-${x.user_id}` }]))); }
+      setStep(chat, null); return say(chat, '🔗 اختار المحادثة (أو حوّل رسالة منه هنا أسهل):', ik(xs.map(x => [{ text: require('./customers').cutU(`${x.name || x.user_id}${x.username ? ' @' + x.username : ''}${x.last_at ? ' · ' + require('./logic').dayStr(x.last_at).slice(5) : ''}`, 60), callback_data: `cs:cl:${d.cid}-${x.user_id}` }]))); }
     if (step === 'lec' && (m.document || m.photo)) return lectureByFile(chat, u, d, m); // v2.44 the file itself
     if (step === 'lec' && text) return lectureAnswer(chat, u, d, text);
     if (step === 'q' && body) return questionSave(chat, u, d, body);
@@ -159,12 +164,20 @@ async function onCb(q) {
     case 'cbb': { const [cid, bid] = v.split('-').map(Number); return custEdit(chat, u, cid, C => C.setBatch(u, cid, bid, 'bot')); }
     case 'cn': setStep(chat, 'cust_name', { cid: Number(v) }); return say(chat, '✍️ اكتب الاسم الصح:');
     case 'sl': return stateList(chat, u, v); // v2.47.1
-    case 'cq': setStep(chat, 'cust_chatq', { cid: Number(v) }); return say(chat, '🔗 اكتب اسم المحادثة زي ما هو ظاهر على حساب الأكاديمية (أو جزء منه):'); // v2.47.1
+    case 'cq': setStep(chat, 'cust_chatq', { cid: Number(v) }); return say(chat, '🔗 حوّل (Forward) هنا أي رسالة من محادثة الطالب على حساب الأكاديمية، وهتتربط على طول.\nأو اكتب اسم المحادثة / اليوزر / جزء منه:'); // v2.47.1 · v2.47.2 by a forwarded message
+    case 'fl': { const [cid, uid] = v.split('-').map(Number); return custEdit(chat, u, cid, C => C.setLink(u, cid, uid, 'bot')); } // v2.47.2
     case 'cl': { const [cid, uid] = v.split('-').map(Number); return custEdit(chat, u, cid, C => C.setLink(u, cid, uid, 'bot')); }
     case 'cx': setStep(chat, 'cust_ban', { cid: Number(v) }); return say(chat, '⛔ ممنوع التعامل · اكتب السبب (مثلًا: تسريب محاضرات، إيصال مزوّر، قلة أدب):');
     case 'cx0': return custEdit(chat, u, Number(v), C => C.setBan(u, Number(v), false, '', 'bot'));
     case 'ck': setStep(chat, 'cust_code', { cid: Number(v) }); return say(chat, '⌨️ اكتب الكود (حروف إنجليزي وأرقام، زي KF226-014):');
-    case 'r': { const [a, id] = v.split(':'); try { const r = require('./customers').recDecide(u, Number(id), a === 'd' ? 'done' : 'skip'); if (q.message) await tg('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }); return say(chat, r.msg); } catch (e) { return say(chat, '⚠️ ' + e.message); } } // v2.47 a recommendation
+    case 'r': { const [a, id] = v.split(':');
+      // v2.47.2 a student from the list of recommendations: why, his state, the suggested message, his chat, his card, ✅ / ⏭
+      if (a === 'w') { setStep(chat, 'rec_wrong', { id: Number(id) }); return say(chat, '❌ اكتب ليه الترشيح ده غلط، علشان النظام يتعلّم (مثلًا: الطالب كان بيشكرنا بس والمحادثة خلصت):'); } // v2.47.2
+      if (a === 'o') { try { const o = require('./customers').recOpen(u, Number(id)), r = o.r, act = r.status === 'new' ? [[{ text: '✅ اتعمل', callback_data: `cs:r:d:${r.id}` }, { text: '⏭ تخطي', callback_data: `cs:r:s:${r.id}` }], [{ text: '❌ ترشيح غلط', callback_data: `cs:r:w:${r.id}` }]] : [];
+        const rows = [...(o.copy.length ? [o.copy] : []), ...(o.cid ? [[{ text: '👤 كارت الطالب', callback_data: `cs:cu:${o.cid}` }]] : []), ...act];
+        // a chat link or a copy button Telegram doesn't take: the same without it
+        return (o.url && await say(chat, o.text, ik([[{ text: '💬 افتح المحادثة', url: o.url }], ...rows]))) || await say(chat, o.text, ik(rows)) || say(chat, o.text, ik(rows.filter(x => !x[0].copy_text))); } catch (e) { return say(chat, '⚠️ ' + e.message); } }
+      try { const r = require('./customers').recDecide(u, Number(id), a === 'd' ? 'done' : 'skip'); if (q.message) await tg('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }); return say(chat, r.msg); } catch (e) { return say(chat, '⚠️ ' + e.message); } } // v2.47 a recommendation
     case 'dv': return confirmAsk(chat, u, d, 'dev', '📱 أعمل ريست للجهاز للطالب ده؟ هيقدر يفتح من جهاز جديد.');
     case 'pw': return confirmAsk(chat, u, d, 'pw', '🔑 أعمل باسورد جديد للطالب ده؟ الباسورد القديم هيقف، وهبعتلك الجديد هنا تبعته له.');
     case 'ib': return confirmAsk(chat, u, d, d.allowed ? 'block' : 'allow', d.allowed ? '🚫 أمنع التقسيط عن الطالب ده؟ (هيقدر يشترك كاش بس)' : '✅ أرجّع التقسيط للطالب ده؟');
@@ -285,12 +298,31 @@ ${k.state && k.state.text ? k.state.text + '\n' : ''}💬 تليجرام: ${k.tg
 // v2.47.1 «📊 حالة العملاء»: how many of each mark (his batches only for a supervisor), then who — each opens his card (chat, code, ⛔…)
 async function stateMenu(chat, u) { const C = require('./customers'), n = C.stateCounts(u), ks = Object.keys(C.ST).filter(k => n[k]);
   if (!ks.length) return say(chat, 'لسه مفيش طلبة متعلّمين.', menu());
-  const rows = []; for (let i = 0; i < ks.length; i += 2) rows.push(ks.slice(i, i + 2).map(k => ({ text: `${C.ST[k][0]} ${C.ST[k][1]} (${n[k]})`, callback_data: `cs:sl:${k}` })));
+  const rows = ks.map(k => [{ text: `${C.ST[k][0]} ${C.ST[k][1]} (${n[k]})`, callback_data: `cs:sl:${k}` }]);
   return say(chat, '📊 حالة العملاء · اختار العلامة:', ik(rows)); }
 async function stateList(chat, u, key) { const C = require('./customers'); if (!C.ST[key]) return null; const xs = C.stateRows(u, key);
   if (!xs.length) return say(chat, 'مفيش حد هنا دلوقتي.', menu()); const top = xs.slice(0, 40);
-  const rows = top.map(c => [{ text: `${(C.stateOf(c) || {}).emo || ''} ${c.name || ''} · ${c.code || '—'}`.trim().slice(0, 60), callback_data: `cs:cu:${c.id}` }]);
+  const rows = top.map(c => [{ text: C.cutU(`${(C.stateOf(c) || {}).emo || ''} ${c.name || ''} · ${c.code || '—'}`.trim(), 60), callback_data: `cs:cu:${c.id}` }]);
   return say(chat, `${C.ST[key][0]} ${C.ST[key][1]}: ${xs.length} طالب${xs.length > top.length ? ` (أول ${top.length}، والباقي في الداشبورد)` : ''}\nدوس على أي حد يطلعلك كارته ومحادثته:`, ik(rows)); }
+// v2.47.2 a forwarded message: whose chat (Telegram tells his id, unless he hid it: then by the name he shows, if only one chat has it)
+async function fwdIn(chat, u, step, d, uid, name) {
+  const C = require('./customers'); C.ensure(); if (step && step !== 'cust_chatq') setStep(chat, null); // whatever he was typing is left
+  if (!uid) { const n = String(name || '').trim(), ex = n ? all('SELECT user_id, name, username FROM tgc_chats WHERE staff=0 AND name=? LIMIT 2', n) : [];
+    const xs = ex.length === 1 ? ex : n ? all("SELECT user_id, name, username FROM tgc_chats WHERE staff=0 AND name LIKE ? ESCAPE '\\' LIMIT 10", `%${n.replace(/[\\%_]/g, x => '\\' + x)}%`) : [];
+    if (xs.length !== 1) return say(chat, `الطالب ده قافل في تليجرام إن حسابه يبان في الرسايل المحوّلة${xs.length > 1 ? `، وفيه ${xs.length} محادثات بالاسم «${n}»` : ''}.\n${step === 'cust_chatq' ? 'اكتب يوزره أو جزء مختلف من اسم المحادثة:' : 'دوّر عليه بـ «🔎 كود طالب» (كوده أو رقمه).'}`);
+    uid = xs[0].user_id; }
+  if (step === 'cust_chatq' && d.cid) return custEdit(chat, u, d.cid, X => X.setLink(u, d.cid, uid, 'bot')); // «🔗 اربط محادثة» of this student
+  const c = one('SELECT * FROM cust WHERE tg_user=? OR id=(SELECT cust_id FROM cust_tg2 WHERE user_id=?)', uid, uid);
+  if (c) return custCard(chat, u, c.id);
+  setStep(chat, 'fwd_link', { uid }); return say(chat, '🔗 المحادثة دي مش مربوطة بطالب لسه.\nاكتب كوده أو رقمه أو اسمه، وهربطها بيه (ولو ليه حساب تليجرام تاني، دي هتبقى حسابه التاني):');
+}
+async function fwdLink(chat, u, uid, text) {
+  const C = require('./customers'); let xs = C.search(text, u, 8);
+  if (!xs.length && digits(L.toEn(text)).length >= 8) { try { for (const nu of (await findAll(text)).slice(0, 3)) C.ofNerdioUser(nu); xs = C.search(text, u, 8); } catch { /* the list as it is */ } }
+  if (!xs.length) return say(chat, 'مش لاقي طالب بالكود / الرقم / الاسم ده. اكتب تاني أو دوس «✖️ إلغاء».');
+  if (xs.length === 1) return custEdit(chat, u, xs[0].id, X => X.setLink(u, xs[0].id, uid, 'bot'));
+  setStep(chat, null); return say(chat, `لقيت ${xs.length}. أنهي واحد؟`, ik(xs.map(x => [{ text: C.cutU(`${x.code || '—'} · ${x.name || ''}${x.batch ? ' · ' + x.batch.code : ''}`, 60), callback_data: `cs:fl:${x.id}-${uid}` }])));
+}
 async function custEdit(chat, u, cid, fn) {
   try { fn(require('./customers')); setStep(chat, null); await say(chat, '✓ اتسجل. لو الطالب ليه محادثة على حساب الأكاديمية، اسمها هيتغير لوحده.'); return custCard(chat, u, cid); }
   catch (e) { if (e.code === 'need_batch') { setStep(chat, null); await say(chat, '🎓 الطالب ده مالوش دفعة لسه. اختار دفعته:'); return onCb({ id: '0', data: `cs:cb:${cid}`, from: { id: chat }, message: null }); } setStep(chat, null); return say(chat, '⚠️ ' + e.message, menu()); }
@@ -488,4 +520,4 @@ function reportText(r0, r1) { try { ensure(); const n = all('SELECT action, COUN
   return `[بوت خدمة العملاء] ${n.map(x => `${AL[x.action] || x.action} ${x.n}`).join(' · ')} · طلبات نيرديو مستنية ${one("SELECT COUNT(*) n FROM cs_tasks WHERE status='open'").n}`; } catch { return ''; } }
 // kept for older callers
 const convs = () => []; const answer = async () => { throw err('البوت بقى لفريق خدمة العملاء بس'); }; const close = () => ({ ok: true }); const onAccountDM = async () => false;
-module.exports = { say, custCard, codeSearch, taskDecide, instText, ensure, botOf, onUpdate, setBot, view, tick, reportText, M, findAll, userById, matchModules, fixedList, saveFixed, log, logOf, tasks, taskDone, links, setLink, convs, answer, close, onAccountDM, staffOf };
+module.exports = { say, tg, custCard, codeSearch, taskDecide, instText, ensure, botOf, onUpdate, setBot, view, tick, reportText, M, findAll, userById, matchModules, fixedList, saveFixed, log, logOf, tasks, taskDone, links, setLink, convs, answer, close, onAccountDM, staffOf };
