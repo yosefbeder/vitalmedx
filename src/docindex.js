@@ -124,6 +124,13 @@ async function bufOf(ref) {
 function enqueue(ref, prio = 0) { try { ensure(); const m = meta(ref); if (!m) return; run(`INSERT INTO doc_index(ref,kind,batch_id,module_id,subject_id,title,lecture_id,lfile_id,old_id,status,prio,created_at) VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?)
     ON CONFLICT(ref) DO UPDATE SET batch_id=excluded.batch_id, module_id=excluded.module_id, subject_id=excluded.subject_id, title=excluded.title, lecture_id=COALESCE(excluded.lecture_id, doc_index.lecture_id), prio=MAX(doc_index.prio, excluded.prio)`, ref, m.kind, m.batch_id || null, m.module_id || null, m.subject_id || null, m.title || '', m.lecture_id || null, m.lfile_id || null, m.old_id || null, prio, Date.now()); } catch (e) { console.error('doc enqueue', e.message); } }
 // every file the academy already has goes in the queue once (old ones slowly in the background)
+// v2.48 the failures list shows only real ones: a deleted lecture / leader file / last year's file goes (with its pages), a video is «مش بيتقارن» (not a failure)
+const VIDEO = /\.(mp4|mov|m4v|avi|mkv|webm|3gp|wmv|flv)$/i, VIDEO_ERR = 'فيديو: الفيديوهات مش بتتقارن (مش فشل)';
+function tidy() { let gone = 0, vid = 0; try {
+  for (const x of all("SELECT ref, title FROM doc_index WHERE status IN ('error','nofile','pending')")) { if (!/^[flo]/.test(x.ref)) continue; const m = meta(x.ref);
+    if (!m) { run('DELETE FROM doc_pages WHERE ref=?', x.ref); run('DELETE FROM doc_index WHERE ref=?', x.ref); gone++; continue; }
+    if (VIDEO.test(m.name || '') || VIDEO.test(x.title || '')) { run("UPDATE doc_index SET status='video', err=? WHERE ref=?", VIDEO_ERR, x.ref); vid++; } }
+} catch (e) { console.error('doc tidy', e.message); } return { gone, vid }; }
 function seedAll() {
   ensure(); let n = 0;
   try { for (const f of all("SELECT id, received_at FROM lfiles WHERE (file_id IS NOT NULL OR path IS NOT NULL) AND id NOT IN (SELECT lfile_id FROM doc_index WHERE lfile_id IS NOT NULL)")) { enqueue('f' + f.id, (f.received_at || 0) > Date.now() - 3 * 864e5 ? 6 : 0); n++; } } catch { /* no lfiles */ }
@@ -148,11 +155,13 @@ async function indexOne0(ref) {
   const row = one('SELECT * FROM doc_index WHERE ref=?', ref); if (!row) return null; if (row.status === 'done') return row;
   run('UPDATE doc_index SET tries=tries+1 WHERE ref=?', ref);
   try {
+    { const m0 = meta(ref) || {}; if (VIDEO.test(m0.name || '') || VIDEO.test(row.title || '')) { run("UPDATE doc_index SET status='video', err=? WHERE ref=?", VIDEO_ERR, ref); return one('SELECT * FROM doc_index WHERE ref=?', ref); } } // v2.48 a video is never downloaded to be compared
     const buf = await bufOf(ref); if (!buf) { run("UPDATE doc_index SET status='nofile', err='الملف مش موجود' WHERE ref=?", ref); return one('SELECT * FROM doc_index WHERE ref=?', ref); }
     const s = sha1(buf), twin = one("SELECT * FROM doc_index WHERE sha1=? AND status='done' AND ref<>? LIMIT 1", s, ref);
     if (twin) { // the same bytes were read before: copy its pages (no work)
       run('DELETE FROM doc_pages WHERE ref=?', ref); run('INSERT INTO doc_pages(ref,n,text,words,dh,weak,ocr) SELECT ?,n,text,words,dh,weak,ocr FROM doc_pages WHERE ref=?', ref, twin.ref);
       run("UPDATE doc_index SET sha1=?, pdf=?, pages=?, weak=?, ocr=?, words=?, vec=?, status='done', err=NULL, done_at=? WHERE ref=?", s, twin.pdf, twin.pages, twin.weak, twin.ocr, twin.words, twin.vec, Date.now(), ref); return one('SELECT * FROM doc_index WHERE ref=?', ref); }
+    if (buf.length > 12 && buf.slice(4, 8).toString('binary') === 'ftyp') { run("UPDATE doc_index SET sha1=?, status='video', err=? WHERE ref=?", sha1(buf), VIDEO_ERR, ref); return one('SELECT * FROM doc_index WHERE ref=?', ref); }
     const m = meta(ref) || {}, pdf = await toPdf(buf, m.name || '');
     if (!pdf) { run("UPDATE doc_index SET sha1=?, status='error', err='نوع الملف مش مدعوم أو التحويل لـ PDF فشل' WHERE ref=?", s, ref); return one('SELECT * FROM doc_index WHERE ref=?', ref); }
     const pp = path.join(dir(), `a${D.aid()}-${s}.pdf`); if (!fs.existsSync(pp)) fs.writeFileSync(pp, pdf);
@@ -167,12 +176,12 @@ async function indexOne0(ref) {
 // the background worker: a few files per minute, one at a time, never two together
 let lastSeed = 0;
 async function tick(budgetMs = 40e3) {
-  ensure(); if (busy) return; if (Date.now() - lastSeed > 10 * 60e3) { lastSeed = Date.now(); seedAll(); cleanTemp(); }
+  ensure(); if (busy) return; if (Date.now() - lastSeed > 10 * 60e3) { lastSeed = Date.now(); tidy(); seedAll(); cleanTemp(); }
   try { require('./oldyear').ensure(); try { D.cur().exec('ALTER TABLE old_items ADD COLUMN pdf_fail INTEGER'); } catch { /* */ } for (const x of all("SELECT d.ref FROM doc_index d JOIN old_items o ON 'o'||o.id=d.ref WHERE d.status IN ('error','nofile') AND o.pdf_fail IS NULL AND o.path IS NOT NULL LIMIT 3")) await pdfFailed(x.ref); } catch (e) { console.error('pdf failed', e.message); } // v2.46.7 the ones that failed before too
   busy = true; const t0 = Date.now(); try { await transcriptTick(4); } catch { /* */ } // v2.43 Nerdio transcripts keep coming even while files are being read
   try { while (Date.now() - t0 < budgetMs) { const r = one("SELECT ref FROM doc_index WHERE status='pending' AND tries<3 ORDER BY prio DESC, created_at LIMIT 1"); if (!r) { await transcriptTick(3); break; } await indexOne(r.ref); } } finally { busy = false; }
 }
-function queue() { ensure(); const nx = nxCount(); const c = s => (one('SELECT COUNT(*) n FROM doc_index WHERE status=?', s) || {}).n || 0; return { pending: c('pending'), done: c('done'), error: c('error'), nofile: c('nofile'), ocr_pages: (one('SELECT COUNT(*) n FROM doc_pages WHERE ocr=1') || {}).n || 0, nx_videos: nx.videos, nx_transcripts: nx.transcripts, busy, heavy: (() => { try { return require('./heavy').stats(); } catch { return null; } })(),
+function queue() { ensure(); const nx = nxCount(); const c = s => (one('SELECT COUNT(*) n FROM doc_index WHERE status=?', s) || {}).n || 0; return { pending: c('pending'), done: c('done'), error: c('error'), nofile: c('nofile'), video: c('video'), ocr_pages: (one('SELECT COUNT(*) n FROM doc_pages WHERE ocr=1') || {}).n || 0, nx_videos: nx.videos, nx_transcripts: nx.transcripts, busy, heavy: (() => { try { return require('./heavy').stats(); } catch { return null; } })(),
   errors: all("SELECT ref, kind, title, err, tries FROM doc_index WHERE status IN ('error','nofile') ORDER BY rowid DESC LIMIT 40").map(x => ({ ref: x.ref, what: x.ref[0] === 'o' ? 'ملف السنة اللي فاتت' : x.ref[0] === 'f' ? 'ملف من الليدرز' : x.ref[0] === 'l' ? 'ملف محاضرة' : x.kind || '', title: x.title || '', why: x.err || '' })) }; } // v2.46.24 which files failed and why
 
 /* ---------------- 5. compare ---------------- */
@@ -356,4 +365,4 @@ function searchContent(q, limit = 40) {
   return [...by.values()].slice(0, limit).map(x => ({ ...x, lecture_id: x.ref[0] === 'l' ? Number(x.ref.slice(1)) : (one('SELECT lecture_id FROM doc_index WHERE ref=?', x.ref) || {}).lecture_id || null }));
 }
 
-module.exports = { ocrLangs, transcriptTick, transcriptOf, checkUpload, cleanTemp, ensure, toPdf, pagesOf, enqueue, seedAll, indexNow, indexOne, tick, queue, compare, result, summaryText, line, place, extractPages, pdfOf, decide, accuracy, searchContent, th, words, cleanPages, shingles, pageMatch, dhash, hamming, kindOf };
+module.exports = { tidy, ocrLangs, transcriptTick, transcriptOf, checkUpload, cleanTemp, ensure, toPdf, pagesOf, enqueue, seedAll, indexNow, indexOne, tick, queue, compare, result, summaryText, line, place, extractPages, pdfOf, decide, accuracy, searchContent, th, words, cleanPages, shingles, pageMatch, dhash, hamming, kindOf };

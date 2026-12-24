@@ -41,6 +41,7 @@ function ensure() {
   for (const c of ['src TEXT', 'src_leader INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} }
   for (const c of ['mean_cmp TEXT', 'auto_dup_at INTEGER', 'dup_pct INTEGER', 'dup_ok_at INTEGER', 'dup_ok_by INTEGER', 'mean_at INTEGER', 'nx_show TEXT', 'prio INTEGER', 'mod_pick INTEGER', 'arch_at INTEGER', 'arch_sha1 TEXT', 'arch_note TEXT', 'team_go_at INTEGER', 'team_go_by INTEGER', 'nx_course TEXT', 'nx_section TEXT', 'nx_place TEXT', 'nx_place_by INTEGER', 'nx_place_at INTEGER']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} } // v2.45 the compare by meaning, done by itself
   try { D.cur().exec("ALTER TABLE leaders ADD COLUMN kind TEXT NOT NULL DEFAULT 'leader'"); } catch {} // v2.45 a student can be added to the bot too (sends files like a leader, not counted as a leader)
+  try { D.cur().exec('ALTER TABLE leaders ADD COLUMN cust_id INTEGER'); } catch {} // v2.48.0 👮 the student (his code on «خدمة العملاء») this leader is
   // v2.46.11 files named by a command typed by mistake («لا خلاص», «<<خلصت>>», «تمام»): their name comes from the file
   if (!setting('v24612_titles')) { try { for (const f of all("SELECT id, title, file_name FROM lfiles WHERE title IS NOT NULL")) if (isJunkTitle(f.title) && f.file_name) run('UPDATE lfiles SET title=? WHERE id=?', fileTitle(f), f.id); } catch (e) { console.error('v24612 titles', e.message); } run("INSERT INTO settings(key,value) VALUES('v24612_titles','1') ON CONFLICT(key) DO NOTHING"); } // v2.46.12 the wider rule («وقف الملف هذا خلاص»)
   if (!setting('v24611_titles')) { try { for (const f of all("SELECT id, title, file_name FROM lfiles WHERE title IS NOT NULL")) if (isJunkTitle(f.title) && f.file_name) run('UPDATE lfiles SET title=? WHERE id=?', fileTitle(f), f.id); } catch (e) { console.error('v24611 titles', e.message); } run("INSERT INTO settings(key,value) VALUES('v24611_titles','1') ON CONFLICT(key) DO NOTHING"); }
@@ -646,7 +647,7 @@ function row(f, c = cfg()) { const mean = meanOf(f);
   const ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, b = batchOf(f.batch_id);
   return { auto_dup: f.auto_dup_at && !f.dup_ok_at && ['dup', 'reused'].includes(f.status) ? { at: f.auto_dup_at, pct: f.dup_pct, like: (() => { try { return lifeOf(f.dup_lecture ? 'l' + f.dup_lecture : f.dup_of ? 'f' + f.dup_of : null); } catch { return null; } })() } : null, id: f.id, nx_place: f.nx_place || null, batch_id: f.batch_id, batch: b.code, uni: b.uni, module_id: f.module_id, module: modName(f.module_id), title: f.title, subject_id: f.subject_id || null, subject: subjLabel(f), type: f.type, type_label: TYPES[f.type] || '', file_name: f.file_name, has_file: !!(f.path || f.file_id), link: f.link || null, size: f.size,
     leader: ld && ld.name, by_cs: f.by_user ? userName(f.by_user) : null, by_staff: f.by_user ? staffWho(f) : null, src: f.src || null, src_label: srcLabel(f), status: f.status, status_label: stLabel(f), nx_show: (() => { try { return f.nx_show ? JSON.parse(f.nx_show) : null; } catch { return null; } })(), received_at: f.received_at, sup_at: f.sup_at, doc_at: f.doc_at, done_at: f.done_at, closed_at: f.closed_at,
-    sup_by: userName(f.sup_by), go: (() => { const g = goStage(f); return g ? { ...g, by: userName(f.team_go_by), at: f.team_go_at } : null; })(), doc_by: userName(f.doc_by), lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? /"state":"done"/.test(f.nx_show || '') : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, same_as: ['new', 'sup', 'doctor'].includes(f.status) && !f.dup_of && !f.dup_lecture ? sameAs(f.id) : null, mean: mean ? mean.note : null, mean_at: f.mean_at || null, cmp: cmpOf(f), ...lateOf(f, c) };
+    sup_by: userName(f.sup_by), go: (() => { const g = goStage(f); return g ? { ...g, by: userName(f.team_go_by), at: f.team_go_at } : null; })(), doc_by: (() => { if (!f.doc_by || !f.lecture_id) return userName(f.doc_by); try { const H = require('./history'), au = H.autoSend(one('SELECT * FROM lectures WHERE id=?', f.lecture_id)); if (au) return au.by ? `🤖 المنصة (وافق ${userName(au.by)})` : '🤖 المنصة'; } catch { /* */ } return userName(f.doc_by); })() /* v2.48 */, lecture_id: f.lecture_id, uploaded: f.status === 'reused' ? /"state":"done"/.test(f.nx_show || '') : f.lecture_id ? !!(one('SELECT uploaded_at FROM lectures WHERE id=?', f.lecture_id) || {}).uploaded_at : null, dup_of: f.dup_of, dup_lecture: f.dup_lecture, note: f.note, note_kind: f.note_kind, note_label: f.note_kind ? NOTE_KINDS[f.note_kind] : null, note_by: userName(f.note_by), note_at: f.note_at, same_as: ['new', 'sup', 'doctor'].includes(f.status) && !f.dup_of && !f.dup_lecture ? sameAs(f.id) : null, mean: mean ? mean.note : null, mean_at: f.mean_at || null, cmp: cmpOf(f), ...lateOf(f, c) };
 }
 function list(u, q = {}) {
   ensure(); const ids = L.batchIds(u), c = cfg(), w = [], a = [];
@@ -829,13 +830,49 @@ function assess(days = 30) {
   return out;
 }
 /* ---------------- leaders admin ---------------- */
+// v2.48.0 👮 a student made a leader: his code (or his file) + the batch, then who he is: one of the batch's leaders, or a new one
+const E = (m, s = 400) => Object.assign(new Error(m), { status: s });
+function custOf({ code, cust_id } = {}) { try { require('./customers').ensure(); } catch { return null; }
+  if (cust_id) return one('SELECT * FROM cust WHERE id=?', Number(cust_id)) || null; const c0 = String(code || '').trim().toUpperCase().replace(/\s+/g, ''); if (!c0) return null;
+  const c = one('SELECT * FROM cust WHERE UPPER(code)=?', c0); if (c) return c; const o = one('SELECT cust_id FROM cust_old WHERE UPPER(code)=? ORDER BY id DESC LIMIT 1', c0); return o ? one('SELECT * FROM cust WHERE id=?', o.cust_id) || null : null; }
+function studentOf(l) { if (!l || !l.cust_id) return null; try { return one('SELECT id, code, name FROM cust WHERE id=?', l.cust_id) || null; } catch { return null; } }
+const leaderOfCust = cid => one('SELECT l.id, l.name, l.batch_id, l.active, l.tg_id IS NOT NULL linked, b.code batch FROM leaders l LEFT JOIN batches b ON b.id=l.batch_id WHERE l.cust_id=? ORDER BY l.active DESC, l.id DESC LIMIT 1', cid) || null;
+function studentInfo(u, q) { ensure(); const c = custOf(q); if (!c) throw E(q && q.code ? 'مفيش طالب بالكود ده' : 'اكتب كود الطالب', 404);
+  const ids = L.batchIds(u); if (ids && c.batch_id && !ids.includes(c.batch_id)) throw E('الطالب ده مش في دفعاتك', 403);
+  const b = c.batch_id ? one('SELECT id, code FROM batches WHERE id=?', c.batch_id) : null;
+  return { id: c.id, code: c.code || null, name: c.name || null, batch_id: b ? b.id : null, batch: b ? b.code : null, leader: leaderOfCust(c.id) }; }
+function linkStudent(u, { code, cust_id, batch_id, leader_id, name, module_id } = {}) {
+  ensure(); const c = custOf({ code, cust_id }); if (!c) throw E(code ? 'مفيش طالب بالكود ده' : 'اكتب كود الطالب', 404);
+  const bid = Number(batch_id) || c.batch_id || null; if (!bid) throw E('اختار الدفعة'); const b = one('SELECT id, code FROM batches WHERE id=?', bid); if (!b) throw E('الدفعة مش موجودة', 404);
+  const ids = L.batchIds(u); if (ids && !ids.includes(bid)) throw E('مش مسموح', 403);
+  if (leader_id !== 'new' && !Number(leader_id)) throw E('اختار هو مين من الليدرز، أو «ليدر جديد»');
+  const n = Date.now(), before = leaderOfCust(c.id); let l, made = false, replaced = null;
+  if (leader_id === 'new') {
+    const nm = String(name || c.name || '').trim().slice(0, 80); if (!nm) throw E('اكتب اسمه');
+    const id = Number(run("INSERT INTO leaders(batch_id,name,phone,module_id,code,active,created_at,created_by,kind,cust_id) VALUES(?,?,?,?,?,1,?,?,'leader',?)", bid, nm, c.phone || null, Number(module_id) || null, newCode(), n, u.id, c.id).lastInsertRowid);
+    l = one('SELECT * FROM leaders WHERE id=?', id); made = true;
+  } else {
+    l = one('SELECT * FROM leaders WHERE id=?', Number(leader_id)); if (!l || l.batch_id !== bid) throw E('الليدر ده مش في الدفعة دي', 404);
+    if (l.cust_id && l.cust_id !== c.id) replaced = one('SELECT id, code, name FROM cust WHERE id=?', l.cust_id) || null; // the leader was tied to another student: now he's this one
+    run("UPDATE leaders SET cust_id=?, phone=COALESCE(phone, ?), kind='leader', active=1 WHERE id=?", c.id, c.phone || null, l.id); l = one('SELECT * FROM leaders WHERE id=?', l.id);
+  }
+  run('UPDATE leaders SET cust_id=NULL WHERE cust_id=? AND id<>?', c.id, l.id); // one student, one leader
+  const was = before && before.id !== l.id ? `${before.name}${before.batch ? ' · ' + before.batch : ''}` : null;
+  if (!before || before.id !== l.id) run('INSERT INTO cust_log(cust_id,what,old,new,by,via,at) VALUES(?,?,?,?,?,?,?)', c.id, 'leader', was, `${l.name} · ${b.code}`, u.id, 'dash', n);
+  if (replaced) run('INSERT INTO cust_log(cust_id,what,old,new,by,via,at) VALUES(?,?,?,?,?,?,?)', replaced.id, 'leader', `${l.name} · ${b.code}`, null, u.id, 'dash', n);
+  try { require('./customers').leadersReset(); } catch { /* */ }
+  return { id: l.id, name: l.name, code: l.code, batch: b.code, cust_id: c.id, student: { code: c.code || null, name: c.name || null }, made, linked: !!l.tg_id, moved: before && before.id !== l.id ? before : null, replaced, bot: botOf(D.aid()).username || null };
+}
+function unlinkStudent(u, l) { ensure(); if (!l || !l.cust_id) return { ok: true }; const b = one('SELECT code FROM batches WHERE id=?', l.batch_id) || {};
+  run('UPDATE leaders SET cust_id=NULL WHERE id=?', l.id); run('INSERT INTO cust_log(cust_id,what,old,new,by,via,at) VALUES(?,?,?,?,?,?,?)', l.cust_id, 'leader', `${l.name}${b.code ? ' · ' + b.code : ''}`, null, u.id, 'dash', Date.now());
+  try { require('./customers').leadersReset(); } catch { /* */ } return { ok: true }; }
 function leadersView(u, bid) {
   ensure(); const ids = L.batchIds(u), A = u.role === 'cs' ? {} : assess();
   const bs = all('SELECT b.id, b.code, b.active, un.name uni FROM batches b LEFT JOIN universities un ON un.id=b.university_id WHERE b.active=1 ORDER BY un.name, b.code').filter(b => !ids || ids.includes(b.id));
   const lds = all('SELECT * FROM leaders ORDER BY active DESC, name').filter(l => bs.some(b => b.id === l.batch_id) && (!bid || l.batch_id === Number(bid)));
   const m30 = Date.now() - 30 * L.DAY;
   return { bot: botOf(D.aid()).username || null, min: 2, batches: bs.map(b => { const n = lds.filter(l => l.batch_id === b.id && l.active && (l.kind || 'leader') === 'leader').length; let mods = []; try { require('./modules').ensure(); mods = all('SELECT id, name, status FROM modules WHERE batch_id=? ORDER BY term, ord', b.id); } catch {} const a = A[b.id]; return { ...b, leaders: n, short: n < 2, modules: mods, ...(a ? { health: { needs: a.needs, reasons: a.reasons, coverage: a.coverage, lecs: a.lecs, from_leaders: a.from_leaders, from_cs: a.from_cs, working: a.working } } : {}) }; }),
-    leaders: lds.map(l => ({ id: l.id, kind: l.kind || 'leader', batch_id: l.batch_id, name: l.name, phone: l.phone, module_id: l.module_id, module: modName(l.module_id), cur_module: modName(curModule(l)), code: l.code, linked: !!l.tg_id, linked_at: l.linked_at, last_at: l.last_at, active: !!l.active,
+    leaders: lds.map(l => ({ id: l.id, kind: l.kind || 'leader', batch_id: l.batch_id, name: l.name, phone: l.phone, module_id: l.module_id, module: modName(l.module_id), cur_module: modName(curModule(l)), code: l.code, linked: !!l.tg_id, linked_at: l.linked_at, last_at: l.last_at, active: !!l.active, student: studentOf(l),
       files30: one('SELECT COUNT(*) n FROM lfiles WHERE leader_id=? AND received_at>?', l.id, m30).n, ...(() => { const a = (A[l.batch_id] || { leaders: [] }).leaders.find(x => x.id === l.id); return a ? { rating: { k: a.k, label: a.label, tone: a.tone, why: a.why, days: a.days, firsts: a.firsts, replace: a.replace } } : {}; })(), last_file: (one('SELECT MAX(received_at) t FROM lfiles WHERE leader_id=?', l.id) || {}).t || null })) };
 }
 function shortBatches() { ensure(); if (!botOf(D.aid()).token) return []; return all(`SELECT b.id, b.code, b.supervisor_id, (SELECT COUNT(*) FROM leaders l WHERE l.batch_id=b.id AND l.active=1 AND COALESCE(l.kind,'leader')='leader') n FROM batches b WHERE b.active=1`).filter(b => b.n < 2); }
@@ -877,4 +914,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { goTeam, bestSame, lifeOf, csFind, isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { studentInfo, linkStudent, unlinkStudent, studentOf, leaderOfCust, custOf, goTeam, bestSame, lifeOf, csFind, isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };

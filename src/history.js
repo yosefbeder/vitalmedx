@@ -49,6 +49,7 @@ const WHAT = {
   doctor_confirm: () => '👨‍⚕️ أكّد الدكتور', doc_follow: d => `🧑‍💼 رد الدكتور على المتابعة: ${d.answer || ''}`, lecture_parts: d => `✂️ الأجزاء: ${d.parts}${d.finished ? ' (خلصت واتسلمت)' : ''}`, lecture_prep: d => `🗂 التجهيز: ${d.state}`,
   file_review: d => (d.ok ? '✅ وافق على الملف' : '❌ رفض الملف'), nx_urge: () => '⏰ استعجل الرفع', nx_clone: () => '♻️ استنساخ من السنة اللي فاتت', logo_missed: () => '🖼 بلّغ عن لوجو مافاتش',
   doc_urge: () => '⏰ استعجل الدكتور', // v2.46.24
+  logoscan_fixed: d => `🧽 فحص اللوجو القديم: لقى حاجة${(d.hits || []).length && d.hits[0] !== 'every' ? ` في ${d.hits.join('، ')}` : ''} واتعملت نسخة نضيفة`, nerdio_replace: d => `⬆️ النسخة النضيفة اترفعت على نيرديو مكان القديمة${d.title ? ` («${d.title}»)` : ''}`, // v2.48
 };
 const ID_KEYS = { lecture_parts: 'l', lecture_prep: 'l', file_review: 'l', lfile_delete: 'f', lfile_add: 'f', lfile_team: 'f' };
 function mine(a, d, kind, id) {
@@ -64,9 +65,18 @@ function rows(kind, id) {
     out.push({ at: r.at, by: r.user_id ? nameOf('u', r.user_id) : '🤖 المنصة', text }); }
   return out;
 }
+// v2.48 a lecture the platform sent by itself (the automatic flow) is saved under the batch supervisor's name, but she didn't send it:
+//  it's shown as «🤖 المنصة» + the person who approved the doctor's copy (lecture #327 showed «د. منة» when صلاح had approved it)
+function autoSend(l) { if (!l) return null; try {
+  const f = one('SELECT id FROM lfiles WHERE lecture_id=? ORDER BY id LIMIT 1', l.id); if (!f) return null;
+  const cj = one("SELECT decided_by, decided_at FROM ac_jobs WHERE kind='clean' AND lfile_id=? AND status='done' AND decided_at<=? ORDER BY decided_at DESC LIMIT 1", f.id, (l.sent_at || 0) + 15e3);
+  let ac = false; try { ac = !!l.ac_sent; } catch { /* old */ }
+  if (ac || (cj && Math.abs((cj.decided_at || 0) - (l.sent_at || 0)) < 15e3)) return { by: cj ? cj.decided_by : null };
+} catch { /* old database */ } return null; }
+const autoText = (a, doc) => `بعتها للدكتور${doc ? ` ${doc}` : ''} لوحدها${a.by ? `، بعد موافقة ${nameOf('u', a.by)} على النسخة اللي رايحة للدكتور` : ' (من غير مراجعة · الإعدادات)'}`;
 // a lecture: who sent it + everything written about it (the file it came from too)
 function lectureLog(lid) { const l = one('SELECT * FROM lectures WHERE id=?', Number(lid)); const out = rows('l', lid);
-  if (l) { out.push({ at: l.sent_at, by: l.created_by ? nameOf('u', l.created_by) : '🤖 المنصة', text: `📤 بعتها للدكتور ${nameOf('u', l.doctor_id)}` });
+  if (l) { const au = autoSend(l); out.push(au ? { at: l.sent_at, by: '🤖 المنصة', text: '📤 ' + autoText(au, nameOf('u', l.doctor_id)), auto: 1 } : { at: l.sent_at, by: l.created_by ? nameOf('u', l.created_by) : '🤖 المنصة', text: `📤 بعتها للدكتور ${nameOf('u', l.doctor_id)}` });
     if (l.auto_chk_at && !out.some(x => /أكّد إنه شاف الرفع/.test(x.text))) out.push({ at: l.auto_chk_at, by: nameOf('u', l.auto_chk_by), text: '👀 أكّد إنه شاف الرفع على نيرديو' });
     if (l.uploaded_at && l.uploaded_by) out.push({ at: l.uploaded_at, by: nameOf('u', l.uploaded_by), text: '⬆️ علّم إنها اترفعت' });
     try { out.push(...require('./nxlog').lectureEvents(l.id)); } catch { /* */ } // v2.46.21 what happened to it on Nerdio
@@ -76,9 +86,9 @@ function fileLog(fid) { const f = one('SELECT * FROM lfiles WHERE id=?', Number(
   if (f) { out.push({ at: f.received_at || f.arrived_at, by: f.by_user ? nameOf('u', f.by_user) : f.leader_id ? `الليدر ${(one('SELECT name FROM leaders WHERE id=?', f.leader_id) || {}).name || ''}` : '—', text: '📥 الملف وصل' });
     if (f.team_go_at && f.team_go_by && !out.some(x => /كمّل تلقائي/.test(x.text))) out.push({ at: f.team_go_at, by: nameOf('u', f.team_go_by), text: '✅ كمّل تلقائي' });
     if (f.sup_at && f.sup_by) out.push({ at: f.sup_at, by: nameOf('u', f.sup_by), text: '🗂 اتبعت للمشرف' });
-    if (f.doc_at && f.doc_by) out.push({ at: f.doc_at, by: nameOf('u', f.doc_by), text: '👨‍⚕️ اتبعت للدكتور' });
+    if (f.doc_at && f.doc_by) { const au = f.lecture_id ? autoSend(one('SELECT * FROM lectures WHERE id=?', f.lecture_id)) : null; out.push(au ? { at: f.doc_at, by: '🤖 المنصة', text: '👨‍⚕️ ' + autoText(au) } : { at: f.doc_at, by: nameOf('u', f.doc_by), text: '👨‍⚕️ اتبعت للدكتور' }); }
     if (f.closed_at && f.closed_by) out.push({ at: f.closed_at, by: nameOf('u', f.closed_by), text: f.status === 'dup' ? `🔁 قفله «اتبعتت قبل كده»${f.dup_of ? ` على ملف ${f.dup_of}` : ''}${f.dup_lecture ? ` على محاضرة #${f.dup_lecture}` : ''}` : '🔒 قفل الملف' });
     if (f.dup_ok_at && f.dup_ok_by) out.push({ at: f.dup_ok_at, by: nameOf('u', f.dup_ok_by), text: '✅ قال إنه مش مكرر' }); }
   return out.filter(x => x.at).sort((a, b) => (a.at || 0) - (b.at || 0)); }
 
-module.exports = { wrap, diff, lectureLog, fileLog, LEC, FILE };
+module.exports = { wrap, diff, lectureLog, fileLog, autoSend, autoText, LEC, FILE };

@@ -169,6 +169,9 @@ async function onCb(q) {
     case 'cl': { const [cid, uid] = v.split('-').map(Number); return custEdit(chat, u, cid, C => C.setLink(u, cid, uid, 'bot')); }
     // v2.47.3 🔗 الربط بالاسم: ✅ it's him / ❌ it isn't
     case 'nm': { const [a, id] = v.split(':'); const C = require('./customers');
+      if (a === 's' || a === 'a') { try { const r = C.nmAsk(u, a === 's' ? [Number(id)] : null); if (q.message) await tg('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: C.nmKb(u) } }).catch(() => {});
+        return say(chat, r.queued ? `📨 اتحط في الطابور: ${r.queued}. الرسايل بتطلع من حساب الأكاديمية واحدة كل دقيقة لدقيقتين (من 9 الصبح لـ 11 بالليل)${r.waiting > 1 ? `، يعني حوالي ${r.minutes} دقيقة للكل` : ''}.\nاللي يرد برقمه أو كوده بيتربط لوحده، واللي يقول «غلط» مش هيتقترح تاني.` : 'كلهم اتبعتلهم أو في الطابور خلاص ✓'); } catch (e) { return say(chat, '⚠️ ' + e.message); } } // v2.48
+      if (a === 'i') { const x = require('./db').one('SELECT sent_at, q_at, reply FROM cust_nm WHERE id=?', Number(id)) || {}; return say(chat, x.sent_at ? `📨 اتبعتله ${require('./logic').localHM(x.sent_at)}${x.reply ? `\nرده: «${String(x.reply).slice(0, 200)}»` : '\nلسه مارّدش'}` : '⏳ في الطابور، هيتبعتله قريب'); }
       try { const r = C.nmDecide(u, Number(id), a === 'y'); if (q.message) await tg('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: C.nmKb(u) } }).catch(() => {});
         if (r.done) return say(chat, 'الاقتراح ده اتقرر قبل كده ✓'); return a === 'y' && r.card ? custCard(chat, u, r.card.id) : say(chat, '❌ تمام، مش هيتربطوا ومش هيتقترحوا تاني.'); }
       catch (e) { return say(chat, '⚠️ ' + e.message); } }

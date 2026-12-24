@@ -252,6 +252,7 @@ async function tickOne() {
     try { await require('./rev3').tick(); } catch (e) { console.error('rev3 tick', e.message); } // v2.45 a revision every 3 lectures per doctor
     try { await require('./leaders').meanTick(); } catch (e) { console.error('mean tick', e.message); } // v2.45 compare by meaning by itself
     try { await require('./autocoord').tick(); } catch (e) { console.error('auto coordinator tick', e); }
+    try { require('./logoscan').kick(); } catch (e) { console.error('logo scan kick', e.message); } // v2.48 the old lectures checked for logos (in the background)
     try { await require('./pubchan').tick(); } catch (e) { console.error('public channel tick', e); }
     try { await require('./nerdio').tick(); } catch (e) { console.error('nerdio tick', e); }
     try { await require('./autocoord').aiWaitTick(); } catch (e) { console.error('ai wait tick', e); }

@@ -5,7 +5,7 @@
 // Needs poppler on the server for PDF (pdftoppm + pdftotext): apt-get install -y poppler-utils
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFile } = require('node:child_process');
 const D = require('./db');
-const run = (cmd, args, opts = {}) => new Promise((ok, no) => require('./heavy').exec(cmd, args, { maxBuffer: 200 * 1024 * 1024, timeout: 180e3, encoding: opts.enc || 'utf8' }, (e, out) => (e ? no(e) : ok(out))));
+const run = (cmd, args, opts = {}) => new Promise((ok, no) => require('./heavy').exec(cmd, args, { maxBuffer: 200 * 1024 * 1024, timeout: opts.timeout || 180e3, encoding: opts.enc || 'utf8' }, (e, out) => (e ? no(e) : ok(out))));
 
 // v2.45 the full list of Saudi universities / medical colleges / hospitals / authorities lives in saudi.js (names + abbreviations + logos)
 // + the academy's universities (names and their abbreviations) + the academy's own extra words. Everything is matched as a WHOLE word only
@@ -88,6 +88,9 @@ const imgMime = n => (/\.png$/i.test(n) ? 'image/png' : /\.jpe?g$/i.test(n) ? 'i
 // v2.45 logos learned: the sha1 of every picture confirmed as a logo (max 500)
 function learned() { try { return new Set(JSON.parse(D.setting('logo_hashes') || '[]')); } catch { return new Set(); } }
 function learn(list) { if (!list || !list.length) return; try { const s = [...new Set([...list, ...learned()])].slice(0, 500); D.run("INSERT INTO settings(key,value) VALUES('logo_hashes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(s)); } catch { /* */ } }
+// v2.48 pictures already asked and answered «not a logo» (a template's icons in every file): not asked again (the page check still sees them)
+function notLogos() { try { return new Set(JSON.parse(D.setting('logo_no_hashes') || '[]')); } catch { return new Set(); } }
+function learnNo(list) { if (!list || !list.length) return; try { const s = [...new Set([...list, ...notLogos()])].slice(0, 4000); D.run("INSERT INTO settings(key,value) VALUES('logo_no_hashes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(s)); } catch { /* */ } }
 // v2.45.1 logos the academy uploaded for its universities: shown to the AI as examples, and the same picture inside a file goes at once
 const logoDir = () => path.join(D.DATA_DIR, 'logos', 'a' + D.aid());
 function uniLogos(uid) { try { const d = logoDir(); return fs.readdirSync(d).filter(f => (!uid || f.startsWith(`u${uid}-`)) && imgMime(f)).map(f => ({ name: f, file: path.join(d, f), uni: Number(f.slice(1, f.indexOf('-'))) })); } catch { return []; } }
@@ -119,23 +122,23 @@ function delUniLogo(uid, name) { const f = uniLogos(uid).find(x => x.name === na
 const refLogos = uni => { const all_ = uniLogos(); return [...all_.filter(l => uni && l.uni === Number(uni)), ...all_.filter(l => !uni || l.uni !== Number(uni))]; }; // v2.46.1 the file's own university first
 const refImgs = uni => refLogos(uni).slice(0, 6).map(l => { try { return { type: 'image', source: { type: 'base64', media_type: imgMime(l.name), data: fs.readFileSync(l.file).toString('base64') } }; } catch { return null; } }).filter(Boolean);
 function withRefs(content, uni) { const r = refImgs(uni); if (!r.length) return content; return [{ type: 'text', text: 'دي لوجوهات جامعات معروفة عندنا (أمثلة، شيل أي حاجة شبهها):' }, ...r, ...content]; }
-async function askLogos(images, hint = '', uni = null) { // [{name, buf}] → names Claude says are logos / emblems / university or Saudi marks
+async function askLogos(images, hint = '', uni = null, meta = null) { // [{name, buf}] → names Claude says are logos / emblems / university or Saudi marks
   const CL = require('./claude'); if (!CL.enabled() || !images.length) return null;
   const content = []; images.forEach((im, i) => { content.push({ type: 'text', text: `صورة ${i + 1}:` }, { type: 'image', source: { type: 'base64', media_type: imgMime(im.name), data: im.buf.toString('base64') } }); });
   content.push({ type: 'text', text: `أنهي صورة من دول لوجو أو شعار أو ختم أو علامة مائية أو اسم مكتوب لجامعة أو كلية أو مستشفى أو جهة سعودية (زي شعار المملكة: نخلة وسيفين، أو وزارة التعليم أو وزارة الصحة أو رؤية 2030)، حتى لو صغيرة أو باهتة أو اختصار بس (KFU، KSU…)؟${hint ? `\nالمراجع قال إن فيه: «${hint}»` : ''} الصور الطبية أو الرسومات التوضيحية أو الجداول مش لوجو.\nأوصاف لوجوهات معروفة:\n${require('./saudi').logoText().slice(0, 3500)}\nرد JSON بس: {"logos":[أرقام الصور]}` });
-  const t = await CL.ask('إنت بتساعد في إخفاء هوية جامعة من ملفات محاضرات طب. ردك JSON بس.', [{ role: 'user', content: withRefs(content, uni) }], 1500, { kind: 'clean', what: 'تنضيف ملف (اسم الجامعة/اللوجو)' });
+  const t = await CL.ask('إنت بتساعد في إخفاء هوية جامعة من ملفات محاضرات طب. ردك JSON بس.', [{ role: 'user', content: withRefs(content, uni) }], 1500, { kind: 'clean', what: 'تنضيف ملف (اسم الجامعة/اللوجو)', ...(meta || {}) });
   try { return (JSON.parse(/\{[\s\S]*\}/.exec(t || '')[0]).logos || []).map(n => images[Number(n) - 1]).filter(Boolean).map(x => x.name); } catch { return null; }
 }
 async function cleanOffice(buf, kind, ctx = {}) {
   const z = X.unzip(buf), names = Object.keys(z), files = Object.fromEntries(names.map(n => [n, z[n]()])), re = termRe(), report = [];
   const isPpt = kind === 'pptx', xmlParts = names.filter(n => isPpt ? /^ppt\/(slides|slideLayouts|slideMasters|notesSlides)\/[^/]+\.xml$/.test(n) : /^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(n));
-  let words = 0, slidesHit = new Set();
+  let words = 0, metaN = 0, slidesHit = new Set();
   for (const n of xmlParts) { const r = cleanParas(files[n].toString('utf8'), isPpt ? 'a:p' : 'w:p', isPpt ? 'a:t' : 'w:t', re); if (r.hits) { files[n] = Buffer.from(r.xml, 'utf8'); words += r.hits; slidesHit.add(n); } }
   // v2.45.1 clickable links (a contact link under a word): the link goes, the word stays
   let links = 0; for (const n of xmlParts) { let x = files[n].toString('utf8'); const b = x; x = x.replace(/<a:hlinkClick\b[^>]*?(?:\/>|>[\s\S]*?<\/a:hlinkClick>)/g, () => (links++, '')).replace(/<w:hyperlink\b[^>]*>([\s\S]*?)<\/w:hyperlink>/g, (m, inner) => (links++, inner)); if (x !== b) files[n] = Buffer.from(x, 'utf8'); }
   if (links) report.push(`شلت ${links} لينك من الملف`);
   // v2.45 the file's own details (author, company, title) can carry the university name
-  for (const n of names.filter(n => /^docProps\/(core|app)\.xml$/.test(n))) { let x = files[n].toString('utf8'); const before = x; x = x.replace(/<(dc:creator|cp:lastModifiedBy|Company|Manager)>[^<]*<\/\1>/g, '<$1></$1>').replace(/(<(?:dc:title|dc:subject|dc:description|cp:keywords)>)([^<]*)(<)/g, (m, a, t, b) => a + resc(unesc(t).replace(re, ' ')) + b); if (x !== before) { files[n] = Buffer.from(x, 'utf8'); words++; } }
+  for (const n of names.filter(n => /^docProps\/(core|app)\.xml$/.test(n))) { let x = files[n].toString('utf8'); const before = x; x = x.replace(/<(dc:creator|cp:lastModifiedBy|Company|Manager)>[^<]*<\/\1>/g, '<$1></$1>').replace(/(<(?:dc:title|dc:subject|dc:description|cp:keywords)>)([^<]*)(<)/g, (m, a, t, b) => a + resc(unesc(t).replace(re, ' ')) + b); if (x !== before) { files[n] = Buffer.from(x, 'utf8'); re.lastIndex = 0; if (re.test(before.replace(/<[^>]+>/g, ' '))) words++; else metaN++; } } re.lastIndex = 0; // v2.48 the author / company alone isn't «the university's name found»
   if (words) report.push(`شلت اسم الجامعة/السعودية ${words} مرة (${[...slidesHit].filter(n => /slides\/slide|document/.test(n)).length || slidesHit.size} ${isPpt ? 'سلايد' : 'جزء'}${[...slidesHit].some(n => /Master|Layout|header|footer/i.test(n)) ? ' + القالب' : ''})`);
   // pictures: who uses which media file
   const rels = {}; for (const n of names.filter(n => /_rels\/[^/]+\.rels$/.test(n))) { const owner = n.replace(/_rels\/([^/]+)\.rels$/, '$1'); for (const m of files[n].toString('utf8').matchAll(/<Relationship [^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g)) (rels[owner] ||= {})[m[1]] = path.posix.normalize(path.posix.join(path.posix.dirname(owner), m[2])); }
@@ -145,25 +148,71 @@ async function cleanOffice(buf, kind, ctx = {}) {
   const media = Object.keys(useBy).filter(t => files[t] && imgMime(t));
   const edge = isPpt ? (() => { const ord = slides.slice().sort((a, b) => parseInt(a.replace(/\D+/g, '')) - parseInt(b.replace(/\D+/g, ''))); return new Set([...ord.slice(0, 2), ...ord.slice(-2)]); })() : new Set(slides); // v2.45.1 a logo only on the first or the last slide
   const known0 = learned(), sha0 = b => require('node:crypto').createHash('sha1').update(b).digest('hex'); // v2.46 a confirmed logo anywhere in the file goes too
-  const cand = media.filter(t => known0.has(sha0(files[t])) || [...useBy[t]].some(n => /Master|Layout|header|footer/i.test(n) || edge.has(n)) || [...useBy[t]].filter(n => slides.includes(n)).length >= Math.max(2, Math.ceil(slides.length * 0.3)) || files[t].length < 60e3).sort((a, b) => useBy[b].size - useBy[a].size).slice(0, 16);
-  // v2.45 a logo seen before (same picture) goes at once, no AI; the rest are asked (up to 16 candidates)
+  const cand = media.filter(t => known0.has(sha0(files[t])) || [...useBy[t]].some(n => /Master|Layout|header|footer/i.test(n) || edge.has(n)) || [...useBy[t]].filter(n => slides.includes(n)).length >= Math.max(2, Math.ceil(slides.length * 0.3)) || files[t].length < 150e3).sort((a, b) => useBy[b].size - useBy[a].size || files[a].length - files[b].length).slice(0, 24); // v2.48 up to 24 pictures under 150 KB (was 16 under 60 KB)
+  // v2.45 a logo seen before (same picture) goes at once, no AI; the rest are asked (12 a question)
   let notLogo = new Set(); try { seenEnsure(); notLogo = new Set(D.all("SELECT sha FROM img_seen WHERE status='no'").map(r => r.sha)); } catch { /* */ }
-  const known = learned(), shaOf = b => require('node:crypto').createHash('sha1').update(b).digest('hex'), pre = cand.filter(n => known.has(shaOf(files[n]))), ask = cand.filter(n => !pre.includes(n) && !notLogo.has(shaOf(files[n])));
-  let logos = ask.length ? await askLogos(ask.map(n => ({ name: n, buf: files[n] })), '', ctx.uni).catch(() => null) : [];
-  if (logos) { learn(logos.map(n => shaOf(files[n]))); logos = [...pre, ...logos]; } else if (pre.length) logos = pre;
+  const known = learned(), nl = notLogos(), shaOf = b => require('node:crypto').createHash('sha1').update(b).digest('hex'), pre = cand.filter(n => known.has(shaOf(files[n]))), ask = cand.filter(n => !pre.includes(n) && !notLogo.has(shaOf(files[n])) && !nl.has(shaOf(files[n])));
+  let logos = [], askFail = false;
+  for (let i = 0; i < ask.length; i += 12) { const ch = ask.slice(i, i + 12), r = await askLogos(ch.map(n => ({ name: n, buf: files[n] })), '', ctx.uni, ctx.meta).catch(() => null); if (r === null) askFail = true; else { logos.push(...r); learnNo(ch.filter(n => !r.includes(n)).map(n => shaOf(files[n]))); } }
+  if (logos.length) learn(logos.map(n => shaOf(files[n]))); logos = [...new Set([...pre, ...logos])];
   let unsure = false;
-  if (logos === null) { unsure = ask.length > 0; logos = []; if (unsure) report.push(`⚠️ فيه ${cand.length} صورة ممكن تكون لوجو ومقدرتش أتأكد (مسؤول المراجعة مش متاح) — بص عليها`); }
+  if (askFail) { unsure = true; report.push(`⚠️ فيه ${cand.length} صورة ممكن تكون لوجو ومقدرتش أتأكد منها كلها (مسؤول المراجعة مش متاح) — بص عليها`); }
   // v2.46 every logo removed is kept in the university's library; every other picture is counted across the university's files (the same one in 3+ files → the supervisor is asked)
-  if (ctx.uni) { for (const n of logos) { try { addUniLogo(ctx.uni, files[n], n, true); } catch { /* */ } }
-    try { const shaOf = b => require('node:crypto').createHash('sha1').update(b).digest('hex'); for (const t of media.filter(t => !logos.includes(t) && files[t].length < 400e3 && files[t].length > 1500)) seen(ctx, shaOf(files[t]), files[t], t); } catch (e) { console.error('img seen', e.message); } }
-  if (logos.length) {
-    let removed = 0;
-    for (const n of containers) { let x = files[n].toString('utf8'); const rid = Object.entries(rels[n] || {}).filter(([, t]) => logos.includes(t)).map(([id]) => id); if (!rid.length) continue;
-      const tag = isPpt ? 'p:pic' : 'w:drawing'; x = x.replace(new RegExp(`<${tag}[ >][\\s\\S]*?</${tag}>`, 'g'), el => (rid.some(id => el.includes(`r:embed="${id}"`)) ? (removed++, '') : el)); files[n] = Buffer.from(x, 'utf8'); }
-    report.push(`شلت ${logos.length} لوجو (${removed} مكان)`);
+  if (ctx.uni && !ctx.noLearn) for (const n of logos) { try { addUniLogo(ctx.uni, files[n], n, true); } catch { /* */ } }
+  if (ctx.uni && !ctx.noSeen) { try { for (const t of media.filter(t => !logos.includes(t) && files[t].length < 400e3 && files[t].length > 1500)) seen(ctx, shaOf(files[t]), files[t], t); } catch (e) { console.error('img seen', e.message); } }
+  // v2.48 a logo goes wherever it is: a picture, a shape filled with it, a slide background (PowerPoint) · a drawing or an old-style picture (Word)
+  const gone = new Set();
+  const removeMedia = list => { let removed = 0; const tags = isPpt ? ['p:pic', 'p:sp', 'p:bg'] : ['w:drawing', 'w:pict'];
+    for (const n of containers) { const rid = Object.entries(rels[n] || {}).filter(([, t]) => list.includes(t)).map(([id]) => id); if (!rid.length) continue; let x = files[n].toString('utf8');
+      for (const tag of tags) x = x.replace(new RegExp(`<${tag}[ >][\\s\\S]*?</${tag}>`, 'g'), el => (rid.some(id => el.includes(`r:embed="${id}"`) || el.includes(`r:id="${id}"`)) ? (removed++, '') : el));
+      files[n] = Buffer.from(x, 'utf8'); } list.forEach(t => gone.add(t)); return removed; };
+  if (logos.length) report.push(`شلت ${logos.length} لوجو (${removeMedia(logos)} مكان)`);
+  let out = X.zip(names.map(n => [n, files[n]])), pages = null, later = 0;
+  // v2.48 the clean file is turned into pages and EVERY page is looked at: a logo the pictures list missed (a big picture, a middle slide …) is found here.
+  //  The slide it's on → its pictures asked again with «there's a logo here» → removed. Not found → the slide is named for the reviewer and the file waits for him.
+  if (!ctx.noLook) {
+    const lk = await officeLook(out, kind, ctx).catch(e => ({ err: e.message }));
+    if (lk.err) { unsure = true; report.push(`⚠️ ${lk.err} — قلّب الملف كله بنفسك`); pages = lk.pages || null; }
+    else if (lk.allFailed) { unsure = true; report.push('⚠️ مقدرتش أدوّر على اللوجوهات في الصفحات (مسؤول المراجعة مش متاح) — قلّب الملف كله بنفسك'); pages = { total: lk.n, seen: 0, failed: lk.failed, hits: [], look: [] }; }
+    else {
+      const every = lk.boxes.some(b => b.every), flagged = [...new Set(lk.boxes.map(b => b.every ? 1 : Number(b.page)))].filter(n => n >= 1).sort((a, b) => a - b), look = [];
+      const order = isPpt ? slideOrder(files, rels) : null, mapOk = isPpt && order.length === lk.n;
+      const imgsOf = part => { const s = new Set(), walk = (p, d) => { for (const t of Object.values(rels[p] || {})) { if (files[t] && imgMime(t)) s.add(t); else if (d < 2 && /slideLayouts|slideMasters/.test(t)) walk(t, d + 1); } }; walk(part, 0); return [...s]; };
+      for (const pg of flagged.slice(0, 8)) {
+        const near = lk.boxes.filter(b => b.every || Number(b.page) === pg).map(b => `${b.what || 'logo'} عند ${Math.round(b.x * 100)}% من الشمال و ${Math.round(b.y * 100)}% من فوق`).join('، ');
+        const pics = (mapOk ? imgsOf(order[pg - 1]) : media).filter(t => !gone.has(t) && files[t].length <= 3.5e6).sort((a, b) => files[a].length - files[b].length).slice(0, 12);
+        const r = pics.length ? await askLogos(pics.map(n => ({ name: n, buf: files[n] })), `في ${isPpt ? 'السلايد' : 'الصفحة'} ده فيه لوجو (${near})`, ctx.uni, ctx.meta).catch(() => null) : [];
+        if (r && r.length) { learn(r.map(n => shaOf(files[n]))); if (ctx.uni && !ctx.noLearn) for (const n of r.slice(0, 2)) { try { addUniLogo(ctx.uni, files[n], n, true); } catch { /* */ } } later += removeMedia(r); }
+        else look.push(pg); }
+      for (const pg of flagged.slice(8)) look.push(pg);
+      if (later) { out = X.zip(names.map(n => [n, files[n]])); // the pages it was on, once more
+        const again = flagged.filter(p => !look.includes(p)), lk2 = again.length ? await officeLook(out, kind, ctx, again).catch(e => ({ err: e.message })) : null;
+        if (lk2 && (lk2.err || lk2.allFailed)) look.push(...again); else if (lk2) for (const b of lk2.boxes) look.push(b.every ? 1 : Number(b.page)); }
+      const lookU = [...new Set(look)].sort((a, b) => a - b), pl = a => a.length > 12 ? `${a.slice(0, 12).join('، ')} …` : a.join('، '), unit = isPpt ? 'سلايد' : 'صفحة';
+      if (later) report.push(`الفحص بالصفحات لقى لوجو تاني وشاله (${later} مكان)`);
+      if (lk.failed.length) report.push(`⚠️ ${lk.failed.length} ${unit} مااتفحصتش: ${pl(lk.failed)} — بص عليها بنفسك`); else report.push(`🔎 اتفحصت كل الصفحات (${lk.n} ${unit})`);
+      if (lookU.length) report.push(`⚠️ ${unit} ${pl(lookU)}: شكلها فيها لوجو ومقدرتش أشيله — بص عليها بنفسك`);
+      if (lk.failed.length || lookU.length) unsure = true;
+      pages = { total: lk.n, seen: lk.seen, failed: lk.failed, hits: flagged, look: lookU, every, unit };
+    }
   }
-  return { buf: X.zip(names.map(n => [n, files[n]])), report, unsure, changed: words > 0 || logos.length > 0 || links > 0 };
+  if (metaN) report.push('شلت اسم الكاتب والجهة من خصائص الملف');
+  return { buf: out, report, unsure, changed: words > 0 || logos.length > 0 || links > 0 || later > 0 || metaN > 0, found: words > 0 || logos.length > 0 || links > 0 || later > 0, pages };
 }
+// v2.48 the slides as LibreOffice prints them: presentation order, hidden ones left out
+function slideOrder(files, rels) {
+  const pres = files['ppt/presentation.xml'] ? files['ppt/presentation.xml'].toString('utf8') : '', r = rels['ppt/presentation.xml'] || {};
+  return [...pres.matchAll(/<p:sldId\b[^>]*\br:id="([^"]+)"/g)].map(m => r[m[1]]).filter(t => t && files[t] && !/<p:sld\b[^>]*\bshow="0"/.test(files[t].toString('utf8').slice(0, 3000)));
+}
+// v2.48 an office file → PDF (LibreOffice) → its pages (all, or the ones asked) looked at
+async function officeLook(buf, kind, ctx = {}, only = null) {
+  const pdf = await require('./docindex').toPdf(buf, 'file.' + kind).catch(() => null); if (!pdf) return { err: 'مقدرتش أحوّل الملف لصفحات علشان أتفحصها' };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmx-look-')), src = path.join(dir, 'in.pdf');
+  try { fs.writeFileSync(src, pdf); const info = await run('pdfinfo', [src]).catch(() => ''), n = Number((/Pages:\s+(\d+)/.exec(info) || [])[1] || 0); if (!n) return { err: 'مقدرتش أقرا صفحات الملف' };
+    if (n > 150) return { err: `الملف ${n} صفحة، أكبر من حد الفحص (150)`, pages: { total: n, seen: 0, failed: [], hits: [], look: [] } };
+    const nums = only ? only.filter(x => x >= 1 && x <= n) : Array.from({ length: n }, (_, i) => i + 1), c = await pageCheck(src, dir, nums, ctx);
+    return { n, boxes: c.boxes, failed: c.failed, seen: c.seen, allFailed: nums.length > 0 && c.failed.length === nums.length };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); } }
 
 /* ---------- PDF / images: redraw each page as a picture with the bad parts covered ---------- */
 function pdfFromJpegs(pages) { // pages: [{jpg, w, h (points), iw, ih, rects:[[x,y,w,h] in points from top-left]}]
@@ -183,12 +232,48 @@ function pdfFromJpegs(pages) { // pages: [{jpg, w, h (points), iw, ih, rects:[[x
 }
 const jpegSize = b => { let i = 2; while (i < b.length) { if (b[i] !== 0xff) return null; const m = b[i + 1], l = b.readUInt16BE(i + 2); if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) return { h: b.readUInt16BE(i + 5), w: b.readUInt16BE(i + 7) }; i += 2 + l; } return null; };
 async function hasPoppler() { try { await run('pdftoppm', ['-v']); return true; } catch (e) { return e.code !== 'ENOENT'; } }
-async function askBoxes(pages, hint = '', uni = null) { // [{n, jpg}] small renders → [{page, x,y,w,h (0..1), every}]
+async function askBoxes(pages, hint = '', uni = null, shapes = [], meta = null) { // [{n, jpg, must}] small renders → [{page, x,y,w,h (0..1), every}]
   const CL = require('./claude'); if (!CL.enabled() || !pages.length) return null;
-  const content = []; for (const p of pages) content.push({ type: 'text', text: `صفحة ${p.n}:` }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: p.jpg.toString('base64') } });
-  content.push({ type: 'text', text: 'حدد مكان أي لوجو أو شعار أو ختم أو علامة مائية لجامعة أو كلية أو مستشفى أو جهة سعودية (حتى الصغير أو الباهت أو في الركن أو الهيدر أو الفوتر)، وأي اسم جامعة أو اختصارها (KFU، KSU…) مكتوب كصورة. متحددش رسومات طبية أو جداول أو نص علمي.' + (hint ? `\nالمراجع قال إن في الصفحة دي: «${hint}» — لازم تلاقيه.` : '') + '\nأوصاف لوجوهات معروفة:\n' + require('./saudi').logoText().slice(0, 3000) + '\n الإحداثيات نسبة من عرض/طول الصفحة (0 لـ 1) من فوق شمال. لو العنصر بيتكرر في نفس المكان في كل الصفحات (هيدر/فوتر) خلّي every=true. رد JSON بس: {"boxes":[{"page":رقم,"x":0.1,"y":0.02,"w":0.2,"h":0.08,"what":"logo","every":true}]}' });
-  const t = await CL.ask('إنت بتحدد أماكن لوجوهات الجامعات في صفحات محاضرات طب عشان تتغطى. ردك JSON بس.', [{ role: 'user', content: withRefs(content, uni) }], 3000, { kind: 'clean', what: 'تنضيف ملف (اسم الجامعة/اللوجو)' });
+  const content = []; if (shapes.length) { content.push({ type: 'text', text: 'ده شكل اللوجو اللي جوه الملف ده (اتأكدنا إنه لوجو):' }); for (const b of shapes.slice(0, 3)) content.push({ type: 'image', source: { type: 'base64', media_type: b[0] === 0xff ? 'image/jpeg' : 'image/png', data: b.toString('base64') } }); }
+  for (const p of pages) content.push({ type: 'text', text: `صفحة ${p.n}:${p.must ? ' (الصفحة دي فيها لوجو متأكدين منه، لازم تحدد مكانه)' : ''}` }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: p.jpg.toString('base64') } });
+  content.push({ type: 'text', text: 'بص على كل صفحة لوحدها كويس، وحدد مكان أي لوجو أو شعار أو ختم أو علامة مائية لجامعة أو كلية أو مستشفى أو جهة سعودية (حتى الصغير أو الباهت أو في الركن أو الهيدر أو الفوتر أو جوه صورة)، وأي اسم جامعة أو اختصارها (KFU، KSU، UQU…) مكتوب كصورة. متحددش رسومات طبية أو جداول أو نص علمي.' + (hint ? `\nالمراجع قال إن في الصفحة دي: «${hint}» — لازم تلاقيه.` : '') + '\nأوصاف لوجوهات معروفة:\n' + require('./saudi').logoText().slice(0, 3000) + '\n الإحداثيات نسبة من عرض/طول الصفحة (0 لـ 1) من فوق شمال، و page هو رقم الصفحة المكتوب فوقها. لو العنصر بيتكرر في نفس المكان في كل الصفحات (هيدر/فوتر) خلّي every=true. لو مفيش حاجة رد {"boxes":[]}. رد JSON بس: {"boxes":[{"page":رقم,"x":0.1,"y":0.02,"w":0.2,"h":0.08,"what":"logo","every":true}]}' });
+  const t = await CL.ask('إنت بتحدد أماكن لوجوهات الجامعات في صفحات محاضرات طب عشان تتغطى. ردك JSON بس.', [{ role: 'user', content: withRefs(content, uni) }], 3000, { kind: 'clean', what: 'تنضيف ملف (اسم الجامعة/اللوجو)', ...(meta || {}) });
   try { return (JSON.parse(/\{[\s\S]*\}/.exec(t || '')[0]).boxes || []).filter(b => [b.x, b.y, b.w, b.h].every(v => typeof v === 'number' && v >= 0 && v <= 1) && b.w * b.h < 0.35); } catch { return null; }
+}
+// v2.48 EVERY page is looked at. Before, only ~12 small pages (45 dpi: the first 3, a quarter, the middle, three quarters, the last 2 + 4 more) were shown
+// to the AI, so a logo on a page nobody looked at reached the doctor (lecture #327, slide 6). Now: all pages, 900px on the long side, 8 per question.
+const LOOK_CHUNK = 8, LOOK_PAR = 2, LOOK_PX = 900;
+async function pool(list, n, fn) { const out = new Array(list.length); let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { for (;;) { const k = i++; if (k >= list.length) return; out[k] = await fn(list[k], k); } })); return out; }
+const runsOf = nums => { const rs = []; for (const n of [...new Set(nums.map(Number))].filter(n => n >= 1).sort((a, b) => a - b)) { const r = rs[rs.length - 1]; if (r && n === r[1] + 1) r[1] = n; else rs.push([n, n]); } return rs; };
+async function renders(src, dir, tag, nums, px = LOOK_PX) { // [page numbers] → [{n, jpg}]
+  const out = [];
+  for (const [a, z] of runsOf(nums)) { const pre = `${tag}${a}`; await run('pdftoppm', ['-jpeg', '-jpegopt', 'quality=80', '-scale-to', String(px), '-f', String(a), '-l', String(z), src, path.join(dir, pre)], { timeout: 600e3 }).catch(e => console.error('clean render', e.message));
+    for (const f of fs.readdirSync(dir)) { const m = /^(.+)-(\d+)\.jpg$/.exec(f); if (!m || m[1] !== pre) continue; out.push({ n: Number(m[2]), jpg: fs.readFileSync(path.join(dir, f)) }); try { fs.unlinkSync(path.join(dir, f)); } catch { /* */ } } }
+  return out.sort((x, y) => x.n - y.n);
+}
+// the pages (all of them, or the ones asked) → { boxes, failed (pages the AI couldn't look at), seen }
+async function pageCheck(src, dir, nums, ctx = {}, must = new Map(), tag = 'lk') {
+  const pics = await renders(src, dir, tag, nums), got = new Set(pics.map(p => p.n)), failed = nums.filter(n => !got.has(Number(n))).map(Number), boxes = [], chunks = [];
+  for (let i = 0; i < pics.length; i += LOOK_CHUNK) chunks.push(pics.slice(i, i + LOOK_CHUNK));
+  await pool(chunks, LOOK_PAR, async ch => {
+    const b = await askBoxes(ch.map(p => ({ ...p, must: must.has(p.n) })), ctx.hint || '', ctx.uni, [], ctx.meta).catch(() => null);
+    if (b === null) { failed.push(...ch.map(p => p.n)); return; }
+    const here = new Set(ch.map(p => p.n)); for (const x of b) { const pg = Number(x.page); if (here.has(pg) || x.every) boxes.push({ ...x, page: here.has(pg) ? pg : ch[0].n }); }
+  });
+  return { boxes, failed: [...new Set(failed)].sort((a, b) => a - b), seen: pics.length - [...new Set(failed)].filter(n => got.has(n)).length };
+}
+// v2.48 the small pictures INSIDE the PDF (on every page): a picture confirmed as a logo before (same bytes) → that page MUST get a box;
+// the rest (repeated ones first) are asked once → a confirmed one is learned and its pages must get a box too
+const pngDims = b => b && b.length > 24 && b.readUInt32BE(12) === 0x49484452 ? { w: b.readUInt32BE(16), h: b.readUInt32BE(20) } : null;
+async function embedded(src, dir) { // → [{sha, buf, pages:Set}]
+  const li = await run('pdfimages', ['-list', src]).catch(() => ''), pgs = new Set(), nums = new Set();
+  for (const ln of String(li).split('\n').slice(2)) { const m = /^\s*(\d+)\s+(\d+)\s+(\w+)\s+(\d+)\s+(\d+)/.exec(ln); if (!m || m[3] !== 'image') continue; const w = +m[4], h = +m[5]; if (w >= 20 && h >= 20 && w * h <= 700 * 700) { pgs.add(+m[1]); nums.add(+m[2]); } }
+  if (!pgs.size) return []; const by = new Map(), shaOf = b => require('node:crypto').createHash('sha1').update(b).digest('hex'); let n = 0;
+  for (const [a, z] of runsOf([...pgs])) { const pre = `em${a}`; await run('pdfimages', ['-png', '-p', '-f', String(a), '-l', String(z), src, path.join(dir, pre)], { timeout: 300e3 }).catch(e => console.error('clean pdfimages', e.message));
+    for (const f of fs.readdirSync(dir)) { const m = /^(.+)-(\d+)-(\d+)\.png$/.exec(f); if (!m || m[1] !== pre) continue; const fp = path.join(dir, f);
+      try { if (nums.has(Number(m[3])) && n < 800) { const b = fs.readFileSync(fp), d = pngDims(b); if (d && d.w >= 20 && d.h >= 20 && d.w * d.h <= 700 * 700) { n++; const h = shaOf(b); const e = by.get(h) || { sha: h, buf: b, pages: new Set() }; e.pages.add(Number(m[2])); by.set(h, e); } } } catch { /* */ }
+      try { fs.unlinkSync(fp); } catch { /* */ } } }
+  return [...by.values()];
 }
 async function cleanPdf(buf, isImage, ctx = {}) {
   if (!(await hasPoppler())) return { buf, report: ['⚠️ أدوات تنضيف PDF مش متثبتة على السيرفر (poppler-utils) — الملف زي ما هو'], unsure: true, changed: false };
@@ -198,7 +283,8 @@ async function cleanPdf(buf, isImage, ctx = {}) {
     else fs.writeFileSync(src, buf);
     const info = await run('pdfinfo', [src]).catch(() => ''); const nPages = Number((/Pages:\s+(\d+)/.exec(info) || [])[1] || 0);
     if (!nPages) return { buf, report: ['⚠️ مقدرتش أقرا الـ PDF'], unsure: true, changed: false };
-    if (nPages > 150) return { buf, report: [`⚠️ الملف ${nPages} صفحة، أكبر من حد التنضيف (150)`], unsure: true, changed: false };
+    if (nPages > 150) return { buf, report: [`⚠️ الملف ${nPages} صفحة، أكبر من حد التنضيف (150) — قلّبه كله بنفسك`], unsure: true, changed: false, pages: { total: nPages, seen: 0, failed: [], hits: [], look: [] } };
+    const allPages = Array.from({ length: nPages }, (_, i) => i + 1);
     // exact word boxes for names written as text
     const bbox = await run('pdftotext', ['-bbox', src, '-']).catch(() => ''); const re = termRe(), rects = {}, sizes = {}; let words = 0;
     let pg = 0; for (const pm of bbox.matchAll(/<page width="([\d.]+)" height="([\d.]+)">([\s\S]*?)<\/page>/g)) { pg++; sizes[pg] = [Number(pm[1]), Number(pm[2])];
@@ -207,33 +293,61 @@ async function cleanPdf(buf, isImage, ctx = {}) {
       re.lastIndex = 0; let m; while ((m = re.exec(full))) { if (!m[0].trim()) { re.lastIndex++; continue; } words++; const hit = at.filter(([s, e]) => s < m.index + m[0].length && e > m.index).map(([, , i]) => ws[i]);
         const byLine = {}; for (const w of hit) (byLine[Math.round(w.y0)] ||= []).push(w);
         for (const line of Object.values(byLine)) { const x0 = Math.min(...line.map(w => w.x0)) - 4, y0 = Math.min(...line.map(w => w.y0)) - 4, x1 = Math.max(...line.map(w => w.x1)) + 4, y1 = Math.max(...line.map(w => w.y1)) + 4; (rects[pg] ||= []).push([x0, y0, x1 - x0, y1 - y0]); } } }
-    // logos: Claude looks at a few small renders (first pages + a middle + last)
-    // v2.45 more pages looked at (8, spread over the file) so a logo on a middle slide isn't missed
-    const sample = [...new Set([1, 2, 3, Math.ceil(nPages / 4), Math.ceil(nPages / 2), Math.ceil(nPages * 3 / 4), nPages - 1, nPages].filter(n => n >= 1 && n <= nPages))].slice(0, 8);
-    const small = []; for (const n of sample) { const o = path.join(dir, `s${n}`); await run('pdftoppm', ['-jpeg', '-r', '45', '-f', String(n), '-l', String(n), '-singlefile', src, o]); small.push({ n, jpg: fs.readFileSync(o + '.jpg') }); }
-    const boxes = await askBoxes(small, '', ctx.uni).catch(() => null); let logoN = 0;
-    if (boxes) for (const b of boxes) { const pagesFor = b.every ? Array.from({ length: nPages }, (_, i) => i + 1) : [Number(b.page)]; for (const p of pagesFor) { const [W, H] = sizes[p] || sizes[1] || [595, 842]; (rects[p] ||= []).push([b.x * W - 3, b.y * H - 3, b.w * W + 6, b.h * H + 6]); } logoN++; }
-    const report = []; if (words) report.push(`غطيت اسم الجامعة/السعودية ${words} مرة في ${Object.keys(rects).length} صفحة`); if (logoN) report.push(`غطيت ${logoN} لوجو${boxes.some(b => b.every) ? ' (متكرر في كل الصفحات)' : ''}`);
-    if (boxes === null) report.push('⚠️ مقدرتش أدوّر على اللوجوهات (مسؤول المراجعة مش متاح) — بص عليه');
-    if (ctx.uni && boxes && boxes.length) { for (const b of boxes.slice(0, 4)) { try { const pgN = b.every ? 1 : Number(b.page) || 1, [W, H] = sizes[pgN] || [595, 842], R = 110 / 72, o = path.join(dir, `lg${pgN}`);
+    const report = [], wordPages = Object.keys(rects).length;
+    // v2.48 the pictures inside the file: known logos (same picture as one confirmed before) + new ones asked (repeated first)
+    const must = new Map(); let imgAsk = 0, imgFail = false;
+    try { const em = await embedded(src, dir), known = learned(); let notLogo = new Set(); try { seenEnsure(); notLogo = new Set(D.all("SELECT sha FROM img_seen WHERE status='no'").map(r => r.sha)); } catch { /* */ }
+      const nl = notLogos(), conf = em.filter(e => known.has(e.sha)), cand = em.filter(e => !known.has(e.sha) && !notLogo.has(e.sha) && !nl.has(e.sha)).sort((a, b) => b.pages.size - a.pages.size || a.buf.length - b.buf.length).slice(0, ctx.maxAsk ?? 24);
+      for (let i = 0; i < cand.length; i += 12) { const ch = cand.slice(i, i + 12); imgAsk += ch.length; const r = await askLogos(ch.map((e, k) => ({ name: `e${k}.png`, buf: e.buf })), '', ctx.uni, ctx.meta).catch(() => null);
+        if (r === null) { imgFail = true; continue; } const got = r.map(nm => ch[Number(String(nm).replace(/\D+/g, ''))]).filter(Boolean); learnNo(ch.filter(e => !got.includes(e)).map(e => e.sha)); if (got.length) { learn(got.map(e => e.sha)); conf.push(...got); if (ctx.uni && !ctx.noLearn) for (const e of got.slice(0, 3)) { try { addUniLogo(ctx.uni, e.buf, 'logo.png', true); } catch { /* */ } } } }
+      for (const e of conf) for (const p of e.pages) if (!must.has(p)) must.set(p, e.buf); } catch (e) { console.error('clean embedded', e.message); }
+    // v2.48 every page → the AI (8 pages a question); the pages that hold a known logo are marked «لازم تلاقيه»
+    const chk = await pageCheck(src, dir, allPages, ctx, must), boxes = chk.failed.length === nPages ? null : chk.boxes;
+    const hasBox = p => chk.boxes.some(b => b.every || Number(b.page) === p), look = [];
+    for (const p of [...must.keys()].filter(p => !hasBox(p) && !chk.failed.includes(p)).slice(0, 6)) { // a known logo that wasn't placed: that page alone, bigger, with the logo's own picture
+      const big = await renders(src, dir, 'mb', [p], 1400), b2 = big.length ? await askBoxes([{ ...big[0], must: true }], ctx.hint || '', ctx.uni, [must.get(p)], ctx.meta).catch(() => null) : null;
+      if (b2 && b2.length) chk.boxes.push(...b2.map(b => ({ ...b, page: p }))); else look.push(p); }
+    for (const p of [...must.keys()].filter(p => !hasBox(p) && !look.includes(p) && !chk.failed.includes(p))) look.push(p);
+    let logoN = 0; const hitSet = new Set();
+    for (const b of chk.boxes) { const pagesFor = b.every ? allPages : [Number(b.page)]; for (const p of pagesFor) { const [W, H] = sizes[p] || sizes[1] || [595, 842]; (rects[p] ||= []).push([b.x * W - 3, b.y * H - 3, b.w * W + 6, b.h * H + 6]); hitSet.add(p); } logoN++; }
+    const every = chk.boxes.some(b => b.every), hits = [...hitSet].sort((a, b) => a - b), pl = a => a.length > 12 ? `${a.slice(0, 12).join('، ')} …` : a.join('، ');
+    if (words) report.push(`غطيت اسم الجامعة/السعودية ${words} مرة في ${wordPages} صفحة`);
+    if (logoN) report.push(`غطيت ${logoN} لوجو${every ? ' (متكرر في كل الصفحات)' : ` في ${hits.length} صفحة: ${pl(hits)}`}`);
+    if (boxes === null) report.push('⚠️ مقدرتش أدوّر على اللوجوهات (مسؤول المراجعة مش متاح) — قلّب الملف كله بنفسك');
+    else if (chk.failed.length) report.push(`⚠️ ${chk.failed.length} صفحة مااتفحصتش: ${pl(chk.failed)} — بص عليها بنفسك`);
+    else report.push(`🔎 اتفحصت كل الصفحات (${nPages} صفحة)`);
+    if (look.length) report.push(`⚠️ صفحات فيها لوجو اتأكدنا منه قبل كده ومقدرتش أحدد مكانه: ${pl(look)} — بص عليها بنفسك`);
+    if (imgFail && boxes !== null) report.push('⚠️ مقدرتش أسأل على الصور الصغيرة اللي جوه الملف (الصفحات نفسها اتفحصت)');
+    if (ctx.uni && chk.boxes.length && !ctx.noLearn) { for (const b of chk.boxes.slice(0, 4)) { try { const pgN = Number(b.page) || 1, [W, H] = sizes[pgN] || [595, 842], R = 110 / 72, o = path.join(dir, `lg${pgN}`);
       await run('pdftoppm', ['-png', '-r', '110', '-f', String(pgN), '-l', String(pgN), '-x', String(Math.max(0, Math.round(b.x * W * R))), '-y', String(Math.max(0, Math.round(b.y * H * R))), '-W', String(Math.max(8, Math.round(b.w * W * R))), '-H', String(Math.max(8, Math.round(b.h * H * R))), '-singlefile', src, o]); addUniLogo(ctx.uni, fs.readFileSync(o + '.png'), 'logo.png', true); } catch { /* */ } } }
-    if (ctx.uni) { try { const ranges = [[1, Math.min(3, nPages)], [Math.max(1, nPages - 2), nPages]], shaOf = b => require('node:crypto').createHash('sha1').update(b).digest('hex'), got = new Set();
+    if (ctx.uni && !ctx.noSeen) { try { const ranges = [[1, Math.min(3, nPages)], [Math.max(1, nPages - 2), nPages]], shaOf = b => require('node:crypto').createHash('sha1').update(b).digest('hex'), got = new Set();
       for (const [a, z] of ranges) { const pre = path.join(dir, `im${a}`); await run('pdfimages', ['-png', '-f', String(a), '-l', String(z), src, pre]).catch(() => null);
         for (const fn of fs.readdirSync(dir).filter(x => x.startsWith(`im${a}-`) && x.endsWith('.png'))) { const b = fs.readFileSync(path.join(dir, fn)); if (b.length < 1500 || b.length > 400e3) continue; const h = shaOf(b); if (got.has(h)) continue; got.add(h); seen(ctx, h, b, fn); } } } catch (e) { console.error('pdf img seen', e.message); } }
     const meta = /^(Title|Author|Creator|Producer|Subject|Keywords):.*$/gm, metaHit = (String(info).match(meta) || []).some(l => { re.lastIndex = 0; return re.test(l); }); if (metaHit) report.push('شلت اسم الجامعة من بيانات الملف نفسه');
-    if (!words && !logoN && !metaHit) return { buf, report: report.length ? report : ['مالقيتش أي اسم جامعة أو لوجو'], unsure: boxes === null, changed: false };
+    const pages = { total: nPages, seen: chk.seen, failed: chk.failed, hits, look, every, asked: imgAsk };
+    const unsure = boxes === null || chk.failed.length > 0 || look.length > 0;
+    if (!words && !logoN && !metaHit) return { buf, report: boxes !== null && !chk.failed.length && !look.length ? [`🔎 اتفحصت كل الصفحات (${nPages} صفحة) ومالقيتش أي اسم جامعة أو لوجو`] : report, unsure, changed: false, pages };
     // redraw every page as a clean picture
-    await run('pdftoppm', ['-jpeg', '-jpegopt', 'quality=82', '-r', '110', src, path.join(dir, 'p')]);
+    await run('pdftoppm', ['-jpeg', '-jpegopt', 'quality=82', '-r', '110', src, path.join(dir, 'p')], { timeout: 900e3 });
     const files = fs.readdirSync(dir).filter(f => /^p-\d+\.jpg$/.test(f)).sort((a, b) => parseInt(a.slice(2)) - parseInt(b.slice(2)));
-    const pages = files.map((f, i) => { const jpg = fs.readFileSync(path.join(dir, f)), s = jpegSize(jpg), [W, H] = sizes[i + 1] || [s.w * 72 / 110, s.h * 72 / 110]; return { jpg, w: W, h: H, iw: s.w, ih: s.h, rects: rects[i + 1] || [] }; });
-    let out = pdfFromJpegs(pages);
-    // v2.45 second look at the clean copy (other pages than the first look): anything left is covered too
-    try { const rest = [...new Set([4, Math.ceil(nPages / 3), Math.ceil(nPages * 2 / 3), nPages - 2].filter(n => n >= 1 && n <= nPages && !sample.includes(n)))].slice(0, 4);
-      if (rest.length && boxes !== null) { const chk = path.join(dir, 'chk.pdf'); fs.writeFileSync(chk, out); const sm2 = []; for (const n of rest) { const o = path.join(dir, `c${n}`); await run('pdftoppm', ['-jpeg', '-r', '45', '-f', String(n), '-l', String(n), '-singlefile', chk, o]); sm2.push({ n, jpg: fs.readFileSync(o + '.jpg') }); }
-        const b2 = await askBoxes(sm2, '', ctx.uni).catch(() => null); if (b2 && b2.length) { for (const b of b2) { const pagesFor = b.every ? Array.from({ length: nPages }, (_, i) => i + 1) : [Number(b.page)]; for (const p of pagesFor) { const pg = pages[p - 1]; if (pg) pg.rects.push([b.x * pg.w - 3, b.y * pg.h - 3, b.w * pg.w + 6, b.h * pg.h + 6]); } } out = pdfFromJpegs(pages); report.push(`التشييك التاني لقى ${b2.length} حاجة كمان وغطاها`); } } } catch (e) { console.error('clean 2nd look', e.message); }
-    return { buf: out, report, unsure: false, changed: true, mime: 'application/pdf', ext: 'pdf' };
+    const pgs = files.map((f, i) => { const jpg = fs.readFileSync(path.join(dir, f)), s = jpegSize(jpg), [W, H] = sizes[i + 1] || [s.w * 72 / 110, s.h * 72 / 110]; return { jpg, w: W, h: H, iw: s.w, ih: s.h, rects: rects[i + 1] || [] }; });
+    if (pgs.length !== nPages) return { buf, report: [...report, `⚠️ الصفحات اترسمت ${pgs.length} بدل ${nPages}، الملف رجع زي ما هو — قلّبه بنفسك`], unsure: true, changed: false, pages };
+    let out = pdfFromJpegs(pgs);
+    // v2.48 second look at the clean copy: the pages where something was covered + the pages with a known logo (is anything left?)
+    try { const again = [...new Set([...(every ? [] : hits), ...must.keys()])].filter(n => n >= 1 && n <= nPages).sort((a, b) => a - b).slice(0, 16);
+      if (again.length && boxes !== null) { const cp = path.join(dir, 'chk.pdf'); fs.writeFileSync(cp, out); const c2 = await pageCheck(cp, dir, again, ctx, new Map(), 'v2');
+        if (c2.failed.length) { pages.look = [...new Set([...pages.look, ...c2.failed])].sort((a, b) => a - b); report.push(`⚠️ التشييك التاني مااتعملش على صفحات ${pl(c2.failed)} — بص عليها بنفسك`); }
+        if (c2.boxes.length) { for (const b of c2.boxes) { const pagesFor = b.every ? allPages : [Number(b.page)]; for (const p of pagesFor) { const q = pgs[p - 1]; if (q) q.rects.push([b.x * q.w - 3, b.y * q.h - 3, b.w * q.w + 6, b.h * q.h + 6]); } } out = pdfFromJpegs(pgs); report.push(`التشييك التاني لقى ${c2.boxes.length} حاجة كمان وغطاها`); } } } catch (e) { console.error('clean 2nd look', e.message); }
+    // v2.48 (the old lectures' check) only the pages where something was covered are redrawn; every other page stays exactly as it was (no second blur)
+    if (ctx.keepPages) { try { const redraw = new Set(pgs.map((q, i) => (q.rects.length ? i + 1 : 0)).filter(Boolean)); if (redraw.size < nPages) { const k = await keepOthers(src, out, redraw, nPages, dir); if (k) { out = k; pages.kept = nPages - redraw.size; } } } catch (e) { console.error('clean keep pages', e.message); } }
+    return { buf: out, report, unsure: unsure || pages.look.length > 0, changed: true, found: true, mime: 'application/pdf', ext: 'pdf', pages };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
+async function keepOthers(src, outBuf, redraw, nPages, dir) { // the pages in «redraw» from the clean copy, the rest from the original (qpdf; no qpdf → null)
+  const cp = path.join(dir, 'cov.pdf'), fin = path.join(dir, 'fin.pdf'), args = ['--empty', '--pages']; fs.writeFileSync(cp, outBuf);
+  for (let i = 1; i <= nPages;) { const r = redraw.has(i); let j = i; while (j + 1 <= nPages && redraw.has(j + 1) === r) j++; args.push(r ? cp : src, `${i}-${j}`); i = j + 1; }
+  args.push('--', fin); await run('qpdf', args, { timeout: 600e3 }).catch(() => null); // qpdf exits 3 on warnings with a good file
+  if (!fs.existsSync(fin)) return null; const n = Number((/Pages:\s+(\d+)/.exec(await run('pdfinfo', [fin]).catch(() => '')) || [])[1] || 0); return n === nPages ? fs.readFileSync(fin) : null; }
 async function cleanFile(buf, name, mime, ctx = {}) { // ctx: { uni, batch_id, lfile_id } (v2.46 the university's logo library + repeated pictures)
   if (!buf) return null; const n = String(name || '').toLowerCase();
   const head = buf.slice(0, 4).toString('binary');

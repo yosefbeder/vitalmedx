@@ -562,6 +562,12 @@ async function relayoutIfOld(gid, buf, name, mime) {
   for (const l of all('SELECT id FROM lectures WHERE guide_id=?', gid)) run('UPDATE lectures SET sum_path=?, ai_sum=? WHERE id=?', p.pub_path, JSON.stringify(j), l.id);
   return true;
 }
+// v2.48 the lecture's own pages were cleaned again (the check of the old lectures for logos): the doctor's and the platform's files are made again from them (same questions, no AI)
+async function remake(gid) { const g = get(gid); if (!g || g.status !== 'done') throw err('الدليل مش جاهز'); let j = {}; try { j = JSON.parse(g.json || '{}'); } catch { /* */ }
+  const f = g.lfile_id ? one('SELECT subject_name, subject_id, type FROM lfiles WHERE id=?', g.lfile_id) : null;
+  const chips = f ? [f.subject_name || (f.subject_id ? (one('SELECT name FROM subjects WHERE id=?', f.subject_id) || {}).name : null), f.type === 'practical' ? 'Practical' : f.type === 'revision' ? 'Revision' : null].filter(Boolean) : [];
+  const p = await render(g, j, { chips }); run('UPDATE guides SET doc_path=?, pub_path=?, updated_at=? WHERE id=?', p.doc_path, p.pub_path, Date.now(), gid);
+  for (const l of all('SELECT id FROM lectures WHERE guide_id=?', gid)) run('UPDATE lectures SET sum_path=? WHERE id=?', p.pub_path, l.id); return get(gid); }
 async function rerender(id) { const g = get(id); if (!g || g.status !== 'done') throw err('الدليل مش جاهز'); const j = JSON.parse(g.json); const p = await render(g, j, {}); run('UPDATE guides SET doc_path=?, pub_path=? WHERE id=?', p.doc_path, p.pub_path, id); return get(id); }
 
 async function unreadTell(opts, why, tail = 'لحد ما توصل نسخة تتقري: مفيش دليل، والمقارنة بالعين.') {
@@ -641,4 +647,4 @@ async function askQuestions(ids) { const bot = require('./bot'), L = require('./
 // v2.46 the clean file was fixed (a missed logo): the slide pictures of the guide are made again from it, no AI (the explanations stay)
 async function reslide(gid, buf, name, mime) { ensure(); const g = get(gid); if (!g || g.status !== 'done' || !g.dir) return null; fs.mkdirSync(g.dir, { recursive: true });
   for (const f of fs.readdirSync(g.dir).filter(f => /^[sh]-\d+\.(jpg|png)$/.test(f))) fs.unlinkSync(path.join(g.dir, f)); await slidesOf(buf, name, mime, g.dir); return rerender(gid); }
-module.exports = { oldLayout, relayoutIfOld, rebrand, docOut, guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };
+module.exports = { remake, oldLayout, relayoutIfOld, rebrand, docOut, guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };

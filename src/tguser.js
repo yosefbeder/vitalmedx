@@ -47,4 +47,6 @@ const contactName = x => call('POST', '/contact/name', { user_id: x.user_id || u
 // v2.47.3 the account's contacts (read) · out of the contacts and kept from seeing the account's stories (their chats stay)
 const contactsList = () => call('GET', '/contacts', null, { timeout: 120e3 }).then(j => j.contacts || []);
 const contactsDrop = (ids, o = {}) => call('POST', '/contacts/drop', { user_ids: ids, delete: o.delete !== false, stories: o.stories !== false }, { timeout: 300e3 });
-module.exports = { contactsList, contactsDrop, firstRead, lastMsgs, dialogs, history, chatStats, contactName, stats, call, status, ready, loginStart, loginCode, loginPassword, logout, send, reply, channelCreate, post, folder, inbox, outFile, acc, MSG };
+// v2.48 the people in a group / channel (only reads; a channel needs the account to be its admin)
+const members = chatId => call('GET', `/members?chat_id=${encodeURIComponent(chatId)}&limit=5000`, null, { timeout: 10 * 60e3 }).then(j => j.members || []);
+module.exports = { members, contactsList, contactsDrop, firstRead, lastMsgs, dialogs, history, chatStats, contactName, stats, call, status, ready, loginStart, loginCode, loginPassword, logout, send, reply, channelCreate, post, folder, inbox, outFile, acc, MSG };

@@ -29,6 +29,7 @@ module.exports = function register(route) {
   route('GET', '/api/customers/next', async ({ u }) => { staff(u); return wrap(() => ({ modules: C().nextList(u), msg: C().NEXT_MSG })); }); // v2.47.3 📅
   route('GET', '/api/customers/nm', async ({ u }) => { staff(u); return wrap(() => C().nmList(u)); });
   route('PATCH', '/api/customers/nm/:id', async ({ u, p, body }) => { staff(u); return wrap(() => C().nmDecide(u, idOf(p), !!(body && body.ok))); });
+  route('POST', '/api/customers/nm/ask', async ({ u, body }) => { staff(u); return wrap(() => C().nmAsk(u, Array.isArray(body && body.ids) ? body.ids : null)); }); // v2.48 «📨 ابعتلهم يتأكدوا»
   route('GET', '/api/customers/chats', async ({ u, q }) => { if (!['admin', 'cs'].includes(u.role)) fail(403, 'لخدمة العملاء والأدمن'); return C().chatsUnlinked(str(q.q, 60)); });
   route('GET', '/api/customers/settings', async ({ u }) => { admin(u); return C().settings(); });
   route('PUT', '/api/customers/settings', async ({ u, body }) => { admin(u); return wrap(() => C().saveSettings(u, body || {})); });

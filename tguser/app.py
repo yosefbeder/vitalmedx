@@ -508,6 +508,30 @@ async def chat_stats(req):
     return ok(members=members, days=[{"day": k, "msgs": v["msgs"], "senders": len(v["senders"]), "views": v["views"]} for k, v in sorted(per.items())])
 
 
+async def members(req):
+    """v2.48 the people in a group / channel (their Telegram id, name, username): only reads. A channel needs the account to be its admin."""
+    acc = acc_of(req.query.get("acc")); c = await authorized(acc)
+    cid = int(req.query.get("chat_id")); limit = max(1, min(int(req.query.get("limit") or 5000), 10000))
+    try:
+        ent = await c.get_entity(cid)
+    except Exception:
+        return bad("chat", "unknown chat", 404)
+    out = []
+    try:
+        async for u in c.iter_participants(ent, limit=limit):
+            if getattr(u, "bot", False) or getattr(u, "deleted", False):
+                continue
+            out.append({"id": u.id, "name": (" ".join(x for x in [u.first_name or "", u.last_name or ""] if x)).strip(), "username": u.username or None,
+                        "contact": bool(getattr(u, "contact", False)), "phone": u.phone if getattr(u, "contact", False) and u.phone else None})
+    except errors.ChatAdminRequiredError:
+        return bad("admin", "the account isn't an admin of this channel", 403)
+    except errors.FloodWaitError as e:
+        return bad("flood", "flood wait", 429, wait=e.seconds)
+    except Exception as e:
+        return bad("error", str(e)[:200], 400)
+    return ok(members=out, n=len(out))
+
+
 async def contact_name(req):
     """v2.47 the name the academy account shows for a person (e.g. «KF226-014 محمد»): only this account sees it, the person doesn't.
     By user id (someone who wrote to us) or by phone (someone who shared his number with the registration bot)."""
@@ -605,7 +629,7 @@ app.add_routes([web.get("/healthz", healthz), web.get("/status", status), web.po
                 web.post("/login/password", login_password), web.post("/logout", logout), web.post("/send", send), web.post("/reply", reply),
                 web.post("/channel/create", channel_create), web.post("/channel/post", channel_post), web.post("/folder", folder), web.get("/inbox", inbox), web.post("/stats", msg_stats),
                 web.post("/sendfile", send_file), web.post("/typing", typing), web.get("/folder/chats", folder_chats), web.get("/channel/dms", channel_dms),
-                web.get("/dialogs", dialogs), web.get("/history", history), web.get("/chat/stats", chat_stats), web.post("/contact/name", contact_name), web.get("/contacts", contacts_list), web.post("/contacts/drop", contacts_drop)])
+                web.get("/dialogs", dialogs), web.get("/history", history), web.get("/chat/stats", chat_stats), web.get("/members", members), web.post("/contact/name", contact_name), web.get("/contacts", contacts_list), web.post("/contacts/drop", contacts_drop)])
 app.on_startup.append(startup)
 
 if __name__ == "__main__":

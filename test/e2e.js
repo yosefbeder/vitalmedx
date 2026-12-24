@@ -3720,6 +3720,42 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
             DB.run("DELETE FROM feedback WHERE src_key='chat:880964:7'"); DB.run("DELETE FROM cust_recs WHERE reason='r'"); DB.run('DELETE FROM broadcasts WHERE id=?', bc.id); CU.leadersReset(); });
           TGD.contacts = []; s3('cust_ph_on', null);
         }
+        { // ===== v2.48.0 👮 a student made a leader: his code + the batch → one of the batch's leaders, or a new one =====
+          const T8 = Date.now(), LDm8 = require('../src/leaders');
+          A1(() => { CU.ensure(); LDm8.ensure(); });
+          const mk8 = (nid, name, code, o = {}) => A1(() => Number(DB.run('INSERT INTO cust(nerdio_id,name,code,batch_id,phone,phone_t,courses,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)', nid, name, code, b11.id, o.phone || null, o.phone_t || null, '[]', T8, T8).lastInsertRowid));
+          const S1 = mk8('LS1', 'Leader Student One', 'KF299-901', { phone: '+966511009971', phone_t: '511009971' }), S2 = mk8('LS2', 'Leader Student Two', 'KF299-902');
+          const old8 = A1(() => Number(DB.run("INSERT INTO leaders(batch_id,name,code,active,created_at,kind) VALUES(?,?,?,1,?,'student')", b11.id, 'Old Leader 8', '880801', T8).lastInsertRowid));
+          A1(() => CU.leadersReset()); const cOf = id => A1(() => DB.one('SELECT * FROM cust WHERE id=?', id));
+          await cs.req('GET', '/api/leaders/student?code=KF299-901').then(() => ok(false, 'v2.48.0 cs must not'), e => ok(e.status === 403, 'v2.48.0 customer service can\'t make leaders'));
+          await walaa.req('GET', '/api/leaders/student?code=NOPE-1').then(() => ok(false, 'v2.48.0 unknown code'), e => ok(e.status === 404, 'v2.48.0 an unknown code → 404'));
+          const si = await walaa.req('GET', '/api/leaders/student?code=kf299-901'); ok(si.id === S1 && si.batch_id === b11.id && !si.leader, 'v2.48.0 the student found by his code (any case), with his batch');
+          ok(!A1(() => CU.isLeader(cOf(S2))), 'v2.48.0 not 👮 before');
+          const r1 = await walaa.req('POST', '/api/leaders/link-student', { code: 'KF299-902', batch_id: b11.id, leader_id: old8 }); const l8 = A1(() => DB.one('SELECT * FROM leaders WHERE id=?', old8));
+          ok(r1.id === old8 && !r1.made && l8.cust_id === S2 && l8.kind === 'leader' && A1(() => CU.isLeader(cOf(S2))), 'v2.48.0 one of the batch\'s leaders: tied to the student, made a leader, 👮 on «خدمة العملاء»');
+          ok((A1(() => DB.one("SELECT * FROM cust_log WHERE cust_id=? AND what='leader'", S2)) || {}).new.includes('Old Leader 8'), 'v2.48.0 written in the student\'s «اللي اتغير»');
+          const r2 = await walaa.req('POST', '/api/leaders/link-student', { code: 'KF299-901', batch_id: b11.id, leader_id: 'new' }); const l9 = A1(() => DB.one('SELECT * FROM leaders WHERE id=?', r2.id));
+          ok(r2.made && /^\d{6}$/.test(r2.code) && l9.name === 'Leader Student One' && l9.cust_id === S1 && l9.phone === '+966511009971' && l9.batch_id === b11.id && l9.kind === 'leader', 'v2.48.0 a new leader: his name and number from the student, a code for the bot');
+          const lv8 = await walaa.req('GET', '/api/leaders'); ok(lv8.leaders.find(l => l.id === r2.id).student.code === 'KF299-901', 'v2.48.0 «الليدرز» shows the student\'s code');
+          const f8 = await admin.req('GET', '/api/customers/' + S1); ok(f8.leader && f8.leader.id === r2.id && f8.leader.batch === b11.code, 'v2.48.0 the student\'s file says which leader he is');
+          const r3 = await walaa.req('POST', '/api/leaders/link-student', { code: 'KF299-902', batch_id: b11.id, leader_id: r2.id });
+          ok(r3.moved && r3.moved.id === old8 && r3.replaced && r3.replaced.code === 'KF299-901' && A1(() => DB.one('SELECT cust_id FROM leaders WHERE id=?', old8)).cust_id === null && A1(() => DB.one('SELECT cust_id FROM leaders WHERE id=?', r2.id)).cust_id === S2, 'v2.48.0 one student = one leader: moved, the other student let go');
+          await walaa.req('POST', '/api/leaders/link-student', { code: 'KF299-901', batch_id: b11.id }).then(() => ok(false, 'v2.48.0 who is he'), e => ok(e.status === 400, 'v2.48.0 «هو مين؟» is required'));
+          await walaa.req('PATCH', '/api/leaders/' + r2.id, { unlink_student: 1 });
+          ok(A1(() => DB.one('SELECT cust_id FROM leaders WHERE id=?', r2.id)).cust_id === null && !A1(() => CU.isLeader(cOf(S2))), 'v2.48.0 ✖️ untied: not 👮 any more');
+          ok(fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8').includes('👮 إضافة ليدر بكود الطالب'), 'v2.48.0 the button on «الليدرز»');
+          // --- once: an old chat (read before linking by a typed number existed) with his number in it → linked, read-only, never read again
+          const S3 = mk8('LS3', 'Old Typed', 'KF299-903', { phone: '+966511009973', phone_t: '511009973' });
+          TGD.hist[880991] = [{ id: 1, out: 0, text: 'رقمي 0511009973', at: T8 - 90 * 864e5 }, { id: 2, out: 1, text: 'تمام', at: T8 - 90 * 864e5 + 1000 }];
+          A1(() => DB.run("INSERT INTO tgc_chats(user_id,name,top_id,read_id,n_in,last_at,updated_at) VALUES(880991,'Old',2,2,1,?,?)", T8 + 5000, T8));
+          const rs8 = await A1(() => CU.rescanTyped(Date.now() + 30e3, 1));
+          ok(rs8.linked >= 1 && Number(cOf(S3).tg_user) === 880991 && A1(() => DB.one('SELECT rs_scan FROM tgc_chats WHERE user_id=880991')).rs_scan === 1, 'v2.48.0 once: an old chat with his number typed long ago → linked ' + JSON.stringify(rs8));
+          ok(!A1(() => DB.all('SELECT user_id FROM tgc_chats WHERE rs_scan IS NULL AND cust_id IS NULL AND n_in>0 AND user_id=880991')).length && !TGU.some(x => /\/send/.test(x.p) && x.b && Number(x.b.user_id) === 880991), 'v2.48.0 … never read again, nothing sent');
+          const S4 = mk8('LS4', 'Friend Number', 'KF299-904', { phone: '+966511009974', phone_t: '511009974' });
+          ok(A1(() => CU.linkTyped(880992, [{ id: 1, out: 0, text: 'رقمي 0511009975 ورقم صاحبتي 0511009974', at: T8 }])) === null && !cOf(S4).tg_user, 'v2.48.0 once: a chat with two numbers (a friend\'s) → not linked');
+          ok(A1(() => CU.linkTyped(880993, [{ id: 1, out: 0, text: 'كودي kf299-904', at: T8 }])) === 'code' && Number(cOf(S4).tg_user) === 880993, 'v2.48.0 once: his code typed long ago → linked');
+          A1(() => { DB.run("DELETE FROM cust WHERE nerdio_id IN ('LS1','LS2','LS3','LS4')"); DB.run('DELETE FROM tgc_chats WHERE user_id IN (880991,880993)'); DB.run('DELETE FROM cust_log WHERE cust_id IN (?,?)', S3, S4); delete TGD.hist[880991]; DB.run('DELETE FROM leaders WHERE id IN (?,?)', old8, r2.id); DB.run('DELETE FROM cust_log WHERE cust_id IN (?,?)', S1, S2); CU.leadersReset(); });
+        }
         // ===== v2.47 revisions: an exempted batch / module never warns =====
         const b42 = A1(() => DB.one("SELECT * FROM batches WHERE code='4-2'")), mx = A1(() => Number(DB.run("INSERT INTO modules(batch_id,name,status,term,ord,created_at) VALUES(?,?,'open','first',1,?)", b42.id, 'Exempt Mod', T0).lastInsertRowid));
         A1(() => DB.run('INSERT INTO module_exams(module_id,date,title,created_at) VALUES(?,?,?,?)', mx, require('../src/logic').dayStr(T0 + 2 * D1), 'mid', T0));

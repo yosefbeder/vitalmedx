@@ -203,7 +203,9 @@ async function tick() {
   if (!D.setting('v24611_mod')) { for (const m of all("SELECT * FROM modules WHERE status='done' AND COALESCE(done_ok,0)=0 AND end_date IS NOT NULL AND end_date>=?", today)) { run("UPDATE modules SET status='open', done_at=NULL WHERE id=?", m.id); run('INSERT INTO module_log(module_id,action,reason,by_id,at) VALUES(?,?,?,?,?)', m.id, 'reopen', 'اتعلّم انتهى قبل تاريخه: رجع شغال حسب تواريخه', null, Date.now()); } run("INSERT INTO settings(key,value) VALUES('v24611_mod','1') ON CONFLICT(key) DO NOTHING"); }
   { const k = 'mnd:' + today; if (!one('SELECT 1 FROM alert_log WHERE key=?', k)) { run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', k, Date.now()); const by = {};
     for (const m of all("SELECT m.*, b.code, b.supervisor_id FROM modules m JOIN batches b ON b.id=m.batch_id WHERE (m.status='open' OR COALESCE(m.done_ok,0)=0) AND b.active=1 AND (m.start_date IS NULL OR m.start_date='' OR m.end_date IS NULL OR m.end_date='')")) (by[m.supervisor_id] ||= []).push(m);
-    for (const [sid, ms] of Object.entries(by)) notify([Number(sid)], `📚 فيه ${ms.length} موديول مفتوح من غير تواريخ (بداية ونهاية):\n${ms.slice(0, 15).map(m => `• ${m.code} · ${m.name}`).join('\n')}\nحط التواريخ من «📚 الموديولات» عشان حالتها تتحسب صح.`); } }
+    // v2.48 exactly what's missing (a module with its start date only was listed as «من غير تواريخ»)
+    const miss = m => { const s0 = !m.start_date, e0 = !m.end_date; return s0 && e0 ? 'ناقص البداية والنهاية' : s0 ? `ناقص تاريخ البداية (النهاية ${m.end_date})` : `ناقص تاريخ النهاية (البداية ${m.start_date})`; };
+    for (const [sid, ms] of Object.entries(by)) notify([Number(sid)], `📚 فيه ${ms.length} موديول مفتوح تواريخه ناقصة:\n${ms.slice(0, 15).map(m => `• ${m.code} · ${m.name}: ${miss(m)}`).join('\n')}\nكمّل التواريخ من «📚 الموديولات» عشان حالتها تتحسب صح.`); } }
   if (Date.now() - (lastLink[D.aid()] || 0) > 30 * 60e3) { lastLink[D.aid()] = Date.now(); try { linkLectures(); } catch (e) { console.error('link lectures', e.message); } }
   for (const e of all('SELECT * FROM module_exams WHERE date>=? AND date<=?', today, L.dayStr(Date.now() + 7 * 864e5))) {
     if (revExempt(e.module_id)) continue; // v2.47 a batch / module exempted from revisions: no «finish the revisions» messages
@@ -212,7 +214,7 @@ async function tick() {
     run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', key, Date.now());
     const head = `📅 امتحان موديول «${r.module}» (دفعة ${r.batch} · ${r.uni}) ${r.days === 0 ? 'النهارده' : r.days === 1 ? 'بكرة' : `بعد ${r.days} أيام`} — ${e.date}${e.title ? ` · ${e.title}` : ''}`;
     if (!e.coord_done_at) notify([r.coordinator_id], `${head}\nلازم المراجعات على الموديول كله تخلص. كل ما تخلّصها بدري، كل ما تاخد نقط «تنظيم المراجعات» كاملة (قبلها بأسبوع = كاملة، وكل يوم بعد كده بينقص).`, [[{ text: '✅ المراجعات خلصت', callback_data: `mx:c:${e.id}` }]]);
-    notify([r.supervisor_id], `${head}\n${e.coord_done_at ? 'ماسك الدفعة أكد إن المراجعات خلصت، ومستني موافقتك.' : 'ماسك الدفعة لسه ما أكدش إن المراجعات خلصت.'}`, e.coord_done_at && !e.sup_ok_at ? [[{ text: '✅ موافق، المراجعات كاملة', callback_data: `mx:s:${e.id}` }], [{ text: '↩️ لسه ناقصة', callback_data: `mx:n:${e.id}` }]] : null);
+    notify([r.supervisor_id], `${head}\n${e.sup_ok_at ? `✅ اتوافق إن المراجعات كاملة (${L.dayStr(e.sup_ok_at)})، مفيش حاجة مطلوبة منك.` : e.coord_done_at ? 'ماسك الدفعة أكد إن المراجعات خلصت، ومستني موافقتك.' : 'ماسك الدفعة لسه ما أكدش إن المراجعات خلصت.'}`, e.coord_done_at && !e.sup_ok_at ? [[{ text: '✅ موافق، المراجعات كاملة', callback_data: `mx:s:${e.id}` }], [{ text: '↩️ لسه ناقصة', callback_data: `mx:n:${e.id}` }]] : null);
   }
 }
 async function onCallback(q, u) {

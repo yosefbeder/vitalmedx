@@ -537,6 +537,7 @@ async function onCallback(q) {
     try { if (a === 'ok') await PC.publish(u, p.id); else PC.reject(u, p.id); await ans(q, a === 'ok' ? 'اتنشر ✓' : 'اترفض'); return module.exports.editKeyboard(q, []).then(() => send(from, a === 'ok' ? '✓ البوست اتنشر في القناة العامة' : '✓ البوست اترفض')); } catch (e) { return ans(q, e.message); } }
   if (/^aw:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./autocoord').onAiCb(q, u); }
   if (/^ac:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./autocoord').onTeamCb(q, u); }
+  if (/^lsc:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./logoscan').onCb(q, u); } // v2.48 the old lectures checked for logos
   if (/^np:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./nxplace').onCb(q, u); } // v2.46.20 where it goes up on Nerdio
   if (/^ldf:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./leaders').onTeamCb(q, u); }
   if (/^mx:/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); return require('./modules').onCallback(q, u); }

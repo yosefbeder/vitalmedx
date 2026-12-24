@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.47.3';
+const VERSION = '2.48.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -371,6 +371,7 @@ route('GET', '/api/myrank', async ({ u }) => {
 
 /* lectures */
 route('GET', '/api/lectures', async ({ u, q }) => {
+  if (q.doctor_id && !q.doctor) q.doctor = q.doctor_id; if (q.batch_id && !q.batch) q.batch = q.batch_id; if (q.status && !q.state) q.state = q.status; // v2.48 the names people (and the report checker) try first
   let ls = L.scopedLectures(u, 'ORDER BY sent_at DESC LIMIT 1500');
   if (q.batch) ls = ls.filter(l => l.batch_id === int(q.batch));
   if (q.doctor) ls = ls.filter(l => l.doctor_id === int(q.doctor));
@@ -383,6 +384,8 @@ route('GET', '/api/lectures', async ({ u, q }) => {
   if (q.q) { const nz = x => String(x || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي'), s = nz(q.q).replace(/^#/, '').trim(), words = s.split(/\s+/).filter(Boolean); // v2.46 every word: name, number, doctor, subject, batch, university
     out = out.filter(l => { const hay = nz(`#${l.id} ${l.id} ${l.name} ${l.batch_code || ''} ${l.doctor || ''} ${l.university || ''} ${l.type_label || ''} ${(one('SELECT name FROM subjects WHERE id=?', l.subject_id || 0) || {}).name || ''}`); return words.every(w => hay.includes(w)); }); }
   out = out.slice(0, int(q.limit) || 300);
+  // v2.48 «light=1»: the list without the big texts (the guide's / questions' JSON …) — the same lectures, a small answer
+  if (q.light === '1' || q.light === 'true') out = out.map(d => { const o = {}; for (const [k, v] of Object.entries(d)) { if (['ai_sum', 'ai_q', 'sum_ai'].includes(k)) continue; if (typeof v === 'string' && v.length > 600) continue; if (v && typeof v === 'object' && JSON.stringify(v).length > 1500) continue; o[k] = v; } return o; });
   if (['admin', 'supervisor', 'coordinator'].includes(u.role)) { const NER = require('./nerdio'), raw = new Map(ls.map(l => [l.id, l])); for (const d of out) if (!d.uploaded_at && raw.get(d.id)) { try { d.auto_up = NER.autoState(raw.get(d.id)); } catch { /* */ } } } // v2.46.21 what the automatic upload waits for
   return out;
 });
@@ -519,7 +522,15 @@ route('PATCH', '/api/leaders/:id', async ({ u, p, body }) => {
   if ((str(body.name, 80) && str(body.name, 80) !== l.name) || ('phone' in body && (str(body.phone, 30) || null) !== (l.phone || null))) audit(u.id, 'leader_edit', { id: l.id, name: str(body.name, 80) && str(body.name, 80) !== l.name ? { from: l.name, to: str(body.name, 80) } : undefined, phone: 'phone' in body ? 'changed' : undefined }); // v2.46.24 (the number itself never goes in the log)
   if ('module_id' in body) run('UPDATE leaders SET module_id=? WHERE id=?', int(body.module_id) || null, l.id); if ('active' in body) run('UPDATE leaders SET active=? WHERE id=?', int(body.active) ? 1 : 0, l.id);
   if (body.new_code) run('UPDATE leaders SET code=?, tg_id=NULL, linked_at=NULL WHERE id=?', LD.newCode(), l.id);
+  if (body.unlink_student && l.cust_id) { LD.unlinkStudent(u, l); audit(u.id, 'leader_student_off', { id: l.id, cust: l.cust_id }); } // v2.48.0 not this student any more
   return { ok: true, code: one('SELECT code FROM leaders WHERE id=?', l.id).code };
+});
+// v2.48.0 👮 a student made a leader: his code + the batch → one of the batch's leaders, or a new one
+route('GET', '/api/leaders/student', async ({ u, q }) => { if (!ldStaff(u)) fail(403, 'مش مسموح'); try { return LD.studentInfo(u, { code: str(q.code, 40), cust_id: int(q.cust_id) }); } catch (e) { fail(e.status || 400, e.message); } });
+route('POST', '/api/leaders/link-student', async ({ u, body }) => {
+  if (!ldStaff(u)) fail(403, 'مش مسموح'); let r;
+  try { r = LD.linkStudent(u, { code: str(body.code, 40), cust_id: int(body.cust_id), batch_id: int(body.batch_id), leader_id: body.leader_id === 'new' ? 'new' : int(body.leader_id), name: str(body.name, 80), module_id: int(body.module_id) }); } catch (e) { fail(e.status || 400, e.message); }
+  audit(u.id, 'leader_student', { id: r.id, cust: r.cust_id, made: r.made }); return r;
 });
 route('DELETE', '/api/leaders/:id', async ({ u, p }) => { if (!ldStaff(u)) fail(403, 'مش مسموح'); LD.ensure(); const l = one('SELECT * FROM leaders WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, l.batch_id)) fail(403, 'مش مسموح');
   if (one('SELECT 1 FROM lfiles WHERE leader_id=? LIMIT 1', l.id)) run('UPDATE leaders SET active=0, tg_id=NULL WHERE id=?', l.id); else run('DELETE FROM leaders WHERE id=?', l.id); return { ok: true }; });
@@ -1703,6 +1714,7 @@ require('./v240Ops')(route); // v2.40 Telegram account, outreach, CS bot, last-y
 require('./customersRoutes')(route); // v2.47 «👥 العملاء»
 require('./v242Routes')(route);
 require('./v243Routes')(route); require('./v244Routes')(route); require('./v245Routes')(route); // v2.45 revisions every 3 lectures, batch automatic settings
+require('./v248Routes')(route); // v2.48 the old lectures checked for logos
 require('./ncareRoutes')(route); // v2.44.1 «دكاترة Nerdio» (owner only)
 // // v2.44 students follow-up, calls, profit, watching, readiness, morning // v2.43 public channels // v2.42 compare by content, price reasons, one settings page, AI spending, server
 // v2.46.21 «📜 السجل»: who did what on a lecture / a file (staff only)

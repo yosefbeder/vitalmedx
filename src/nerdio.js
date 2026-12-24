@@ -429,6 +429,23 @@ function startTest(lid, courseId, by, subject) {
 async function copyInto(contentId, moduleId, kind, subject, sectionId) { ensure(); const m = one('SELECT * FROM modules WHERE id=?', moduleId); const courseId = await courseFor(m); let section = null; if (sectionId) { const c0 = await NX().course(courseId).catch(() => null); section = c0 && (c0.sections || []).find(s0 => s0.id === sectionId) || null; if (!section) throw new Error('المكان اللي اتختار مش موجود في الكورس دلوقتي'); } /* v2.46.24 the place chosen */ if (!section) ({ section } = await NX().placeSection(courseId, kind === 'practical' ? 'practical' : kind === 'revision' ? 'review' : 'theory', subject || 'Lectures')); const r = await NX().change('post:contents/[id]/copy', { id: contentId }, { sectionId: section.id }); D.audit && D.audit(null, 'nerdio_copy', { content: contentId, module: moduleId }); return { ok: true, id: (r && (r.id || (r.content && r.content.id))) || null }; }
 async function unhide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: false }); try { run('UPDATE nx_contents SET hidden=0 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_unhide', { content: contentId }); return { ok: true }; }
 async function hide(contentId) { ensure(); await NX().change('patch:contents/[id]', { id: contentId }, { isHidden: true }); try { run('UPDATE nx_contents SET hidden=1 WHERE content_id=?', contentId); } catch { /* */ } D.audit && D.audit(null, 'nerdio_hide', { content: contentId }); return { ok: true }; } // v2.46.5 «محتاجة شرح جديد» after an automatic show
+// v2.48 a lecture's file made clean again (the old lectures checked for logos): the clean one goes up in the SAME place with the SAME name,
+//  then the old one is hidden (never deleted: it can be shown again from Nerdio). Only what the platform uploaded itself (its id is known).
+function nxFileOf(lid) { ensure(); const j = one("SELECT * FROM nerdio_jobs WHERE lecture_id=? AND status='sent' ORDER BY id DESC LIMIT 1", lid); if (!j) return null;
+  let done = {}; try { done = JSON.parse(j.msg_ids || '{}') || {}; } catch { return null; } const id = typeof done.summary === 'string' && !['exists', 'true'].includes(done.summary) ? done.summary : null;
+  return id && done.course && done.section ? { job: j, done, id } : null; }
+async function replaceFile(lid, by = null) {
+  ensure(); if (!NX().connected()) throw Object.assign(new Error('اربط نيرديو الأول'), { status: 400 });
+  const l = one('SELECT * FROM lectures WHERE id=?', lid); if (!l) throw Object.assign(new Error('المحاضرة مش موجودة'), { status: 404 });
+  if (!l.sum_path || !require('node:fs').existsSync(l.sum_path)) throw Object.assign(new Error('مفيش ملف للمحاضرة دي يترفع'), { status: 400 });
+  const x = nxFileOf(lid); if (!x) throw Object.assign(new Error('ملف المحاضرة دي مش مرفوع من المنصة على نيرديو (لو اترفع بإيد، بدّله بإيدك)'), { status: 400 });
+  const c = await NX().course(x.done.course), sec = ((c && c.sections) || []).find(s => s.id === x.done.section), old = sec && (sec.content || []).find(k => k.id === x.id);
+  if (!old) throw Object.assign(new Error('الملف القديم مش موجود في مكانه على نيرديو (اتنقل أو اتمسح) — بدّله بإيدك'), { status: 400 });
+  const title = String(old.title || l.name), nid = await NX().uploadContent({ courseId: x.done.course, sectionId: x.done.section, title, type: 'PDF', file: l.sum_path, mime: 'application/pdf', shareable: dlOn('lectures'), filename: `${title.replace(/[^\w\- ]+/g, '').slice(0, 60) || 'lecture'} - guide.pdf` });
+  x.done.replaced = [...(x.done.replaced || []), { old: x.id, at: Date.now(), by }]; if (typeof nid === 'string') x.done.summary = nid; run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(x.done), x.job.id);
+  let hid = true; await hide(x.id).catch(e => { hid = false; console.error('nx replace hide', e.message); });
+  D.audit && D.audit(by, 'nerdio_replace', { lecture: lid, old: x.id, new: nid, title }); return { ok: true, title, hidden: hid };
+}
 /* ---------- v2.46.11 Nerdio subscribers per module, every day ---------- */
 // For every module linked to a Nerdio course: subscribers, paid, free, new yesterday, and who has an installment past its date. Saved per module, shown in the batches page and the universities bank.
 function subsEnsure() { run('CREATE TABLE IF NOT EXISTS module_subs(module_id INTEGER PRIMARY KEY, course_id TEXT, subs INTEGER, paid INTEGER, free INTEGER, new_y INTEGER, overdue INTEGER, expired INTEGER, at INTEGER, error TEXT)');
@@ -483,4 +500,4 @@ async function remindSync() { ensure(); if (setting('nx_remind_on') === '0' || !
     catch (e) { done[m.c] = { ok: 0, at: T, error: String(e.message || e).slice(0, 120) }; out.failed++; } }
   set('nx_remind', JSON.stringify(done)); return out; }
 
-module.exports = { modSubs, remindSync, autoState, videoOnly, cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { nxFileOf, replaceFile, modSubs, remindSync, autoState, videoOnly, cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
