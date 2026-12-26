@@ -25,7 +25,7 @@ module.exports = function register(route) {
     tabs.push('link');
     if (w.owner) tabs.push('set');
     return { unread: one("SELECT COUNT(*) n FROM bank_msgs WHERE dir='in' AND read_at IS NULL").n, id: w.id, name: w.name, roles: w.roles, owner: !!w.owner, perms, tabs, bot: c.bot_username || null, linked: !!w.tg_id, link_code: w.link_code, paused: !!w.paused, external: !w.owner && !w.src_aid,
-      ST: B.ST, AG: B.AG, OC: B.OC, CRIT: B.CRIT, w: c.w, t1: c.t1, t2: c.t2, gap: c.gap, quota: c.quota, stale: c.stale, min_exc: c.min_exc, subjects: B.subjects() };
+      ST: B.ST, AG: B.AG, OC: B.OC, CRIT: B.CRIT, w: c.w, t1: c.t1, t2: c.t2, gap: c.gap, quota: c.quota, stale: c.stale, min_exc: c.min_exc, subjects: [...new Set([...B.BOT_SUBJ, ...B.subjects()])] }; // v2.48.1 + the general subjects the bot shows
   });
 
   /* ---------- the bank ---------- */

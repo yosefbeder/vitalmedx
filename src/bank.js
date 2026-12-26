@@ -50,6 +50,8 @@ const STUDY = ['طالب', 'امتياز', 'خريج'], OC = ['السعر', 'ع�
 const AG = { yes: 'موافق على الشروط', note: 'موافق وعنده ملاحظة', no: 'مش موافق على الشروط' };
 const CRIT = [['exp', 'الشرح وتوصيل المعلومة'], ['del', 'الإلقاء'], ['pre', 'العرض والكتابة على الشاشة'], ['snd', 'الصوت']];
 const DEF_SUBJ = ['Anatomy', 'Histology', 'Embryology', 'Physiology', 'Biochemistry', 'Pathology', 'Pharmacology', 'Microbiology', 'Immunology', 'Parasitology', 'Genetics', 'Biostatistics', 'Community Medicine', 'Forensic Medicine', 'Medical Ethics', 'Behavioral Sciences', 'Internal Medicine', 'General Surgery', 'Pediatrics', 'Obstetrics & Gynecology', 'Ophthalmology', 'ENT', 'Dermatology', 'Psychiatry', 'Neurology', 'Orthopedics', 'Urology', 'Cardiology', 'Emergency Medicine', 'Anesthesia', 'Radiology', 'Family Medicine'];
+// v2.48.1 the recruitment bot shows these general subjects only: the academies' module subjects are over 200, and Telegram shows the first 100 buttons only (the rest of the list and the «خلصت» button were cut)
+const BOT_SUBJ = ['Anatomy', 'Histology', 'Embryology', 'Physiology', 'Biochemistry', 'Pathology', 'Pharmacology', 'Microbiology', 'Immunology', 'Parasitology', 'Genetics', 'Biostatistics', 'Community Medicine', 'Forensic Medicine', 'Medical Ethics', 'Behavioral Sciences', 'Internal Medicine', 'Cardiology', 'Respiratory', 'Gastroenterology', 'Nephrology', 'Endocrinology', 'Hematology', 'Oncology', 'Infectious Diseases', 'Rheumatology', 'Neurology', 'Psychiatry', 'General Surgery', 'Orthopedics', 'Urology', 'Pediatrics', 'Obstetrics & Gynecology', 'Ophthalmology', 'ENT', 'Dermatology', 'Emergency Medicine', 'Anesthesia', 'Radiology', 'Family Medicine'];
 // the subjects the academies use (same list everywhere)
 function subjects() {
   const s = new Set(); for (const a of D.academies(true)) { try { for (const r of D.open(a.id).prepare('SELECT name FROM subjects WHERE active=1').all()) s.add(r.name); } catch {} }
@@ -313,16 +315,89 @@ const state = tg_ => one('SELECT * FROM bank_bot WHERE tg_id=?', String(tg_));
 const setState = (tg_, step, data = {}, docId) => run('INSERT INTO bank_bot(tg_id,doctor_id,step,data,at) VALUES(?,?,?,?,?) ON CONFLICT(tg_id) DO UPDATE SET doctor_id=COALESCE(excluded.doctor_id,bank_bot.doctor_id), step=excluded.step, data=excluded.data, at=excluded.at', String(tg_), docId || null, step, JSON.stringify(data), Date.now());
 const STEP_LABEL = { name: 'كتابة الاسم', wa: 'رقم الواتساب', phone: 'رقم التليفون', taught: 'سؤال الشرح أونلاين', study: 'الحالة الدراسية', subjects: 'اختيار المواد', daily: 'عدد المحاضرات في اليوم', samples: 'رفع العينات', sample_subj: 'رفع العينات', system: 'نظام الشغل', agree: 'الموافقة على الشروط', oc: 'نوع الملاحظة', obj: 'تفاصيل الملاحظة' };
 const docStep = (id, step) => run('UPDATE bank_doctors SET step=?, updated_at=? WHERE id=?', STEP_LABEL[step] || step, Date.now(), id);
+// v2.48.1 «خلصت» on top and at the bottom: 40 subjects + 2 buttons, far under Telegram's 100
+const subjKb = sel => { const done = [{ text: 'خلصت ✅', callback_data: 'bk:sbd' }]; return { inline_keyboard: [done, ...pairs(BOT_SUBJ.map((x, i) => ({ text: `${sel.has(x) ? '✓ ' : ''}${x}`.slice(0, 30), callback_data: `bk:sn:${i}` }))), done] }; };
+// «خلصت» typed by hand (any spelling we've seen) counts as the button
+const isDone = t => /^(خلصت|خلصط|خلصتت|خاصت|خلصنا|خلاص|تم|done|finish|finished)$/i.test(String(t || '').replace(/[^\p{L}]/gu, ''));
+// which subjects a sample can be tagged with: his own; with none, the general list (legacy = the old buttons already sent: the old list)
+const sampleSubs = (d, legacy) => { const own = J(d.subjects); return own.length ? own : legacy ? subjects() : BOT_SUBJ; };
+const sampleSubjKb = d => ik(pairs(sampleSubs(d).slice(0, 40).map((x, i) => ({ text: String(x).slice(0, 30), callback_data: `bk:sz:${i}` }))));
+const ASK_STEPS = ['name', 'taught', 'study', 'subjects', 'daily', 'samples', 'wa', 'phone', 'system', 'agree', 'oc', 'obj'];
+// «خلصت» on the subjects: only from the subjects step (an old message pressed later goes back to where he is now)
+function subjDone(chat, d, st) {
+  d = one('SELECT * FROM bank_doctors WHERE id=?', d.id); if (!d || d.status !== 'inc') return null;
+  const cur = (st || state(chat) || {}).step;
+  if (cur && cur !== 'subjects' && (ASK_STEPS.includes(cur) || cur === 'sample_subj')) return ask(chat, cur === 'sample_subj' ? 'samples' : cur, d, { data: cur === 'sample_subj' ? {} : J((st || state(chat) || {}).data, {}) });
+  if (!J(d.subjects).length) return tgSend(chat, 'اختار مادة واحدة على الأقل من الزراير، وبعدين دوس «خلصت ✅»', { reply_markup: subjKb(new Set()) });
+  return ask(chat, 'daily', d);
+}
+// «خلصت» on the samples
+function samplesDone(chat, d, st) {
+  d = one('SELECT * FROM bank_doctors WHERE id=?', d.id); if (!d) return null;
+  if (d.status !== 'inc') { setState(chat, 'done', {}, d.id); return tgSend(chat, 'تمام ✅ طلبك عندنا. لو عايز تبعت عينة تانية أو رسالة لينا، استخدم الزراير دي:', sampleKb()); }
+  const cur = (st || state(chat) || {}).step;
+  if (cur && !['samples', 'sample_subj'].includes(cur) && ['wa', 'phone', 'system', 'agree', 'oc', 'obj'].includes(cur)) return ask(chat, cur, d);
+  if (!one('SELECT 1 FROM bank_samples WHERE doctor_id=?', d.id)) return tgSend(chat, 'ابعت عينة واحدة على الأقل (فيديو أو لينك)');
+  return ask(chat, 'wa', d);
+}
+// v2.48.1 «خلصت» after an extra sample (the button had no answer)
+function extraDone(chat, d) { setState(chat, 'done', {}, d.id); return tgSend(chat, 'تمام ✅ شكرًا يا دكتور.\nلو عايز تبعت عينة تانية أو رسالة لينا في أي وقت، استخدم الزراير دي:', sampleKb()); }
+
+/* v2.48.1 📣 the main owner (or a bank admin) sends a voice, video, photo, file or text to this bot → he picks a group → it goes to all of them, copied as from the bot */
+function bcDraftTable() { run('CREATE TABLE IF NOT EXISTS bank_bc_drafts(id INTEGER PRIMARY KEY, tg_id TEXT NOT NULL, member_id INTEGER, step TEXT NOT NULL, from_chat TEXT, msg_id INTEGER, kind TEXT, segs TEXT, seg TEXT, at INTEGER NOT NULL)'); }
+const isBoss = mem => !!mem && (/^owner:/.test(mem.src_label || '') || J(mem.roles).includes('admin'));
+const KIND_AR = { voice: 'فويس', audio: 'ملف صوتي', video_note: 'فيديو دايرة', video: 'فيديو', animation: 'فيديو قصير', photo: 'صورة', document: 'ملف', sticker: 'ستيكر', text: 'رسالة مكتوبة' };
+const kindOf = m => ['voice', 'audio', 'video_note', 'video', 'animation', 'photo', 'document', 'sticker'].find(k => m[k]) || (m.text ? 'text' : null);
+const OPEN_DRAFT = "('await','pick','confirm')";
+async function bossMsg(chat, mem, m, text) {
+  bcDraftTable();
+  if (/^\/(send|bc)\b/i.test(text) || /^رسال[هة] جماعي[هة]$/.test(text)) {
+    run(`DELETE FROM bank_bc_drafts WHERE tg_id=? AND step IN ${OPEN_DRAFT}`, chat); run("INSERT INTO bank_bc_drafts(tg_id,member_id,step,at) VALUES(?,?,'await',?)", chat, mem.id, Date.now());
+    return tgSend(chat, '📣 ابعت الرسالة اللي عايزها توصل للدكاترة: فويس، أو فيديو، أو صورة، أو ملف، أو كلام مكتوب.\n(لو غيرت رأيك اكتب «إلغاء»)');
+  }
+  if (/^(إلغاء|الغاء|\/cancel)$/.test(text)) { if (run(`DELETE FROM bank_bc_drafts WHERE tg_id=? AND step IN ${OPEN_DRAFT}`, chat).changes) return tgSend(chat, 'اتلغت ✓'); return undefined; }
+  const kind = kindOf(m); if (!kind || (kind === 'text' && /^\//.test(text))) return undefined;
+  const wait = one("SELECT * FROM bank_bc_drafts WHERE tg_id=? AND step='await' AND at>? ORDER BY id DESC", chat, Date.now() - 30 * 60e3);
+  const ap = state(chat), applying = ap && ap.step && ap.step !== 'done';
+  // trying the application himself: his answers stay answers (a voice can't be one); «/send» first for anything else
+  if (!wait && applying && !['voice', 'audio'].includes(kind)) return undefined;
+  const segs = bcSegments().filter(x => x.n > 0);
+  if (!segs.length) return tgSend(chat, 'مفيش دكاترة على البوت لسه.');
+  run(`DELETE FROM bank_bc_drafts WHERE tg_id=? AND step IN ${OPEN_DRAFT}`, chat);
+  const id = Number(run("INSERT INTO bank_bc_drafts(tg_id,member_id,step,from_chat,msg_id,kind,segs,at) VALUES(?,?,'pick',?,?,?,?,?)", chat, mem.id, chat, m.message_id, kind, JSON.stringify(segs.map(x => x.key)), Date.now()).lastInsertRowid);
+  return tgSend(chat, `📣 الرسالة دي (${KIND_AR[kind]}) تتبعت لمين؟`, ik([...segs.map((x, i) => [{ text: `${x.label} (${x.n})`.slice(0, 60), callback_data: `bk:bcs:${id}:${i}` }]), [{ text: '❌ إلغاء', callback_data: `bk:bcn:${id}` }]]));
+}
+async function bossCb(chat, q) {
+  bcDraftTable(); const mem = one('SELECT * FROM bank_members WHERE tg_id=? AND active=1', chat); if (!isBoss(mem)) return null;
+  const [, k, idS, iS] = String(q.data || '').split(':'); const dr = one('SELECT * FROM bank_bc_drafts WHERE id=? AND tg_id=?', Number(idS), chat);
+  if (!dr) return tgSend(chat, 'الرسالة دي مش متاحة، ابعتها تاني.');
+  if (dr.step === 'sent') return tgSend(chat, 'الرسالة دي اتبعتت خلاص ✓');
+  if (k === 'bcn') { run('DELETE FROM bank_bc_drafts WHERE id=?', dr.id); return tgSend(chat, 'اتلغت ✓'); }
+  if (k === 'bcs') {
+    const key = J(dr.segs)[Number(iS)], seg = key && bcSegments().find(x => x.key === key);
+    if (!seg || !seg.n) return tgSend(chat, 'المجموعة دي مفيهاش حد دلوقتي، اختار غيرها.');
+    run("UPDATE bank_bc_drafts SET step='confirm', seg=? WHERE id=?", key, dr.id);
+    return tgSend(chat, `هتتبعت لـ ${seg.n} دكتور («${seg.label}»).\nاللي ما كمّلش التقديم هيلاقي تحتها زرار «كمّل التقديم من مكانك».\nمتأكد؟`, ik([[{ text: `✅ ابعت لـ ${seg.n} دكتور`, callback_data: `bk:bcy:${dr.id}` }], [{ text: '❌ إلغاء', callback_data: `bk:bcn:${dr.id}` }]]));
+  }
+  if (k === 'bcy') {
+    if (dr.step !== 'confirm' || !dr.seg) return tgSend(chat, 'اختار المجموعة الأول.');
+    if (!run("UPDATE bank_bc_drafts SET step='sent' WHERE id=? AND step='confirm'", dr.id).changes) return null; // pressed twice: sent once
+    try {
+      const r = await broadcast({ name: mem.name || 'الأدمن' }, dr.seg, `📣 ${KIND_AR[dr.kind] || 'رسالة'} اتبعت من البوت`, true, { from: dr.from_chat, msg: dr.msg_id, notify: (ok, bad) => tgSend(chat, `✅ خلص الإرسال: وصلت لـ ${ok} دكتور${bad ? `\nما وصلتش لـ ${bad} (غالبًا قافلين البوت أو مسحوه)` : ''}`) });
+      return tgSend(chat, `⏳ بدأ الإرسال لـ ${r.total} دكتور، وهبعتلك هنا أول ما يخلص.`);
+    } catch (e) { run("UPDATE bank_bc_drafts SET step='confirm' WHERE id=?", dr.id); return tgSend(chat, e.message || 'حصلت مشكلة، جرب تاني'); }
+  }
+  return null;
+}
 async function ask(chat, step, d, st = {}) {
   setState(chat, step, st.data || {}, d && d.id); if (d) docStep(d.id, step);
-  const subs = subjects();
   switch (step) {
     case 'name': return tgSend(chat, 'أهلًا بيك 👋\nهنسألك كام سؤال بسيط عشان نتعرف عليك.\n\nاكتب اسمك بالكامل');
     case 'wa': return tgSend(chat, 'ابعت رقم الواتساب بتاعك');
     case 'phone': return tgSend(chat, 'ورقم التليفون للمكالمات؟', ik([[{ text: 'نفس رقم الواتساب', callback_data: 'bk:same' }]]));
     case 'taught': return tgSend(chat, 'شرحت أونلاين أو قدمت كورسات قبل كده؟', ik([[{ text: 'أيوه', callback_data: 'bk:t:1' }, { text: 'لأ', callback_data: 'bk:t:0' }]]));
     case 'study': return tgSend(chat, 'إيه حالتك الدراسية دلوقتي؟', ik([STUDY.map((s, i) => ({ text: s, callback_data: `bk:s:${i}` }))]));
-    case 'subjects': { const sel = new Set(J(d.subjects)); return tgSend(chat, 'اختار المواد اللي بتشرحها (تقدر تختار أكتر من مادة) وبعدين دوس «خلصت»', ik([...pairs(subs.map((s, i) => ({ text: `${sel.has(s) ? '✓ ' : ''}${s}`.slice(0, 30), callback_data: `bk:sb:${i}` }))), [{ text: 'خلصت ✅', callback_data: 'bk:sbd' }]])); }
+    case 'subjects': { const sel = new Set(J(d.subjects)); return tgSend(chat, 'اختار المواد اللي بتشرحها (تقدر تختار أكتر من مادة)، وبعدين دوس «خلصت ✅» (فوق أو تحت)', { reply_markup: subjKb(sel) }); }
     case 'daily': return tgSend(chat, 'كام محاضرة تقدر تشرحها في اليوم وتلتزم بيها؟', ik([[1, 2, 3, 4, 5].map(n => ({ text: n === 5 ? '5+' : String(n), callback_data: `bk:d:${n}` }))]));
     case 'samples': return tgSend(chat, '🎬 ابعت عينات الشرح:\n• فيديو بتشرح فيه: ابعته هنا، أو اعمله فوروارد من أي قناة أو جروب أو شات (تقدر تعمل فوروارد لكذا فيديو مرة واحدة)\n• أو لينك فيديو على يوتيوب\n• أو لينك قناتك على يوتيوب\n\nلو الفوروارد مش راضي (القناة قافلة الفوروارد)، ابعت اللينك أو نزّل الفيديو وابعته.\n\n'+PRIVACY+'\n\nبعد كل عينة هنسألك هي تبع أنهي مادة من المواد اللي اخترتها.\nابعت براحتك، ولما تخلص دوس «خلصت»', ik([[{ text: 'خلصت ✅', callback_data: 'bk:smd' }]]));
     case 'system': return tgSend(chat, cfg().msgs.system).then(() => ask(chat, 'agree', d));
@@ -366,7 +441,9 @@ async function onUpdate(u) {
   // bank team linking their account (BK-XXXXX)
   const code = /^(?:\/start\s+)?(BK-[A-Z0-9]{5})$/i.exec(text);
   if (code) { const mem = one('SELECT * FROM bank_members WHERE link_code=?', code[1].toUpperCase()); if (!mem) return tgSend(chat, 'الكود ده مش صحيح.'); run('UPDATE bank_members SET tg_id=NULL WHERE tg_id=?', chat); run('UPDATE bank_members SET tg_id=? WHERE id=?', chat, mem.id); return tgSend(chat, `أهلًا ${mem.name} ✓ حسابك اتربط. هيوصلك هنا العينات والتنبيهات.`); }
-  if (one('SELECT 1 FROM bank_members WHERE tg_id=? AND active=1', chat) && !state(chat)) return tgSend(chat, 'حسابك مربوط ✓ العينات والتنبيهات بتوصلك هنا.');
+  const mem = one('SELECT * FROM bank_members WHERE tg_id=? AND active=1', chat);
+  if (isBoss(mem)) { const r = await bossMsg(chat, mem, m, text); if (r !== undefined) return r; } // v2.48.1 📣
+  if (mem && !state(chat)) return tgSend(chat, 'حسابك مربوط ✓ العينات والتنبيهات بتوصلك هنا.' + (isBoss(mem) ? '\n📣 ولو عايز تبعت رسالة لكل الدكاترة (فويس أو فيديو أو صورة أو كلام)، ابعتها هنا.' : ''));
   let st = state(chat), d = st && st.doctor_id ? one('SELECT * FROM bank_doctors WHERE id=?', st.doctor_id) : one('SELECT * FROM bank_doctors WHERE tg_id=? AND imported=0 ORDER BY id DESC', chat);
   if (d && d.ban) return;
   if (/^\/start/.test(text) || !st) {
@@ -376,6 +453,7 @@ async function onUpdate(u) {
     if (!st) return;
   }
   st = state(chat); const data = J(st.data, {});
+  if (!d) return tgSend(chat, 'اكتب /start عشان تبدأ من الأول 👋'); // v2.48.1 his file was deleted: no silent stop
   const step = st.step;
   if (step === 'name' && text) { run('UPDATE bank_doctors SET name=? WHERE id=?', text.startsWith('د') ? text : `د. ${text}`, d.id); return ask(chat, 'taught', d); }
   if (step === 'wa' && text) { if (digits(text).length < 10) return tgSend(chat, 'الرقم ده شكله ناقص، ابعته تاني'); run('UPDATE bank_doctors SET wa=? WHERE id=?', text, d.id); return ask(chat, 'phone', d); }
@@ -383,18 +461,21 @@ async function onUpdate(u) {
   const smp = sampleOf(m);
   // several forwarded at once (or another one before picking the subject): keep them all, one subject question covers them
   if (step === 'sample_subj' && smp) { const sid = await saveSample(chat, d, smp.kind, smp.fileId, smp.url, fwdFrom(m)); setState(chat, 'sample_subj', { ...data, sids: [...(data.sids || [data.sid]), sid] }, d.id); return; }
-  if (step === 'sample_subj') return tgSend(chat, 'اختار المادة من الزراير اللي فوق 👆');
+  if (step === 'sample_subj') return tgSend(chat, 'العينة دي بتشرح أنهي مادة؟ اختار من الزراير دي 👇', sampleSubjKb(d));
   if (step === 'done' && smp && smp.kind === 'video') { setState(chat, 'extra', {}, d.id); st = state(chat); return onUpdate(u); }
   if ((step === 'samples' || step === 'extra') && smp) {
     const sid = await saveSample(chat, d, smp.kind, smp.fileId, smp.url, fwdFrom(m));
-    const subs = J(d.subjects).length ? J(d.subjects) : subjects();
     setState(chat, 'sample_subj', { sid, sids: [sid], back: step }, d.id);
-    return tgSend(chat, 'العينة دي بتشرح أنهي مادة؟', ik(pairs(subs.slice(0, 40).map((s, i) => ({ text: s.slice(0, 30), callback_data: `bk:ss:${i}` })))));
+    return tgSend(chat, 'العينة دي بتشرح أنهي مادة؟', sampleSubjKb(d));
   }
   if (step === 'obj' && text) { run('UPDATE bank_doctors SET objection=? WHERE id=?', text, d.id); return finish(chat, d); }
+  if (step === 'subjects') return isDone(text) ? subjDone(chat, d, st) : ask(chat, 'subjects', d, { data }); // v2.48.1
+  if (step === 'samples' && isDone(text)) return samplesDone(chat, d, st);
+  if (step === 'extra' && isDone(text)) return extraDone(chat, d);
   if (step === 'samples' || step === 'extra') return tgSend(chat, step === 'sample_subj' ? 'اختار المادة من الزراير اللي فوق' : 'ابعت فيديو (أو اعمله فوروارد) أو لينك العينة، أو دوس «خلصت»', ik([[{ text: 'خلصت ✅', callback_data: step === 'extra' ? 'bk:exd' : 'bk:smd' }]]));
   if (step === 'msg' || (step === 'done' && (text && !/^\//.test(text) || m.voice || m.document || m.photo || m.video))) return saveMsg(chat, d, m, text);
   if (step === 'done') return tgSend(chat, 'طلبك عندنا ✓ والرد بيكون خلال 3 لـ 4 أيام عمل بالقبول أو بالرفض.\nتقدر تبعت عينة تانية أو رسالة لينا من هنا:', sampleKb());
+  if (d && d.status === 'inc' && ASK_STEPS.includes(step)) return ask(chat, step, d, { data }); // v2.48.1 the question again, with its buttons, at the bottom
   return tgSend(chat, 'اختار من الزراير اللي فوق 👆');
 }
 // one file per doctor: same phone/WhatsApp as an earlier application → join it
@@ -420,22 +501,26 @@ async function onCb(q) {
   const st = state(chat); let d = st && st.doctor_id ? one('SELECT * FROM bank_doctors WHERE id=?', st.doctor_id) : one('SELECT * FROM bank_doctors WHERE tg_id=? AND imported=0 ORDER BY id DESC', chat);
   const [, k, v] = String(q.data || '').split(':');
   if (k === 'sv') { await ans(); return viewSampleTo(chat, Number(v)); }
+  if (/^bc[sny]$/.test(k || '')) { await ans(); return bossCb(chat, q); } // v2.48.1 📣
   if (!d) { await ans(); return tgSend(chat, 'اكتب /start عشان تبدأ'); }
   if (d.ban) return ans();
   if (k === 'go') { await ans(); if (d.status !== 'inc') return tgSend(chat, 'طلبك عندنا ✓ والرد بيكون خلال 3 لـ 4 أيام عمل.', sampleKb()); const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); }
   await ans();
-  const subs = subjects();
   if (k === 'same') { run('UPDATE bank_doctors SET phone=wa WHERE id=?', d.id); return afterContacts(chat, d.id); }
   if (k === 't') { run('UPDATE bank_doctors SET taught=? WHERE id=?', Number(v) ? 1 : 0, d.id); return ask(chat, 'study', d); }
   if (k === 's') { run('UPDATE bank_doctors SET study=? WHERE id=?', STUDY[Number(v)] || null, d.id); return ask(chat, 'subjects', one('SELECT * FROM bank_doctors WHERE id=?', d.id)); }
-  if (k === 'sb') { const s = subs[Number(v)]; if (!s) return; const sel = new Set(J(d.subjects)); sel.has(s) ? sel.delete(s) : sel.add(s); run('UPDATE bank_doctors SET subjects=? WHERE id=?', JSON.stringify([...sel]), d.id);
-    return q.message ? tg('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: [...pairs(subs.map((x, i) => ({ text: `${sel.has(x) ? '✓ ' : ''}${x}`.slice(0, 30), callback_data: `bk:sb:${i}` }))), [{ text: 'خلصت ✅', callback_data: 'bk:sbd' }]] } }) : null; }
-  if (k === 'sbd') { if (!J(d.subjects).length) return tgSend(chat, 'اختار مادة واحدة على الأقل'); return ask(chat, 'daily', d); }
+  if (k === 'sn') { const x = BOT_SUBJ[Number(v)]; if (!x) return; const sel = new Set(J(d.subjects)); sel.has(x) ? sel.delete(x) : sel.add(x); run('UPDATE bank_doctors SET subjects=? WHERE id=?', JSON.stringify([...sel]), d.id);
+    const r = q.message ? await tg('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: subjKb(sel) }) : null;
+    return r || ask(chat, 'subjects', one('SELECT * FROM bank_doctors WHERE id=?', d.id)); }
+  // v2.48.1 a button of the old long list (sent before this update): that message gets the new list in place, nothing is picked
+  if (k === 'sb') { if (d.status !== 'inc') return null; const sel = new Set(J(d.subjects)); const r = q.message ? await tg('editMessageReplyMarkup', { chat_id: chat, message_id: q.message.message_id, reply_markup: subjKb(sel) }) : null; return r || ask(chat, 'subjects', d); }
+  if (k === 'sbd') return subjDone(chat, d, st);
   if (k === 'd') { run('UPDATE bank_doctors SET daily=? WHERE id=?', Number(v) || 1, d.id); return ask(chat, 'samples', d); }
-  if (k === 'ss') { const s = (J(d.subjects).length ? J(d.subjects) : subs)[Number(v)], data = J(st && st.data, {}); for (const x of data.sids || (data.sid ? [data.sid] : [])) run('UPDATE bank_samples SET subject=? WHERE id=?', s || null, x); const many = (data.sids || []).length > 1 ? `${data.sids.length} عينات` : 'العينة';
+  if (k === 'ss' || k === 'sz') { const s = sampleSubs(d, k === 'ss')[Number(v)], data = J(st && st.data, {}); for (const x of data.sids || (data.sid ? [data.sid] : [])) run('UPDATE bank_samples SET subject=? WHERE id=?', s || null, x); const many = (data.sids || []).length > 1 ? `${data.sids.length} عينات` : 'العينة';
     if (data.back === 'extra') { run('UPDATE bank_doctors SET new_sample_at=? WHERE id=?', Date.now(), d.id); audit(d.id, `بعت عينة جديدة في ${s}`); notifySample(d, s); setState(chat, 'done', {}, d.id); return tgSend(chat, `وصلت ${many} ✅ شكرًا يا دكتور.\n${PRIVACY}`, sampleKb()); }
     setState(chat, 'samples', {}, d.id); return tgSend(chat, `وصلت ${many} ✅ تقدر تبعت كمان (أو فوروارد) أو تدوس خلصت`, ik([[{ text: 'خلصت ✅', callback_data: 'bk:smd' }]])); }
-  if (k === 'smd') { if (!one('SELECT 1 FROM bank_samples WHERE doctor_id=?', d.id)) return tgSend(chat, 'ابعت عينة واحدة على الأقل (فيديو أو لينك)'); return ask(chat, 'wa', d); }
+  if (k === 'smd') return samplesDone(chat, d, st);
+  if (k === 'exd') return extraDone(chat, d); // v2.48.1
   if (k === 'a') { run('UPDATE bank_doctors SET agree=? WHERE id=?', ['yes', 'note', 'no'].includes(v) ? v : 'yes', d.id); d = one('SELECT * FROM bank_doctors WHERE id=?', d.id); return v === 'yes' ? finish(chat, d) : ask(chat, 'oc', d); }
   if (k === 'o') { run('UPDATE bank_doctors SET oc=? WHERE id=?', OC[Number(v)] || null, d.id); return ask(chat, 'obj', d); }
   if (k === 'sample') { if (d.status === 'inc') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); } setState(chat, 'extra', {}, d.id); return tgSend(chat, `ابعت العينة الجديدة: فيديو، أو فوروارد من أي قناة أو شات، أو لينك يوتيوب.\n\n${PRIVACY}`); }
@@ -535,15 +620,15 @@ function bcSegments() {
   for (const x of segs) x.n = bcTargets(x.key).length; return segs;
 }
 function bcTable() { run('CREATE TABLE IF NOT EXISTS bank_broadcasts(id INTEGER PRIMARY KEY, seg TEXT, label TEXT, text TEXT, by_name TEXT, at INTEGER, total INTEGER, sent INTEGER DEFAULT 0, failed INTEGER DEFAULT 0, done_at INTEGER)'); }
-async function broadcast(w, key, text, withBtn) {
+async function broadcast(w, key, text, withBtn, copy) { // v2.48.1 copy = { from, msg, notify }: a message sent to the bot, copied to each doctor
   bcTable(); const ds = bcTargets(key); if (!ds.length) throw Object.assign(new Error('مفيش حد في المجموعة دي'), { status: 400 });
   const label = (bcSegments().find(x => x.key === key) || {}).label || key, id = Number(run('INSERT INTO bank_broadcasts(seg,label,text,by_name,at,total) VALUES(?,?,?,?,?,?)', key, label, text, (w && w.name) || null, Date.now(), ds.length).lastInsertRowid);
   const job = (async () => { let ok = 0, bad = 0;
     for (const d of ds) { const t = text.replace(/\{الاسم\}/g, d.name || 'دكتور'); const btn = withBtn && d.status === 'inc' ? { reply_markup: { inline_keyboard: [[{ text: '▶️ كمّل التقديم من مكانك', callback_data: 'bk:go' }]] } } : withBtn && ['q1', 'q2', 'adm', 'res', 'work'].includes(d.status) ? sampleKb() : {};
-      const r = await tgSend(d.tg_id, t, btn); if (r) ok++; else bad++; audit(d.id, `📣 اتبعتله رسالة جماعية (${label})`);
+      const r = copy ? await tg('copyMessage', { chat_id: d.tg_id, from_chat_id: copy.from, message_id: copy.msg, ...btn }) : await tgSend(d.tg_id, t, btn); if (r) ok++; else bad++; audit(d.id, `📣 اتبعتله رسالة جماعية (${label})`);
       if ((ok + bad) % 10 === 0) run('UPDATE bank_broadcasts SET sent=?, failed=? WHERE id=?', ok, bad, id); await new Promise(z => setTimeout(z, 60)); }
-    run('UPDATE bank_broadcasts SET sent=?, failed=?, done_at=? WHERE id=?', ok, bad, Date.now(), id); })().catch(e => console.error('broadcast', e));
+    run('UPDATE bank_broadcasts SET sent=?, failed=?, done_at=? WHERE id=?', ok, bad, Date.now(), id); if (copy && copy.notify) await copy.notify(ok, bad); })().catch(e => console.error('broadcast', e));
   return { id, total: ds.length, job };
 }
 function bcLog() { bcTable(); return all('SELECT * FROM bank_broadcasts ORDER BY id DESC LIMIT 30'); }
-module.exports = { bcSegments, bcTargets, broadcast, bcLog, balance, assignPending, memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };
+module.exports = { bcSegments, bcTargets, broadcast, bcLog, balance, assignPending, memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, BOT_SUBJ, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };
