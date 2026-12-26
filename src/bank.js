@@ -31,6 +31,8 @@ const DEF = {
   w: { exp: 30, del: 25, pre: 25, snd: 10, rate: 10 }, min_exc: 2, exc: 85, t1: 60, t2: 75, gap: 15, quota: 5, ded: 2000, reap: 60, rem: 24, stale: 48,
   perm: { sup: { own: 1, other: 0, admin: 0, status: 1, search: 1, phones: 0 }, cs: { own: 0, other: 0, admin: 0, status: 1, search: 1, phones: 1 }, admin: { own: 1, other: 1, admin: 1, status: 1, search: 1, phones: 1 } },
   msgs: {
+    purpose: 'أهلًا بيك في Nerdio Doctors 👋\nاختار اللي يناسبك:\n\n1️⃣ عندي طلبة وعايز أأمّن المحتوى بتاعي\nإنت بتشرح كورسات أونلاين وعندك محتواك وطلبتك. مش هتشرح محاضرات لينا: Nerdio كمنصة بتأمّن محتواك وفلوسك، وبتنظّم لك كل الإداريات، ولينا نسبة بسيطة من أرباحك.\n\n2️⃣ ما عنديش طلبة وعايز أنضم لتيم محاضرين Nerdio\nهتشتغل مع تيم الدكاترة بتوعنا: نبعتلك محاضرات وإنت تشرحها مقابل مبلغ مادي.',
+    nx_done: 'شكرًا يا دكتور {الاسم} 🙏\nعلى Nerdio محتواك وفلوسك في أمان: فيديوهاتك محمية (كل طالب على جهاز واحد)، والطلبة بيدفعوا أونلاين، ومعاك لوحة تحكم كاملة لكورساتك وطلبتك وفلوسك، وتطبيقات على كل المتاجر.\nمفيش أي اشتراك ثابت، إحنا بناخد نسبة بسيطة من أرباحك بس.\n\nفريق Nerdio هيتواصل معاك قريب جدًا 🌷\nولو حابب تشوف التفاصيل دلوقتي: https://nerdio.app/teachers',
     intro: 'أهلًا بيك يا دكتور 👋\nإحنا فريق أكاديمية بتشرح مواد الطب لطلبة الجامعات، وبنشتغل مع دكاترة مميزين بيشرحوا محاضرات جاهزة بملفاتها.\nالتقديم بياخد دقايق: شوية أسئلة عنك وعن المواد اللي بتشرحها، وبعدها عينة من شرحك.\nكل بياناتك وعيناتك بتفضل عندنا وبتتستخدم في التقييم بس 🔒\nيلا نبدأ 👇',
     ok: 'يا دكتور {الاسم} 🌟\nبجد عيناتك عجبتنا جدًا، وشرحك فيه لمسة مميزة.\nحابين نكمل مع بعض، وهنكلمك في أقرب وقت عشان نتفق على كل التفاصيل.\nمستنيين نشتغل سوا 🤝',
     wait: 'يا دكتور {الاسم}، شكرًا جدًا على وقتك وعيناتك 🙏\nشرحك فيه حاجات كتير حلوة، وطلبك اتقبل واتحفظ عندنا في قائمة مميزة.\nأول ما يبقى فيه احتياج في المواد اللي بتشرحها، هتلاقينا بنكلمك على طول.\nونورتنا 💙',
@@ -194,7 +196,7 @@ function filtered(f, w, c) {
   return ds.map(d => ({ d, f: final(reviews(d.id)) })).filter(({ d, f: sc }) => {
     if (f.sub && !J(d.subjects).includes(f.sub)) return false;
     if (q && !(String(d.name || '').includes(q) || (qd.length >= 4 && [d.phone, d.wa].some(p => digits(p).includes(qd))))) return false;
-    if (f.st) { const st = f.st; if (st === 'trt' ? !d.trt : st === 'ban' ? !d.ban : st === 'out' ? !['dec', 'inc'].includes(d.status) : st === 'none' ? !(['q1'].includes(d.status) && !sc) : d.status !== st) return false; }
+    if (f.st) { const st = f.st; if (st === 'incs' ? !(d.status === 'inc' && hasSample(d.id)) : st === 'trt' ? !d.trt : st === 'ban' ? !d.ban : st === 'out' ? !['dec', 'inc'].includes(d.status) : st === 'none' ? !(['q1'].includes(d.status) && !sc) : d.status !== st) return false; }
     if (f.min && (sc || 0) < Number(f.min)) return false;
     if (f.ag) { if (f.ag.startsWith('oc:') ? d.oc !== f.ag.slice(3) : d.agree !== f.ag) return false; }
     return true;
@@ -389,6 +391,62 @@ async function bossCb(chat, q) {
   }
   return null;
 }
+/* v2.49 Nerdio Doctors: the first question. «عندي طلبة وعايز أأمّن محتوايا» → 4 short questions → «دكاترة Nerdio» ← «الجداد» (NOT the bank)
+   «عايز أنضم لتيم محاضرين Nerdio» → the application as before. Applicants who already have a file never see it. */
+const NX_COUNT = ['أقل من 50', '50 – 200', '200 – 500', 'أكتر من 500'];
+const nxT = () => run('CREATE TABLE IF NOT EXISTS bank_nx(id INTEGER PRIMARY KEY, tg_id TEXT UNIQUE NOT NULL, tg_user TEXT, name TEXT, phone TEXT, teaches TEXT, students TEXT, lead_ok INTEGER, lead_msg TEXT, created_at INTEGER, done_at INTEGER)');
+const nxRow = chat => { nxT(); return one('SELECT * FROM bank_nx WHERE tg_id=?', String(chat)); };
+const labelStep = l => (Object.entries(STEP_LABEL).find(([, v]) => v === l) || [])[0];
+const hasSample = id => !!one('SELECT 1 x FROM bank_samples WHERE doctor_id=?', id);
+function askPurpose(chat) {
+  setState(chat, 'purpose', {});
+  return tgSend(chat, String(cfg().msgs.purpose || DEF.msgs.purpose).slice(0, 3500), ik([[{ text: '1️⃣ عندي طلبة وعايز أأمّن محتوايا', callback_data: 'bk:p:own' }], [{ text: '2️⃣ عايز أنضم لتيم محاضرين Nerdio', callback_data: 'bk:p:team' }]]));
+}
+// «عايز أنضم لتيم المحاضرين»: his file + the intro + the application (one who has a file goes on from where he is)
+async function startTeam(chat, from) {
+  let d = one('SELECT * FROM bank_doctors WHERE tg_id=? AND imported=0 ORDER BY id DESC', String(chat));
+  if (d && d.ban) return null;
+  if (d && d.status !== 'inc') { setState(chat, 'done', {}, d.id); return tgSend(chat, 'أهلًا بيك تاني 👋 طلبك عندنا، والرد بيكون خلال 3 لـ 4 أيام عمل بالقبول أو بالرفض. لو عايز تبعت عينة جديدة دوس الزرار:', sampleKb()); }
+  if (d && d.step) return ask(chat, labelStep(d.step) || 'name', d);
+  const n = Date.now(), r = run("INSERT INTO bank_doctors(tg_id,tg_user,status,step,created_at,updated_at) VALUES(?,?,'inc',?,?,?)", String(chat), from && from.username ? '@' + from.username : null, STEP_LABEL.name, n, n);
+  d = one('SELECT * FROM bank_doctors WHERE id=?', Number(r.lastInsertRowid));
+  const intro = String(cfg().msgs.intro || '').trim(); if (intro) await tgSend(chat, intro.slice(0, 3500));
+  return ask(chat, 'name', d);
+}
+function nxStart(chat, from) {
+  nxT(); run('INSERT INTO bank_nx(tg_id,tg_user,created_at) VALUES(?,?,?) ON CONFLICT(tg_id) DO UPDATE SET tg_user=COALESCE(excluded.tg_user,bank_nx.tg_user), done_at=NULL', String(chat), from && from.username ? '@' + from.username : null, Date.now());
+  return nxAsk(chat, 'nx_name');
+}
+function nxAsk(chat, step) {
+  setState(chat, step, {});
+  if (step === 'nx_name') return tgSend(chat, 'تمام 👌 هنسألك 4 أسئلة صغيرة، وبعدها فريق Nerdio هيتواصل معاك.\n\nاكتب اسمك بالكامل');
+  if (step === 'nx_phone') return tgSend(chat, 'ابعت رقم موبايلك (واتساب) اللي نكلمك عليه، أو دوس «📱 ابعت رقمي» تحت 👇', { reply_markup: { keyboard: [[{ text: '📱 ابعت رقمي', request_contact: true }]], resize_keyboard: true, one_time_keyboard: true } });
+  if (step === 'nx_teach') return tgSend(chat, 'بتشرح إيه ولمين؟\nمثلًا: فارما لطلبة طب سنة تالتة', { reply_markup: { remove_keyboard: true } });
+  if (step === 'nx_count') return tgSend(chat, 'عندك حوالي كام طالب؟', ik(pairs(NX_COUNT.map((x, i) => ({ text: x, callback_data: `bk:nc:${i}` })))));
+  return askPurpose(chat);
+}
+const nxFirst = nx => String((nx && nx.name) || '').replace(/^(د|دكتور|dr)\.?\s*/i, '').trim().split(/\s+/)[0] || '';
+const nxDoneMsg = (chat, nx) => tgSend(chat, String(cfg().msgs.nx_done || DEF.msgs.nx_done).replace(/\{الاسم\}/g, nxFirst(nx)).replace(/  +/g, ' ').slice(0, 3500), { reply_markup: { inline_keyboard: [[{ text: '🎓 عايز كمان أنضم لتيم محاضرين Nerdio', callback_data: 'bk:p:team' }]] }, disable_web_page_preview: true });
+async function nxText(chat, step, m, text) {
+  const nx = nxRow(chat); if (!nx) return askPurpose(chat);
+  if (step === 'nx_done' || nx.done_at) { setState(chat, 'nx_done', {}); return nxDoneMsg(chat, nx); }
+  if (step === 'nx_name') { if (text.length < 2 || /^\//.test(text)) return nxAsk(chat, 'nx_name'); run('UPDATE bank_nx SET name=? WHERE id=?', text.slice(0, 80), nx.id); return nxAsk(chat, 'nx_phone'); }
+  if (step === 'nx_phone') { const p = String((m.contact && m.contact.phone_number) || text || ''); if (p.replace(/\D/g, '').length < 8) return tgSend(chat, 'الرقم ده شكله ناقص، ابعته تاني (ولو مش رقم مصري أو سعودي اكتبه بكود البلد)'); run('UPDATE bank_nx SET phone=? WHERE id=?', p.slice(0, 30), nx.id); return nxAsk(chat, 'nx_teach'); }
+  if (step === 'nx_teach') { if (text.length < 2) return nxAsk(chat, 'nx_teach'); run('UPDATE bank_nx SET teaches=? WHERE id=?', text.slice(0, 300), nx.id); return nxAsk(chat, 'nx_count'); }
+  if (step === 'nx_count') return text && !/^\//.test(text) ? nxFinish(chat, text.slice(0, 40)) : nxAsk(chat, 'nx_count');
+  return askPurpose(chat);
+}
+// the last answer: into «دكاترة Nerdio» ← «الجداد» (customer service told on their bot), and the Nerdio message to him
+async function nxFinish(chat, students) {
+  const nx = nxRow(chat); if (!nx) return askPurpose(chat);
+  if (nx.done_at) return nxDoneMsg(chat, nx); // pressed twice
+  if (!run('UPDATE bank_nx SET students=?, done_at=? WHERE id=? AND done_at IS NULL', students, Date.now(), nx.id).changes) return nxDoneMsg(chat, nx);
+  let r = { ok: false, msg: '' };
+  try { r = await require('./ncare').addLeadFromBot({ name: nx.name || 'دكتور', phone: nx.phone, note: `بيشرح: ${nx.teaches || '-'} · عنده حوالي ${students} طالب`, tg: nx.tg_user }); } catch (e) { r = { ok: false, msg: e.message }; console.error('nx lead', e.message); }
+  run('UPDATE bank_nx SET lead_ok=?, lead_msg=? WHERE id=?', r.ok ? 1 : 0, String(r.msg || '').replace(/<[^>]+>/g, '').slice(0, 300), nx.id);
+  setState(chat, 'nx_done', {});
+  return nxDoneMsg(chat, one('SELECT * FROM bank_nx WHERE id=?', nx.id));
+}
 async function ask(chat, step, d, st = {}) {
   setState(chat, step, st.data || {}, d && d.id); if (d) docStep(d.id, step);
   switch (step) {
@@ -449,10 +507,13 @@ async function onUpdate(u) {
   if (/^\/start/.test(text) || !st) {
     if (d && d.status !== 'inc') { if (/^\/start/.test(text)) return tgSend(chat, 'أهلًا بيك تاني 👋 طلبك عندنا، والرد بيكون خلال 3 لـ 4 أيام عمل بالقبول أو بالرفض. لو عايز تبعت عينة جديدة دوس الزرار:', sampleKb()); }
     else if (d && d.status === 'inc' && d.step) { const back = Object.entries(STEP_LABEL).find(([, v]) => v === d.step); return ask(chat, back ? back[0] : 'name', d); }
-    else { const n = Date.now(); const r = run("INSERT INTO bank_doctors(tg_id,tg_user,status,step,created_at,updated_at) VALUES(?,?,'inc',?,?,?)", chat, m.from && m.from.username ? '@' + m.from.username : null, STEP_LABEL.name, n, n); d = one('SELECT * FROM bank_doctors WHERE id=?', Number(r.lastInsertRowid)); const intro = String(cfg().msgs.intro || '').trim(); if (intro) await tgSend(chat, intro.slice(0, 3500)); return ask(chat, 'name', d); }
+    else if (d) { const n = Date.now(); const r = run("INSERT INTO bank_doctors(tg_id,tg_user,status,step,created_at,updated_at) VALUES(?,?,'inc',?,?,?)", chat, m.from && m.from.username ? '@' + m.from.username : null, STEP_LABEL.name, n, n); d = one('SELECT * FROM bank_doctors WHERE id=?', Number(r.lastInsertRowid)); const intro = String(cfg().msgs.intro || '').trim(); if (intro) await tgSend(chat, intro.slice(0, 3500)); return ask(chat, 'name', d); }
+    else { const nx = nxRow(chat); if (nx && nx.done_at) { setState(chat, 'nx_done', {}); return nxDoneMsg(chat, nx); } if (nx && st && /^nx_/.test(st.step || '')) return nxAsk(chat, st.step); return askPurpose(chat); } // v2.49 Nerdio Doctors: the first question
     if (!st) return;
   }
   st = state(chat); const data = J(st.data, {});
+  if (st.step === 'purpose') return askPurpose(chat); // v2.49 the first question again, with its two buttons
+  if (/^nx_/.test(st.step || '')) return nxText(chat, st.step, m, text); // v2.49 «عندي طلبة»
   if (!d) return tgSend(chat, 'اكتب /start عشان تبدأ من الأول 👋'); // v2.48.1 his file was deleted: no silent stop
   const step = st.step;
   if (step === 'name' && text) { run('UPDATE bank_doctors SET name=? WHERE id=?', text.startsWith('د') ? text : `د. ${text}`, d.id); return ask(chat, 'taught', d); }
@@ -502,6 +563,8 @@ async function onCb(q) {
   const [, k, v] = String(q.data || '').split(':');
   if (k === 'sv') { await ans(); return viewSampleTo(chat, Number(v)); }
   if (/^bc[sny]$/.test(k || '')) { await ans(); return bossCb(chat, q); } // v2.48.1 📣
+  if (k === 'p') { await ans(); return v === 'own' ? nxStart(chat, q.from) : startTeam(chat, q.from); } // v2.49 the first question
+  if (k === 'nc') { await ans(); const nx = nxRow(chat); return !nx ? askPurpose(chat) : nx.done_at ? nxDoneMsg(chat, nx) : nxFinish(chat, NX_COUNT[Number(v)] || NX_COUNT[0]); }
   if (!d) { await ans(); return tgSend(chat, 'اكتب /start عشان تبدأ'); }
   if (d.ban) return ans();
   if (k === 'go') { await ans(); if (d.status !== 'inc') return tgSend(chat, 'طلبك عندنا ✓ والرد بيكون خلال 3 لـ 4 أيام عمل.', sampleKb()); const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); }
@@ -518,6 +581,7 @@ async function onCb(q) {
   if (k === 'd') { run('UPDATE bank_doctors SET daily=? WHERE id=?', Number(v) || 1, d.id); return ask(chat, 'samples', d); }
   if (k === 'ss' || k === 'sz') { const s = sampleSubs(d, k === 'ss')[Number(v)], data = J(st && st.data, {}); for (const x of data.sids || (data.sid ? [data.sid] : [])) run('UPDATE bank_samples SET subject=? WHERE id=?', s || null, x); const many = (data.sids || []).length > 1 ? `${data.sids.length} عينات` : 'العينة';
     if (data.back === 'extra') { run('UPDATE bank_doctors SET new_sample_at=? WHERE id=?', Date.now(), d.id); audit(d.id, `بعت عينة جديدة في ${s}`); notifySample(d, s); setState(chat, 'done', {}, d.id); return tgSend(chat, `وصلت ${many} ✅ شكرًا يا دكتور.\n${PRIVACY}`, sampleKb()); }
+    notifySample(d, s, true); // v2.49 reaches the team now, before his number
     setState(chat, 'samples', {}, d.id); return tgSend(chat, `وصلت ${many} ✅ تقدر تبعت كمان (أو فوروارد) أو تدوس خلصت`, ik([[{ text: 'خلصت ✅', callback_data: 'bk:smd' }]])); }
   if (k === 'smd') return samplesDone(chat, d, st);
   if (k === 'exd') return extraDone(chat, d); // v2.48.1
@@ -552,7 +616,7 @@ async function sendOnboarding(chat) {
   }
   if (changed) setCfg('onboard', list);
 }
-function notifySample(d, subj) { for (const m of all("SELECT * FROM bank_members WHERE active=1 AND tg_id IS NOT NULL")) if (J(m.roles).includes('admin')) tgSend(m.tg_id, `🔔 ${d.name || 'دكتور'} بعت عينة جديدة${subj ? ` في ${subj}` : ''}`, ik([[{ text: '▶️ شوف العينة', callback_data: `bk:sv:${(one('SELECT MAX(id) id FROM bank_samples WHERE doctor_id=?', d.id) || {}).id}` }]])).catch(() => null); }
+function notifySample(d, subj, applying) { for (const m of all("SELECT * FROM bank_members WHERE active=1 AND tg_id IS NOT NULL")) if (J(m.roles).includes('admin') || /^owner:/.test(m.src_label || '')) tgSend(m.tg_id, `🔔 ${d.name || 'دكتور'} بعت عينة جديدة${subj ? ` في ${subj}` : ''}${applying ? '\n(لسه بيقدّم: ما كمّلش رقم الواتساب والموافقة)' : ''}`, ik([[{ text: '▶️ شوف العينة', callback_data: `bk:sv:${(one('SELECT MAX(id) id FROM bank_samples WHERE doctor_id=?', d.id) || {}).id}` }]])).catch(() => null); }
 async function viewSampleTo(chat, sid) {
   const s = one('SELECT s.*, d.name FROM bank_samples s JOIN bank_doctors d ON d.id=s.doctor_id WHERE s.id=?', sid); if (!s) return null;
   const c = cfg(), cap = `${s.name || ''} · عينة${s.subject ? ` في ${s.subject}` : ''}`;
@@ -612,10 +676,11 @@ const linkCode = () => 'BK-' + Array.from(crypto.randomBytes(5), b => 'ABCDEFGHJ
 function bcTargets(key) {
   const base = "SELECT * FROM bank_doctors WHERE tg_id IS NOT NULL AND imported=0 AND ban=0";
   if (key === 'all') return all(base); if (key === 'inc') return all(base + " AND status='inc'");
+  if (key === 'smp:yes' || key === 'smp:no') return all(base + " AND status='inc'").filter(d => d.step === STEP_LABEL.samples && hasSample(d.id) === (key === 'smp:yes')); // v2.49
   if (key.startsWith('st:')) return all(base + ' AND status=?', key.slice(3)); if (key.startsWith('step:')) { const l = key.slice(5); return all(base + " AND status='inc'").filter(d => d.step === l || (STEP_LABEL[d.step] === l)); } return [];
 }
 function bcSegments() {
-  const segs = [{ key: 'all', label: 'كل الدكاترة اللي على البوت' }, ...Object.entries(ST).filter(([k]) => k !== 'inc').map(([k, l]) => ({ key: 'st:' + k, label: l })), { key: 'inc', label: 'كل اللي ما كمّلوش التقديم' }];
+  const segs = [{ key: 'all', label: 'كل الدكاترة اللي على البوت' }, ...Object.entries(ST).filter(([k]) => k !== 'inc').map(([k, l]) => ({ key: 'st:' + k, label: l })), { key: 'inc', label: 'كل اللي ما كمّلوش التقديم' }, { key: 'smp:yes', label: 'بعتوا عينة وما دوسوش «خلصت»' }, { key: 'smp:no', label: 'وقفوا عند العينات وما بعتوش عينة خالص' }];
   for (const l of [...new Set(Object.values(STEP_LABEL))]) segs.push({ key: 'step:' + l, label: `ما كمّلوش: وقفوا عند «${l}»` });
   for (const x of segs) x.n = bcTargets(x.key).length; return segs;
 }
@@ -624,7 +689,7 @@ async function broadcast(w, key, text, withBtn, copy) { // v2.48.1 copy = { from
   bcTable(); const ds = bcTargets(key); if (!ds.length) throw Object.assign(new Error('مفيش حد في المجموعة دي'), { status: 400 });
   const label = (bcSegments().find(x => x.key === key) || {}).label || key, id = Number(run('INSERT INTO bank_broadcasts(seg,label,text,by_name,at,total) VALUES(?,?,?,?,?,?)', key, label, text, (w && w.name) || null, Date.now(), ds.length).lastInsertRowid);
   const job = (async () => { let ok = 0, bad = 0;
-    for (const d of ds) { const t = text.replace(/\{الاسم\}/g, d.name || 'دكتور'); const btn = withBtn && d.status === 'inc' ? { reply_markup: { inline_keyboard: [[{ text: '▶️ كمّل التقديم من مكانك', callback_data: 'bk:go' }]] } } : withBtn && ['q1', 'q2', 'adm', 'res', 'work'].includes(d.status) ? sampleKb() : {};
+    for (const d of ds) { const t = text.replace(/\{الاسم\}/g, d.name || 'دكتور'); const btn = withBtn && d.status === 'inc' && d.step === STEP_LABEL.samples && hasSample(d.id) ? { reply_markup: { inline_keyboard: [[{ text: '✅ خلصت، كمّل التقديم', callback_data: 'bk:smd' }], [{ text: '📤 ابعت عينة تانية الأول', callback_data: 'bk:go' }]] } } : withBtn && d.status === 'inc' ? { reply_markup: { inline_keyboard: [[{ text: '▶️ كمّل التقديم من مكانك', callback_data: 'bk:go' }]] } } : withBtn && ['q1', 'q2', 'adm', 'res', 'work'].includes(d.status) ? sampleKb() : {};
       const r = copy ? await tg('copyMessage', { chat_id: d.tg_id, from_chat_id: copy.from, message_id: copy.msg, ...btn }) : await tgSend(d.tg_id, t, btn); if (r) ok++; else bad++; audit(d.id, `📣 اتبعتله رسالة جماعية (${label})`);
       if ((ok + bad) % 10 === 0) run('UPDATE bank_broadcasts SET sent=?, failed=? WHERE id=?', ok, bad, id); await new Promise(z => setTimeout(z, 60)); }
     run('UPDATE bank_broadcasts SET sent=?, failed=?, done_at=? WHERE id=?', ok, bad, Date.now(), id); if (copy && copy.notify) await copy.notify(ok, bad); })().catch(e => console.error('broadcast', e));

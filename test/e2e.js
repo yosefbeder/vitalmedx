@@ -1292,7 +1292,11 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       await sup2.req('GET', '/api/bank/team').then(() => ok(false), e => ok(e.status === 403, 'only owner manages team'));
       // apply through the bot (from the academy doctor's telegram → الخونة)
       const A1 = 5551; tgCalls.length = 0;
-      await bm(A1, '/start'); ok(tgCalls.some(c => /اكتب اسمك/.test(c.body.text || '')), 'bot asks name');
+      await bm(A1, '/start'); { const p = tgCalls.find(c => /Nerdio Doctors/.test(c.body.text || '')), b = p ? JSON.stringify(p.body.reply_markup) : '';
+        ok(p && b.includes('bk:p:own') && b.includes('bk:p:team') && !tgCalls.some(c => /اكتب اسمك/.test(c.body.text || '')), 'v2.49 a new person gets the first question first (عندي طلبة / تيم المحاضرين), no file yet'); }
+      ok(!BKm.one('SELECT 1 x FROM bank_doctors WHERE tg_id=?', String(A1)), 'v2.49 … and nothing in the bank until he chooses the lecturers');
+      tgCalls.length = 0; await bm(A1, 'مرحبا'); ok(tgCalls.some(c => JSON.stringify(c.body.reply_markup || {}).includes('bk:p:team')), 'v2.49 text instead of a choice → the question again');
+      tgCalls.length = 0; await bc(A1, 'bk:p:team'); ok(tgCalls.some(c => /اكتب اسمك/.test(c.body.text || '')), 'bot asks name');
       tgCalls.length = 0; await bm(A1, null, { sticker: { file_id: 'STK' } }); ok(tgCalls.some(c => /اكتب اسمك/.test(c.body.text || '')), 'v2.48.1 a sticker on the name question → the question again');
       ok(!tgCalls.some(c => /VitalMedX|DRs/i.test(c.body.text || '')), 'no academy name in recruit bot');
       await bm(A1, 'أحمد سمير'); await bc(A1, 'bk:t:1'); await bc(A1, 'bk:s:1');
@@ -1346,7 +1350,8 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       await bm(9900, sm.link_code); tgCalls.length = 0;
       const sm2 = await admin.req('POST', `/api/bank/doctors/${d1.id}/sample/${full.samples[0].id}`); ok(sm2.ok && tgCalls.some(c => c.method === 'sendVideo' && String(c.body.chat_id) === '9900'), 'sample sent to linked owner');
       // same phone again → joins the same file
-      await bm(7002, '/start'); await bm(7002, 'أحمد'); await bc(7002, 'bk:t:1'); await bc(7002, 'bk:s:1'); await bc(7002, 'bk:sn:0'); await bc(7002, 'bk:sbd'); await bc(7002, 'bk:d:3'); await bm(7002, 'https://youtu.be/new'); await bc(7002, 'bk:ss:0'); await bc(7002, 'bk:smd'); await bm(7002, '01012345678'); await bm(7002, '01012345678');
+      await bm(7002, '/start'); await bc(7002, 'bk:p:team'); await bm(7002, 'أحمد'); await bc(7002, 'bk:t:1'); await bc(7002, 'bk:s:1'); await bc(7002, 'bk:sn:0'); await bc(7002, 'bk:sbd'); await bc(7002, 'bk:d:3'); await bm(7002, 'https://youtu.be/new'); await bc(7002, 'bk:ss:0'); await bc(7002, 'bk:smd'); await bm(7002, '01012345678'); await bm(7002, '01012345678');
+      ok(tgCalls.some(c => String(c.body.chat_id) === '9900' && /بعت عينة جديدة/.test(c.body.text || '') && /لسه بيقدّم/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || {}).includes('bk:sv:')), 'v2.49 a sample sent while applying reaches the owner at once, with «شوف العينة»');
       ok((await admin.req('GET', '/api/bank/doctors?q=01012345678')).list.length === 1, 'duplicate merged into one file');
       ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).samples.length === 6, 'samples of the repeat application moved to the old file');
       // a message from the doctor after applying → dashboard → our reply reaches him
@@ -1363,14 +1368,41 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       tgCalls.length = 0; await bc(7002, 'bk:sample'); await bm(7002, null, { video: { file_id: 'VID2' } }); ok(tgCalls.some(c => /أنهي مادة/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup).includes('bk:sz:0')), 'v2.48.1 the sample subject buttons'); await bc(7002, 'bk:sz:0');
       ok((await admin.req('GET', '/api/bank/doctors/' + d1.id)).new_sample, 'new sample flag');
       // incomplete → one reminder → not interested
-      await bm(7003, '/start'); await bm(7003, 'منى');
+      await bm(7003, '/start'); await bc(7003, 'bk:p:team'); await bm(7003, 'منى');
       DB.core.prepare('UPDATE bank_doctors SET updated_at=? WHERE tg_id=?').run(Date.now() - 30 * 36e5, '7003');
       tgCalls.length = 0; await BKm.tick(); await BKm.tick(); ok(tgCalls.filter(c => /فاضل لك خطوة/.test(c.body.text || '')).length === 1, 'one reminder only');
       await bc(7003, 'bk:go'); ok(tgCalls.some(c => /شرحت أونلاين/.test(c.body.text || '')), 'continue at exact step');
       await bc(7003, 'bk:no'); const out = await admin.req('GET', '/api/bank/doctors?st=out'); ok(out.list.some(d => d.status === 'dec' && /منى/.test(d.name)), 'not interested → declined');
       // pause a sup → their pending moves
-      await bm(7004, '/start'); await bm(7004, 'سارة'); await bc(7004, 'bk:t:0'); await bc(7004, 'bk:s:0'); await bc(7004, 'bk:sn:0'); await bc(7004, 'bk:sbd'); await bc(7004, 'bk:d:2'); await bm(7004, 'https://x.y/z'); await bc(7004, 'bk:ss:0'); await bc(7004, 'bk:smd'); await bm(7004, '01099998888'); await bc(7004, 'bk:same'); await bc(7004, 'bk:a:yes');
+      await bm(7004, '/start'); await bc(7004, 'bk:p:team'); await bm(7004, 'سارة'); await bc(7004, 'bk:t:0'); await bc(7004, 'bk:s:0'); await bc(7004, 'bk:sn:0'); await bc(7004, 'bk:sbd'); await bc(7004, 'bk:d:2'); await bm(7004, 'https://x.y/z'); await bc(7004, 'bk:ss:0'); await bc(7004, 'bk:smd'); await bm(7004, '01099998888'); await bc(7004, 'bk:same'); await bc(7004, 'bk:a:yes');
       const d4 = (await admin.req('GET', '/api/bank/doctors?q=' + encodeURIComponent('سارة'))).list[0]; ok(d4.status === 'q1' && !d4.trt, 'second applicant');
+      { // v2.49 «عندي طلبة وعايز أأمّن محتوايا»
+        const T = 7101; await bm(T, '/start'); tgCalls.length = 0; await bc(T, 'bk:p:own'); ok(tgCalls.some(c => /4 أسئلة/.test(c.body.text || '') && /اسمك/.test(c.body.text || '')), 'v2.49 «عندي طلبة» → his name');
+        await bm(T, 'د. كريم المعلم'); ok(tgCalls.some(c => c.body.reply_markup && JSON.stringify(c.body.reply_markup).includes('request_contact')), 'v2.49 the number: a «send my number» button');
+        tgCalls.length = 0; await bm(T, '0101'); ok(tgCalls.some(c => /شكله ناقص/.test(c.body.text || '')), 'v2.49 a short number is refused');
+        await bm(T, null, { contact: { phone_number: '201011223344', user_id: T } }); ok(tgCalls.some(c => /بتشرح إيه/.test(c.body.text || '') && c.body.reply_markup && c.body.reply_markup.remove_keyboard), 'v2.49 the shared contact counts; then what he teaches');
+        await bm(T, 'فارما لطلبة طب سنة تالتة'); ok(tgCalls.some(c => /كام طالب/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup).includes('bk:nc:1')), 'v2.49 then how many students');
+        tgCalls.length = 0; await bc(T, 'bk:nc:1');
+        const done = tgCalls.find(c => String(c.body.chat_id) === String(T) && /فريق Nerdio هيتواصل معاك/.test(c.body.text || '')); ok(done && /يا دكتور كريم/.test(done.body.text) && /nerdio\.app\/teachers/.test(done.body.text) && JSON.stringify(done.body.reply_markup).includes('bk:p:team'), 'v2.49 the Nerdio message, his name, the teachers page, and «عايز كمان أنضم لتيم المحاضرين»');
+        const NCm = require('../src/ncare'), ld = NCm.leads().find(l => /كريم/.test(l.name || ''));
+        ok(ld && ld.kind === 'lead' && ld.added_by === 'بوت Nerdio Doctors' && /فارما/.test(ld.note || '') && /50 – 200/.test(ld.note || '') && /201011223344/.test(String(ld.phone).replace(/\D/g, '')), 'v2.49 in «دكاترة Nerdio» ← «الجداد», with what he teaches and how many students');
+        ok(!BKm.one('SELECT 1 x FROM bank_doctors WHERE tg_id=?', String(T)), 'v2.49 … and NOT in the bank (the bank is the lecturers only)');
+        const n0 = NCm.leads().filter(l => /كريم/.test(l.name || '')).length; await bc(T, 'bk:nc:2'); ok(NCm.leads().filter(l => /كريم/.test(l.name || '')).length === n0 && BKm.one('SELECT students FROM bank_nx WHERE tg_id=?', String(T)).students === '50 – 200', 'v2.49 pressed twice → registered once');
+        tgCalls.length = 0; await bm(T, 'تمام شكرا'); ok(tgCalls.some(c => /فريق Nerdio هيتواصل معاك/.test(c.body.text || '')), 'v2.49 writing after that → the same message (no application questions)');
+        tgCalls.length = 0; await bm(T, '/start'); ok(tgCalls.some(c => /فريق Nerdio هيتواصل معاك/.test(c.body.text || '')), 'v2.49 /start after that → the same message');
+        tgCalls.length = 0; await bc(T, 'bk:p:team'); ok(tgCalls.some(c => /اكتب اسمك/.test(c.body.text || '')), 'v2.49 he can still apply as a lecturer');
+        const ls = (await admin.req('GET', '/api/ncare/leads')); ok(ls.some(l => l.note && /فارما/.test(l.note)), 'v2.49 «الجداد» page has what he said');
+      }
+      { // v2.49 a sample sent, «خلصت» not pressed: the bank shows him, a bulk-message group of their own, «خلصت» under the message
+        const S = 7102; await bm(S, '/start'); await bc(S, 'bk:p:team'); await bm(S, 'رامي'); await bc(S, 'bk:t:1'); await bc(S, 'bk:s:2'); await bc(S, 'bk:sn:3'); await bc(S, 'bk:sbd'); await bc(S, 'bk:d:2'); await bm(S, null, { video: { file_id: 'VID7102' } }); await bc(S, 'bk:sz:0');
+        const S2 = 7103; await bm(S2, '/start'); await bc(S2, 'bk:p:team'); await bm(S2, 'هاني'); await bc(S2, 'bk:t:1'); await bc(S2, 'bk:s:2'); await bc(S2, 'bk:sn:3'); await bc(S2, 'bk:sbd'); await bc(S2, 'bk:d:2');
+        const L = await admin.req('GET', '/api/bank/doctors?st=incs'); ok(L.list.some(x => x.name && /رامي/.test(x.name)) && !L.list.some(x => x.name && /هاني/.test(x.name)) && L.counts.incs >= 1, 'v2.49 bank: «ما كمّلش بس بعت عينة»');
+        const sg = (await admin.req('GET', '/api/bank/broadcast')).segments, y = sg.find(x => x.key === 'smp:yes'), n = sg.find(x => x.key === 'smp:no');
+        ok(y && n && BKm.bcTargets('smp:yes').some(d => d.name && /رامي/.test(d.name)) && BKm.bcTargets('smp:no').some(d => d.name && /هاني/.test(d.name)) && !BKm.bcTargets('smp:yes').some(d => d.name && /هاني/.test(d.name)), 'v2.49 bulk messages: «بعتوا عينة وما دوسوش خلصت» / «ما بعتوش عينة»');
+        tgCalls.length = 0; const r = await admin.req('POST', '/api/bank/broadcast', { seg: 'smp:yes', text: 'يا دكتور {الاسم} عيناتك وصلت، دوس خلصت', btn: true }); await until(() => tgCalls.some(c => String(c.body.chat_id) === String(S)), 6000);
+        const m = tgCalls.find(c => String(c.body.chat_id) === String(S)); ok(r.total >= 1 && m && JSON.stringify(m.body.reply_markup).includes('bk:smd'), 'v2.49 under the message: «✅ خلصت، كمّل التقديم»');
+        tgCalls.length = 0; await bc(S, 'bk:smd'); ok(tgCalls.some(c => /رقم الواتساب/.test(c.body.text || '')), 'v2.49 … which takes him straight to the WhatsApp question');
+      }
       const holder = (await walaa.req('GET', '/api/bank/queue')).list.some(x => x.id === d4.id) ? 'w' : 's';
       const tm = (await admin.req('GET', '/api/bank/team')).team, hm = tm.find(m => holder === 'w' ? /ولاء/.test(m.name) : m.login === 'sup2@bank.test');
       await admin.req('PATCH', '/api/bank/team/' + hm.id, { paused: true });
@@ -1603,7 +1635,7 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       if (lfx) { const rr = await walaa.req('POST', `/api/lfiles/${lfx.id}/act`, { act: 'reused' }); ok(rr.status === 'reused' && rr.uploaded === false && /مش متغيرة عن السنة اللي فاتت/.test(rr.status_label) && !/اترفعت/.test(rr.status_label) && !rr.sup_open, 'unchanged from last year → closed, timer stops (v2.46.5 not «اترفعت» until it is shown on Nerdio)'); await sleep(300); const ru = await walaa.req('POST', `/api/lfiles/${lfx.id}/act`, { act: 'undo' }); ok(ru.status === 'new', 'undo works'); }
       // Doctor Bank: intro message editable; bulk messages by group
       await admin.req('PUT', '/api/bank/settings', { msgs: { intro: 'إحنا أكاديمية تجربة 👋' } }); ok((await admin.req('GET', '/api/bank/settings')).msgs.intro === 'إحنا أكاديمية تجربة 👋', 'intro saved');
-      tgCalls.length = 0; process.env.TG_API = `http://127.0.0.1:${TGP}`; await B2.onUpdate({ message: { message_id: 1, chat: { id: 8800, type: 'private' }, from: { id: 8800, username: 'newdoc' }, text: '/start', date: 1 } }); await sleep(50);
+      tgCalls.length = 0; process.env.TG_API = `http://127.0.0.1:${TGP}`; await B2.onUpdate({ message: { message_id: 1, chat: { id: 8800, type: 'private' }, from: { id: 8800, username: 'newdoc' }, text: '/start', date: 1 } }); await B2.onUpdate({ callback_query: { id: 'q8800', from: { id: 8800, username: 'newdoc' }, data: 'bk:p:team', message: { message_id: 1, chat: { id: 8800, type: 'private' } } } }); await sleep(50);
       const i1 = tgCalls.findIndex(c => /إحنا أكاديمية تجربة/.test(c.body.text || '')), i2 = tgCalls.findIndex(c => /اسمك/.test(c.body.text || '')); ok(i1 >= 0 && (i2 < 0 || i1 < i2), 'new applicant gets the intro first');
       const segs = (await admin.req('GET', '/api/bank/broadcast')).segments; ok(segs.find(x => x.key === 'inc').n >= 1 && segs.some(x => x.key.startsWith('step:') && x.n >= 1), 'groups with counts (incl. stopped at a step)');
       tgCalls.length = 0; const bc = await admin.req('POST', '/api/bank/broadcast', { seg: 'inc', text: 'يا دكتور {الاسم} كمّل التقديم 🙏', btn: true }); await sleep(Math.min(3000, 150 * bc.total + 300));

@@ -33,8 +33,9 @@ module.exports = function register(route) {
     const c = B.cfg(); if (!B.can(w, 'search', c)) fail(403, 'مش مسموح');
     const list = B.filtered(q, w, c).map(d => B.row(d, w, c));
     const ds = all('SELECT id, status, trt, ban FROM bank_doctors'), rated = new Set(all('SELECT DISTINCT doctor_id FROM bank_reviews').map(r => r.doctor_id));
-    const cnt = k => ds.filter(d => k === 'trt' ? d.trt : k === 'out' ? ['dec', 'inc'].includes(d.status) : k === 'none' ? d.status === 'q1' && !rated.has(d.id) : k === '' ? true : d.status === k).length;
-    const counts = Object.fromEntries(['', 'none', 'adm', 'res', 'work', 'rej', 'out', 'trt'].map(k => [k, cnt(k)]));
+    const withSmp = new Set(all('SELECT DISTINCT doctor_id FROM bank_samples').map(x => x.doctor_id)); // v2.49 «ما كمّلش بس بعت عينة»
+    const cnt = k => ds.filter(d => k === 'incs' ? d.status === 'inc' && withSmp.has(d.id) : k === 'trt' ? d.trt : k === 'out' ? ['dec', 'inc'].includes(d.status) : k === 'none' ? d.status === 'q1' && !rated.has(d.id) : k === '' ? true : d.status === k).length;
+    const counts = Object.fromEntries(['', 'none', 'adm', 'res', 'work', 'rej', 'out', 'incs', 'trt'].map(k => [k, cnt(k)]));
     const unrated = q.sub && (w.owner || w.roles.includes('admin')) ? all("SELECT id, subjects, urg FROM bank_doctors WHERE status IN ('q1','q2')").filter(d => J(d.subjects).includes(q.sub) && !d.urg).length : 0;
     return { list, counts, unrated };
   });
@@ -253,7 +254,7 @@ module.exports = function register(route) {
     if (!w.owner) fail(403, 'الأدمن الرئيسي بس');
     if (body.w) { const ww = {}; let t = 0; for (const k of ['exp', 'del', 'pre', 'snd', 'rate']) { ww[k] = Math.max(0, Number(body.w[k]) || 0); t += ww[k]; } if (t !== 100) fail(400, `مجموع الأوزان لازم يبقى 100% (دلوقتي ${t}%)`); B.setCfg('w', ww); }
     for (const k of ['t1', 't2', 'gap', 'quota', 'ded', 'reap', 'rem', 'stale', 'min_exc', 'exc']) if (body[k] != null && body[k] !== '') { const v = Number(body[k]); if (!(v >= 0)) fail(400, 'رقم غلط'); B.setCfg(k, v); }
-    if (body.msgs) { const m = {}; for (const k of ['intro', 'ok', 'wait', 'rej', 'system']) if (body.msgs[k] != null) m[k] = String(body.msgs[k]).slice(0, 3000); B.setCfg('msgs', m); }
+    if (body.msgs) { const m = {}; for (const k of ['purpose', 'nx_done', 'intro', 'ok', 'wait', 'rej', 'system']) if (body.msgs[k] != null) m[k] = String(body.msgs[k]).slice(0, 3000); B.setCfg('msgs', m); }
     if (body.perm) { const pr = {}; for (const r of ['sup', 'cs', 'admin']) if (body.perm[r]) pr[r] = Object.fromEntries(['own', 'other', 'admin', 'status', 'search', 'phones'].map(k => [k, body.perm[r][k] ? 1 : 0])); B.setCfg('perm', pr); }
     if (body.channel_id !== undefined) { try { B.setCfg('channel_id', B.normChannel(body.channel_id)); } catch (e) { fail(400, e.message); } }
     return { ok: true };

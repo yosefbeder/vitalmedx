@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS monthly(month TEXT PRIMARY KEY, data TEXT, ai TEXT, a
 `);
 const nz = a => a.map(x => (x === undefined ? null : typeof x === 'boolean' ? (x ? 1 : 0) : x));
 for (const [c, d] of [['excluded', 'INTEGER DEFAULT 0'], ['excluded_at', 'INTEGER'], ['rate', 'REAL'], ['first_course_at', 'TEXT'], ['last_paid_at', 'TEXT']]) { try { db.exec(`ALTER TABLE teachers ADD COLUMN ${c} ${d}`); } catch { /* there */ } }
-for (const [c, d] of [['await_since', 'INTEGER'], ['await_alerted', 'INTEGER DEFAULT 0'], ['id_tried', 'INTEGER DEFAULT 0'], ['added_by', 'TEXT']]) { try { db.exec(`ALTER TABLE contacts ADD COLUMN ${c} ${d}`); } catch { /* there */ } }
+for (const [c, d] of [['await_since', 'INTEGER'], ['await_alerted', 'INTEGER DEFAULT 0'], ['id_tried', 'INTEGER DEFAULT 0'], ['added_by', 'TEXT'], ['note', 'TEXT']]) { try { db.exec(`ALTER TABLE contacts ADD COLUMN ${c} ${d}`); } catch { /* there */ } }
 try { db.exec('ALTER TABLE msgs ADD COLUMN tg_msg_id INTEGER'); } catch { /* there */ }
 try { db.exec('ALTER TABLE msgs ADD COLUMN cat TEXT'); } catch { /* there */ }
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS msgs_tg ON msgs(contact_id, tg_msg_id)');
@@ -355,6 +355,16 @@ async function studentCardFor(chat, u, mode) {
   else if (mode === 'password') rows.push([{ text: '🔐 اعمل باسورد جديد', callback_data: `pw:${mk('password')}` }, { text: '❌ إلغاء', callback_data: 'no' }]);
   else rows.push([{ text: '📱 ريست جهاز', callback_data: `dr:${mk('device')}` }, { text: '🔐 باسورد جديد', callback_data: `pw:${mk('password')}` }]);
   return botSay(chat, lines.join('\n'), kb(rows));
+}
+// v2.49 a teacher who chose «عندي طلبة وعايز أأمّن محتوايا» on Nerdio Doctors (the recruitment bot): into «الجداد» + customer service told on their bot
+async function addLeadFromBot({ name, phone, note, tg }) {
+  const raw = toEn(String(phone || '')).replace(/[^\d+]/g, ''), dg = raw.replace(/\D/g, '');
+  const p = normPhone(phone) || findPhone(phone) || (dg.length >= 8 ? '+' + dg.replace(/^00/, '') : null);
+  let r; try { r = p ? addLead(name, p, 'بوت Nerdio Doctors') : { ok: false, msg: 'الرقم مش واضح' }; } catch (e) { r = { ok: false, msg: e.message }; }
+  const c = p ? all("SELECT * FROM contacts WHERE kind='lead' OR lead_stage='done'").find(x => samePhone(x.phone, p)) : null;
+  if (c && note && (r.ok || !c.note)) run('UPDATE contacts SET note=? WHERE id=?', String(note).slice(0, 400), c.id);
+  try { await toStaff(`🆕 دكتور جديد من بوت Nerdio Doctors (عنده طلبة وعايز يأمّن محتواه على Nerdio)\nالاسم: <b>${escH(name)}</b>\nالرقم: <code>${escH(p || phone || '-')}</code>${tg ? `\nتليجرام: ${escH(tg)}` : ''}${note ? `\n${escH(note)}` : ''}\n${r.ok ? 'اتسجل في «الجداد» ✓ كلّموه.' : escH(String(r.msg || '').replace(/<[^>]+>/g, ''))}`); } catch (e) { console.error('ncare toStaff', e.message); }
+  return r;
 }
 // a new teacher customer service is talking to: followed in «الجداد» until his first paid student
 function addLead(name, phone, by) {
@@ -997,6 +1007,6 @@ async function status() {
 const requests = () => all("SELECT * FROM requests WHERE status='done' ORDER BY decided_at DESC LIMIT 300");
 function setKind(id, kind) { if (!['student', 'teacher', 'lead', 'unknown'].includes(kind)) throw err('نوع غلط'); run("UPDATE contacts SET kind=?, lead_stage=CASE WHEN ?='lead' THEN COALESCE(lead_stage,'talking') ELSE lead_stage END, lead_since=CASE WHEN ?='lead' THEN COALESCE(lead_since,?) ELSE lead_since END WHERE id=?", kind, kind, kind, now(), id); return { ok: true }; }
 
-module.exports = { teacherCard, payLines, chats, linkChat, syncFolder, sendToTeacher, draftFor, ownerTask, allStatements, tasksList, closeTask, addReminder, remindersList, doneReminder, problems, runProblems, recs, recDone, suspend, restore, suspendedList, excludedList, setExcluded, setCommission, closeAccount, start, sync, status, summary, teachers, teacher, leads, addLead, delLead,
+module.exports = { addLeadFromBot, teacherCard, payLines, chats, linkChat, syncFolder, sendToTeacher, draftFor, ownerTask, allStatements, tasksList, closeTask, addReminder, remindersList, doneReminder, problems, runProblems, recs, recDone, suspend, restore, suspendedList, excludedList, setExcluded, setCommission, closeAccount, start, sync, status, summary, teachers, teacher, leads, addLead, delLead,
   waiting, doneWaiting, feedbackList, campaign, campaignPreview, requests, reports, buildMonth, analyze, prevMonth, settingsGet, settingsSet, sentLog,
   _fail: m => { throw err(m); }, TU, NX, _run: { readInbox, flushQueue, slowTick, taskTick, onBotUpdate, readDms, db }, _t: { isChat, normPhone, findPhone, parseRating, pick, variants, samePhone } };
