@@ -28,7 +28,8 @@ module.exports = function register(route) {
     let v = []; try { v = (JSON.parse(String(t || '').replace(/^```json?|```$/g, '').trim()).v || []).map(x => String(x).slice(0, 900)).slice(0, 3); } catch { v = []; }
     if (!v.length) fail(502, 'مقدرتش أكتب صيغ دلوقتي، جرّب تاني'); return { versions: v }; });
   route('GET', '/api/v244/camps/:id/replies', async ({ u, p }) => { csOk(u); const OR = require('./outreach'); OR.ensure(); const c = OR.camp(int(p.id)) || fail(404, 'الحملة مش موجودة');
-    const rows = all("SELECT name, username, reply, reply_at, reply_kind, info FROM out_msgs WHERE camp_id=? AND reply IS NOT NULL ORDER BY reply_at", c.id);
+    try { require('./camp250').ensure(); } catch { /* */ } // v2.50 the replies on Nerdio too, beside Telegram's
+    const rows = all("SELECT id, name, username, COALESCE(reply, nx_reply) reply, COALESCE(reply_at, nx_reply_at) reply_at, reply_kind, info, CASE WHEN reply IS NOT NULL THEN 'tg' ELSE 'nx' END reply_on, promise_at, stop_at FROM out_msgs WHERE camp_id=? AND (reply IS NOT NULL OR nx_reply IS NOT NULL) ORDER BY COALESCE(reply_at, nx_reply_at)", c.id);
     const mods = {}; for (const r of rows) { let k = '—'; try { k = (JSON.parse(r.info || '{}').module) || '—'; } catch { /* */ } (mods[k] ||= []).push(r); }
     return { camp: { id: c.id, kind: c.kind, title: c.title }, total: (one('SELECT COUNT(*) n FROM out_msgs WHERE camp_id=?', c.id) || {}).n || 0, replies: rows, by_module: Object.entries(mods).map(([m, xs]) => ({ module: m, n: xs.length })) }; });
   // 💰 💬 🎬 ⚙️ for the owner

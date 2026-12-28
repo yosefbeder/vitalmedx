@@ -617,16 +617,16 @@ async function renameAll(deadline, max) { let n = 0;
 async function phoneLink(deadline, max) {
   const out = { tried: 0, linked: 0 }; if (setting('cust_ph_on') === '0' || max <= 0) return out;
   const T = Date.now(), gap = Number(process.env.VMX_TGC_PH_GAP ?? 15000), named = setting('cust_tg_name') !== '0';
-  for (const c of all(`SELECT * FROM cust WHERE code IS NOT NULL AND tg_user IS NULL AND m_link=0 AND test=0 AND phone IS NOT NULL AND (ph_try IS NULL OR ph_try<?)
+  for (const c of all(`SELECT * FROM cust WHERE (code IS NOT NULL OR (nerdio_id IS NOT NULL AND COALESCE(mods,0)>0)) AND tg_user IS NULL AND m_link=0 AND test=0 AND phone IS NOT NULL AND (ph_try IS NULL OR ph_try<?)
       ORDER BY (ph_try IS NOT NULL), (COALESCE(mods,0)+COALESCE(ly_mods,0)) DESC, COALESCE(last_paid_at,0) DESC, id LIMIT ?`, T - 60 * DAY, max)) {
     if (Date.now() > deadline) break; const w = waOf(c.phone); if (!w) { run('UPDATE cust SET ph_try=? WHERE id=?', T, c.id); continue; }
     let r = null;
-    try { const np = nameParts(c), ph = w.replace(/^https:\/\/wa\.me\//, ''); r = await TU().contactName({ phone: ph, first_name: named ? np.first : (first(c.name) || c.code), last_name: named ? np.last : '', ...(noContact(null, ph) ? { keep: false } : {}) }); } // v2.47.3 🇪🇬 not left in the contacts
+    try { const np = nameParts(c), ph = w.replace(/^https:\/\/wa\.me\//, ''), f0 = (named ? np.first : (first(c.name) || c.code)) || first(c.name) || 'طالب'; r = await TU().contactName({ phone: ph, first_name: f0, last_name: (named ? np.last : '') || '', ...(noContact(null, ph) ? { keep: false } : {}) }); } // v2.47.3 🇪🇬 not left in the contacts · v2.50 a paying student with no code yet (no batch) is tried too
     catch (e) { if (e.status === 429) { out.wait = Number(e.wait) || 6 * 3600; tgWait({ status: 429, wait: out.wait }); break; } if (e.code === 'down' || e.code === 'login') break; }
     out.tried++; run('UPDATE cust SET ph_try=? WHERE id=?', Date.now(), c.id);
     const uid = r && Number(r.user_id);
     if (uid && !one('SELECT 1 x FROM cust WHERE tg_user=? AND id<>?', uid, c.id)) {
-      run("UPDATE cust SET tg_user=?, tg_by='phone', tg_at=?, tg_named=?, tg_named_at=?, updated_at=? WHERE id=?", uid, Date.now(), named ? label(c) : null, Date.now(), Date.now(), c.id);
+      run("UPDATE cust SET tg_user=?, tg_by='phone', tg_at=?, tg_named=?, tg_named_at=?, updated_at=? WHERE id=?", uid, Date.now(), named ? label(c) || null : null, Date.now(), Date.now(), c.id);
       log(c.id, 'link', null, uid, null, 'phone'); run('UPDATE tgc_chats SET cust_id=? WHERE user_id=?', c.id, uid); out.linked++; }
     // the number is another student's Telegram (two students, one phone): his name goes back to his own code
     else if (uid) { const o = one('SELECT * FROM cust WHERE tg_user=? AND id<>?', uid, c.id); if (o && named) try { await rename({ ...o, tg_named: null }); } catch { /* */ } }
@@ -1227,7 +1227,9 @@ function outcomes(T = Date.now()) {
 function scopeIds(u) { return u && u.role === 'supervisor' ? (L.batchIds(u) || []) : null; }
 const phoneOk = u => !!u && ['admin', 'cs'].includes(u.role);
 // a WhatsApp link that works: the country code in front (05… → 9665…, 01… → 201…)
-function waOf(p) { let d = digits(L.toEn(p)); if (!d) return null; if (d.startsWith('00')) d = d.slice(2); else if (/^05\d{8}$/.test(d)) d = '966' + d.slice(1); else if (/^01\d{9}$/.test(d)) d = '20' + d.slice(1); else if (/^5\d{8}$/.test(d)) d = '966' + d; return d.length >= 10 ? 'https://wa.me/' + d : null; }
+function waOf(p) { let d = digits(L.toEn(p)); if (!d) return null; if (d.startsWith('00')) d = d.slice(2); else if (/^05\d{8}$/.test(d)) d = '966' + d.slice(1); else if (/^01\d{9}$/.test(d)) d = '20' + d.slice(1); else if (/^5\d{8}$/.test(d)) d = '966' + d; else if (/^07[789]\d{7}$/.test(d)) d = '962' + d.slice(1); // v2.50 🇯🇴 a local Jordanian number
+  d = d.replace(/^(966|971|965|974|973|968|962|20|249|967|964|963|961|218|216|212|213)0(?=\d{8,10}$)/, '$1'); // v2.50 a country code with the local 0 after it («96605…», «2001…»)
+  if (/^0/.test(d)) return null; return d.length >= 10 ? 'https://wa.me/' + d : null; } // v2.50 a local number of an unknown country: not guessed
 function card(id, u) {
   const c = get(id); if (!c) return null; const b = c.batch_id ? one('SELECT id, code, batch_no FROM batches WHERE id=?', c.batch_id) : null;
   const ch = c.tg_user ? one('SELECT * FROM tgc_chats WHERE user_id=?', c.tg_user) : null;
@@ -1318,7 +1320,7 @@ function summary(u) {
   try { s.hes = hesCounts(u); } catch (e) { console.error('cust hes', e.message); }
   try { s.nm = nmList(u).length; s.nm_auto = n("SELECT COUNT(*) n FROM cust_nm WHERE status='auto'"); } catch { /* */ }
   s.inst_last = J(setting('cust_inst_last'), null);
-  s.by_phone = n(`SELECT COUNT(*) n FROM cust WHERE test=0 AND tg_by='phone'${inB}`); s.ph_left = n(`SELECT COUNT(*) n FROM cust WHERE test=0 AND code IS NOT NULL AND tg_user IS NULL AND m_link=0 AND phone IS NOT NULL AND ph_try IS NULL${inB}`); return s;
+  s.by_phone = n(`SELECT COUNT(*) n FROM cust WHERE test=0 AND tg_by='phone'${inB}`); s.ph_left = n(`SELECT COUNT(*) n FROM cust WHERE test=0 AND (code IS NOT NULL OR (nerdio_id IS NOT NULL AND COALESCE(mods,0)>0)) AND tg_user IS NULL AND m_link=0 AND phone IS NOT NULL AND ph_try IS NULL${inB}`); return s;
 }
 function recs(u, f = {}) { ensure(); const w = ['r.day=?'], a = [f.day || L.dayStr()]; if (u.role === 'coordinator') { w.push('r.owner_id=?'); a.push(u.id); } else if (u.role === 'supervisor') { const sc = scopeIds(u); w.push(`(r.owner_id=? OR c.batch_id IN (${(sc.length ? sc : [0]).join(',')}))`); a.push(u.id); }
   return all(`SELECT r.*, c.code, c.name, c.phone cph, c.tg_user ctg, c.tg_by cby, ow.name owner_name, dn.name done_name, t.name chat_name, t.username, t.phone tph FROM cust_recs r LEFT JOIN cust c ON c.id=r.cust_id LEFT JOIN users ow ON ow.id=r.owner_id LEFT JOIN users dn ON dn.id=r.done_by LEFT JOIN tgc_chats t ON t.user_id=r.user_id WHERE ${w.join(' AND ')} ORDER BY r.id`, ...a)
@@ -1502,5 +1504,5 @@ async function setRegBot(aid, token) {
   return { ok: true, username: me.result.username };
 }
 
-module.exports = { rescanTyped, linkTyped, readMembers, memberLink, memEnsure, nmAsk, nmSendTick, nmAnswered, nmText, codesIn, leadersReset, recsWeek, weeklyRecs, leadersIdleList, leadersIdle, nextList, nextTell, NEXT_MSG, egyClean, fbStudent, hesitant, hesCounts, HES_L, nameLink, nmList, nmDecide, nmKb, nmNotify, instAuto, isLeader, goneC, linkOf, parseChat, sk, tokEq, linkScan, regRules, regMatch, cutU, ST, stateRows, stateCounts, isTest, ownAcc, ownMark, unpaidX, toFeedback, fbKind, setBan, setLink2, unlink2, addLink2, stateReset: () => { curC.at = 0; nrC.at = 0; }, fname, stateOf, nameParts, batchGuess, regHook, phoneLink, hourTick, yearPlan, newYear, yearHint, reclass, ofNerdioUser, ensure, prefill, setBatchNo, nextCode, assignCode, setCode, setName, setBatch, makeCode, setLink, upsertStudent, syncStudents, fromNerdio, syncChats, linkAll, classify, processChat, settle, readChats, rename, renameAll, aiPass, kick, syncAll, tick, state,
+module.exports = { waOf, rescanTyped, linkTyped, readMembers, memberLink, memEnsure, nmAsk, nmSendTick, nmAnswered, nmText, codesIn, leadersReset, recsWeek, weeklyRecs, leadersIdleList, leadersIdle, nextList, nextTell, NEXT_MSG, egyClean, fbStudent, hesitant, hesCounts, HES_L, nameLink, nmList, nmDecide, nmKb, nmNotify, instAuto, isLeader, goneC, linkOf, parseChat, sk, tokEq, linkScan, regRules, regMatch, cutU, ST, stateRows, stateCounts, isTest, ownAcc, ownMark, unpaidX, toFeedback, fbKind, setBan, setLink2, unlink2, addLink2, stateReset: () => { curC.at = 0; nrC.at = 0; }, fname, stateOf, nameParts, batchGuess, regHook, phoneLink, hourTick, yearPlan, newYear, yearHint, reclass, ofNerdioUser, ensure, prefill, setBatchNo, nextCode, assignCode, setCode, setName, setBatch, makeCode, setLink, upsertStudent, syncStudents, fromNerdio, syncChats, linkAll, classify, processChat, settle, readChats, rename, renameAll, aiPass, kick, syncAll, tick, state,
   buildRecs, recsMorning, recsRound, recsNow, recWrong, recheckWaiting, closer, chatLink, sendRec, sendDigest, refreshDigest, digestText, recOpen, recDecide, outcomes, card, search, list, file, issues, setIssue, insights, tgStats, summary, recs, chatsUnlinked, reportText, settings, saveSettings, importHistory, regBotOf, regUpdate, setRegBot, label, loyal, REC_L, CAT_L, TOPIC_L, running };

@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.49.0';
+const VERSION = '2.50.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -357,16 +357,24 @@ route('POST', '/api/doctors/:id/queue', async ({ u, body, p }) => {
   audit(u.id, 'doctor_queue', { doctor: did, order: ids });
   return { ok: true, changed: after !== before, notified };
 });
+// v2.50 what each person SEES of his place: real + the manager's shift + (doctors) the places his lateness cost him; every number once (the made-up competitors count as people)
+function shownRanks(role, m, list, joint) {
+  const RP = require('./rankpen');
+  if (joint) { const sh = jointShift(role), of = Math.max(list.length + fakeExtra(sh, list.length), list.length + sh.shift);
+    return { of, map: RP.shownList(list.map(x => ({ key: `${x.aid}:${x.id}`, rank: x.rank, aid: x.aid, id: x.id })), sh.shift, of, r => (role === 'doctor' ? D.withAcademy(r.aid, () => RP.placesOf(r.id)) : 0)) }; }
+  let sh = {}; try { sh = JSON.parse(setting('rank_shift') || '{}')[role] || {}; } catch {}
+  const shift = Math.max(0, Number(sh.shift) || 0), of = Math.max(list.length + fakeExtra(sh, list.length), list.length + shift);
+  return { of, map: RP.shownList(list.map(x => ({ key: String(x.id), rank: x.rank })), shift, of, r => (role === 'doctor' ? RP.placesOf(Number(r.key)) : 0)) };
+}
 route('GET', '/api/myrank', async ({ u }) => {
   if (u.role === 'admin') return { rank: null };
   const m = L.dayStr().slice(0, 7);
-  if (jointRoles()[u.role]) { const all_ = jointRankings(m, u.role), me = all_.find(x => x.aid === D.aid() && x.id === u.id), sh = jointShift(u.role), of = all_.length + fakeExtra(sh, all_.length);
-    return { month: m, rank: me ? Math.min(me.rank + sh.shift, of) : null, of, score: me ? me.score : null, joint: true }; }
+  if (jointRoles()[u.role]) { const all_ = jointRankings(m, u.role), me = all_.find(x => x.aid === D.aid() && x.id === u.id), sr = shownRanks(u.role, m, all_, true);
+    return { month: m, rank: me ? sr.map.get(`${D.aid()}:${u.id}`) : null, of: sr.of, score: me ? me.score : null, joint: true }; }
   const list = rankings(m)[u.role] || [], me = list.find(x => x.id === u.id);
   // what staff see: the manager can push everyone down N places and show a bigger field (real ranking stays on the ranking page)
-  let sh = {}; try { sh = JSON.parse(setting('rank_shift') || '{}')[u.role] || {}; } catch {}
-  const shift = Math.max(0, Number(sh.shift) || 0), of = list.length + fakeExtra(sh, list.length);
-  return { month: m, rank: me ? Math.min(me.rank + shift, of) : null, of, score: me ? me.score : null };
+  const sr = shownRanks(u.role, m, list, false);
+  return { month: m, rank: me ? sr.map.get(String(u.id)) : null, of: sr.of, score: me ? me.score : null };
 });
 
 /* lectures */
@@ -468,7 +476,7 @@ const LD = require('./leaders');
 const ldSee = u => ['admin', 'supervisor', 'coordinator', 'cs'].includes(u.role);
 const ldErr = async fn => { try { return await fn(); } catch (e) { if (e.status) fail(e.status, e.message); throw e; } };
 const ldBatchOk = (u, bid) => { const ids = L.batchIds(u); return !ids || ids.includes(Number(bid)); };
-route('GET', '/api/lfiles', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return { rows: LD.list(u, q), cfg: LD.cfg(), types: LD.TYPES, notes: LD.NOTE_KINDS, can_act: ['admin', 'supervisor', 'coordinator'].includes(u.role) }; });
+route('GET', '/api/lfiles', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return { edit_mode: (() => { try { return require('./autocoord').editMode(); } catch { return 'auto'; } })(), rows: LD.list(u, q), cfg: LD.cfg(), types: LD.TYPES, notes: LD.NOTE_KINDS, can_act: ['admin', 'supervisor', 'coordinator'].includes(u.role) }; });
 route('GET', '/api/lfiles/stats', async ({ u, q }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return LD.stats(u, Number(q.days) || 30); });
 route('GET', '/api/lfiles/search', async ({ u, q }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return LD.search(u, q); });
 route('POST', '/api/lfiles/ai-search', async ({ u, body }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return ldErr(() => LD.aiSearch(u, body)); });
@@ -735,7 +743,11 @@ route('PATCH', '/api/tickets/:id', async ({ u, body, p }) => {
     case 'set_reply': if (!coordOk) fail(403, 'مش مسموح'); run('UPDATE tickets SET reply=?, reply_at=COALESCE(reply_at,?) WHERE id=?', req1(str(body.reply), 'الرد'), n, t.id); if (t.kind === 'question' && !t.returned_at) await bot.afterDoctorReply(one('SELECT * FROM tickets WHERE id=?', t.id)); break;
     case 'return': if (!coordOk || !t.reply_at) fail(400, 'لسه الدكتور مارد'); run('UPDATE tickets SET returned_at=?, returned_by=? WHERE id=? AND returned_at IS NULL', n, u.id, t.id); if (!t.returned_at) await bot.notifyCsReturn(one('SELECT * FROM tickets WHERE id=?', t.id)); break;
     case 'deliver': if (!csOk || !t.returned_at) fail(400, 'الرد لسه مارجعش'); run('UPDATE tickets SET delivered_at=?, delivered_by=?, closed_at=? WHERE id=?', n, u.id, n, t.id); break;
-    case 'delete': if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح'); audit(u.id, 'ticket_delete', { id: t.id }); for (const f of [t.att_path, t.reply_path]) if (f) fs.rmSync(f, { force: true }); run('DELETE FROM tickets WHERE id=?', t.id); break;
+    case 'delete': { // v2.50 customer service deletes a question the student doesn't need any more («خلاص فهمت»): gone from the doctor / follower / supervisor, nothing counted late
+      if (!['admin', 'supervisor', 'cs'].includes(u.role)) fail(403, 'مش مسموح'); if (u.role === 'cs' && t.reply_at) fail(400, 'اترد عليه خلاص، فمش بيتمسح. تقدر تقفله');
+      audit(u.id, 'ticket_delete', { id: t.id, by_role: u.role }); if (!t.reply_at && !t.closed_at) await bot.ticketCancelled(t).catch(e => console.error('ticket cancelled', e.message));
+      for (const f of [t.att_path, t.reply_path]) if (f) fs.rmSync(f, { force: true }); run('DELETE FROM ticket_parts WHERE ticket_id=?', t.id); try { run('DELETE FROM reply_pending WHERE ticket_id=?', t.id); } catch { /* no pending replies */ }
+      run('DELETE FROM tickets WHERE id=?', t.id); try { await require('./threads').touchTicket({ ...t, closed_at: Date.now() }); } catch { /* */ } break; }
     case 'priority': if (!(coordOk || csOk)) fail(403, 'مش مسموح'); run('UPDATE tickets SET priority=? WHERE id=?', PRI(body.priority), t.id); break;
     case 'due': if (!(coordOk || csOk)) fail(403, 'مش مسموح'); run('UPDATE tickets SET due_at=? WHERE id=?', dueFrom(body), t.id); break;
     case 'forward': {
@@ -1175,6 +1187,9 @@ route('GET', '/api/rankings', async ({ u, q }) => {
     for (const x of lists[role]) { x.joint_rank = pos[x.id] ?? null; x.joint_of = all_.length; }
   }
   const roles = L.coordScoresOn() ? RANK_ROLES : Object.fromEntries(Object.entries(RANK_ROLES).filter(([k]) => k !== 'coordinator'));
+  // v2.50 beside the real place: the place the person sees, and (doctors) how many places his lateness cost him
+  const pv = (() => { try { return require('./rankpen').view(); } catch { return {}; } })();
+  for (const role of Object.keys(lists)) { try { const jt = !!J[role], sr = shownRanks(role, m, jt ? jointRankings(m, role) : lists[role], jt), of = sr.of; for (const x of lists[role]) { x.shown = sr.map.get(jt ? `${D.aid()}:${x.id}` : String(x.id)) ?? null; x.shown_of = of; if (role === 'doctor' && pv[x.id]) { x.pen_places = pv[x.id].places; x.pen_streak = pv[x.id].streak; x.pen_log = pv[x.id].log; } } } catch (e) { console.error('shown ranks', e.message); } }
   return { month: m, roles, lists, joint_on: J, joint: u.owner_id ? joint : undefined, joint_shift: u.owner_id ? pget('joint_shift', {}) : undefined, academies: u.owner_id ? D.academies().map(a => a.name) : undefined };
 });
 route('PUT', '/api/rankings/joint', async ({ u, body }) => {
@@ -1351,7 +1366,7 @@ const needOwner = u => { if (!u.owner_id) fail(403, 'مالك المنصة بس'
 route('GET', '/api/academies', async ({ u }) => {
   needOwner(u);
   return D.academies(true).map(a => ({ id: a.id, name: a.name, active: a.active, created_at: a.created_at, current: a.id === D.aid(), bot: a.bot_username || null,
-    ...D.withAcademy(a.id, () => ({ theme: setting('theme') || 'navy', users: one("SELECT COUNT(*) n FROM users WHERE active=1 AND owner_id IS NULL").n, managers: all("SELECT name, email FROM users WHERE role='admin' AND owner_id IS NULL AND active=1"), batches: one('SELECT COUNT(*) n FROM batches').n, lectures: one('SELECT COUNT(*) n FROM lectures').n })) }));
+    ...D.withAcademy(a.id, () => ({ theme: setting('theme') || 'navy', edit_mode: ['auto', 'manual', 'both'].includes(setting('file_edit_mode')) ? setting('file_edit_mode') : 'auto', users: one("SELECT COUNT(*) n FROM users WHERE active=1 AND owner_id IS NULL").n, managers: all("SELECT name, email FROM users WHERE role='admin' AND owner_id IS NULL AND active=1"), batches: one('SELECT COUNT(*) n FROM batches').n, lectures: one('SELECT COUNT(*) n FROM lectures').n })) }));
 });
 route('POST', '/api/academies', async ({ u, body }) => {
   needOwner(u);
@@ -1375,6 +1390,8 @@ route('PATCH', '/api/academies/:id', async ({ u, body, p }) => {
   if ('active' in body) { const on = int(body.active) ? 1 : 0; if (!on && D.academies().filter(x => x.id !== a.id).length === 0) fail(400, 'لازم تفضل أكاديمية واحدة شغالة على الأقل'); D.core.prepare('UPDATE academies SET active=? WHERE id=?').run(on, a.id); }
   if ('bot_token' in body) await setAcademyBot(a, String(body.bot_token || '').trim());
   if ('theme' in body) { if (!THEMES.includes(body.theme)) fail(400, 'اللون غلط'); D.withAcademy(a.id, () => run("INSERT INTO settings(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.theme)); }
+  // v2.50 how the academy's files are edited before the doctor (platform owner only)
+  if ('edit_mode' in body) { if (!['auto', 'manual', 'both'].includes(body.edit_mode)) fail(400, 'اختار: تلقائي أو يدوي أو الاتنين'); D.withAcademy(a.id, () => run("INSERT INTO settings(key,value) VALUES('file_edit_mode',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.edit_mode)); D.audit && D.audit(u.id, 'academy_edit_mode', { academy: a.id, mode: body.edit_mode }); }
   return { ok: true };
 });
 // connect an academy to its own Telegram bot (or back to the main bot when token is empty)

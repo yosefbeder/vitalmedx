@@ -32,10 +32,10 @@ module.exports = function register(route) {
   R('GET', '/api/bank/doctors', async ({ w, q }) => {
     const c = B.cfg(); if (!B.can(w, 'search', c)) fail(403, 'مش مسموح');
     const list = B.filtered(q, w, c).map(d => B.row(d, w, c));
-    const ds = all('SELECT id, status, trt, ban FROM bank_doctors'), rated = new Set(all('SELECT DISTINCT doctor_id FROM bank_reviews').map(r => r.doctor_id));
+    const ds = all('SELECT id, status, trt, ban, adm_pct FROM bank_doctors'), rated = new Set(all('SELECT DISTINCT doctor_id FROM bank_reviews').map(r => r.doctor_id));
     const withSmp = new Set(all('SELECT DISTINCT doctor_id FROM bank_samples').map(x => x.doctor_id)); // v2.49 «ما كمّلش بس بعت عينة»
-    const cnt = k => ds.filter(d => k === 'incs' ? d.status === 'inc' && withSmp.has(d.id) : k === 'trt' ? d.trt : k === 'out' ? ['dec', 'inc'].includes(d.status) : k === 'none' ? d.status === 'q1' && !rated.has(d.id) : k === '' ? true : d.status === k).length;
-    const counts = Object.fromEntries(['', 'none', 'adm', 'res', 'work', 'rej', 'out', 'incs', 'trt'].map(k => [k, cnt(k)]));
+    const cnt = k => ds.filter(d => k === 'incs' ? d.status === 'inc' && withSmp.has(d.id) : k === 'trt' ? d.trt : k === 'out' ? ['dec', 'inc'].includes(d.status) : k === 'decr' ? d.status === 'dec' && B.scoreOf(d) != null : k === 'none' ? d.status === 'q1' && !rated.has(d.id) : k === '' ? true : d.status === k).length;
+    const counts = Object.fromEntries(['', 'none', 'adm', 'res', 'work', 'rej', 'out', 'decr', 'incs', 'trt'].map(k => [k, cnt(k)]));
     const unrated = q.sub && (w.owner || w.roles.includes('admin')) ? all("SELECT id, subjects, urg FROM bank_doctors WHERE status IN ('q1','q2')").filter(d => J(d.subjects).includes(q.sub) && !d.urg).length : 0;
     return { list, counts, unrated };
   });
@@ -53,6 +53,9 @@ module.exports = function register(route) {
       if (st === 'dec') { const t = str(body.dec_text, 500); if (!t) fail(400, 'اكتب سبب رفض الدكتور الأول'); run('UPDATE bank_doctors SET dec_cat=?, dec_text=? WHERE id=?', B.OC.includes(body.dec_cat) ? body.dec_cat : 'حاجة تانية', t, d.id); }
       if (st !== d.status) B.setStatus(d, st, w.name);
     }
+    if ('adm_pct' in body) { // v2.50 the admin's own % = the doctor's final score (the supervisors' stay beside it)
+      const v = body.adm_pct === '' || body.adm_pct == null ? null : Math.round(Number(body.adm_pct)); if (v != null && !(v >= 0 && v <= 100)) fail(400, 'النسبة من 0 لـ 100');
+      run('UPDATE bank_doctors SET adm_pct=?, adm_by=?, adm_at=?, adm_note=? WHERE id=?', v, v == null ? null : w.name, v == null ? null : Date.now(), v == null ? null : str(body.adm_note, 500) || null, d.id); B.audit(d.id, v == null ? `${w.name}: شال نسبة الأدمن` : `${w.name}: نسبة الأدمن ${v}%`); }
     for (const k of ['trt', 'ban', 'urg']) if (body[k] != null) { run(`UPDATE bank_doctors SET ${k}=? WHERE id=?`, body[k] ? 1 : 0, d.id); B.audit(d.id, `${w.name}: ${({ trt: 'الخونة 🐍', ban: 'الحظر', urg: 'الاستعجال' })[k]} ${body[k] ? 'اتفعّل' : 'اتشال'}`); }
     if (body.dismiss_sample) run('UPDATE bank_doctors SET new_sample_at=NULL WHERE id=?', d.id);
     return B.row(doc(d.id), w, B.cfg(), { full: true });
@@ -139,7 +142,7 @@ module.exports = function register(route) {
     const v = String(q.view || ''), adminish = w.owner || w.roles.includes('admin');
     // a supervisor sees his own queue; an admin who also rates sees his own by default and can switch views
     if (w.roles.includes('sup') && (!adminish || v === 'mine' || (!v && !w.owner))) {
-      const list = all("SELECT d.*, a.round FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND d.status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round) ORDER BY d.urg DESC, a.at", w.id)
+      const list = all("SELECT d.*, a.round FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND COALESCE(d.eval_st,d.status) IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round) ORDER BY d.urg DESC, a.at", w.id)
         .map(d => ({ ...B.row(d, { ...w, roles: ['sup'] }, c), round: d.round }));
       const y = L.dayStr(Date.now() - L.DAY), yN = one('SELECT COUNT(*) n FROM bank_reviews WHERE member_id=? AND created_at>=? AND created_at<?', w.id, L.dayStart(Date.now() - L.DAY), L.dayStart()).n;
       const why = one('SELECT 1 FROM bank_late WHERE member_id=? AND day=?', w.id, y);
@@ -147,10 +150,10 @@ module.exports = function register(route) {
     }
     needAny(w, 'admin');
     const sups = all('SELECT id, name, paused, roles, active FROM bank_members').filter(m => B.J(m.roles).includes('sup')).map(m => ({ id: m.id, name: m.name, paused: !!m.paused, active: !!m.active }));
-    const pend = mid => all(`SELECT d.id, d.name, d.subjects, d.urg, a.round, a.at, a.member_id FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE ${mid ? 'a.member_id=? AND ' : ''}d.status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round) ORDER BY d.urg DESC, a.at`, ...(mid ? [mid] : []))
+    const pend = mid => all(`SELECT d.id, d.name, d.subjects, d.urg, a.round, a.at, a.member_id FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE ${mid ? 'a.member_id=? AND ' : ''}COALESCE(d.eval_st,d.status) IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round) ORDER BY d.urg DESC, a.at`, ...(mid ? [mid] : []))
       .map(x => ({ id: x.id, name: x.name, subjects: B.J(x.subjects), urg: !!x.urg, round: x.round, since: x.at, hours: Math.round((Date.now() - x.at) / L.H), member_id: x.member_id }));
     if (v === 'sups') {
-      const P = pend(0), unassigned = all("SELECT id, name, subjects, status FROM bank_doctors d WHERE status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_assign a WHERE a.doctor_id=d.id AND a.round=(CASE d.status WHEN 'q1' THEN 1 ELSE 2 END))").map(d => ({ id: d.id, name: d.name, subjects: B.J(d.subjects), round: d.status === 'q1' ? 1 : 2 }));
+      const P = pend(0), unassigned = all("SELECT id, name, subjects, status FROM bank_doctors d WHERE COALESCE(d.eval_st,d.status) IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_assign a WHERE a.doctor_id=d.id AND a.round=(CASE COALESCE(d.eval_st,d.status) WHEN 'q1' THEN 1 ELSE 2 END))").map(d => ({ id: d.id, name: d.name, subjects: B.J(d.subjects), round: d.status === 'q1' ? 1 : 2 }));
       return { mode: 'sups', sups, groups: sups.map(s => ({ ...s, list: P.filter(x => x.member_id === s.id), today: one('SELECT COUNT(*) n FROM bank_reviews WHERE member_id=? AND created_at>=?', s.id, L.dayStart()).n })).filter(g => g.active || g.list.length), unassigned, stale_h: B.cfg().stale };
     }
     if (/^sup:\d+$/.test(v)) {
@@ -161,7 +164,8 @@ module.exports = function register(route) {
   });
   R('POST', '/api/bank/doctors/:id/review', async ({ w, p, body }) => {
     const c = B.cfg(), d = doc(p.id);
-    const a = one('SELECT * FROM bank_assign WHERE doctor_id=? AND member_id=? AND round=?', d.id, w.id, d.status === 'q1' ? 1 : d.status === 'q2' ? 2 : 0) || fail(403, 'الطلب ده مش عندك');
+    const est = d.eval_st || d.status; // v2.50 a doctor who said no himself is evaluated too (eval_st)
+    const a = one('SELECT * FROM bank_assign WHERE doctor_id=? AND member_id=? AND round=?', d.id, w.id, est === 'q1' ? 1 : est === 'q2' ? 2 : 0) || fail(403, 'الطلب ده مش عندك');
     if (one('SELECT 1 FROM bank_reviews WHERE doctor_id=? AND round=?', d.id, a.round)) fail(400, 'اتقيّم قبل كده');
     if (one('SELECT 1 FROM bank_reviews WHERE doctor_id=? AND member_id=?', d.id, w.id)) fail(400, 'إنت قيّمت الدكتور ده قبل كده');
     const sc = {}; for (const [k] of B.CRIT) { const v = Number(body.scores && body.scores[k]); if (!(v >= 1 && v <= 10)) fail(400, 'كل المعايير لازم تتقيّم من 1 لـ 10'); sc[k] = Math.round(v); }
@@ -171,6 +175,10 @@ module.exports = function register(route) {
     run('INSERT INTO bank_reviews(doctor_id,round,member_id,scores,suggested,final,note,created_at) VALUES(?,?,?,?,?,?,?,?)', d.id, a.round, w.id, JSON.stringify(sc), sug, fin, fin !== sug ? note : null, Date.now());
     run('UPDATE bank_doctors SET urg=0 WHERE id=?', d.id);
     B.audit(d.id, `${w.name} قيّم التقييم ${a.round === 1 ? 'الأول' : 'التاني'}`);
+    if (d.status === 'dec') { // v2.50 he said no himself: the evaluation only records how good he is (nothing sent to him, his state stays)
+      const e2 = a.round === 1 ? (fin < c.t1 ? 'done' : 'q2') : 'done'; run('UPDATE bank_doctors SET eval_st=? WHERE id=?', e2, d.id); if (e2 === 'q2') B.assign(d.id, 2);
+      { const f2 = B.final(B.reviews(d.id)); if (e2 === 'done' && f2 != null && f2 >= c.exc) B.notifyDecHigh(doc(d.id), f2); } // v2.50 excellent but said no: talk to him
+      return { ok: true, status: 'dec', status_label: B.ST.dec, final: B.final(B.reviews(d.id)), suggested: sug, eval: e2 }; }
     let st;
     if (a.round === 1) st = fin < c.t1 ? 'rej' : 'q2';
     else { const f = B.final(B.reviews(d.id)); st = f >= c.t2 ? 'adm' : 'rej'; }

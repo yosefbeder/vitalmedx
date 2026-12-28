@@ -59,12 +59,23 @@ const lastPaid = e => { const v = (e.payments || []).filter(p => p && p.status =
 // v2.47.1 Nerdio's enrollment has no date of its own: its first confirmed payment, else any payment, else its first installment
 function firstAt(e) { const ps = (e.payments || []).filter(p => p && p.createdAt), t = xs => { const v = xs.map(p => Date.parse(p.createdAt)).filter(Boolean); return v.length ? Math.min(...v) : null; };
   return t(ps.filter(p => p.status === 'CONFIRMED')) || t(ps) || (() => { const v = (e.installments || []).map(dueOf).filter(Boolean); return v.length ? Math.min(...v) : null; })(); }
+// v2.50 the unpaid installments of one enrollment: {d: its day, a: amount, late}. A bundle's installments carry no amount: what's left ÷ how many are left
+function unpaidOf(e, T = Date.now()) {
+  const xs = instOf(e).filter(i => i && !instPaid(i) && !/^(CANCEL|VOID|WAIVE|FORGIV)/i.test(String(i.status || '')) && dueOf(i)), bundle = !!(e.bundlePurchase || e.bundlePurchaseId);
+  const per = bundle && xs.length ? Math.round((e.remainingAmountCent || 0) / xs.length) : 0;
+  return xs.map(i => ({ d: dueOf(i), a: bundle ? per : (i.amountCent || 0), late: instLate(i, T) }));
+}
+// v2.50 his paid installments: the day each was due and the day it was paid (the installment's payment, found among the enrollment's payments)
+function paidHist(e) {
+  const pays = new Map([...(e.payments || []), ...((e.bundlePurchase && e.bundlePurchase.payments) || [])].filter(p => p && p.id).map(p => [p.id, p]));
+  return instOf(e).filter(i => i && instPaid(i) && dueOf(i)).map(i => { const p = i.payment && pays.get(i.payment.id), at = p ? Date.parse(p.createdAt || p.updatedAt || '') || null : Date.parse(i.paidAt || '') || null; return at ? { d: dueOf(i), p: at } : null; }).filter(Boolean);
+}
 function studentOf(u, author) {
   if (author) u = { ...u, enrollments: (u.enrollments || []).filter(e => !e.course || !e.course.author || !e.course.author.id || e.course.author.id === author) }; // v2.44 another author's course never counts
   const T = Date.now(), lateOf = e => (freeOf(e) ? [] : instOf(e).filter(i => instLate(i, T)));
   const enr = (u.enrollments || []).map(e => ({ id: e.id, course: e.courseId, title: (e.course || {}).title || '', paid: e.amountPaidCent || 0, total: e.totalAmountCent || 0, free: !!e.isFree || !!e.forgivenAt || !!(e.bundlePurchase && e.bundlePurchase.isFree), remaining: e.remainingAmountCent || 0, expired: !!e.isExpired,
     overdue: lateOf(e).length > 0, odn: lateOf(e).length, since: Math.min(...lateOf(e).map(dueOf).filter(Boolean), Infinity),
-    bundle: e.bundlePurchaseId || null, at: Date.parse(e.createdAt || e.enrolledAt || '') || firstAt(e), lp: lastPaid(e), cur: e.currency || null,
+    bundle: e.bundlePurchaseId || null, at: Date.parse(e.createdAt || e.enrolledAt || '') || firstAt(e), lp: lastPaid(e), cur: e.currency || null, ins: freeOf(e) ? [] : unpaidOf(e, T), hist: freeOf(e) ? [] : paidHist(e), // v2.50 how he paid before (🟢 / 🟡 / 🔴) // v2.50 each unpaid installment (its day + amount) for «حملات التحصيل»
     // v2.47.3 each confirmed payment (its own currency, and Nerdio's EGP) — «🏛 بنك الجامعات» without a sheet
     pays: (e.payments || []).filter(p => p && p.status === 'CONFIRMED' && p.createdAt).map(p => ({ a: p.originalAmountCent ?? p.amountCent ?? 0, egp: p.originalCurrency ? p.amountCent || 0 : (e.currency === 'EGP' ? p.amountCent || 0 : null), at: Date.parse(p.createdAt) || null })) })); // v2.47 a bundle's money is on every course of it: counted once (see once())
   const once = (f) => { const seen = new Set(); return enr.reduce((a, e) => { if (e.bundle) { if (seen.has(e.bundle)) return a; seen.add(e.bundle); } return a + f(e); }, 0); };
@@ -87,6 +98,7 @@ function modulePairs() {
 // and the account keeps showing them by their code («KF226-014 محمد») when a phone has to be used
 function linkMap() { try { const C = require('./customers'); C.ensure(); return new Map(all('SELECT *, (tg_user IN (SELECT user_id FROM tgc_chats) OR tg_by IN (\'phone\',\'bot\')) chat FROM cust WHERE nerdio_id IS NOT NULL').map(c => [c.nerdio_id, { tg: c.tg_user, chat: !!c.chat, label: c.code ? C.label(c) : null, ban: !!c.ban, batch: c.batch_id || null }])); } catch { return new Map(); } } // v2.47.1 the whole row: his name carries his state; ⛔ students get no group messages
 async function audience(kind, f = {}) {
+  if (kind === 'collect' || kind === 'subs') return require('./camp250').audience(kind, f); // v2.50 «حملات الطلبة»
   // v2.47.1 «📊 حالة العملاء»: a message to the students of one mark (or several), whoever we know (Nerdio's or the registration bot's)
   // v2.47.3 🤔 the hesitant (🔗 got the link / 💰 asked the price, didn't subscribe): by their chat on the academy account, known students or not
   if ((kind === 'custom' || kind === 'feedback') && f.hes) { const C = require('./customers');
@@ -132,7 +144,7 @@ const ASK = {
 const BYE = ['', 'شكرًا لحضرتك.', 'مع خالص التحية.', 'في انتظار رد حضرتك.', 'بالتوفيق دائمًا.', 'تحياتنا.'];
 function compose(kind, m, camp, r, last) {
   const a = setting('file_brand') || setting('brand') || '', n = first(m.name) || 'دكتور', inf = J(m.info);
-  if (kind === 'custom' || kind === 'feedback') { const t = String(camp.message || '').replace(/\{name\}|\{n\}/g, n); return t; }
+  if (kind === 'custom' || kind === 'feedback' || kind === 'collect' || kind === 'subs') return require('./camp250').fill(camp.message, m); // v2.50 {name} {amount} {total} {module} {due}
   for (let i = 0; i < 6; i++) {
     const x = inf.amount ? ` (${inf.amount})` : '';
     const parts = [pick(HI, r).replace('{n}', n), pick(BODY[kind], r).replace('{a}', a || 'الأكاديمية').replace('{x}', x).replace('{p}', inf.prev || 'الموديول اللي فات').replace('{c}', inf.cur || 'الموديول الحالي'), pick(ASK[kind], r)];
@@ -145,39 +157,47 @@ function compose(kind, m, camp, r, last) {
 }
 
 /* ---------------- campaigns ---------------- */
-const KIND_L = { overdue: 'الأقساط المتأخرة', winback: 'ما جددوش في الموديول الحالي', custom: 'رسالة مخصوصة', feedback: 'رأي الطلبة (فيدباك)' };
+const KIND_L = { overdue: 'الأقساط المتأخرة', winback: 'ما جددوش في الموديول الحالي', custom: 'رسالة مخصوصة', feedback: 'رأي الطلبة (فيدباك)', collect: 'حملة تحصيل', subs: 'حملة اشتراكات' };
 // v2.41 how long before the same student can get the same kind again: «didn't renew» at least 2 weeks (settable, never less)
-const gapDays = kind => kind === 'winback' ? Math.max(14, Number(setting('out_wb_days') || 14)) : kind === 'overdue' ? Math.max(1, Number(setting('out_od_days') || 3)) : 1;
+const gapDays = kind => kind === 'winback' ? Math.max(14, Number(setting('out_wb_days') || 14)) : kind === 'overdue' ? Math.max(1, Number(setting('out_od_days') || 3)) : 1; // v2.50 «تحصيل» / «اشتراكات»: not twice the same day
 const recent = kind => new Set(all("SELECT student FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE c.kind=? AND (m.sent_at>? OR (m.status='queued' AND c.status IN ('running','paused')))", kind, Date.now() - gapDays(kind) * 86400e3).map(x => x.student));
 async function preview(kind, f = {}) {
-  ensure(); const aud = await audience(kind, f), reach = aud.filter(s => s.username || s.phone || s.tg_chat), r = rng(Date.now());
+  ensure(); const C2 = require('./camp250'); C2.ensure(); const ch = C2.chOf(f), stops = C2.stopSet(), aud = (await audience(kind, f)).filter(s => !stops.has(String(s.id))), reach = aud.filter(s => C2.reachable(s, ch)), r = rng(Date.now());
   const dup = recent(kind);
   const fresh = reach.filter(s => !dup.has(s.id));
-  return { kind, label: KIND_L[kind], gap_days: gapDays(kind), total: aud.length, reachable: reach.length, no_contact: aud.length - reach.length, recent: reach.length - fresh.length, will_send: fresh.length,
-    sample: fresh.slice(0, 3).map(s => compose(kind, { name: s.name, info: JSON.stringify(s.info) }, { message: f.message, offer: cfg().offer }, r)), names: fresh.slice(0, 30).map(s => s.name) };
+  const ov = C2.overview(kind, aud, f, dup); // v2.50 the whole picture first: how many, the money we aim at, what they owe in all, per batch, every student
+  return { kind, label: KIND_L[kind], gap_days: gapDays(kind), total: aud.length, reachable: reach.length, no_contact: aud.length - reach.length, recent: reach.length - fresh.length, will_send: fresh.length, channels: ch,
+    sample: fresh.slice(0, 3).map(s => compose(kind, { name: s.name, info: JSON.stringify(s.info) }, { message: f.message, offer: cfg().offer }, r)), names: fresh.slice(0, 30).map(s => s.name), ...ov };
 }
 async function create(u, kind, f = {}) {
-  ensure(); if ((kind === 'custom' || kind === 'feedback') && !String(f.message || '').trim()) throw err('اكتب الرسالة');
-  if (!await TU.ready()) throw err('حساب تليجرام الأكاديمية مش متسجل دخول. ادخل عليه من الإعدادات الأول');
-  const aud = await audience(kind, f), dup = recent(kind);
-  const T = Date.now(), id = Number(run('INSERT INTO out_camps(kind,title,message,offer,filter,status,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)', kind, f.title || KIND_L[kind], kind === 'custom' || kind === 'feedback' ? String(f.message).slice(0, 3000) : null, kind === 'winback' ? (f.offer ?? cfg().offer) || null : null, JSON.stringify(f), 'running', u ? u.id : null, T).lastInsertRowid);
-  let n = 0, nc = 0; for (const s of aud) { if (dup.has(s.id)) continue; const reach = s.username || s.phone || s.tg_chat; if (!reach) nc++;
-    run('INSERT INTO out_msgs(camp_id,student,name,username,phone,info,status,to_user,to_name) VALUES(?,?,?,?,?,?,?,?,?)', id, s.id, s.name || null, s.username || null, s.phone || null, JSON.stringify(s.info || {}), reach ? 'queued' : 'no_tg', s.tg_link || null, s.tg_label || null); n++; }
-  D.audit && u && D.audit(u.id, 'outreach_create', { id, kind, n });
-  return { id, queued: n - nc, no_contact: nc };
+  ensure(); const C2 = require('./camp250'); C2.ensure(); const ch = C2.chOf(f);
+  if ((kind === 'custom' || kind === 'feedback' || kind === 'collect' || kind === 'subs') && !String(f.message || '').trim()) throw err('اكتب الرسالة');
+  if (ch.includes('tg') && !ch.includes('nx') && !await TU.ready()) throw err('حساب تليجرام الأكاديمية مش متسجل دخول. ادخل عليه من الإعدادات الأول');
+  if (ch.includes('nx') && !require('./nerdiomcp').connected()) throw err('نيرديو مش مربوط للأكاديمية دي');
+  const stops = C2.stopSet(), aud = (await audience(kind, f)).filter(s => !stops.has(String(s.id))), dup = recent(kind), att = f.att ? C2.attOf(f.att) : null; /* v2.50 «ماتبعتليش تاني»: never again, any kind */ if (f.att && !att) throw err('الملف اللي اترفع مش موجود، ارفعه تاني');
+  const T = Date.now(), start = Number(f.start_at) > T ? Number(f.start_at) : null, fu = f.fu_on !== false && String(f.followup || '').trim() ? 1 : 0;
+  const id = Number(run('INSERT INTO out_camps(kind,title,message,offer,filter,status,created_by,created_at,start_at,channels,followup,fu_days,fu_on,att_path,att_name,att_mime) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', kind, f.title || KIND_L[kind], ['custom', 'feedback', 'collect', 'subs'].includes(kind) ? String(f.message).slice(0, 3000) : null, kind === 'winback' ? (f.offer ?? cfg().offer) || null : null,
+    JSON.stringify({ ...f, att: undefined, message: undefined, followup: undefined }), 'running', u ? u.id : null, T, start, ch.join(','), fu ? String(f.followup).slice(0, 3000) : null, Math.max(1, Math.min(14, Number(f.fu_days) || 2)), fu, att, att ? f.att_name || null : null, att ? f.att_mime || null : null).lastInsertRowid);
+  let n = 0, nc = 0, tgt = 0, owed = 0, cur = null; for (const s of aud) { if (dup.has(s.id)) continue; const reach = C2.reachable(s, ch); if (!reach) nc++; const i = s.info || {}; cur = cur || i.cur || null; if (reach) { tgt += i.target || 0; owed += i.owed || 0; }
+    run('INSERT INTO out_msgs(camp_id,student,name,username,phone,info,status,to_user,to_name,target,owed,batch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', id, s.id, s.name || null, s.username || null, s.phone || null, JSON.stringify(i), reach ? 'queued' : 'no_tg', s.tg_link || null, s.tg_label || null, i.target || 0, i.owed || 0, i.batch || null); n++; }
+  run('UPDATE out_camps SET target=?, owed=?, cur=? WHERE id=?', tgt, owed, cur, id);
+  D.audit && u && D.audit(u.id, 'outreach_create', { id, kind, n, channels: ch.join(','), start_at: start });
+  return { id, queued: n - nc, no_contact: nc, start_at: start };
 }
 function setStatus(id, status) { ensure(); if (!['running', 'paused', 'cancelled'].includes(status)) throw err('حالة غلط'); run('UPDATE out_camps SET status=? WHERE id=?', status, id); if (status === 'cancelled') run("UPDATE out_msgs SET status='skipped' WHERE camp_id=? AND status='queued'", id); return camp(id); }
 function camp(id) { ensure(); const c = one('SELECT * FROM out_camps WHERE id=?', id); if (!c) return null; const s = Object.fromEntries(all('SELECT status, COUNT(*) n FROM out_msgs WHERE camp_id=? GROUP BY status', id).map(x => [x.status, x.n]));
-  return { ...c, label: KIND_L[c.kind], counts: s, replied: one('SELECT COUNT(*) n FROM out_msgs WHERE camp_id=? AND reply_at IS NOT NULL', id).n, handoff: one('SELECT COUNT(*) n FROM out_msgs WHERE camp_id=? AND handoff=1 AND handled_at IS NULL', id).n }; }
+  let res = null; try { res = require('./camp250').campResults(id); } catch { /* */ } // v2.50 seen / answered / paid / subscribed / follow-up / calls
+  return { ...c, filter: undefined, att_path: undefined, att: c.att_path ? { name: c.att_name || 'ملف' } : null, label: KIND_L[c.kind], counts: s, replied: res ? res.replied : one('SELECT COUNT(*) n FROM out_msgs WHERE camp_id=? AND reply_at IS NOT NULL', id).n, handoff: one('SELECT COUNT(*) n FROM out_msgs WHERE camp_id=? AND handoff=1 AND handled_at IS NULL', id).n, res }; }
 function list() { ensure(); return all('SELECT id FROM out_camps ORDER BY id DESC LIMIT 50').map(x => camp(x.id)); }
 function msgs(id, q = {}) { ensure(); return all(`SELECT * FROM out_msgs WHERE camp_id=?${q.only === 'replies' ? ' AND reply_at IS NOT NULL' : q.only === 'no_tg' ? " AND status='no_tg'" : ''} ORDER BY id LIMIT 500`, id).map(m => ({ id: m.id, name: m.name, username: m.username, phone: mask(m.phone), status: m.status, error: m.error, sent_at: m.sent_at, text: m.text, reply: m.reply, reply_at: m.reply_at, reply_kind: m.reply_kind, handoff: !!m.handoff, handled: !!m.handled_at, info: J(m.info) })); }
 // students the account couldn't reach: customer service calls them (the phone shows only here, for CS)
-function noContact(id) { ensure(); return all("SELECT id, name, phone, info FROM out_msgs WHERE camp_id=? AND status IN ('no_tg','failed') ORDER BY id", id).map(m => ({ id: m.id, name: m.name, phone: m.phone, info: J(m.info) })); }
+function noContact(id) { ensure(); try { require('./camp250').ensure(); } catch { /* */ } return all("SELECT id, name, phone, info, call, status, promise_at, promise_note FROM out_msgs WHERE camp_id=? AND (status IN ('no_tg','failed') OR call=1) ORDER BY call, id", id).map(m => ({ id: m.id, name: m.name, phone: m.phone, info: J(m.info), why: m.call && m.promise_at ? `وعد يدفع ${require('./camp250').dayLabel(m.promise_at)} ولسه ما دفعش${m.promise_note ? ` (${m.promise_note})` : ''}` : m.call ? 'ما ردش ولا دفع بعد المتابعة' : m.status === 'failed' ? 'الرسالة ما وصلتش' : 'مالوش تليجرام' })); } // v2.50 + whoever didn't answer after the follow-up
 
 /* ---------------- sending: one at a time, human pace ---------------- */
 function inHours(T = Date.now()) { const c = cfg(), hm = L.localHM(T); return hm >= c.from && hm < c.to; }
 const sentToday = () => one("SELECT COUNT(*) n FROM out_msgs WHERE sent_at>=? AND status='sent'", L.dayStart()).n;
-async function sendNext() {
+async function sendNext() { return require('./camp250').sendNext(); } // v2.50 one queue for every kind: channels, start time, follow-ups, the check before each message
+async function sendNextOld() {
   const c = cfg(); if (!c.on || !inHours()) return false; if (sentToday() >= c.daily) return false;
   const nextAt = Number(setting('out_next') || 0); if (Date.now() < nextAt) return false;
   const m = one("SELECT m.*, c.kind, c.message, c.offer FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE m.status='queued' AND c.status='running' ORDER BY c.id, m.id LIMIT 1"); if (!m) return false;
@@ -299,8 +319,9 @@ async function tick() {
   if (busy) return; busy = true;
   try { ensure(); try { if (L.localHM() >= '05:00') await syncLate(); } catch (e) { console.error('late sync', e.message); }
     if (!one("SELECT 1 FROM out_camps LIMIT 1") && setting('tgf_on') !== '1' && setting('csb_tg') !== '1') return;
-    if (!await TU.ready()) return;
-    await readInbox(); await sendNext(); // one message a minute at most (the gap decides the real pace)
+    const tgOk = await TU.ready(); // v2.50 a campaign only on Nerdio still goes when the account is logged out
+    if (tgOk) await readInbox(); await require('./camp250').sendNext(tgOk); // one message a minute at most (the gap decides the real pace)
+    await require('./camp250').tick(); // v2.50 every couple of hours: seen / answered / paid / subscribed, the follow-ups, the call list
   } catch (e) { console.error('outreach', e.message); } finally { busy = false; }
 }
 function reportText(r0, r1) {

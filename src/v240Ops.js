@@ -38,9 +38,47 @@ module.exports = function register(route) {
   route('POST', '/api/tgfolder/sync', async ({ u }) => { admin(u); MEMO.clear(); const a = D.aid(); setImmediate(() => D.withAcademy(a, async () => { try { require('./modules').linkLectures(); } catch { /* */ } try { await OY.syncNerdio(); } catch (e) { console.error('nx pull', e.message); } return TF.sync(true); }).then(r => run("INSERT INTO settings(key,value) VALUES('tgf_backlog',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", r.left ? '1' : '0')).catch(e => console.error('tgf sync', e.message))); return { started: true }; });
 
   /* ---------- messages to students (installments, renewals, custom) ---------- */
-  const filt = b => ({ states: Array.isArray(b.states) ? b.states.map(String).filter(k => /^(now|new|wait|gone|sub|rocket|gift|lead|star|warn|red|lock)$/.test(k)).slice(0, 13) : null, sample: Math.max(0, Math.min(500, Number(b.sample) || 0)) || null, seed: b.seed ? String(b.seed).slice(0, 40) : null, courses: Array.isArray(b.courses) && b.courses.length ? b.courses.map(String) : null, not_courses: Array.isArray(b.not_courses) && b.not_courses.length ? b.not_courses.map(String) : null, pay: ['debt', 'overdue', 'paid'].includes(b.pay) ? b.pay : null, message: str(b.message, 3000) || null, offer: b.offer !== undefined ? str(b.offer, 500) : undefined, title: str(b.title, 100) || null,
-    batches: Array.isArray(b.batches) && b.batches.length ? b.batches.map(x => Math.trunc(Number(x))).filter(x => x > 0).slice(0, 60) : null, hes: ['link', 'price'].includes(b.hes) ? b.hes : null, next: Math.trunc(Number(b.next)) > 0 ? Math.trunc(Number(b.next)) : null }); // v2.47.3 several batches · 🤔 the hesitant · 📅 a module starting soon
-  const kindOk = k => (['overdue', 'winback', 'custom', 'feedback'].includes(k) ? k : fail(400, 'اختار نوع الرسايل'));
+  const filt = b => ({ states: Array.isArray(b.states) ? b.states.map(String).filter(k => /^(now|new|wait|gone|sub|rocket|gift|lead|star|warn|red|lock|all)$/.test(k)).slice(0, 14) : null, sample: Math.max(0, Math.min(500, Number(b.sample) || 0)) || null, seed: b.seed ? String(b.seed).slice(0, 40) : null, courses: Array.isArray(b.courses) && b.courses.length ? b.courses.map(String) : null, not_courses: Array.isArray(b.not_courses) && b.not_courses.length ? b.not_courses.map(String) : null, pay: ['debt', 'overdue', 'paid'].includes(b.pay) ? b.pay : null, message: str(b.message, 3000) || null, offer: b.offer !== undefined ? str(b.offer, 500) : undefined, title: str(b.title, 100) || null,
+    batches: Array.isArray(b.batches) && b.batches.length ? b.batches.map(x => Math.trunc(Number(x))).filter(x => x > 0).slice(0, 60) : null, hes: ['link', 'price'].includes(b.hes) ? b.hes : null, next: Math.trunc(Number(b.next)) > 0 ? Math.trunc(Number(b.next)) : null, // v2.47.3 several batches · 🤔 the hesitant · 📅 a module starting soon
+    ...camp(b) });
+  // v2.50 «حملات الطلبة»: installment groups / counts / months (any of them), the marks or the whole batch, who's left out, channels, a start time, the follow-up, a file
+  const bool = (v, d) => (v === undefined || v === null || v === '' ? d : v === true || v === 1 || v === '1' || v === 'true');
+  const camp = b => { const i = b.inst && typeof b.inst === 'object' ? b.inst : {};
+    return { inst: { groups: (Array.isArray(i.groups) ? i.groups : []).map(String).filter(g => ['cur', 'late1', 'late2'].includes(g)), late_n: (Array.isArray(i.late_n) ? i.late_n : []).map(Number).filter(n => [1, 2, 3].includes(n)), months: (Array.isArray(i.months) ? i.months : []).map(String).filter(m => /^\d{4}-\d{2}$/.test(m)).slice(0, 24), months_all: bool(i.months_all, false) },
+      exclude: Array.isArray(b.exclude) ? b.exclude.map(String).slice(0, 3000) : null, only: onlyOf(b), ex_lead: b.ex_lead === undefined ? undefined : bool(b.ex_lead, true), ex_open: b.ex_open === undefined ? undefined : bool(b.ex_open, true), ex_free: b.ex_free === undefined ? undefined : bool(b.ex_free, true),
+      goal_courses: Array.isArray(b.goal_courses) && b.goal_courses.length ? b.goal_courses.map(String) : null, channels: (Array.isArray(b.channels) ? b.channels : String(b.channels || 'tg').split(',')).map(String).filter(c => ['tg', 'nx'].includes(c)),
+      start_at: Number(b.start_at) > 0 ? Number(b.start_at) : null, followup: str(b.followup, 3000) || null, fu_days: Math.max(1, Math.min(14, int(b.fu_days) || 2)), fu_on: bool(b.fu_on, true), title: str(b.title, 120) || null,
+      att: b.att ? String(b.att).slice(0, 200) : null, att_name: b.att_name ? String(b.att_name).slice(0, 120) : null, att_mime: b.att_mime ? String(b.att_mime).slice(0, 80) : null, fresh: bool(b.fresh, false) }; };
+  const onlyOf = b => (Array.isArray(b.only) && b.only.length ? b.only.slice(0, 500).map(x => String(x).slice(0, 60)) : null); // v2.50 a campaign for chosen students (💰 فلوس الشهر)
+  const kindOk = k => (['overdue', 'winback', 'custom', 'feedback', 'collect', 'subs'].includes(k) ? k : fail(400, 'اختار نوع الرسايل'));
+  const C2 = () => require('./camp250');
+  // v2.50 «ابعتلي أنا الأول»: the message (with the first student's details), the follow-up and the file → the academy account's Saved Messages
+  route('POST', '/api/outreach/test', async ({ u, body }) => { admin(u); return wrap(async () => { const k = kindOk(body.kind), f = filt(body); let s = null;
+    if (body.sample !== false) { try { const aud = await OR.audience(k, { ...f, exclude: null }); s = aud[0] ? { name: aud[0].name, info: aud[0].info } : null; } catch { /* the made-up example */ } }
+    return C2().testSend(k, { ...f, att_path: f.att ? C2().attOf(f.att) : null }, s); }); });
+  route('POST', '/api/outreach/attach', async ({ u, files = {} }) => { admin(u); return wrap(() => C2().saveAtt(files.file)); }); // the schedule (image / PDF) that goes with a campaign
+  route('GET', '/api/outreach/templates', async ({ u }) => { csOk(u); return C2().tpls(); });
+  route('POST', '/api/outreach/templates', async ({ u, body }) => { admin(u); return wrap(() => C2().tplSave(u, body)); });
+  route('DELETE', '/api/outreach/templates/:id', async ({ u, p }) => { admin(u); return C2().tplDel(int(p.id)); });
+  route('GET', '/api/outreach/:id/students', async ({ u, p }) => { csOk(u); const c = OR.camp(int(p.id)) || fail(404, 'مش موجودة'); return { camp: c, rows: C2().campStudents(c.id) }; }); // each student: aim, owes, state, paid
+  route('POST', '/api/outreach/results', async ({ u }) => { csOk(u); return wrap(async () => ({ r: await C2().results(true) })); }); // read the results now (seen / answered / paid / subscribed)
+  // v2.50 «هدفع يوم 10»: customer service sets the day (empty = clear) · «ماتبعتليش تاني»: the list, add one by hand, bring one back
+  route('POST', '/api/outreach/msgs/:id/promise', async ({ u, p, body }) => { csOk(u); return wrap(() => C2().setPromise(u, int(p.id), body.date ? String(body.date) : '', str(body.note, 300))); });
+  route('POST', '/api/outreach/msgs/:id/stop', async ({ u, p }) => { csOk(u); return wrap(() => C2().stopAdd(u, int(p.id))); });
+  route('GET', '/api/outreach/stops', async ({ u }) => { csOk(u); return C2().stopList(); });
+  route('POST', '/api/outreach/stops/:student/undo', async ({ u, p }) => { csOk(u); return wrap(() => C2().stopUndo(u, decodeURIComponent(String(p.student)))); });
+    // v2.50 the academy Telegram account read from here (no Chrome, no Telegram open): the newest chats and one chat's last messages. Reads only; nothing is marked read
+  route('GET', '/api/tg-account/recent', async ({ u, q }) => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); const TU = require('./tguser'); if (!await TU.ready()) fail(400, 'حساب التليجرام بتاع الأكاديمية مش متوصل');
+    const C = require('./customers'); C.ensure(); const xs = await TU.recent(Math.min(200, Number(q.limit) || 40), q.unread === '1');
+    return xs.map(x => { const c = D.one('SELECT c.id, c.code, c.name, b.code batch FROM cust c LEFT JOIN batches b ON b.id=c.batch_id WHERE c.tg_user=?', x.user_id) || (D.one('SELECT cust_id FROM cust_tg2 WHERE user_id=?', x.user_id) ? D.one('SELECT c.id, c.code, c.name, b.code batch FROM cust c LEFT JOIN batches b ON b.id=c.batch_id WHERE c.id=(SELECT cust_id FROM cust_tg2 WHERE user_id=?)', x.user_id) : null);
+      const l = (() => { try { return D.one("SELECT name FROM leaders WHERE tg_id=? AND active=1", String(x.user_id)); } catch { return null; } })();
+      return { user_id: x.user_id, chat_name: x.name, username: x.username, student: c ? { id: c.id, code: c.code, name: c.name, batch: c.batch } : null, leader: l ? l.name : null, last_at: x.last_at, from: x.last_out ? 'إحنا' : 'هو', text: x.text, media: x.media, unread: x.unread, seen: x.last_out ? !!x.read_out : null }; }); });
+  route('GET', '/api/tg-account/chat/:uid', async ({ u, p, q }) => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); const TU = require('./tguser'); if (!await TU.ready()) fail(400, 'حساب التليجرام بتاع الأكاديمية مش متوصل');
+    let uid = /^\d{5,}$/.test(String(p.uid)) ? Number(p.uid) : null; if (!uid) { require('./customers').ensure(); const c = D.one('SELECT tg_user FROM cust WHERE upper(code)=upper(?)', decodeURIComponent(String(p.uid))); uid = c && c.tg_user; } if (!uid) fail(404, 'مش لاقي الشات ده (ابعت رقم التليجرام أو كود الطالب المربوط)');
+    const ms = await TU.lastMsgs(uid, Math.min(200, Number(q.n) || 30)).catch(e => fail(e.status || 400, e.message));
+    const c = D.one('SELECT c.code, c.name FROM cust c WHERE c.tg_user=?', uid);
+    return { user_id: uid, student: c || null, msgs: ms.map(m => ({ at: m.at, from: m.out ? 'إحنا' : 'هو', text: m.text, media: m.media })) }; });
+  route('GET', '/api/outreach-report', async ({ u }) => { csOk(u); return { lines: C2().reportLines() }; }); // the morning report's lines
   route('POST', '/api/outreach/preview', async ({ u, body }) => { admin(u); return wrap(() => OR.preview(kindOk(body.kind), filt(body))); });
   route('POST', '/api/outreach', async ({ u, body }) => { admin(u); return wrap(() => OR.create(u, kindOk(body.kind), filt(body))); });
   route('GET', '/api/outreach', async ({ u }) => { csOk(u); return { camps: OR.list(), cfg: OR.cfg() }; });
@@ -65,8 +103,22 @@ module.exports = function register(route) {
   // v2.41 one student: what Nerdio knows + warnings + notes + our messages + what the CS bot did (opened from the CS bot warning)
   route('GET', '/api/students/find', async ({ u, q }) => { csBoss(u); return wrap(() => CSB.findAll(str(q.phone, 30))).then(us => us.map(x => ({ id: x.id, name: x.fullName, phone: x.mobileNumber }))); });
   route('GET', '/api/students/:nid', async ({ u, p }) => { csBoss(u); const nu = await wrap(() => CSB.userById(str(p.nid, 80))); if (!nu) fail(404, 'الطالب مش موجود على نيرديو');
-    const x = OR.studentOf(nu); return { student: { ...x, devices: (nu.sessions || []).length }, risk: OR.risk(nu), notes: OR.notes(nu.id), history: OR.history(nu.id), cs_log: CSB.logOf(nu.id) }; });
+    const x = OR.studentOf(nu); return { student: { ...x, devices: (nu.sessions || []).length }, risk: OR.risk(nu), notes: OR.notes(nu.id), history: OR.history(nu.id), cs_log: CSB.logOf(nu.id), free: require('./v250').freeLog({ nid: nu.id }), can_free: ['admin', 'cs'].includes(u.role) }; });
   route('POST', '/api/students/:nid/notes', async ({ u, p, body }) => { csBoss(u); return wrap(() => OR.addNote(u, str(p.nid, 80), body.text)); });
+  // v2.50 🎁 a module free for one student on Nerdio (customer service / admin), kept with who, for whom, when, why
+  route('POST', '/api/students/:nid/free', async ({ u, p, body }) => { if (!['admin', 'cs'].includes(u.role)) fail(403, 'لخدمة العملاء والأدمن بس'); return wrap(() => require('./v250').freeModule(u, str(p.nid, 80), str(body.course_id, 80), str(body.course_title, 200), str(body.reason, 300))); });
+  route('GET', '/api/students-free', async ({ u }) => { csOk(u); return require('./v250').freeLog(); });
+  // v2.50 the follower was late → the supervisor's window → the admins: the record (nothing is deducted by itself)
+  // v2.50 «📢 قنوات التفاعل»: the channels the account reacts on, their report
+  const RX = () => require('./react250');
+  route('GET', '/api/rx', async ({ u }) => { admin(u); return RX().list(); });
+  route('POST', '/api/rx', async ({ u, body }) => { admin(u); return wrap(() => RX().add(u, String(body.link || ''))); });
+  route('PATCH', '/api/rx/:id', async ({ u, p, body }) => { admin(u); return wrap(() => RX().setOn(u, int(p.id), bool(body.on, true))); });
+  route('DELETE', '/api/rx/:id', async ({ u, p }) => { admin(u); return RX().remove(u, int(p.id)); });
+  route('GET', '/api/rx/:id/report', async ({ u, p, q }) => { admin(u); return wrap(() => RX().report(int(p.id), q.fresh === '1')); });
+  route('POST', '/api/rx/run', async ({ u }) => { admin(u); const aid = D.aid(); setImmediate(() => D.withAcademy(aid, () => RX().tick(true)).catch(e => console.error('rx run', e.message))); return { started: true }; });
+  route('GET', '/api/money-month', async ({ u, q }) => { admin(u); return wrap(() => require('./v250').moneyMonth(q.fresh === '1')); }); // v2.50 💰 فلوس الشهر
+  route('GET', '/api/esc-log', async ({ u, q }) => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); return require('./v250').escLog({ from: Number(q.from) || undefined }); });
   route('GET', '/api/tg-inbox', async ({ u, q }) => { csOk(u); return OR.inbox({ all: q.all === '1' }).map(x => ({ ...x, tg_user: undefined })); });
   // v2.46.18 the students' messages of the academy account: stopped / back on (admin only)
   route('GET', '/api/tg-inbox/onoff', async ({ u }) => { csOk(u); return { on: !OR.inboxOff() }; });

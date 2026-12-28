@@ -180,7 +180,8 @@ async function questionEdit(q, chat, from, u, k, id) {
   const done = txt => { endFlow(from); return module.exports.editKeyboard(q, []).catch(() => null).then(() => send(chat, txt)); };
   if (!t) return done('السؤال ده مش موجود.'); if (k === 'x') return done('تمام، ماتغيرش حاجة.');
   const what = t.kind === 'problem' ? 'المشكلة' : 'السؤال', doc = t.doctor_id && t.sent_doctor_at ? one('SELECT tg_id FROM users WHERE id=?', t.doctor_id) : null, co = one('SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.coordinator_id WHERE b.id=?', t.batch_id);
-  const tellAll = async txt => { for (const x of [doc, co].filter(y => y && y.tg_id)) await send(x.tg_id, txt).catch(() => null); };
+  const sup = t.to_sup ? one('SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.supervisor_id WHERE b.id=?', t.batch_id) : null; // v2.50 it went to the supervisor: he's told too
+  const tellAll = async txt => { for (const x of [doc, co, sup].filter((y, i, a) => y && y.tg_id && a.findIndex(z => z && z.tg_id === y.tg_id) === i)) await send(x.tg_id, txt).catch(() => null); };
   if (k === 'a') { if (d.t !== id) return done('ابعت الرسالة تاني واعمل Reply.'); const r = await addPart(t, u, { body: d.body, file_id: d.file_id, file_kind: d.file_kind }); return done(r.msg || '✓'); }
   if (k === 'e') { if (d.t !== id || !d.body) return done('التعديل لازم يبقى رسالة مكتوبة. اكتب السؤال الصح واعمله Reply.'); if (t.reply_at || t.closed_at) return done(`${what} #${id} اترد عليه أو اتقفل، فمش بيتعدل.`);
     run('UPDATE tickets SET body=? WHERE id=?', String(d.body).slice(0, 3000), id); audit(u.id, 'ticket_edit', { id }); await tellAll(`✏️ ${what} #${id} اتعدل من خدمة العملاء:\n${String(d.body).slice(0, 1500)}`); return done(`✏️ ${what} #${id} اتعدل ✓${doc ? ' والدكتور وصله التعديل.' : ''}`); }
@@ -190,6 +191,13 @@ async function questionEdit(q, chat, from, u, k, id) {
   if (k === 'dy') { if (t.reply_at) return done('اترد عليه، فمش بيتمسح.'); await tellAll(`🗑 ${what} #${id} اتلغى من خدمة العملاء، مش محتاج رد.`); run('DELETE FROM ticket_parts WHERE ticket_id=?', id); for (const f of [t.att_path, t.reply_path]) if (f) { try { require('node:fs').rmSync(f, { force: true }); } catch { /* */ } } run('DELETE FROM tickets WHERE id=?', id); audit(u.id, 'ticket_delete', { id, body: String(t.body || '').slice(0, 300) });
     try { await require('./threads').touchTicket({ ...t, closed_at: Date.now() }); } catch { /* */ } return done(`🗑 ${what} #${id} اتمسح.`); }
   return done('✓');
+}
+// v2.50 a question deleted from the dashboard by customer service / the supervisor / the admin: whoever has it (the doctor it went to, the batch follower, the supervisor it went up to) is told there's nothing to answer
+async function ticketCancelled(t) {
+  const what = t.kind === 'problem' ? 'المشكلة' : 'السؤال', ids = [t.doctor_id && t.sent_doctor_at ? t.doctor_id : null, ...(one('SELECT coordinator_id, supervisor_id FROM batches WHERE id=?', t.batch_id) ? (b => [b.coordinator_id, t.to_sup ? b.supervisor_id : null])(one('SELECT coordinator_id, supervisor_id FROM batches WHERE id=?', t.batch_id)) : [])].filter(Boolean);
+  const sent = new Set(); for (const id of ids) { const x = one('SELECT tg_id FROM users WHERE id=? AND active=1', id); if (!x || !x.tg_id || sent.has(String(x.tg_id))) continue; sent.add(String(x.tg_id));
+    await send(x.tg_id, `🗑 ${what} #${t.id} اتلغى من خدمة العملاء: الطالب قال إنه خلاص، مش محتاج رد.`).catch(() => null); }
+  return sent.size;
 }
 async function addPart(t, user, part) {
   if (t.reply_at || t.closed_at) return { ok: false, msg: `السؤال #${t.id} اترد عليه خلاص. لو ده سؤال جديد ابعته من غير Reply.` };
@@ -217,9 +225,9 @@ async function sendAtt(chat, t, caption, extra) {
   if (t.att_file_id) return sendByKind(chat, t.att_kind || 'document', t.att_file_id, caption, extra);
   if (t.att_path && require('node:fs').existsSync(t.att_path)) return sendFile('sendDocument', 'document', chat, require('node:fs').readFileSync(t.att_path), t.att_name || 'file', caption, t.att_mime);
 }
-async function notifyCoordNew(t) {
-  const c = one(`SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.${t.to_sup ? 'supervisor_id' : 'coordinator_id'} WHERE b.id=?`, t.batch_id);
-  if (!c || !c.tg_id) return;
+async function notifyCoordNew(t, o = {}) { // v2.50 o.to: another chat (the supervisor when the follower's time ran out), o.head: a line above it
+  const c = o.to ? { tg_id: o.to } : one(`SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.${t.to_sup ? 'supervisor_id' : 'coordinator_id'} WHERE b.id=?`, t.batch_id);
+  if (!c || !c.tg_id) return; if (o.head) await send(c.tg_id, o.head);
   if (one('SELECT 1 FROM ticket_parts WHERE ticket_id=?', t.id)) await sendParts(c.tg_id, t, null, false);
   if (t.kind === 'problem') { await send(c.tg_id, `${t.to_sup ? '📣 شكوى للمشرف' : 'مشكلة جديدة'} #${t.id}\n${tkHead(t)}\n\n${t.body}`, { reply_markup: { inline_keyboard: [[{ text: 'اتحلت ✓', callback_data: `tp:${t.id}` }]] } }); if (t.att_file_id || t.att_path) await sendAtt(c.tg_id, t, `مرفق المشكلة #${t.id}`); return; }
   const docs = [];
@@ -227,7 +235,7 @@ async function notifyCoordNew(t) {
   for (const d of all("SELECT DISTINCT u.id, u.name FROM lectures l JOIN users u ON u.id=l.doctor_id WHERE l.batch_id=? AND u.active=1 ORDER BY l.sent_at DESC LIMIT 12", t.batch_id)) if (!docs.some(x => x.id === d.id)) docs.push(d);
   if (!docs.length) for (const d of all("SELECT id, name FROM users WHERE role='doctor' AND active=1 ORDER BY name LIMIT 30")) docs.push(d);
   const cm0 = await send(c.tg_id, `سؤال جديد من خدمة العملاء #${t.id}\n${tkHead(t)}\n\n${t.body}\n\nتقدر ترد بنفسك (دوس «هرد أنا» أو اعمل Reply على الرسالة دي)، أو تبعته لدكتور:`, { reply_markup: { inline_keyboard: [[{ text: '✍️ هرد أنا', callback_data: `tsr:${t.id}` }, { text: '💬 اسأل خدمة العملاء', callback_data: `tkq:${t.id}:${t.created_by}` }], ...docs.map((d, i) => [{ text: `${i === 0 && t.lecture_id ? '⭐ ' : ''}${d.name}`, callback_data: `td:${t.id}:${d.id}` }])] } });
-  if (cm0 && cm0.message_id) run('UPDATE tickets SET coord_msg_id=? WHERE id=?', cm0.message_id, t.id);
+  if (cm0 && cm0.message_id && !o.to) run('UPDATE tickets SET coord_msg_id=? WHERE id=?', cm0.message_id, t.id);
   if (t.att_file_id || t.att_path) await sendAtt(c.tg_id, t, `السؤال #${t.id}`);
   await require('./threads').touchTicket(t.id).catch(e => console.error('kb', e));
 }
@@ -417,6 +425,9 @@ async function handleUpdate(u) {
   }
   if (!user) return send(chat, `أهلاً بيك في بوت ${setting('brand')}.\nابعت كود الربط اللي وصلك من الإدارة (بيبدأ بـ VM-).`);
   if (text === '/start') return TH().refresh(user, { text: `أهلاً ${user.name} 👋\nالحاجات المفتوحة عندك هتلاقيها زراير تحت. دوس على أي واحدة عشان تكمّل فيها، أو «➕ جديد».\nاكتب /menu عشان تشوف كل اللي تقدر تعمله.` });
+  // v2.50 «هعدل الملف بنفسي»: his edited copy sent as a reply to the bot's «مستني نسختك المعدّلة» → kept on the file, then «ابعت الملف ده للدكتور»
+  if (m.reply_to_message && m.document && ['admin', 'supervisor', 'coordinator'].includes(user.role)) { let ea = null; try { ea = one('SELECT fid FROM ed_ask WHERE chat=? AND msg_id=?', String(chat), m.reply_to_message.message_id); } catch { /* none yet */ }
+    if (ea) return require('./autocoord').editFromBot(user, ea.fid, m, chat); }
   // buttons under the chat: open threads, new, menu (the bot never guesses where a message belongs)
   if (text && !m.reply_to_message) {
     const tkey = TH().keyFromText(from, text);
@@ -1491,4 +1502,4 @@ async function askGapNote(tg, jid, mark) { setFlow(tg, 'gapn', 'note', { id: jid
 async function askPrice(tg, jid) { setFlow(tg, 'nfp', 'price', { id: jid }); return send(tg, '💰 اكتب السعر الجديد بالرقم:'); }
 async function askSendWhy(tg, jid, k, text) { setFlow(tg, 'swhy', 'note', { id: jid, k }); return send(tg, text); }
 async function askWhy(tg, changeId, text) { setFlow(tg, 'cwhy', 'note', { id: changeId }); return send(tg, text); }
-module.exports = { tagAcademy, subReply, rpEnsure, setFlow: (...a) => setFlow(...a), flowNow: tg => flowNow(tg), endFlow: tg => endFlow(tg), lastError: () => lastTgError, askGapNote, askPrice, codeOf, ticketCard, askMissed, askWhy, askSendWhy, pauseTicket, resumeTicket, tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };
+module.exports = { dlFile, ticketCancelled, tagAcademy, subReply, rpEnsure, setFlow: (...a) => setFlow(...a), flowNow: tg => flowNow(tg), endFlow: tg => endFlow(tg), lastError: () => lastTgError, askGapNote, askPrice, codeOf, ticketCard, askMissed, askWhy, askSendWhy, pauseTicket, resumeTicket, tasksText, reopenOpen, reopenTicket, answer: (q, t) => ans(q, t), editKeyboard: (q, rows) => q.message ? call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }) : null, fileToSupervisor, fileReviewed, notifySelfRev, sendLecFile, lectureCancelled, handleAcademyUpdate, tokenFor, TG, addPart, deliverChat, afterDoctorReply, showMenu, menuAction, notifyCoordDirect, prioLine, lateAlert, transferKb, confirmTransfer, recordTransferProblem, notifyCoordNew, notifyCsReturn, notifyCoordReply, KIND_MIME, call, send, sendFile, sendLecture, sendTicket, notifyPenalty, notifyPriceChange, remind, sendAdmin, handleUpdate: handleUpdateQueued, enabled, fmt, money, forwardFile, getFileUrl };

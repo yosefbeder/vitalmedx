@@ -3,7 +3,7 @@ Used for: private channels per module inside a «Nerdio» folder, and talking to
 students who didn't renew, customer service). One session per academy (acc = "a<academy id>").
 Only the team server talks to it (inside the Docker network, with a shared key). It never logs phone numbers.
 """
-import asyncio, hashlib, json, os, random, sqlite3, time, traceback
+import asyncio, hashlib, json, os, random, re, sqlite3, time, traceback
 from aiohttp import web
 from telethon import TelegramClient, events, errors, functions, types
 
@@ -335,6 +335,124 @@ async def msg_stats(req):
     return ok(members=members, posts=out)
 
 
+# ---------------- v2.50 «📢 قنوات التفاعل»: the academy account joins a channel the owner added, reacts on its new posts ----------------
+def _inv_hash(link):
+    m = re.search(r"(?:t\.me/\+|t\.me/joinchat/|telegram\.me/joinchat/|^\+)([A-Za-z0-9_-]{10,})", link)
+    return m.group(1) if m else None
+
+
+def _rpc(ex):
+    """the error's Telegram name (USER_ALREADY_PARTICIPANT …) and class name, whatever Telethon version"""
+    return ((getattr(ex, "message", "") or "") + " " + type(ex).__name__).upper()
+
+
+def _ch_out(e):
+    return {"chat_id": e.id, "title": getattr(e, "title", "") or "", "username": getattr(e, "username", None), "broadcast": bool(getattr(e, "broadcast", False))}
+
+
+async def channel_join(req):
+    """join a channel by its link (public @name / t.me/name, or a private invite t.me/+hash); already in → just its details"""
+    b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
+    link = str(b.get("link") or "").strip()
+    h = _inv_hash(link)
+    if h:
+        try:
+            r = await c(functions.messages.ImportChatInviteRequest(h))
+            chats = getattr(r, "chats", None) or []
+            if not chats:
+                return bad("join", "joined, but no channel came back", 500)
+            return ok(joined=True, **_ch_out(chats[0]))
+        except errors.FloodWaitError:
+            raise
+        except errors.RPCError as ex:
+            k = _rpc(ex)
+            if "ALREADY_PARTICIPANT" in k or "USERALREADYPARTICIPANT" in k:
+                r = await c(functions.messages.CheckChatInviteRequest(h))
+                ch = getattr(r, "chat", None)
+                if not ch:
+                    return bad("join", "already in, but the channel wasn't found", 404)
+                return ok(joined=False, **_ch_out(ch))
+            if "INVITE_REQUEST_SENT" in k or "INVITEREQUESTSENT" in k:
+                return bad("requested", "the channel approves new members: the join request was sent", 409)
+            if "INVITE_HASH" in k or "INVITEHASH" in k:
+                return bad("invite", "the invite link expired or is wrong", 404)
+            raise
+    name = re.sub(r"^(https?://)?(t\.me/|telegram\.me/)?@?", "", link).split("/")[0].split("?")[0]
+    if not re.match(r"^[A-Za-z][A-Za-z0-9_]{3,}$", name):
+        return bad("link", "not a channel link", 400)
+    try:
+        e = await c.get_entity(name)
+    except Exception as ex:
+        return bad("link", type(ex).__name__, 404)
+    if not isinstance(e, types.Channel):
+        return bad("link", "not a channel", 400)
+    joined = False
+    if getattr(e, "left", False):
+        await c(functions.channels.JoinChannelRequest(e)); joined = True
+    return ok(joined=joined, **_ch_out(e))
+
+
+async def channel_info(req):
+    """the reactions a channel allows (all / some / none, how many per person) and whether the account has Premium (3 reactions instead of 1)"""
+    acc = acc_of(req.query.get("acc")); c = await authorized(acc)
+    e = await c.get_entity(types.PeerChannel(int(req.query.get("chat_id"))))
+    full = await c(functions.channels.GetFullChannelRequest(e)); fc = full.full_chat
+    ar = getattr(fc, "available_reactions", None); allowed = "all"
+    if isinstance(ar, types.ChatReactionsNone) or ar is None:
+        allowed = []
+    elif isinstance(ar, types.ChatReactionsSome):
+        allowed = [x.emoticon for x in ar.reactions if isinstance(x, types.ReactionEmoji)]
+    me = await c.get_me()
+    return ok(allowed=allowed, limit=getattr(fc, "reactions_limit", None), premium=bool(getattr(me, "premium", False)), members=getattr(fc, "participants_count", None), **_ch_out(e))
+
+
+async def channel_posts(req):
+    """a channel's posts after an id (or its newest N): text, when, views, forwards, reactions, and the reactions the account already put"""
+    acc = acc_of(req.query.get("acc")); c = await authorized(acc)
+    e = await c.get_entity(types.PeerChannel(int(req.query.get("chat_id"))))
+    after = int(req.query.get("after") or 0); lim = max(1, min(int(req.query.get("limit") or 30), 200))
+    out = []
+    async for m in c.iter_messages(e, limit=lim, min_id=after):
+        if getattr(m, "action", None):
+            continue
+        reacts, mine = 0, []
+        try:
+            for r in (m.reactions.results if m.reactions else []):
+                reacts += r.count
+                if getattr(r, "chosen_order", None) is not None and isinstance(r.reaction, types.ReactionEmoji):
+                    mine.append(r.reaction.emoticon)
+        except Exception:
+            pass
+        out.append({"id": m.id, "text": (m.message or "")[:800], "media": _media(m), "at": int(m.date.timestamp() * 1000), "views": m.views or 0, "forwards": m.forwards or 0,
+                    "reactions": reacts, "mine": mine, "album": m.grouped_id or None})
+    out.reverse()
+    return ok(posts=out)
+
+
+async def react(req):
+    """put the account's reactions on a post (1, or up to 3 with Premium); fewer when the channel refuses some"""
+    b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
+    e = await c.get_entity(types.PeerChannel(int(b.get("chat_id"))))
+    ems = [str(x) for x in (b.get("emojis") or []) if str(x).strip()][:3]
+    if not ems:
+        return bad("emoji", "no reaction", 400)
+    while ems:
+        try:
+            await c(functions.messages.SendReactionRequest(peer=e, msg_id=int(b.get("msg_id")), reaction=[types.ReactionEmoji(emoticon=x) for x in ems], big=False, add_to_recent=False))
+            return ok(put=ems)
+        except errors.FloodWaitError:
+            raise
+        except errors.RPCError as ex:
+            k = _rpc(ex)
+            if "MESSAGE_ID_INVALID" in k or "MESSAGEIDINVALID" in k:
+                return bad("msg", "the post isn't there", 404)
+            if "REACTION" in k:
+                ems = ems[:-1]
+                continue
+            raise
+    return bad("emoji", "the channel refused these reactions", 400)
+
+
 async def folder(req):
     b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
     peers = []
@@ -450,6 +568,32 @@ async def dialogs(req):
         except Exception:
             traceback.print_exc()
     return ok(chats=out, groups=groups)
+
+
+async def recent(req):
+    """v2.50 the newest private chats with their last message (who, what, when, unread), to read the account without opening Telegram.
+    Only reads: nothing is marked as read."""
+    acc = acc_of(req.query.get("acc")); c = await authorized(acc)
+    lim = max(1, min(int(req.query.get("limit") or 40), 200)); unread_only = req.query.get("unread") == "1"
+    me = await c.get_me(); out = []; seen = 0
+    async for d in c.iter_dialogs(limit=lim * 4 if unread_only else lim + 20):
+        seen += 1
+        e = d.entity
+        try:
+            if not isinstance(e, types.User) or getattr(e, "bot", False) or e.id == me.id or e.id in (777000, 42777) or getattr(e, "support", False):
+                continue
+            if unread_only and not d.unread_count:
+                continue
+            m = d.message
+            out.append({"user_id": e.id, "name": _name_of(e), "username": getattr(e, "username", None), "contact": bool(getattr(e, "contact", False)),
+                        "last_at": int(d.date.timestamp() * 1000) if d.date else None, "last_out": 1 if (m and m.out) else 0,
+                        "text": ((m.message or "") if m else "")[:300], "media": _media(m) if m else None, "unread": d.unread_count or 0,
+                        "read_out": 1 if (m and m.out and getattr(d.dialog, "read_outbox_max_id", 0) >= m.id) else 0})
+        except Exception:
+            traceback.print_exc()
+        if len(out) >= lim:
+            break
+    return ok(chats=out)
 
 
 async def history(req):
@@ -615,6 +759,32 @@ async def inbox(req):
     return ok(rows=[dict(zip(["id", "msg_id", "user_id", "username", "phone", "name", "text", "media", "at", "out"], r)) for r in rows])
 
 
+async def seen(req):
+    """v2.50 the students' campaigns: the last of our messages each person read, and whether his «last seen» is hidden from the account
+    (that's how a block looks from our side). Only reads: nothing is marked as read."""
+    b = await req.json(); acc = acc_of(b.get("acc")); c = await authorized(acc)
+    out = {}; peers = []
+    for x in (b.get("user_ids") or [])[:100]:
+        try:
+            uid = int(x); peers.append((uid, await c.get_input_entity(uid)))
+        except Exception:
+            pass
+    for i in range(0, len(peers), 50):
+        chunk = peers[i:i + 50]
+        try:
+            r = await c(functions.messages.GetPeerDialogsRequest(peers=[types.InputDialogPeer(p) for _, p in chunk]))
+        except Exception:
+            traceback.print_exc(); continue
+        users = {u.id: u for u in r.users}
+        for d in r.dialogs:
+            pid = getattr(d.peer, "user_id", None)
+            if pid is None:
+                continue
+            u = users.get(pid); st = getattr(u, "status", None) if u else None
+            out[str(pid)] = {"read_out": d.read_outbox_max_id or 0, "hidden": st is None or isinstance(st, types.UserStatusEmpty)}
+    return ok(seen=out)
+
+
 async def startup(app):
     for f in os.listdir(DATA):
         if f.endswith(".session"):
@@ -629,7 +799,7 @@ app.add_routes([web.get("/healthz", healthz), web.get("/status", status), web.po
                 web.post("/login/password", login_password), web.post("/logout", logout), web.post("/send", send), web.post("/reply", reply),
                 web.post("/channel/create", channel_create), web.post("/channel/post", channel_post), web.post("/folder", folder), web.get("/inbox", inbox), web.post("/stats", msg_stats),
                 web.post("/sendfile", send_file), web.post("/typing", typing), web.get("/folder/chats", folder_chats), web.get("/channel/dms", channel_dms),
-                web.get("/dialogs", dialogs), web.get("/history", history), web.get("/chat/stats", chat_stats), web.get("/members", members), web.post("/contact/name", contact_name), web.get("/contacts", contacts_list), web.post("/contacts/drop", contacts_drop)])
+                web.get("/dialogs", dialogs), web.get("/history", history), web.get("/chat/stats", chat_stats), web.get("/members", members), web.post("/contact/name", contact_name), web.get("/contacts", contacts_list), web.post("/contacts/drop", contacts_drop), web.post("/seen", seen), web.get("/recent", recent), web.post("/channel/join", channel_join), web.get("/channel/info", channel_info), web.get("/channel/posts", channel_posts), web.post("/react", react)])
 app.on_startup.append(startup)
 
 if __name__ == "__main__":

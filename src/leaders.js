@@ -15,6 +15,7 @@ const ST = { draft: 'لسه الليدر بيكمّل بياناته', new: 'و�
 const nxLabel = f => { let st = null; try { st = f.nx_show ? JSON.parse(f.nx_show) : null; } catch { /* */ } return !st || st.state === 'none' ? '' : st.state === 'done' ? ' · 👁 ظاهرة على نيرديو ✅' : ' · ⏳ مستنية إظهار على نيرديو'; };
 // v2.46.10 where the team's «كمّل تلقائي» is: the guide being made → ready, waiting for approval
 function goStage(f) { if (!f.team_go_at || !['new', 'sup'].includes(f.status)) return null;
+  if (f.edit_wait_at && !f.edit_sent_at) return f.edit_file_at ? { k: 'edited', label: '✍️ النسخة المعدّلة اترفعت · أكّد إرسالها للدكتور' } : { k: 'edit', label: '⏳ مستني الملف المعدّل' }; // v2.50 «هعدل الملف بنفسي»
   try { if (one("SELECT 1 x FROM ac_jobs WHERE lfile_id=? AND kind IN ('clean','gbig') AND status='pending'", f.id)) return { k: 'review', label: '📘 الدليل جاهز · مستني الاعتماد' };
     const g = one("SELECT status FROM guides WHERE lfile_id=? ORDER BY id DESC", f.id); if (g && g.status === 'error') return { k: 'error', label: '⚠️ الدليل وقف: افتح الملف' };
     if (g && g.status === 'done' && Date.now() - f.team_go_at > 30 * 60e3) return null; // v2.46.15 the guide is ready and nothing waits: not «being made» (shows its real state)
@@ -26,7 +27,7 @@ D.core.exec('CREATE TABLE IF NOT EXISTS ld_bots(aid INTEGER PRIMARY KEY, token T
 const ensured = new Set();
 function ensure() {
   const aid = D.aid(); if (ensured.has(aid)) return; ensured.add(aid);
-  for (const c of ['alert_esc INTEGER', 'link TEXT', 'src TEXT', 'src_leader INTEGER', 'prio INTEGER', 'mod_pick INTEGER', 'arch_at INTEGER', 'arch_sha1 TEXT', 'arch_note TEXT']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} }
+  for (const c of ['alert_esc INTEGER', 'link TEXT', 'src TEXT', 'src_leader INTEGER', 'prio INTEGER', 'mod_pick INTEGER', 'arch_at INTEGER', 'arch_sha1 TEXT', 'arch_note TEXT', 'edit_wait_at INTEGER', 'edit_wait_by INTEGER', 'edit_file_at INTEGER', 'edit_file_by INTEGER', 'edit_sent_at INTEGER', 'edit_how TEXT']) { try { D.cur().exec('ALTER TABLE lfiles ADD COLUMN ' + c); } catch {} } // v2.50 edit_*: «هعدل الملف بنفسي»
   for (const c of ['by_user INTEGER', 'batch_id INTEGER']) { try { D.cur().exec('ALTER TABLE leader_msgs ADD COLUMN ' + c); } catch {} }
   D.cur().exec(`CREATE TABLE IF NOT EXISTS leaders(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, name TEXT NOT NULL, phone TEXT, module_id INTEGER, code TEXT UNIQUE, tg_id TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER, created_by INTEGER, linked_at INTEGER, last_at INTEGER);
     CREATE TABLE IF NOT EXISTS lfiles(id INTEGER PRIMARY KEY, batch_id INTEGER, module_id INTEGER, leader_id INTEGER, by_user INTEGER, title TEXT, norm TEXT, subject_id INTEGER, subject_name TEXT, type TEXT,
@@ -450,7 +451,12 @@ async function onCb(q) {
 }
 
 /* ---------------- notifications on the team bot ---------------- */
-const teamBtns = f => ({ inline_keyboard: [...(f.file_id || f.path ? [[{ text: '✅ كمّل تلقائي (الدكتور المقترح)', callback_data: `ldf:tg:${f.id}` }]] : []), [{ text: '♻️ مش متغيرة عن السنة اللي فاتت', callback_data: `ldf:r:${f.id}` }], [{ text: '✅ اتشرحت', callback_data: `ldf:x:${f.id}` }], /* v2.46.6 «اتعدلت واتبعتت للمشرف» and «اتبعتت للدكتور» are gone: sending happens from «كمّل تلقائي» and the status follows by itself */ [{ text: '🔁 اتبعتت قبل كده', callback_data: `ldf:p:${f.id}` }]] });
+// v2.50 the academy's edit mode decides the first buttons: «كمّل تلقائي» and/or «هعدل الملف بنفسي» + «الملف مش محتاج تعديل»
+const edMode = () => { try { return require('./autocoord').editMode(); } catch { return 'auto'; } };
+const goBtns = f => { if (!(f.file_id || f.path)) return []; if (f.edit_wait_at && !f.edit_sent_at) return []; const m = edMode(), out = [];
+  if (m !== 'manual') out.push([{ text: '✅ كمّل تلقائي (الدكتور المقترح)', callback_data: `ldf:tg:${f.id}` }]);
+  if (m !== 'auto') out.push([{ text: '✍️ هعدل الملف بنفسي', callback_data: `ldf:tm:${f.id}` }, { text: '✔️ مش محتاج تعديل', callback_data: `ldf:tn:${f.id}` }]); return out; };
+const teamBtns = f => ({ inline_keyboard: [...goBtns(f), [{ text: '♻️ مش متغيرة عن السنة اللي فاتت', callback_data: `ldf:r:${f.id}` }], [{ text: '✅ اتشرحت', callback_data: `ldf:x:${f.id}` }], /* v2.46.6 «اتعدلت واتبعتت للمشرف» and «اتبعتت للدكتور» are gone: sending happens from «كمّل تلقائي» and the status follows by itself */ [{ text: '🔁 اتبعتت قبل كده', callback_data: `ldf:p:${f.id}` }]] });
 function hints(f) {
   const out = [], same = (f.sha1 && one("SELECT * FROM lfiles WHERE sha1=? AND id<>? AND batch_id=? AND status NOT IN ('draft','cancel') ORDER BY id LIMIT 1", f.sha1, f.id, f.batch_id)) || (f.link && one("SELECT * FROM lfiles WHERE link=? AND id<>? AND batch_id=? AND status NOT IN ('draft','cancel') ORDER BY id LIMIT 1", f.link, f.id, f.batch_id));
   if (same) out.push(`⚠️ نفس الملف ده بالظبط وصل قبل كده: #${same.id} «${same.title}» (${ST[same.status]})`);
@@ -461,6 +467,10 @@ function hints(f) {
 async function notifyNew(f) {
   if (f.type === 'collection') try { if (require('./claude').enabled()) require('./collections').create(null, f.batch_id, f.module_id || null, f.title, null, f.id); } catch (e) { console.error('collection', e.message); } // v2.35 formatted automatically
   try { const AC = require('./autocoord'); if (AC.isAuto(f.batch_id) && f.type !== 'collection') return AC.onFile(f); } catch (e) { console.error('auto coordinator', e.message); } // v2.32 the AI coordinator takes it
+  return notifyTeam(f);
+}
+// the file with its buttons to whoever holds the batch (v2.50: also what the auto coordinator hands back when the academy edits its files by hand)
+async function notifyTeam(f) {
   const bot = require('./bot'), b = batchOf(f.batch_id), ld = f.leader_id ? one('SELECT name FROM leaders WHERE id=?', f.leader_id) : null, c = cfg();
   const who = ld ? `الليدر ${ld.name}` : staffWho(f), mn = modName(f.module_id);
   const cap = `📥 ${f.link ? 'لينك محاضرة' : 'ملف'} جديد من ${who}\n«${f.title}» · ${subjLabel(f) || '—'} · ${TYPES[f.type] || ''}\nدفعة ${b.code}${mn ? ` · مديول ${mn}` : ''}\n\nالمطلوب: تعدّله وتبعته للمشرف خلال ${c.sla_sup} دقيقة، وللدكتور خلال ${c.sla_doc} دقيقة.${f.link ? `\n🔗 ${f.link}` : ''}${hints(f).map(h => '\n' + h).join('')}`;
@@ -497,7 +507,7 @@ function act(u, f, a, x = {}) {
     run(`UPDATE lfiles SET note=?, note_kind=?, note_by=?, note_at=?${a === 'cancel' ? ", status='cancel', closed_at=?, closed_by=?" : ''} WHERE id=?`, note || null, kind, u.id, n, ...(a === 'cancel' ? [n, u.id] : []), f.id);
     if (f.by_user && f.by_user !== u.id) { const cs = one('SELECT tg_id FROM users WHERE id=?', f.by_user); if (cs && cs.tg_id) require('./bot').send(cs.tg_id, `📝 ملاحظة على المحاضرة اللي بعتّها «${f.title}» (دفعة ${batchOf(f.batch_id).code}):\n${NOTE_KINDS[kind]}${note ? `: ${note}` : ''}${a === 'cancel' ? '\n(اتقفلت ومش هتتشرح)' : ''}\n— ${u.name}`).catch(() => null); } }
   else if (a === 'undo') { const back = { done: ['doctor', 'done_at=NULL, done_by=NULL'], doctor: [f.sup_at ? 'sup' : 'new', 'doc_at=NULL, doc_by=NULL, lecture_id=NULL'], sup: ['new', 'sup_at=NULL, sup_by=NULL'], dup: ['new', 'dup_of=NULL, dup_lecture=NULL, closed_at=NULL, closed_by=NULL'], cancel: ['new', 'closed_at=NULL, closed_by=NULL'], reused: ['new', 'closed_at=NULL, closed_by=NULL, nx_show=NULL'] }[f.status]; if (f.status === 'reused') { try { run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result='اترجعت' WHERE kind='nxshow' AND lfile_id=? AND status='pending'", n, u.id, f.id); } catch { /* */ } } // v2.46.5 nothing left to show
-    if (!back) throw Object.assign(new Error('مفيش خطوة ترجعها'), { status: 400 }); run(`UPDATE lfiles SET status=?, ${back[1]}, team_go_at=NULL, team_go_by=NULL WHERE id=?`, back[0], f.id); } // v2.46.15 «كمّل تلقائي» is forgotten too: no endless «⏳ بيتجهز الدليل…», and it can be pressed again
+    if (!back) throw Object.assign(new Error('مفيش خطوة ترجعها'), { status: 400 }); run(`UPDATE lfiles SET status=?, ${back[1]}, team_go_at=NULL, team_go_by=NULL, edit_wait_at=NULL, edit_wait_by=NULL, edit_file_at=NULL, edit_file_by=NULL, edit_sent_at=NULL, edit_how=NULL WHERE id=?`, back[0], f.id); } // v2.46.15 «كمّل تلقائي» is forgotten too: no endless «⏳ بيتجهز الدليل…», and it can be pressed again
   else if (a === 'edit') { // v2.41 supervisor/admin fix anything about the file: title, subject, module, type
     if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) throw Object.assign(new Error('مش مسموح'), { status: 403 }); // v2.45.1 the batch follower fixes it too (first review)
     const AC = require('./autocoord'), why = String(x.reason || '').trim(), chB = x.batch_id && Number(x.batch_id) !== f.batch_id, chD = x.doctor_id !== undefined && x.doctor_id !== '' && Number(x.doctor_id) !== f.doc_ok; // v2.46 a change needs its reason
@@ -521,16 +531,26 @@ function act(u, f, a, x = {}) {
   return one('SELECT * FROM lfiles WHERE id=?', f.id);
 }
 // v2.46.24 «✅ كمّل تلقائي» from the bot (right away, or right after the place on Nerdio is chosen)
-async function goTeam(u, f, k, other, chat) { const bot = require('./bot'), AC = require('./autocoord');
-  try { const r = await AC.teamGo(u, f.id, k === 'tg' && other ? Number(other) : null, { ...(k === 'ts' ? { subject_id: Number(other) } : {}), place_skip: true }); return bot.send(chat, `✅ «${f.title}»: هتكمّل تلقائي وهتروح لـ ${AC.dr(r.doctor)} لوحدها. لو عايز دكتور تاني أو دفعة تانية غيّرها من الداشبورد ← 📥 الملفات الواردة.`); }
+const GO_ED = { tg: 'auto', ts: 'auto', tm: 'manual', tsm: 'manual', tny: 'none', tsn: 'none' }; // v2.50 the button → how the file is edited
+async function goTeam(u, f, k, other, chat) { const bot = require('./bot'), AC = require('./autocoord'), ed = GO_ED[k] || 'auto';
+  try { const r = await AC.teamGo(u, f.id, k === 'tg' && other ? Number(other) : null, { ...(['ts', 'tsm', 'tsn'].includes(k) ? { subject_id: Number(other) } : {}), place_skip: true, edit: ed, sure: ed === 'none' });
+    if (r.manual) return bot.send(chat, `✍️ «${f.title}»: اتسجل إنك هتعدله بنفسك، وهيروح لـ ${AC.dr(r.doctor)} بعد ما تبعت نسختك.`); // the next message asks for his copy (a reply to it)
+    if (ed === 'none') return bot.send(chat, `✔️ «${f.title}»: هيكمّل من غير تعديل وهيروح لـ ${AC.dr(r.doctor)} لوحده. لو عايز دكتور تاني أو دفعة تانية غيّرها من الداشبورد ← 📥 الملفات الواردة.`);
+    return bot.send(chat, `✅ «${f.title}»: هتكمّل تلقائي وهتروح لـ ${AC.dr(r.doctor)} لوحدها. لو عايز دكتور تاني أو دفعة تانية غيّرها من الداشبورد ← 📥 الملفات الواردة.`); }
   catch (e) { return bot.send(chat, `⚠️ «${f.title}»: ${e.message}`); } }
 // team bot buttons: ldf:s|d|x|p:<id>, lf:pd:<id>:f<id>|l<id>
 async function onTeamCb(q, u) {
   const bot = require('./bot'), [, k, id, other] = String(q.data).split(':'), f = one('SELECT * FROM lfiles WHERE id=?', Number(id));
   if (!f) return bot.answer(q, 'الملف مش موجود');
   try {
-    if (k === 'tg' || k === 'ts') { const AC = require('./autocoord'); // v2.46.5 no subject on the file → it's chosen first (the doctor follows from it)
-      if (k === 'tg' && !AC.sidOf(f)) { const subs = AC.batchSubjects(f.batch_id).slice(0, 24); await bot.answer(q); return bot.send(q.message.chat.id, `📚 «${f.title}»: اختار المادة الأول، والدكتور المقترح هيتحدد منها:`, { reply_markup: { inline_keyboard: subs.reduce((rows, x, i) => { if (i % 2 === 0) rows.push([]); rows[rows.length - 1].push({ text: x.name.slice(0, 30), callback_data: `ldf:ts:${f.id}:${x.id}` }); return rows; }, []) } }); }
+    if (k === 'tn') { await bot.answer(q); return bot.send(q.message.chat.id, `«${f.title}»\nمتأكد إن الملف مش محتاج تعديل وراجعت كل الصفحات؟`, { reply_markup: { inline_keyboard: [[{ text: '✅ أيوه، متأكد', callback_data: `ldf:tny:${f.id}` }, { text: '↩️ لأ', callback_data: `ldf:tnx:${f.id}` }]] } }); } // v2.50
+    if (k === 'tnx') { await bot.answer(q, 'تمام'); return bot.editKeyboard(q, []).catch(() => null); }
+    if (k === 'es' || k === 'ex') { const AC = require('./autocoord'); // v2.50 his edited copy from the bot: send it to the doctor, or wait for another one
+      if (k === 'ex') { await bot.answer(q, 'تمام'); await bot.editKeyboard(q, []).catch(() => null); const m0 = await AC.editAsk(u, f.id); return m0; }
+      try { const r = await AC.editSend(u, f.id); await bot.answer(q, '📨'); await bot.editKeyboard(q, []).catch(() => null); return bot.send(q.message.chat.id, `📨 «${f.title}»: نسختك المعدّلة اتبعتت${r.doctor ? ` لـ ${AC.dr(r.doctor)}` : ' للدكتور'} ✓`); }
+      catch (e) { return bot.answer(q, e.message); } }
+    if (GO_ED[k]) { const AC = require('./autocoord'); // v2.46.5 no subject on the file → it's chosen first (the doctor follows from it)
+      if (['tg', 'tm', 'tny'].includes(k) && !AC.sidOf(f)) { const subs = AC.batchSubjects(f.batch_id).slice(0, 24), sk = { tg: 'ts', tm: 'tsm', tny: 'tsn' }[k]; await bot.answer(q); if (k === 'tny') await bot.editKeyboard(q, []).catch(() => null); return bot.send(q.message.chat.id, `📚 «${f.title}»: اختار المادة الأول، والدكتور المقترح هيتحدد منها:`, { reply_markup: { inline_keyboard: subs.reduce((rows, x, i) => { if (i % 2 === 0) rows.push([]); rows[rows.length - 1].push({ text: x.name.slice(0, 30), callback_data: `ldf:${sk}:${f.id}:${x.id}` }); return rows; }, []) } }); }
       const NP = require('./nxplace'); NP.ensure(); if (NP.needPlace(one('SELECT * FROM lfiles WHERE id=?', f.id))) { await bot.answer(q); await bot.editKeyboard(q, []).catch(() => null); // v2.46.24 the place on Nerdio first (a must), then it goes on by itself
         await bot.send(q.message.chat.id, `📍 «${f.title}»: اختار مكان النشر على نيرديو الأول، وبعدها هتكمّل تلقائي لوحدها.`); if (await NP.holdGo(u, f, k, other)) return; }
       await bot.answer(q, '🚀'); await bot.editKeyboard(q, []).catch(() => null); return goTeam(u, f, k, other, q.message.chat.id); }
@@ -655,7 +675,7 @@ function list(u, q = {}) {
   if (q.batch_id) { w.push('batch_id=?'); a.push(Number(q.batch_id)); } if (q.module_id) { w.push('module_id=?'); a.push(Number(q.module_id)); }
   const days = Number(q.days) || 60; w.push('received_at>?'); a.push(Date.now() - days * L.DAY);
   let rows = all(`SELECT * FROM lfiles WHERE ${w.join(' AND ')} ORDER BY received_at DESC LIMIT 1500`, ...a).map(f => row(f, c));
-  if (q.status === 'autodup') rows = rows.filter(r => r.auto_dup); else if (q.status === 'open') rows = rows.filter(r => ['new', 'sup'].includes(r.status)); /* v2.46.15 at the doctor / explained / sent before = closed: out of «المفتوحة» */ else if (q.status === 'late') rows = rows.filter(r => (r.sup_open && r.sup_late) || (r.doc_open && r.doc_late)); else if (q.status && q.status !== 'all') rows = rows.filter(r => r.status === q.status);
+  if (q.status === 'autodup') rows = rows.filter(r => r.auto_dup); else if (q.status === 'open') rows = rows.filter(r => ['new', 'sup'].includes(r.status)); /* v2.46.15 at the doctor / explained / sent before = closed: out of «المفتوحة» */ else if (q.status === 'late') rows = rows.filter(r => (r.sup_open && r.sup_late) || (r.doc_open && r.doc_late)); else if (q.status === 'editwait') rows = rows.filter(r => r.go && ['edit', 'edited'].includes(r.go.k)); /* v2.50 */ else if (q.status && q.status !== 'all') rows = rows.filter(r => r.status === q.status);
   if (q.q) { const sc = Object.fromEntries(rows.map(r => [r.id, Math.max(similarity(q.q, r.title), r.link ? 0 : similarity(q.q, r.file_name || ''))]).filter(([, v]) => v >= 0.25)); rows = rows.filter(r => sc[r.id]).sort((x, y) => sc[y.id] - sc[x.id]).map(r => ({ ...r, score: sc[r.id] })); }
   return rows;
 }
@@ -774,8 +794,10 @@ async function tick() {
     if (f.status === 'new' && lt.sup_late && !f.alert_sup) { run('UPDATE lfiles SET alert_sup=? WHERE id=?', T, f.id); if (co && co.tg_id) await bot.send(co.tg_id, `⏰ «${f.title}» (دفعة ${b.code}) عدّى عليه ${lt.sup_min} دقيقة ولسه ما اتبعتش للمشرف (المفروض ${c.sla_sup}).`, { reply_markup: teamBtns(f) }).catch(() => null); }
     if (lt.doc_late && !f.alert_doc) { run('UPDATE lfiles SET alert_doc=? WHERE id=?', T, f.id); const t = `⏰ «${f.title}» (دفعة ${b.code}) عدّى عليه ${lt.doc_min} دقيقة ولسه ما اتبعتش للدكتور (المفروض ${c.sla_doc}).`;
       if (co && co.tg_id) await bot.send(co.tg_id, t, { reply_markup: teamBtns(f) }).catch(() => null);
-      if (sp && sp.tg_id && sp.tg_id !== (co || {}).tg_id) { const buf = await fileBuf(f), st = `${t}\nماسك الدفعة ما لحقش. اعملها إنت خلال ${c.sla_esc} دقيقة وعلّم عليها من هنا 👇`; if (buf) await bot.sendFile('sendDocument', 'document', sp.tg_id, buf, f.file_name || 'file', st, f.mime, null, teamBtns(f)); else await bot.send(sp.tg_id, st, { reply_markup: teamBtns(f) }).catch(() => null); } }
-    if (lt.esc_late && !f.alert_esc && sp && sp.tg_id) { run('UPDATE lfiles SET alert_esc=? WHERE id=?', T, f.id); await bot.send(sp.tg_id, `🚨 «${f.title}» (دفعة ${b.code}) عدّى عليه ${lt.doc_min} دقيقة ولسه ما اتبعتش للدكتور، والوقت الإضافي بتاعك خلص. ابعتها حالًا.`, { reply_markup: teamBtns(f) }).catch(() => null); }
+      if (sp && sp.tg_id && sp.tg_id !== (co || {}).tg_id) { const buf = await fileBuf(f), cn = b.coordinator_id ? (one('SELECT name FROM users WHERE id=?', b.coordinator_id) || {}).name : null, st = `${t}\nالمتابع ${cn || 'ماسك الدفعة'} ما لحقش، والملف اتفتح عليك ${c.sla_esc} دقيقة تعمله بداله، وعلّم عليه من هنا 👇`; /* v2.50 who was late */ if (buf) await bot.sendFile('sendDocument', 'document', sp.tg_id, buf, f.file_name || 'file', st, f.mime, null, teamBtns(f)); else await bot.send(sp.tg_id, st, { reply_markup: teamBtns(f) }).catch(() => null); } }
+    if (lt.esc_late && !f.alert_esc && sp && sp.tg_id) { run('UPDATE lfiles SET alert_esc=? WHERE id=?', T, f.id); await bot.send(sp.tg_id, `🚨 «${f.title}» (دفعة ${b.code}) عدّى عليه ${lt.doc_min} دقيقة ولسه ما اتبعتش للدكتور، والوقت الإضافي بتاعك خلص. ابعتها حالًا.`, { reply_markup: teamBtns(f) }).catch(() => null);
+      // v2.50 the admins hear it too: the follower and the supervisor are both late on it
+      const names = [b.coordinator_id, b.supervisor_id].map(id => (id ? (one('SELECT name FROM users WHERE id=?', id) || {}).name : null) || '—'); for (const a of all("SELECT DISTINCT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL")) if (String(a.tg_id) !== String(sp.tg_id)) await bot.send(a.tg_id, `🚨 ملف الليدر «${f.title}» (دفعة ${b.code}) لسه ما اتبعتش للدكتور: المتابع ${names[0]} اتأخر، والمشرف ${names[1]} ما لحقش في وقته الإضافي.`).catch(() => null); }
   }
   // v2.27.1 end of the coordinator's day: the leader files still open on him (once a day)
   { const day0 = L.dayStr(T), hm0 = L.localHM(T), [eh, em] = String(setting('ld_open_at', '21:00')).split(':').map(Number), cur = hm0.split(':').map(Number), mm = cur[0] * 60 + cur[1];
@@ -914,4 +936,4 @@ function reportText(r0, r1) {
     const fb = all("SELECT m.text, l.name FROM leader_msgs m JOIN leaders l ON l.id=m.leader_id WHERE m.kind='fb' AND m.at>=? AND m.at<? ORDER BY m.id DESC LIMIT 15", r0, r1); if (fb.length) out.push('فيدباك الليدرز: ' + fb.map(x => `${x.name}: ${String(x.text || '').slice(0, 160).replace(/\n/g, ' / ')}`).join(' | '));
     return out.join('\n'); } catch (e) { return ''; }
 }
-module.exports = { studentInfo, linkStudent, unlinkStudent, studentOf, leaderOfCust, custOf, goTeam, bestSame, lifeOf, csFind, isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };
+module.exports = { notifyTeam, teamBtns, studentInfo, linkStudent, unlinkStudent, studentOf, leaderOfCust, custOf, goTeam, bestSame, lifeOf, csFind, isDone, isJunkTitle, dupInfo, twinsOf, archiveTick, archiveRedo, archCaption, cmpOf, cmpColor, CMP_SRC, meanRun, meanTick, meanNote, meanOf, MEAN_TH, sameMatches, parallelModules, sameAs, manualAlert, prevStatus, tellSender, readNote, senderStatus, saveNote, STAFF_ROLES, staffOf, srcLabel, curModule, linkOf, assess, LBL, TYPES, ST, NOTE_KINDS, ensure, cfg, normText, tokens, similarity, rank, botOf, onUpdate, onTeamCb, act, canAct, list, row, search, similar, aiSearch, aiCompare, onLecture, tick, leadersView, shortBatches, stats, setBot, fileBuf, storeBuf, newCode, notifyNew, lateOf, reportText, say, menuKb };

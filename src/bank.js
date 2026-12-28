@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS bank_msgs(id INTEGER PRIMARY KEY, doctor_id INTEGER N
 CREATE TABLE IF NOT EXISTS bank_bot(tg_id TEXT PRIMARY KEY, doctor_id INTEGER, step TEXT, data TEXT, at INTEGER);`);
 const one = (s, ...a) => C.prepare(s).get(...a), all = (s, ...a) => C.prepare(s).all(...a), run = (s, ...a) => C.prepare(s).run(...a);
 try { C.exec('ALTER TABLE bank_doctors ADD COLUMN acads TEXT'); } catch {}
+// v2.50 the admin's own % (the final word) · a doctor who said no himself still goes through the evaluation (eval_st q1 / q2 / done)
+for (const [c, t] of [['adm_pct', 'INTEGER'], ['adm_by', 'TEXT'], ['adm_at', 'INTEGER'], ['adm_note', 'TEXT'], ['eval_st', 'TEXT']]) try { C.exec(`ALTER TABLE bank_doctors ADD COLUMN ${c} ${t}`); } catch {}
 
 /* ================= settings ================= */
 const DEF = {
@@ -131,13 +133,17 @@ function importAll() {
 // v2.21.1 hand out every waiting application that nobody holds (e.g. it came in before any supervisor existed)
 function assignPending() {
   let n = 0;
-  for (const d of all("SELECT id, status FROM bank_doctors d WHERE status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_assign a WHERE a.doctor_id=d.id AND a.round=(CASE d.status WHEN 'q1' THEN 1 ELSE 2 END)) ORDER BY urg DESC, created_at")) {
-    assign(d.id, d.status === 'q1' ? 1 : 2); if (one('SELECT 1 FROM bank_assign WHERE doctor_id=? AND round=?', d.id, d.status === 'q1' ? 1 : 2)) n++;
+  // v2.50 the ones who said no BEFORE this update: lined up («wait»), and let in a few a day so the supervisors don't get a pile at once
+  if (!one("SELECT 1 x FROM bank_settings WHERE key='v250_dec_eval'")) { run("INSERT OR REPLACE INTO bank_settings(key,value) VALUES('v250_dec_eval','1')"); for (const x of all("SELECT id FROM bank_doctors WHERE status='dec' AND eval_st IS NULL")) if (hasSample(x.id)) run("UPDATE bank_doctors SET eval_st='wait' WHERE id=?", x.id); }
+  { const day = L.dayStr(), k = one("SELECT value FROM bank_settings WHERE key='v250_dec_day'"); if (!k || k.value !== day) { run("INSERT OR REPLACE INTO bank_settings(key,value) VALUES('v250_dec_day',?)", day);
+    for (const x of all("SELECT id FROM bank_doctors WHERE status='dec' AND eval_st='wait' ORDER BY COALESCE(submitted_at, created_at) DESC LIMIT 4")) { run('UPDATE bank_doctors SET eval_st=NULL WHERE id=?', x.id); decEval(x.id); } } }
+  for (const d of all("SELECT id, status, eval_st FROM bank_doctors d WHERE COALESCE(d.eval_st,d.status) IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_assign a WHERE a.doctor_id=d.id AND a.round=(CASE COALESCE(d.eval_st,d.status) WHEN 'q1' THEN 1 ELSE 2 END)) ORDER BY urg DESC, created_at")) {
+    const rd = (d.eval_st || d.status) === 'q1' ? 1 : 2; assign(d.id, rd); if (one('SELECT 1 FROM bank_assign WHERE doctor_id=? AND round=?', d.id, rd)) n++;
   }
   return n + balance();
 }
 // keep the waiting lists even: whoever has 2+ more than a colleague hands his newest waiting ones over
-const PEND = "FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND d.status IN ('q1','q2') AND a.round=(CASE d.status WHEN 'q1' THEN 1 ELSE 2 END) AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)";
+const PEND = "FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND COALESCE(d.eval_st,d.status) IN ('q1','q2') AND a.round=(CASE COALESCE(d.eval_st,d.status) WHEN 'q1' THEN 1 ELSE 2 END) AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)";
 function balance() {
   const sups = all('SELECT * FROM bank_members WHERE active=1 AND paused=0').filter(m => J(m.roles).includes('sup')); if (sups.length < 2) return 0;
   let moved = 0;
@@ -155,32 +161,42 @@ function assign(docId, round) {
   const done = new Set(all('SELECT member_id FROM bank_reviews WHERE doctor_id=?', docId).map(r => r.member_id));
   const sups = all('SELECT * FROM bank_members WHERE active=1 AND paused=0').filter(m => J(m.roles).includes('sup') && !done.has(m.id));
   if (!sups.length) return;
-  const load = m => one("SELECT COUNT(*) n FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND d.status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", m.id).n;
+  const load = m => one("SELECT COUNT(*) n FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND COALESCE(d.eval_st,d.status) IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", m.id).n;
   const today = m => one('SELECT COUNT(*) n FROM bank_assign WHERE member_id=? AND at>=?', m.id, L.dayStart()).n;
   sups.sort((a, b) => load(a) - load(b) || today(a) - today(b) || a.id - b.id);
   run('INSERT INTO bank_assign(doctor_id,round,member_id,at) VALUES(?,?,?,?)', docId, round, sups[0].id, Date.now());
 }
 function reassignFrom(memberId) {
-  for (const a of all("SELECT a.* FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND d.status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", memberId)) {
+  for (const a of all("SELECT a.* FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND COALESCE(d.eval_st,d.status) IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", memberId)) {
     run('DELETE FROM bank_assign WHERE doctor_id=? AND round=?', a.doctor_id, a.round); assign(a.doctor_id, a.round);
   }
 }
+// v2.50 a doctor who said no himself still gets evaluated when he sent a sample: the owner may like him and talk to him again
+function decEval(id) {
+  const d = one('SELECT * FROM bank_doctors WHERE id=?', id); if (!d || d.status !== 'dec' || d.eval_st || !hasSample(d.id)) return false;
+  const rs = reviews(d.id), r1 = rs.find(r => r.round === 1), st = !r1 ? 'q1' : rs.length >= 2 ? 'done' : r1.final >= cfg().t1 ? 'q2' : 'done';
+  run('UPDATE bank_doctors SET eval_st=? WHERE id=?', st, d.id); if (st !== 'done') { assign(d.id, st === 'q1' ? 1 : 2); audit(d.id, 'رفض بنفسه، ودخل التقييم برضو علشان لو عجبنا نتفاوض معاه'); } return true;
+}
 function setStatus(d, st, by, extra = {}) {
   run('UPDATE bank_doctors SET status=?, decided_at=?, updated_at=? WHERE id=?', st, Date.now(), Date.now(), d.id);
-  if (st === 'q1') assign(d.id, 1); if (st === 'q2') assign(d.id, 2);
+  if (st !== 'dec') run('UPDATE bank_doctors SET eval_st=NULL WHERE id=? AND eval_st IS NOT NULL', d.id); // v2.50
+  if (st === 'q1') assign(d.id, 1); if (st === 'q2') assign(d.id, 2); if (st === 'dec') decEval(d.id);
   audit(d.id, `${by}: الحالة بقت «${ST[st]}»${extra.note ? ` — ${extra.note}` : ''}`);
   const key = { work: 'ok', res: 'wait', rej: 'rej' }[st];
   if (key && d.tg_id && !extra.silent) { const c = cfg(); tgSend(d.tg_id, c.msgs[key].replace(/\{الاسم\}/g, (d.name || '').replace(/^د\.?\s*/, '')).replace(/\{المدة\}/g, c.reap), sampleKb(true)).then(() => st === 'work' ? sendOnboarding(d.tg_id) : null).catch(() => null); }
 }
+const scoreOf = (d, rs) => (d.adm_pct != null ? d.adm_pct : final(rs || reviews(d.id))); // v2.50 the admin's % is the final word
 function row(d, w, c, opt = {}) {
-  const rs = reviews(d.id), f = final(rs), smp = all('SELECT id, kind, subject, created_at FROM bank_samples WHERE doctor_id=? ORDER BY id', d.id), phones = can(w, 'phones', c);
+  const rs = reviews(d.id), f = scoreOf(d, rs), smp = all('SELECT id, kind, subject, created_at FROM bank_samples WHERE doctor_id=? ORDER BY id', d.id), phones = can(w, 'phones', c);
   const ac = acadsOf(d).map(x => (D.academy(x.aid) || {}).name).filter(Boolean).join(' و ') || null;
   const out = { id: d.id, name: d.name, study: d.study, taught: d.taught, subjects: J(d.subjects), daily: d.daily, agree: d.agree, oc: d.oc, objection: d.objection, status: d.status, status_label: ST[d.status],
     trt: !!d.trt, urg: !!d.urg, ban: !!d.ban, imported: !!d.imported, academy: ac, step: d.status === 'inc' ? d.step : null, score: f, gap: rs.length === 2 && Math.abs(rs[0].final - rs[1].final) >= c.gap,
-    prev: J(d.history).some(h => /قدّم تاني/.test(h.t)), new_sample: !!d.new_sample_at, samples: smp, created_at: d.created_at, submitted_at: d.submitted_at, dec_cat: d.dec_cat, dec_text: d.dec_text };
+    prev: J(d.history).some(h => /قدّم تاني/.test(h.t)), new_sample: !!d.new_sample_at, samples: smp, created_at: d.created_at, submitted_at: d.submitted_at, dec_cat: d.dec_cat, dec_text: d.dec_text,
+    sup_score: final(rs), adm_pct: d.adm_pct ?? null, adm_by: d.adm_by || null, adm_at: d.adm_at || null, adm_note: d.adm_note || null, eval_st: d.eval_st || null }; // v2.50
   if (phones) Object.assign(out, { phone: d.phone, wa: d.wa, tg_user: d.tg_user });
   // a supervisor never sees a colleague's score (unless allowed)
   if (!w.owner && !w.roles.includes('admin') && !can(w, 'other', c) && rs.some(r => r.member_id !== w.id)) { const mine = rs.find(r => r.member_id === w.id); out.score = mine ? mine.final : null; out.gap = false; }
+  if (!w.owner && !w.roles.includes('admin')) { if (d.adm_pct != null && out.score === d.adm_pct && !can(w, 'other', c)) out.score = final(rs); Object.assign(out, { adm_pct: null, adm_by: null, adm_note: null }); } // v2.50 the admin's % is for the admins
   if (opt.full) {
     const mine = r => !w.owner && r.member_id === w.id;
     out.reviews = rs.filter(r => w.owner || isAdmin(w) && can(w, 'admin', c) || mine(r) && can(w, 'own', c) || !mine(r) && can(w, 'other', c)).map(r => ({ round: r.round, by: r.by_name, scores: r.scores, suggested: r.suggested, final: r.final, note: r.note, at: r.created_at }));
@@ -193,10 +209,10 @@ function filtered(f, w, c) {
   let ds = all('SELECT * FROM bank_doctors ORDER BY id DESC');
   if (!can(w, 'status', c)) ds = ds.filter(d => d.status !== 'rej');
   const q = String(f.q || '').trim(), qd = digits(q);
-  return ds.map(d => ({ d, f: final(reviews(d.id)) })).filter(({ d, f: sc }) => {
+  return ds.map(d => ({ d, f: scoreOf(d) })).filter(({ d, f: sc }) => {
     if (f.sub && !J(d.subjects).includes(f.sub)) return false;
     if (q && !(String(d.name || '').includes(q) || (qd.length >= 4 && [d.phone, d.wa].some(p => digits(p).includes(qd))))) return false;
-    if (f.st) { const st = f.st; if (st === 'incs' ? !(d.status === 'inc' && hasSample(d.id)) : st === 'trt' ? !d.trt : st === 'ban' ? !d.ban : st === 'out' ? !['dec', 'inc'].includes(d.status) : st === 'none' ? !(['q1'].includes(d.status) && !sc) : d.status !== st) return false; }
+    if (f.st) { const st = f.st; if (st === 'incs' ? !(d.status === 'inc' && hasSample(d.id)) : st === 'trt' ? !d.trt : st === 'ban' ? !d.ban : st === 'out' ? !['dec', 'inc'].includes(d.status) : st === 'decr' ? !(d.status === 'dec' && sc != null) : st === 'none' ? !(['q1'].includes(d.status) && !sc) : d.status !== st) return false; }
     if (f.min && (sc || 0) < Number(f.min)) return false;
     if (f.ag) { if (f.ag.startsWith('oc:') ? d.oc !== f.ag.slice(3) : d.agree !== f.ag) return false; }
     return true;
@@ -205,8 +221,8 @@ function filtered(f, w, c) {
 function claudeReport(f, w) {
   const c = cfg(), ds = filtered(f, w, c), avg = (rs, k) => rs.length ? (rs.reduce((s, r) => s + (Number(r.scores[k]) || 0), 0) / rs.length).toFixed(1) : '-';
   let t = `تقرير بنك الدكاترة — ${f.sub || 'كل المواد'}${f.st ? ` — ${ST[f.st] || f.st}` : ''} — ${ds.length} دكتور\nالمعايير من 10 · الأوزان: الشرح ${c.w.exp}% · الإلقاء ${c.w.del}% · العرض والكتابة ${c.w.pre}% · الصوت ${c.w.snd}% · الريت ${c.w.rate}%\n\n`;
-  t += ds.map((d, i) => { const rs = reviews(d.id), sc = final(rs), r = row(d, { ...w, owner: true }, c, { full: true });
-    return `${i + 1}) ${d.name} | ${ST[d.status]}${r.academy ? ' في ' + r.academy : ''}${d.trt ? ' | الخونة' : ''}\n   الدرجة النهائية: ${sc ?? 'لسه ما اتقيّمش'}${sc != null ? '%' : ''} | الشرح ${avg(rs, 'exp')} · الإلقاء ${avg(rs, 'del')} · العرض ${avg(rs, 'pre')} · الصوت ${avg(rs, 'snd')}\n   ${d.study || '—'} · ريت يومي ${d.daily || '—'} محاضرات · المواد: ${J(d.subjects).join('، ') || '—'}${r.perf ? `\n   أداء فعلي معانا: ${r.perf.n ?? '—'} محاضرة · تقييم ${r.perf.score ?? '—'}% · تأخير ${r.perf.late}%` : ''}\n   الشروط: ${AG[d.agree] || '—'}${d.oc ? ' (على ' + d.oc + ')' : ''}${d.objection ? ' — ' + d.objection : ''}${d.dec_cat ? `\n   رفض: ${d.dec_cat} — ${d.dec_text || ''}` : ''}`; }).join('\n\n');
+  t += ds.map((d, i) => { const rs = reviews(d.id), sc = scoreOf(d, rs), r = row(d, { ...w, owner: true }, c, { full: true }); // v2.50 the admin's % is the final score
+    return `${i + 1}) ${d.name} | ${ST[d.status]}${r.academy ? ' في ' + r.academy : ''}${d.trt ? ' | الخونة' : ''}\n   الدرجة النهائية: ${sc ?? 'لسه ما اتقيّمش'}${sc != null ? '%' : ''}${d.adm_pct != null ? ` (نسبة الأدمن · المشرفين ${final(rs) ?? '—'}${final(rs) != null ? '%' : ''})` : ''} | الشرح ${avg(rs, 'exp')} · الإلقاء ${avg(rs, 'del')} · العرض ${avg(rs, 'pre')} · الصوت ${avg(rs, 'snd')}\n   ${d.study || '—'} · ريت يومي ${d.daily || '—'} محاضرات · المواد: ${J(d.subjects).join('، ') || '—'}${r.perf ? `\n   أداء فعلي معانا: ${r.perf.n ?? '—'} محاضرة · تقييم ${r.perf.score ?? '—'}% · تأخير ${r.perf.late}%` : ''}\n   الشروط: ${AG[d.agree] || '—'}${d.oc ? ' (على ' + d.oc + ')' : ''}${d.objection ? ' — ' + d.objection : ''}${d.dec_cat ? `\n   رفض: ${d.dec_cat} — ${d.dec_text || ''}` : ''}`; }).join('\n\n');
   return t + '\n\nالمطلوب: رتّب لي أنسب الدكاترة، مع مقارنة اللي شغالين معانا باللي في الاحتياطي، وقول السبب.';
 }
 
@@ -250,13 +266,13 @@ function supervision(from, to) {
     const low = days.filter(d => d < dayOf(T) && per[d] < c.quota).map(d => ({ day: d, n: per[d] }));
     const dd = one('SELECT * FROM bank_ded WHERE member_id=? AND from_day=? AND to_day=? ORDER BY id DESC', m.id, from, to);
     return { id: m.id, name: m.name, paused: !!m.paused, in_range: inR.length, total: rv.length, avg: rv.length ? Math.round(rv.reduce((s, r) => s + r.final, 0) / rv.length) : null,
-      overrides: rv.filter(r => r.final !== r.suggested).length, pending: one("SELECT COUNT(*) n FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND d.status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", m.id).n,
+      overrides: rv.filter(r => r.final !== r.suggested).length, pending: one("SELECT COUNT(*) n FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id WHERE a.member_id=? AND COALESCE(d.eval_st,d.status) IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", m.id).n,
       low, deduction: low.length * c.ded, ded_status: dd ? dd.status : null, reasons: all('SELECT day, reason, created_at FROM bank_late WHERE member_id=? ORDER BY id DESC LIMIT 5', m.id) };
   });
   const all_avg = sups.filter(s => s.avg != null); const mean = all_avg.length ? all_avg.reduce((s, x) => s + x.avg, 0) / all_avg.length : null;
   for (const s of sups) s.high = mean != null && s.avg != null && s.avg - mean >= 10;
-  const stale = all("SELECT d.id, d.name, a.member_id, a.at, m.name sup FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id LEFT JOIN bank_members m ON m.id=a.member_id WHERE d.status IN ('q1','q2') AND a.at<? AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", T - c.stale * L.H);
-  const unassigned = one("SELECT COUNT(*) n FROM bank_doctors d WHERE status IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_assign a WHERE a.doctor_id=d.id AND a.round=(CASE d.status WHEN 'q1' THEN 1 ELSE 2 END))").n;
+  const stale = all("SELECT d.id, d.name, a.member_id, a.at, m.name sup FROM bank_assign a JOIN bank_doctors d ON d.id=a.doctor_id LEFT JOIN bank_members m ON m.id=a.member_id WHERE COALESCE(d.eval_st,d.status) IN ('q1','q2') AND a.at<? AND NOT EXISTS (SELECT 1 FROM bank_reviews r WHERE r.doctor_id=a.doctor_id AND r.round=a.round)", T - c.stale * L.H);
+  const unassigned = one("SELECT COUNT(*) n FROM bank_doctors d WHERE COALESCE(d.eval_st,d.status) IN ('q1','q2') AND NOT EXISTS (SELECT 1 FROM bank_assign a WHERE a.doctor_id=d.id AND a.round=(CASE COALESCE(d.eval_st,d.status) WHEN 'q1' THEN 1 ELSE 2 END))").n;
   return { today, sups, stale, unassigned, quota: c.quota, ded: c.ded, days, apps: applications(r0, r1) };
 }
 
@@ -590,7 +606,7 @@ async function onCb(q) {
   if (k === 'sample') { if (d.status === 'inc') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); } setState(chat, 'extra', {}, d.id); return tgSend(chat, `ابعت العينة الجديدة: فيديو، أو فوروارد من أي قناة أو شات، أو لينك يوتيوب.\n\n${PRIVACY}`); }
   if (k === 'msg') { if (d.status === 'inc') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); } setState(chat, 'msg', {}, d.id); return tgSend(chat, '✍️ اكتب رسالتك (أو ابعت فويس/ملف)، وهتوصلنا على طول:'); }
   if (k === 'go') { const back = Object.entries(STEP_LABEL).find(([, x]) => x === d.step); return ask(chat, back ? back[0] : 'name', d); }
-  if (k === 'no') { run("UPDATE bank_doctors SET status='dec', dec_cat='مش مهتم دلوقتي', dec_text='داس «مش مهتم دلوقتي» من رسالة التفكير', decided_at=?, updated_at=? WHERE id=?", Date.now(), Date.now(), d.id); audit(d.id, 'داس «مش مهتم دلوقتي»'); return tgSend(chat, 'تمام يا دكتور، شكرًا لوقتك 🌷 لو غيّرت رأيك في أي وقت ابعت /start'); }
+  if (k === 'no') { run("UPDATE bank_doctors SET status='dec', dec_cat='مش مهتم دلوقتي', dec_text='داس «مش مهتم دلوقتي» من رسالة التفكير', decided_at=?, updated_at=? WHERE id=?", Date.now(), Date.now(), d.id); audit(d.id, 'داس «مش مهتم دلوقتي»'); decEval(d.id); return tgSend(chat, 'تمام يا دكتور، شكرًا لوقتك 🌷 لو غيّرت رأيك في أي وقت ابعت /start'); }
 }
 async function saveMsg(chat, d, m, text) {
   const kind = m.voice ? 'voice' : m.document ? 'document' : m.photo ? 'photo' : m.video ? 'video' : null, fid = m.voice ? m.voice.file_id : m.document ? m.document.file_id : m.photo ? m.photo[m.photo.length - 1].file_id : m.video ? m.video.file_id : null;
@@ -616,6 +632,8 @@ async function sendOnboarding(chat) {
   }
   if (changed) setCfg('onboard', list);
 }
+// v2.50 a doctor who said no himself and came out excellent in the evaluation: the admins hear, to talk to him before someone else does
+function notifyDecHigh(d, score) { const subj = J(d.subjects).join('، '); let n = 0; for (const m of all("SELECT * FROM bank_members WHERE active=1 AND tg_id IS NOT NULL")) if (J(m.roles).includes('admin') || /^owner:/.test(m.src_label || '')) { tgSend(m.tg_id, `⭐ ${d.name || 'دكتور'} رفض بنفسه${d.dec_text ? ` («${String(d.dec_text).slice(0, 80)}»)` : ''}، بس تقييمه طلع ${score}%${subj ? ` في ${subj}` : ''}.\nلو عايزينه، كلّموه وفاوضوه قبل ما يروح لحد تاني.`).catch(() => null); n++; } audit(d.id, `تقييمه طلع ${score}% وهو رافض بنفسه: الأدمنز اتبلّغوا`); return n; }
 function notifySample(d, subj, applying) { for (const m of all("SELECT * FROM bank_members WHERE active=1 AND tg_id IS NOT NULL")) if (J(m.roles).includes('admin') || /^owner:/.test(m.src_label || '')) tgSend(m.tg_id, `🔔 ${d.name || 'دكتور'} بعت عينة جديدة${subj ? ` في ${subj}` : ''}${applying ? '\n(لسه بيقدّم: ما كمّلش رقم الواتساب والموافقة)' : ''}`, ik([[{ text: '▶️ شوف العينة', callback_data: `bk:sv:${(one('SELECT MAX(id) id FROM bank_samples WHERE doctor_id=?', d.id) || {}).id}` }]])).catch(() => null); }
 async function viewSampleTo(chat, sid) {
   const s = one('SELECT s.*, d.name FROM bank_samples s JOIN bank_doctors d ON d.id=s.doctor_id WHERE s.id=?', sid); if (!s) return null;
@@ -696,4 +714,4 @@ async function broadcast(w, key, text, withBtn, copy) { // v2.48.1 copy = { from
   return { id, total: ds.length, job };
 }
 function bcLog() { bcTable(); return all('SELECT * FROM bank_broadcasts ORDER BY id DESC LIMIT 30'); }
-module.exports = { bcSegments, bcTargets, broadcast, bcLog, balance, assignPending, memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, BOT_SUBJ, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };
+module.exports = { notifyDecHigh, decEval, scoreOf, assign, bcSegments, bcTargets, broadcast, bcLog, balance, assignPending, memberReviews, tgRaw: (m, b) => tg(m, b), normChannel, testChannel, backfillChannel, sendOnboarding, risk, cfg, setCfg, ST, AG, OC, CRIT, STUDY, subjects, BOT_SUBJ, pct, rateScore, final, reviews, who, has, isAdmin, can, memberFor, row, filtered, claudeReport, supervision, assign, reassignFrom, setStatus, importUser, importAll, audit, onUpdate, tick, setBot, viewSampleTo, tgSend, linkCode, one, all, run, J, digits };

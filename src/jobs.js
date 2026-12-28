@@ -18,6 +18,7 @@ async function supChecklistReminder(T = Date.now()) {
     await bot.send(u.tg_id, `📋 فاضل ساعة على تقرير اليوم.\nلسه ${miss.length} مهمة من ${r.items.length} ما اتكتبش تحتها بيان:\n${miss.map(i => '• ' + i.label).join('\n')}\n\nاكتب عملت إيه في كل واحدة من «مهام اليوم» في الداشبورد. المهمة من غير بيان ما بتتحسبش.`).catch(() => null);
   }
 }
+const escOn = () => { try { return require('./v250').escOn(); } catch { return false; } }; // v2.50
 const once = key => run('INSERT OR IGNORE INTO alert_log(key,at) VALUES(?,?)', key, Date.now()).changes > 0;
 // fire the latest threshold reached that wasn't sent yet (thresholds already passed are marked together → one message)
 function stepHit(prefix, elapsed, list, unit) {
@@ -84,7 +85,7 @@ async function remindersInner() {
     const why = nj && nj.error ? `\n⚠️ الرفع التلقائي وقف: ${String(nj.error).slice(0, 160)}` : '';
     const njId = nj && nj.status === 'hold' && /ملف المحاضرة ماتعملش/.test(nj.error || '') ? (one('SELECT id FROM nerdio_jobs WHERE lecture_id=?', l.id) || {}).id : null; // v2.46.21 the video waits for a file that wasn't made: the buttons are here too
     const kb = njId ? { inline_keyboard: [[{ text: '⬆️ ارفع من غير دليل', callback_data: `nxw:v:${njId}` }], [{ text: '🔁 جرّب تاني', callback_data: `nxw:r:${njId}` }]] } : null;
-    await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰ متأخر: ' : '⏳ تذكير: '}محاضرة #${l.id} ${l.name} (دفعة ${b.code}) اتعتمدت من ${L.fmtDur(el)} ولسه مااترفعتش على Nerdio.${why}${njId ? '\n👇 تقدر ترفع الفيديو من غير دليل من الزرار اللي تحت.' : ''}${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يسجّل الرفع بنفسه من اللوحة.` : ''}`, kb);
+    await sendMany([tgOf(b.coordinator_id), late && !escOn() && tgOf(b.supervisor_id)], `${late ? '⏰ متأخر: ' : '⏳ تذكير: '}محاضرة #${l.id} ${l.name} (دفعة ${b.code}) اتعتمدت من ${L.fmtDur(el)} ولسه مااترفعتش على Nerdio.${why}${njId ? '\n👇 تقدر ترفع الفيديو من غير دليل من الزرار اللي تحت.' : ''}${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يسجّل الرفع بنفسه من اللوحة.` : ''}`, kb);
   }
   // v2.16 supervisor didn't confirm a lecture file in time → remind him once, tell the admin once
   for (const l of all('SELECT l.*, b.supervisor_id, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.fr_sent_at IS NOT NULL AND l.fr_at IS NULL AND l.fr_sent_at>?', now - 7 * L.DAY)) {
@@ -98,7 +99,7 @@ async function remindersInner() {
     const b = bInfo(t.batch_id), head = `${t.kind === 'problem' ? 'المشكلة' : 'السؤال'} #${t.id} (دفعة ${b.code})${t.priority >= 2 ? ' 🔴' : ''}`;
     if (t.kind === 'question' && !t.sent_doctor_at) {
       const el = now - t.created_at, m = stepHit(`snd:${t.id}`, el, sendList, M);
-      if (m != null) { const late = L.qLate(t); await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰' : '⏳'} ${head} لسه مااتبعتش للدكتور من ${L.fmtDur(el)}.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يبعته بنفسه.` : ''}`); }
+      if (m != null) { const late = L.qLate(t); await sendMany([tgOf(b.coordinator_id), late && !escOn() && tgOf(b.supervisor_id)], `${late ? '⏰' : '⏳'} ${head} لسه مااتبعتش للدكتور من ${L.fmtDur(el)}.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يبعته بنفسه.` : ''}`); }
     } else if (t.sent_doctor_at && !t.reply_at && !t.returned_at && !t.due_at) {
       const el = now - t.sent_doctor_at, m = stepHit(`drp:${t.id}`, el, L.numList('doctor_reply_alert_hours'), L.H);
       if (m != null) { const dn = (one('SELECT name FROM users WHERE id=?', t.doctor_id) || {}).name || 'الدكتور';
@@ -106,7 +107,7 @@ async function remindersInner() {
         await sendMany([tgOf(b.coordinator_id)], `⏰ ${dn} مارد على ${head} من ${L.fmtDur(el)}.\nكلّمه من /msg.`); }
     } else if (t.reply_at && !t.returned_at && t.kind === 'question') {
       const el = now - t.reply_at, m = stepHit(`ret:${t.id}`, el, retList, M);
-      if (m != null) { const late = L.qLate(t); await sendMany([tgOf(b.coordinator_id), late && tgOf(b.supervisor_id)], `${late ? '⏰' : '⏳'} الدكتور رد على ${head} من ${L.fmtDur(el)} والرد لسه مارجعش لخدمة العملاء.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يرجّعه بنفسه.` : ''}`); }
+      if (m != null) { const late = L.qLate(t); await sendMany([tgOf(b.coordinator_id), late && !escOn() && tgOf(b.supervisor_id)], `${late ? '⏰' : '⏳'} الدكتور رد على ${head} من ${L.fmtDur(el)} والرد لسه مارجعش لخدمة العملاء.${late ? `\nالمسؤول: ${b.cn || '—'}. المشرف يقدر يرجّعه بنفسه.` : ''}`); }
     } else if (t.returned_at && !t.delivered_at) {
       const el = now - t.returned_at, m = stepHit(`dlv:${t.id}`, el, delList, M);
       if (m != null) { const late = el > csLim; if (!SILENT) for (const c of new Set(csChats().map(String))) await bot.send(c, `${late ? '⏰' : '⏳'} الرد على ${head} رجع لخدمة العملاء من ${L.fmtDur(el)} ولسه ماوصلش للطالب.`, { reply_markup: { inline_keyboard: [[{ text: '📨 افتح الرد', callback_data: `tho:t${t.id}` }, { text: '✅ اتبعت للطالب', callback_data: `tc:${t.id}` }]] } }); if (late) await sendMany(adminChats(), `⏰ الرد على ${head} رجع لخدمة العملاء من ${L.fmtDur(el)} ولسه ماوصلش للطالب.`); }
@@ -249,7 +250,10 @@ async function tickOne() {
     try { await require('./leaders').tick(); } catch (e) { console.error('leaders tick', e); }
     try { await require('./nxverify').tellNew(); } catch (e) { console.error('nerdio check', e.message); } // v2.46.7
     try { await require('./coordtasks').warnTick(); } catch (e) { console.error('coord warn', e.message); }
+    try { await require('./v250').escTick(); } catch (e) { console.error('esc tick', e.message); } // v2.50 the follower is late → his supervisor at once, then the admins
     try { await require('./rev3').tick(); } catch (e) { console.error('rev3 tick', e.message); } // v2.45 a revision every 3 lectures per doctor
+    try { require('./react250').tick().catch(e => console.error('rx tick', e.message)); } catch (e) { console.error('rx tick', e.message); } // v2.50 «📢 قنوات التفاعل» (in the background: it goes slowly)
+    try { require('./rankpen').tick(); } catch (e) { console.error('rank pen', e.message); } // v2.50 the doctors' shown place follows their lateness / commitment (once a day)
     try { await require('./leaders').meanTick(); } catch (e) { console.error('mean tick', e.message); } // v2.45 compare by meaning by itself
     try { await require('./autocoord').tick(); } catch (e) { console.error('auto coordinator tick', e); }
     try { require('./logoscan').kick(); } catch (e) { console.error('logo scan kick', e.message); } // v2.48 the old lectures checked for logos (in the background)

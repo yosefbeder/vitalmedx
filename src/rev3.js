@@ -14,11 +14,11 @@ function covered(bid) {
   try { for (const j of all("SELECT data FROM ac_jobs WHERE batch_id=? AND kind='rev' AND status IN ('pending','done')", bid)) { try { for (const x of JSON.parse(j.data || '{}').covers || []) ids.add(Number(x)); } catch { /* */ } } } catch { /* no auto coordinator table */ }
   return ids;
 }
-// per batch → module → doctor: the explained lectures since the start, how many are waiting for a revision, and the next ones due
+// per batch → module → doctor: the explained THEORY lectures since the start (v2.50: practical ones never count nor go into a revision), how many are waiting for a revision, and the next ones due
 function plan(bid) {
   require('./modules').ensure(); const s = since(), cov = covered(bid), out = [];
   const ls = all(`SELECT l.id, l.name, l.doctor_id, l.module_id, l.subject_id, l.video_at, l.sent_at, d.name doctor, s.name subject, m.name module FROM lectures l LEFT JOIN users d ON d.id=l.doctor_id LEFT JOIN subjects s ON s.id=l.subject_id LEFT JOIN modules m ON m.id=l.module_id
-    WHERE l.batch_id=? AND l.type<>'revision' AND (l.module_id IS NOT NULL OR l.subject_id IS NOT NULL) AND l.sent_at>=? AND l.video_at IS NOT NULL AND COALESCE(m.no_rev,0)=0 ORDER BY l.video_at`, bid, s); // v2.46.24 a module with no revisions is left out
+    WHERE l.batch_id=? AND COALESCE(l.type,'theory')='theory' AND (l.module_id IS NOT NULL OR l.subject_id IS NOT NULL) AND l.sent_at>=? AND l.video_at IS NOT NULL AND COALESCE(m.no_rev,0)=0 ORDER BY l.video_at`, bid, s); // v2.46.24 a module with no revisions is left out
   const by = new Map(); for (const l of ls) { const k = `${l.module_id ? 'm' + l.module_id : 's' + l.subject_id}:${l.doctor_id}`; /* v2.46.1 by module, or by subject when the lecture has no module; paid (settled) lectures still count */ if (!by.has(k)) by.set(k, { gk: k.split(':')[0], module_id: l.module_id, module: l.module, doctor_id: l.doctor_id, doctor: l.doctor, subjects: new Set(), done: [], wait: [] }); const g = by.get(k); g.subjects.add(l.subject || '—'); (cov.has(l.id) ? g.done : g.wait).push(l); }
   for (const g of by.values()) out.push({ ...g, subjects: [...g.subjects], left: Math.max(0, EVERY() - g.wait.length), due: g.wait.length >= EVERY() });
   return out;
@@ -36,7 +36,7 @@ async function tick() {
       const part = g.wait.slice(0, N), subj = [...new Set(part.map(l => l.subject).filter(Boolean))].join(' + '), name = `مراجعة ${subj || g.module || ''} (${part.length} محاضرات)`.replace(/\s+/g, ' ').trim();
       const j = AC._job('rev', b.id, { name, covers: part.map(l => l.id), module_id: g.module_id, subject_id: part[0].subject_id || null, doctor_id: g.doctor_id, every: N }, { key: `rev3:${g.module_id || g.gk}:${g.doctor_id}:${part[0].id}` });
       if (!j) continue; n++;
-      await AC.tellAll(b.id, `🔁 مسؤول المراجعات · دفعة ${b.code}${g.module ? ` · ${g.module}` : ''}\n${AC.dr(g.doctor)} شرح ${part.length} محاضرات${subj ? ` (${subj})` : ''}، فليه محاضرة مراجعة عليهم:\n${part.map(l => '• ' + l.name).join('\n')}`, { inline_keyboard: [[{ text: `✅ ابعت المراجعة لـ ${String(g.doctor || '').slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }], [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }).catch(() => null);
+      await AC.tellAll(b.id, `🔁 مسؤول المراجعات · دفعة ${b.code}${g.module ? ` · ${g.module}` : ''}\n${AC.dr(g.doctor)} شرح ${part.length} محاضرات نظري${subj ? ` (${subj})` : ''}، فليه محاضرة مراجعة عليهم:\n${part.map(l => '• ' + l.name).join('\n')}`, { inline_keyboard: [[{ text: `✅ ابعت المراجعة لـ ${String(g.doctor || '').slice(0, 26)}`, callback_data: `ac:rs:${j.id}` }], [{ text: '⏭ مش دلوقتي', callback_data: `ac:rx:${j.id}` }]] }).catch(() => null);
     }
   }
   return n;
@@ -61,13 +61,13 @@ function linkCovers(u, rid, covers) {
   const r = one("SELECT id, batch_id FROM lectures WHERE id=? AND type='revision'", rid); if (!r) throw Object.assign(new Error('المراجعة مش موجودة'), { status: 404 });
   const ids = L.batchIds(u); if (ids && !ids.includes(r.batch_id)) throw Object.assign(new Error('مش مسموح'), { status: 403 });
   const cv = [...new Set((covers || []).map(Number).filter(Boolean))]; if (!cv.length) throw Object.assign(new Error('اختار المحاضرات اللي المراجعة بتغطيها'), { status: 400 });
-  const ok = all(`SELECT id FROM lectures WHERE batch_id=? AND type<>'revision' AND id IN (${cv.join(',')})`, r.batch_id).map(x => x.id); if (!ok.length) throw Object.assign(new Error('المحاضرات دي مش من نفس الدفعة'), { status: 400 });
+  const ok = all(`SELECT id FROM lectures WHERE batch_id=? AND COALESCE(type,'theory')='theory' AND id IN (${cv.join(',')})`, r.batch_id).map(x => x.id); if (!ok.length) throw Object.assign(new Error('المحاضرات دي مش نظري من نفس الدفعة (المراجعة على النظري بس)'), { status: 400 }); // v2.50 theory only
   run('UPDATE lectures SET covers=? WHERE id=?', JSON.stringify(ok), rid); D.audit && D.audit(u.id, 'rev_covers', { lecture: rid, covers: ok }); return { ok: true, covers: ok.length };
 }
-// the lectures a revision can cover (its batch, not revisions, newest first)
+// the lectures a revision can cover (its batch, theory only — v2.50, newest first)
 function coverChoices(u, rid) { const r = one("SELECT id, batch_id, doctor_id, subject_id, module_id, covers FROM lectures WHERE id=? AND type='revision'", rid); if (!r) throw Object.assign(new Error('المراجعة مش موجودة'), { status: 404 });
   const ids = L.batchIds(u); if (ids && !ids.includes(r.batch_id)) throw Object.assign(new Error('مش مسموح'), { status: 403 }); let cur = []; try { cur = JSON.parse(r.covers || '[]'); } catch { /* */ }
-  return { covers: cur, lectures: all("SELECT l.id, l.name, l.doctor_id, s.name subject, l.sent_at FROM lectures l LEFT JOIN subjects s ON s.id=l.subject_id WHERE l.batch_id=? AND l.type<>'revision' ORDER BY (l.doctor_id=?) DESC, (l.subject_id IS ?) DESC, l.sent_at DESC LIMIT 80", r.batch_id, r.doctor_id, r.subject_id) }; }
+  return { covers: cur, lectures: all("SELECT l.id, l.name, l.doctor_id, s.name subject, l.sent_at FROM lectures l LEFT JOIN subjects s ON s.id=l.subject_id WHERE l.batch_id=? AND COALESCE(l.type,'theory')='theory' ORDER BY (l.doctor_id=?) DESC, (l.subject_id IS ?) DESC, l.sent_at DESC LIMIT 80", r.batch_id, r.doctor_id, r.subject_id) }; }
 // v2.46.24 «نظام المراجعات» of each batch: 🤖 تلقائي (every N lectures, proposed on the bot) · ✋ يدوي (the follower sends them) · 🚫 معفية (no revisions, not counted)
 const MODES = { auto: '🤖 تلقائي', manual: '✋ يدوي', none: '🚫 معفية من المراجعات' };
 const modeOf = b => (b && MODES[b.rev_mode] ? b.rev_mode : 'manual');

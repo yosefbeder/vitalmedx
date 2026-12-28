@@ -23,7 +23,7 @@ const dm = ms => { const d = new Date(ms + 3 * 3600e3); return `${d.getUTCDate()
 
 let ready = 0;
 function ensure() {
-  if (ready === D.aid()) return; ready = D.aid();
+  if (ready === D.aid()) return; ready = D.aid(); try { require('./leaders').ensure(); edEnsure(); } catch { /* the leaders' files come first */ } // v2.50 the edit columns
   D.cur().exec(`CREATE TABLE IF NOT EXISTS batch_doctors(batch_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, doctor_id INTEGER NOT NULL, ord INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(batch_id, subject_id, doctor_id));
     CREATE TABLE IF NOT EXISTS ac_jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, batch_id INTEGER, lfile_id INTEGER, lecture_id INTEGER, status TEXT NOT NULL DEFAULT 'pending', data TEXT, key TEXT UNIQUE, created_at INTEGER NOT NULL, decided_at INTEGER, decided_by INTEGER, result TEXT);
     CREATE INDEX IF NOT EXISTS ac_jobs_st ON ac_jobs(status);
@@ -174,6 +174,7 @@ async function onFile(f, opts = {}) {
     await sendCompare(f, top);
     return tell(f.batch_id, `قرارك في «${f.title}»؟`, { inline_keyboard: [[{ text: '♻️ نفس القديمة، اقفلها', callback_data: `ac:ms:${j.id}` }], [{ text: '🆕 جديدة، كمّل', callback_data: `ac:mn:${j.id}` }]] });
   }
+  if (editMode() !== 'auto') return require('./leaders').notifyTeam(one('SELECT * FROM lfiles WHERE id=?', f.id) || f); // v2.50 an academy that edits its files by hand (or chooses per file): nothing is cleaned by itself — the file waits for «هعدل الملف بنفسي» / «مش محتاج تعديل» (/ «كمّل تلقائي»)
   return cleanStep(f);
 }
 /* ---------------- v2.42 the platform learns from the team ---------------- */
@@ -1070,11 +1071,23 @@ function changesView(u) { ensure(); const ids = L.batchIds(u), inB = ids ? ` AND
   const list = all(`SELECT c.*, f.title, u.name by_name FROM ld_changes c LEFT JOIN lfiles f ON f.id=c.lfile_id LEFT JOIN users u ON u.id=c.by_id WHERE 1=1${inB} ORDER BY c.id DESC LIMIT 300`).map(c => ({ ...c, from_name: nm(c.kind, c.from_id), to_name: nm(c.kind, c.to_id) }));
   const learned = all(`SELECT c.batch_id, c.subject_id, c.to_id, COUNT(*) n FROM ld_changes c WHERE c.kind='doctor' AND c.at>?${inB} GROUP BY c.batch_id, c.subject_id, c.to_id HAVING n>=2 ORDER BY n DESC`, Date.now() - 120 * L.DAY).map(x => ({ n: x.n, batch: (one('SELECT code FROM batches WHERE id=?', x.batch_id) || {}).code, subject: x.subject_id ? subjName(x.subject_id) : null, doctor: (one('SELECT name FROM users WHERE id=?', x.to_id) || {}).name }));
   return { list, learned }; }
+// v2.50 how a file is edited before the doctor, per academy (only the platform owner sets it): «auto» the platform cleans it (AI) · «manual» the team edits it by hand · «both»
+const editMode = () => { const v = setting('file_edit_mode'); return ['auto', 'manual', 'both'].includes(v) ? v : 'auto'; };
+const E = (m, status = 400, x = {}) => Object.assign(new Error(m), { status, ...x });
+let edReady = 0; const edEnsure = () => { if (edReady === D.aid()) return; edReady = D.aid(); for (const [c, t] of [['edit_wait_at', 'INTEGER'], ['edit_wait_by', 'INTEGER'], ['edit_file_at', 'INTEGER'], ['edit_file_by', 'INTEGER'], ['edit_sent_at', 'INTEGER'], ['edit_how', 'TEXT']]) try { D.cur().exec(`ALTER TABLE lfiles ADD COLUMN ${c} ${t}`); } catch { /* there */ } };
 async function teamGo(u, fid, did, x = {}) {
-  ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f) throw Object.assign(new Error('الملف مش موجود'), { status: 404 });
+  ensure(); edEnsure(); const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f) throw Object.assign(new Error('الملف مش موجود'), { status: 404 });
   if (!['new', 'sup'].includes(f.status)) throw Object.assign(new Error('الملف ده اتصرف فيه خلاص'), { status: 400 });
   if (!(u.role === 'admin' || ['supervisor', 'coordinator'].includes(u.role) && (L.batchIds(u) || []).includes(f.batch_id))) throw Object.assign(new Error('مش مسموح'), { status: 403 });
   if (!f.file_id && !f.path) throw Object.assign(new Error('ده لينك مش ملف: ابعته يدوي'), { status: 400 });
+  // v2.50 «كمّل تلقائي» / «هعدل الملف بنفسي» / «الملف مش محتاج تعديل», as the academy allows
+  const em = editMode(), ed = ['auto', 'manual', 'none'].includes(x.edit) ? x.edit : em === 'manual' ? null : 'auto';
+  if (!x.again) {
+    if (f.edit_wait_at && !f.edit_sent_at) throw E('الملف ده مستني النسخة المعدّلة: ارفعها من الملف نفسه، أو الغي «هعدل بنفسي» الأول');
+    if (!ed) throw E('اختار: «هعدل الملف بنفسي» أو «الملف مش محتاج تعديل»', 400, { need_edit: true });
+    if (ed === 'auto' && em === 'manual') throw E('التعديل في الأكاديمية دي يدوي: اختار «هعدل الملف بنفسي» أو «الملف مش محتاج تعديل»', 400, { need_edit: true });
+    if (ed !== 'auto' && em === 'auto') throw E('التعديل اليدوي مش مفتوح للأكاديمية دي: دوس «كمّل تلقائي»');
+    if (ed === 'none' && !x.sure) throw E('أكّد إن الملف مش محتاج تعديل وإنك راجعت كل الصفحات', 400, { need_sure: true }); }
   { const st = teamState(f), g0 = st && st.g;
     if (x.again && (st || guideNow({ lfile_id: f.id }))) return guideAgain(u, { lfile_id: f.id }, x.reason); // v2.46.10 a second guide: only with a reason (+ the supervisor)
     if (st) {
@@ -1094,9 +1107,52 @@ async function teamGo(u, fid, did, x = {}) {
   { const NP = require('./nxplace'); NP.ensure(); if (!x.again && !x.place_skip && !x.place_new && NP.needPlace(one('SELECT * FROM lfiles WHERE id=?', f.id))) throw Object.assign(new Error('📍 اختار مكان النشر على نيرديو الأول'), { status: 400, need_place: true }); } // v2.46.24 a must in the first review
   try { run('UPDATE lfiles SET team_go_at=COALESCE(team_go_at,?), team_go_by=COALESCE(team_go_by,?) WHERE id=?', Date.now(), u.id, f.id); } catch { /* */ } // v2.46.7 the moment he pressed «كمّل تلقائي» (his task is done; the rest is the platform's)
   run('UPDATE lfiles SET doc_ok=?, wait_doc=NULL WHERE id=?', d.id, f.id); try { run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result='الفريق يكمّلها' WHERE lfile_id=? AND kind IN ('docpick','pre','cmp','match') AND status='pending'", Date.now(), u.id, f.id); } catch { /* */ }
-  const aid = D.aid(); setImmediate(() => D.withAcademy(aid, async () => { const f2 = one('SELECT * FROM lfiles WHERE id=?', f.id); if (f2) await cleanStep(f2, { noAsk: true }); }).catch(e => console.error('team go', e.message))); /* v2.46.5 a file removed meanwhile is skipped */
-  D.audit && D.audit(u.id, 'lfile_team', { id: f.id, doctor: d.id }); return { ok: true, doctor: d.name };
+  if (ed === 'manual' && !x.again) { run('UPDATE lfiles SET edit_wait_at=?, edit_wait_by=?, edit_how=?, edit_file_at=NULL, edit_file_by=NULL, edit_sent_at=NULL WHERE id=?', Date.now(), u.id, 'manual', f.id); D.audit && D.audit(u.id, 'lfile_edit_wait', { id: f.id, doctor: d.id }); const aid0 = D.aid(); setImmediate(() => D.withAcademy(aid0, () => editAsk(u, f.id)).catch(() => null)); return { ok: true, doctor: d.name, manual: true }; } // v2.50 waits for his edited copy
+  if (!x.again) run('UPDATE lfiles SET edit_how=?, edit_wait_at=NULL, edit_wait_by=NULL, edit_file_at=NULL, edit_file_by=NULL, edit_sent_at=NULL WHERE id=?', ed, f.id);
+  const aid = D.aid(); setImmediate(() => D.withAcademy(aid, async () => { const f2 = one('SELECT * FROM lfiles WHERE id=?', f.id); if (f2) { if (ed === 'none' && !x.again) await skipClean(f2, `✔️ ${u.name}: الملف مش محتاج تعديل وراجع كل الصفحات`); else await cleanStep(f2, { noAsk: true }); } }).catch(e => console.error('team go', e.message))); /* v2.46.5 a file removed meanwhile is skipped */
+  D.audit && D.audit(u.id, 'lfile_team', { id: f.id, doctor: d.id, edit: ed }); return { ok: true, doctor: d.name, edit: ed };
 }
+// v2.50 «الملف مش محتاج تعديل»: no cleaning (no AI on the file), the usual steps after it (the guide if the academy makes guides, the review, the doctor)
+async function skipClean(f, why) {
+  const title = require('./clean').cleanTitle(f.title || f.file_name || '');
+  run('UPDATE lfiles SET clean_path=NULL, clean_name=?, clean_mime=?, clean_title=?, clean_report=?, guide_id=NULL WHERE id=?', f.file_name, f.mime, title, JSON.stringify({ report: [why], unsure: false, changed: false }), f.id);
+  const f2 = one('SELECT * FROM lfiles WHERE id=?', f.id); if (guideOn() && (f2.file_id || f2.path)) return guideStep(f2); return approveStep(f2);
+}
+// v2.50 «هعدل الملف بنفسي»: his edited copy is uploaded on the file → «ابعت الملف ده للدكتور» → straight to the doctor (he edited it himself: no AI, no second review)
+function editCan(u, f) { if (!(u.role === 'admin' || ['supervisor', 'coordinator'].includes(u.role) && (L.batchIds(u) || []).includes(f.batch_id))) throw E('مش مسموح', 403); }
+async function editUpload(u, fid, file) {
+  ensure(); edEnsure(); const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f) throw E('الملف مش موجود', 404); editCan(u, f);
+  if (!f.edit_wait_at || f.edit_sent_at) throw E('الملف ده مش مستني نسخة معدّلة'); if (!['new', 'sup'].includes(f.status)) throw E('الملف ده اتصرف فيه خلاص');
+  if (!file || !file.buf || !file.buf.length) throw E('ارفع الملف المعدّل'); if (file.buf.length > 200 * 1024 * 1024) throw E('الملف أكبر من 200 ميجا');
+  const fs = require('node:fs'), path = require('node:path'), dir = path.join(D.DATA_DIR, 'clean'); fs.mkdirSync(dir, { recursive: true });
+  const ext = (String(file.name || '').match(/\.([a-z0-9]{2,5})$/i) || [, String(f.file_name || '').split('.').pop() || 'pdf'])[1].toLowerCase(), cp = path.join(dir, `a${D.aid()}-f${f.id}-hand-${Date.now()}.${ext}`); fs.writeFileSync(cp, file.buf);
+  const title = require('./clean').cleanTitle(f.title || f.file_name || ''), cname = `${title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80) || 'file'}.${ext}`;
+  run('UPDATE lfiles SET clean_path=?, clean_name=?, clean_mime=?, clean_title=?, clean_report=?, guide_id=NULL, edit_file_at=?, edit_file_by=? WHERE id=?', cp, cname, file.mime || f.mime, title, JSON.stringify({ report: [`✍️ اتعدل بإيد ${u.name}`], unsure: false, changed: true }), Date.now(), u.id, f.id);
+  D.audit && D.audit(u.id, 'lfile_edit_file', { id: f.id }); return { ok: true, name: cname };
+}
+async function editSend(u, fid) {
+  ensure(); edEnsure(); const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f) throw E('الملف مش موجود', 404); editCan(u, f);
+  if (!f.edit_wait_at || f.edit_sent_at) throw E('الملف ده مش مستني نسخة معدّلة'); if (!f.edit_file_at || !f.clean_path) throw E('ارفع الملف المعدّل الأول');
+  run('UPDATE lfiles SET edit_sent_at=? WHERE id=?', Date.now(), f.id); try { run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result='اتعدل بإيد الفريق' WHERE lfile_id=? AND kind IN ('clean','docpick','pre','cmp','match') AND status='pending'", Date.now(), u.id, f.id); } catch { /* */ }
+  D.audit && D.audit(u.id, 'lfile_edit_send', { id: f.id }); await assign(one('SELECT * FROM lfiles WHERE id=?', f.id), { direct: true });
+  const d = f.doc_ok ? one('SELECT name FROM users WHERE id=?', f.doc_ok) : null; return { ok: true, doctor: d ? d.name : null };
+}
+// v2.50 the bot side: «ابعت نسختك المعدّلة رد على الرسالة دي» (kept so his reply finds the file), his file → kept → «ابعت الملف ده للدكتور»
+async function editAsk(u, fid) { if (!u || !u.tg_id) return null; const f = one('SELECT id, title, file_name FROM lfiles WHERE id=?', fid); if (!f) return null;
+  const r = await bot().send(u.tg_id, `✍️ «${f.title || f.file_name || ''}» مستني نسختك المعدّلة.\nابعت الملف المعدّل رد (Reply) على الرسالة دي، أو ارفعه من الداشبورد ← 📥 الملفات الواردة ← الملف ده.`).catch(() => null);
+  if (r && r.message_id) { D.cur().exec('CREATE TABLE IF NOT EXISTS ed_ask(chat TEXT NOT NULL, msg_id INTEGER NOT NULL, fid INTEGER NOT NULL, at INTEGER, PRIMARY KEY(chat, msg_id))'); run('INSERT OR REPLACE INTO ed_ask(chat,msg_id,fid,at) VALUES(?,?,?,?)', String(u.tg_id), r.message_id, fid, Date.now()); }
+  return r; }
+async function editFromBot(u, fid, m, chat) {
+  const b = bot(), d = m.document; try {
+    if (d.file_size && d.file_size > 19.5 * 1024 * 1024) return b.send(chat, '⚠️ الملف أكبر من 20 ميجا، والبوت مش بيقدر ينزّله. ارفعه من الداشبورد ← 📥 الملفات الواردة.');
+    const buf = await b.dlFile(d.file_id); if (!buf) return b.send(chat, '⚠️ مقدرتش أنزّل الملف، ابعته تاني أو ارفعه من الداشبورد.');
+    const r = await editUpload(u, fid, { buf, name: d.file_name || 'file.pdf', mime: d.mime_type || 'application/pdf' }), f = one('SELECT title, doc_ok FROM lfiles WHERE id=?', fid), dn = f && f.doc_ok ? (one('SELECT name FROM users WHERE id=?', f.doc_ok) || {}).name : null;
+    return b.send(chat, `✓ نسختك المعدّلة لـ «${f.title || ''}» اتحفظت (${r.name}).\nأبعتها${dn ? ` لـ ${dr(dn)}` : ' للدكتور'}؟`, { reply_markup: { inline_keyboard: [[{ text: '📨 ابعت الملف ده للدكتور', callback_data: `ldf:es:${fid}` }], [{ text: '✖️ لسه، هبعت نسخة تانية', callback_data: `ldf:ex:${fid}` }]] } });
+  } catch (e) { return b.send(chat, `⚠️ ${e.message}`); } }
+function editCancel(u, fid) { ensure(); edEnsure(); const f = one('SELECT * FROM lfiles WHERE id=?', fid); if (!f) throw E('الملف مش موجود', 404); editCan(u, f); if (!f.edit_wait_at || f.edit_sent_at) throw E('الملف ده مش مستني نسخة معدّلة');
+  run('UPDATE lfiles SET edit_wait_at=NULL, edit_wait_by=NULL, edit_file_at=NULL, edit_file_by=NULL, edit_how=NULL, team_go_at=NULL, team_go_by=NULL, clean_path=CASE WHEN clean_path LIKE ? THEN NULL ELSE clean_path END WHERE id=?', '%-hand-%', f.id); D.audit && D.audit(u.id, 'lfile_edit_cancel', { id: f.id }); return { ok: true }; }
+function editWaiting(u) { ensure(); edEnsure(); const ids = L.batchIds(u), inB = ids ? ` AND f.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : '';
+  return all(`SELECT f.id, f.title, f.batch_id, b.code batch, f.edit_wait_at, f.edit_file_at, u.name by_name FROM lfiles f LEFT JOIN batches b ON b.id=f.batch_id LEFT JOIN users u ON u.id=f.edit_wait_by WHERE f.edit_wait_at IS NOT NULL AND f.edit_sent_at IS NULL AND f.status IN ('new','sup')${inB} ORDER BY f.edit_wait_at`); }
 // v2.46 «🧽 فيه لوجو أو اختصار فاتك» from the review: a short name / abbreviation is learned for the university, the slide is cleaned again, the guide pictures are made again, the review comes back
 async function fixMissed(u, jid, slide, hint) {
   ensure(); const j = one('SELECT * FROM ac_jobs WHERE id=?', jid), f = j && j.lfile_id ? one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) : null; if (!f) throw Object.assign(new Error('الملف مش موجود'), { status: 404 });
@@ -1117,4 +1173,4 @@ async function fixMissed(u, jid, slide, hint) {
   if (u.tg_id) await reviewSend(nf, j, g && g.status === 'done' ? g : null, nf.clean_title || nf.title, r.report, [u], null).catch(() => null);
   return { ok: r.changed, report: r.report };
 }
-module.exports = { subjectDoctors, videoArrived, nxBasis, nxVisible, nxStaleOf, nxStaleTick, dupOk, dupReview, teamState, guideAgain, guideNow, guideBusyMsg, tellAll, markGap, gapMarks, nofileRequest, NOFILE, setting, okOn, autoCheck, autoProblem, nxShowStart, nxCands, nxState, canDecide, sendWhy, batchSubjects, sidOf, fixMissed, learnedDoctor, logChange, changesView, teamDoctors, teamGo, prepManual, _job: (...a) => job(...a), followers, deciders, cmpStep, cmpOn, levels, LEVEL_DEF, hiddenSubjects, removeSubject, matchTh, matchFile, textOfRef, askDoctor, mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };
+module.exports = { editAsk, editFromBot, editMode, edEnsure, skipClean, editUpload, editSend, editCancel, editWaiting, subjectDoctors, videoArrived, nxBasis, nxVisible, nxStaleOf, nxStaleTick, dupOk, dupReview, teamState, guideAgain, guideNow, guideBusyMsg, tellAll, markGap, gapMarks, nofileRequest, NOFILE, setting, okOn, autoCheck, autoProblem, nxShowStart, nxCands, nxState, canDecide, sendWhy, batchSubjects, sidOf, fixMissed, learnedDoctor, logChange, changesView, teamDoctors, teamGo, prepManual, _job: (...a) => job(...a), followers, deciders, cmpStep, cmpOn, levels, LEVEL_DEF, hiddenSubjects, removeSubject, matchTh, matchFile, textOfRef, askDoctor, mergePlan, reviewMode, reviewEscalate, docText, guideStep, approveStep, guideOn, _modLectures: (b, m) => modLectures(b, m), aiHeld, aiHold, waiting, aiWaitTick, aiWaitAction, onAiCb, tell, summaryPdf, scrub, _deciders: bid => deciders(bid), privChan, summaryText, summaryDoc, brandOf, extractPlan, parsePlanText, savePlan, plan, cleanStep, dr, ensure, cfg, set, DEF_RULES, isAuto, batch, mapping, setMapping, candidates, onFile, assign, sendTo, decide, onTeamCb, reviewQ, onDelivered, tryUpload, contentBlocks, docText, lecNum, bank, sendBank, summarize, studyPlan, gaps, retention, retentionIdeas, tick, pending, history };
