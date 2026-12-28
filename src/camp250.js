@@ -27,7 +27,7 @@ function ensure() {
   const cols = (t, list) => { for (const [c, ty] of list) try { D.cur().exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${ty}`); } catch { /* there */ } };
   cols('out_camps', [['start_at', 'INTEGER'], ['channels', 'TEXT'], ['followup', 'TEXT'], ['fu_days', 'INTEGER'], ['fu_on', 'INTEGER'], ['att_path', 'TEXT'], ['att_name', 'TEXT'], ['att_mime', 'TEXT'], ['target', 'INTEGER'], ['owed', 'INTEGER'], ['cur', 'TEXT'], ['res_at', 'INTEGER']]);
   cols('out_msgs', [['target', 'INTEGER'], ['owed', 'INTEGER'], ['batch', 'TEXT'], ['tg_msg_id', 'INTEGER'], ['tg_status', 'TEXT'], ['nx_status', 'TEXT'], ['nx_conv', 'TEXT'], ['nx_error', 'TEXT'], ['seen_at', 'INTEGER'], ['tg_hidden', 'INTEGER'],
-    ['paid_amt', 'INTEGER'], ['paid_at', 'INTEGER'], ['sub_at', 'INTEGER'], ['fu_status', 'TEXT'], ['fu_at', 'INTEGER'], ['fu_text', 'TEXT'], ['call', 'INTEGER'], ['blocked', 'INTEGER'], ['check_n', 'INTEGER'], ['skip_why', 'TEXT'], ['nx_reply_at', 'INTEGER'], ['nx_reply', 'TEXT'], ['promise_at', 'INTEGER'], ['promise_by', 'INTEGER'], ['promise_note', 'TEXT'], ['promise_told', 'INTEGER'], ['stop_at', 'INTEGER']]);
+    ['paid_amt', 'INTEGER'], ['paid_at', 'INTEGER'], ['sub_at', 'INTEGER'], ['fu_status', 'TEXT'], ['fu_at', 'INTEGER'], ['fu_text', 'TEXT'], ['call', 'INTEGER'], ['blocked', 'INTEGER'], ['fu_check_n', 'INTEGER'], ['check_n', 'INTEGER'], ['skip_why', 'TEXT'], ['nx_reply_at', 'INTEGER'], ['nx_reply', 'TEXT'], ['promise_at', 'INTEGER'], ['promise_by', 'INTEGER'], ['promise_note', 'TEXT'], ['promise_told', 'INTEGER'], ['stop_at', 'INTEGER']]);
   cols('out_camps', [['sum_at', 'INTEGER']]); if (!setting('camp_sum_since')) set('camp_sum_since', Date.now()); // v2.50 the «it's over» summary: only for campaigns from now on
   D.cur().exec(`CREATE TABLE IF NOT EXISTS out_tpl(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT, text TEXT NOT NULL, followup TEXT, by INTEGER, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS nx_convs(conv_id TEXT PRIMARY KEY, enrollment_id TEXT, student_id TEXT, course_id TEXT, last_at INTEGER, last_role TEXT, at INTEGER);
@@ -103,19 +103,24 @@ async function audience(kind, f = {}) {
   if (collect) {
     for (const s of st) { const l = lm.get(s.id), inS = scopeFn(f, cm, l), info = instInfo(s, inS), m = instMatch(info, f.inst || {}); if (!m || !m.target) continue;
       const c = l ? custOf(s.id) : null; if (!pass(s, c)) continue;
-      out.push(entry(s, l, { ...summary(s, info, m, cm, l), enr_ids: s.enr.filter(inS).map(e => e.id) })); }
+      out.push(entry(s, l, { ...summary(s, info, m, cm, l), enr_ids: s.enr.filter(inS).map(e => e.id), paused: pausedOf(s, inS) })); }
     return out;
   }
   // «اشتراكات»: by the students' marks (or the whole batch), narrowed by modules they're in / not in
-  const states = (f.states || []).filter(Boolean), allB = !states.length || states.includes('all'), C = require('./customers'); C.ensure();
-  let rows; if (allB) rows = C.stateRows(null, null, f.batches); else { const seen = new Set(); rows = []; for (const k of states) for (const c of C.stateRows(null, k, f.batches)) if (!seen.has(c.id)) { seen.add(c.id); rows.push(c); } }
+  const states0 = (f.states || []).filter(Boolean), wantHes = states0.includes('hes'), states = states0.filter(k => k !== 'hes'), allB = states.includes('all') || !states0.length, C = require('./customers'); C.ensure(); // v2.50.2 🤔 the hesitant are their own group
+  let rows; if (allB) rows = C.stateRows(null, null, f.batches); else if (!states.length) rows = []; else { const seen = new Set(); rows = []; for (const k of states) for (const c of C.stateRows(null, k, f.batches)) if (!seen.has(c.id)) { seen.add(c.id); rows.push(c); } }
   const byId = new Map(st.map(s => [s.id, s])), cs = f.courses && f.courses.length ? new Set(f.courses) : null, ncs = f.not_courses && f.not_courses.length ? new Set(f.not_courses) : null;
   for (const c of rows) { const nid = c.nerdio_id || 'c' + c.id, s = byId.get(c.nerdio_id) || { id: nid, name: c.name || c.reg_name || '', username: null, phone: c.phone || null, enr: [] };
     if (cs && !s.enr.some(e => cs.has(e.course))) continue; if (ncs && s.enr.some(e => ncs.has(e.course))) continue;
     if (exFree && s.enr.length && s.enr.every(e => e.free)) continue;
     if (!pass(s, c)) continue; const l = lm.get(c.nerdio_id) || { tg: c.tg_user, chat: !!c.tg_user, label: c.code ? C.label(c) : null, batch: c.batch_id };
     const info = instInfo(s, () => true);
-    out.push(entry(s, l, { target: 0, owed: info.owed, cur: s.currency || 'SAR', batch: c.bcode || batchCode(c.batch_id), module: '', due: '', group: null, late_n: info.lateN, months: info.months, enr_ids: s.enr.map(e => e.id) })); }
+    out.push(entry(s, l, { target: 0, owed: info.owed, cur: s.currency || 'SAR', batch: c.bcode || batchCode(c.batch_id), module: '', due: '', group: null, late_n: info.lateN, months: info.months, enr_ids: s.enr.map(e => e.id), paused: pausedOf(s) })); }
+  // v2.50.2 🤔 المترددين: got the subscription link / asked the price on the academy account in the last 45 days and didn't subscribe (known students or not)
+  if (wantHes) { const have = new Set(out.map(x => String(x.id)));
+    for (const h of C.hesitant(null, null, { batches: f.batches })) { const c = h.cust ? one('SELECT * FROM cust WHERE id=?', h.cust.id) : null, nid = c ? c.nerdio_id || 'c' + c.id : 'u' + h.user_id; if (have.has(String(nid))) continue;
+      const s = byId.get(c && c.nerdio_id) || { id: nid, name: h.name || '', username: h.username || null, phone: null, enr: [] }; if (ncs && s.enr.some(e => ncs.has(e.course))) continue; if (!pass(s, c)) continue; have.add(String(nid));
+      out.push({ ...entry(s, { tg: h.user_id, chat: true, label: c && c.code ? C.label(c) : null, batch: h.batch_id }, { target: 0, owed: 0, cur: 'SAR', batch: batchCode(h.batch_id), module: h.module || '', due: '', group: 'hes', hes: h.kind, late_n: 0, months: [], enr_ids: [] }), tg_link: h.user_id, tg_chat: true }); } }
   return out;
 }
 // v2.50 🟢 مضمون / 🟡 محتاج متابعة / 🔴 خطر: from what he owes now and how late he paid his last installments
@@ -147,12 +152,26 @@ const reachNx = s => !String(s.id).startsWith('c') && !String(s.id).startsWith('
 const chOf = f => { const c = (f.channels || []).filter(x => ['tg', 'nx'].includes(x)); return c.length ? c : ['tg']; };
 function reachable(s, ch) { return (ch.includes('tg') && reachTg(s)) || (ch.includes('nx') && reachNx(s)); }
 
+// v2.50.2 ⏸ his subscription stopped on Nerdio: which module, since when (in what the campaign is about)
+function pausedOf(s, inScope = () => true) { const seen = new Set(), out = []; for (const e of s.enr || []) { if (!e.expired || e.free || !inScope(e)) continue; const k = e.bundle || e.id; if (seen.has(k)) continue; seen.add(k); out.push({ t: cleanTitle(e.title) || 'مديول', at: e.exp_at || null }); } return out.slice(0, 3); }
+const pausedT = p => `⏸ اشتراك «${p.t}» متوقف${p.at ? ` من ${dayLabel(Date.parse(L.dayStr(p.at)))}` : ''}`;
+// v2.50.2 the campaigns he got before: which, what day, how it went
+function prevMap(ids, o = {}) { const out = new Map(); if (!ids.length) return out; ensure();
+  const want = new Set(ids.map(String)), since = Date.now() - 120 * DAY;
+  for (const m of all(`SELECT m.*, c.title ctitle, c.kind ckind, c.created_at cat FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE m.sent_at IS NOT NULL AND m.sent_at>?${o.except ? ' AND m.camp_id<>?' : ''}${o.before ? ' AND c.created_at<?' : ''} ORDER BY m.sent_at DESC`, since, ...(o.except ? [o.except] : []), ...(o.before ? [o.before] : []))) {
+    const k = String(m.student); if (!want.has(k)) continue; const xs = out.get(k) || []; if (xs.length >= 2) continue;
+    xs.push({ camp: m.camp_id, title: m.ctitle || KIND_T[m.ckind] || 'حملة', at: m.sent_at, state_t: stateOf(m).t }); out.set(k, xs); }
+  return out; }
+const KIND_T = { collect: 'حملة تحصيل', subs: 'حملة اشتراكات', custom: 'رسالة مخصوصة', feedback: 'رأي الطلبة', overdue: 'الأقساط المتأخرة', winback: 'اللي ما جددوش' };
+const localDay = t => dayLabel(Date.parse(L.dayStr(t)));
+const prevT = p => `📨 اتبعتله في «${p.title}» يوم ${localDay(p.at)} · ${p.state_t}`;
 // the whole picture before anything goes: how many, the money we aim at, what they owe in all, per batch, and each student
 function overview(kind, aud, f, recentSet) {
   const ch = chOf(f), by = new Map(); let target = 0, owed = 0, cur = null;
   const students = aud.map(s => { const i = s.info || {}, r = reachable(s, ch), rec = recentSet.has(s.id); cur = cur || i.cur;
     if (r && !rec) { target += i.target || 0; owed += i.owed || 0; const k = i.batch || '—', b = by.get(k) || { batch: k, n: 0, target: 0, owed: 0 }; b.n++; b.target += i.target || 0; b.owed += i.owed || 0; by.set(k, b); }
-    return { id: s.id, name: s.name, batch: i.batch || '', target: i.target || 0, owed: i.owed || 0, group: i.group || null, late_n: i.late_n || 0, months: i.months || [], risk: i.risk || null, tg: ch.includes('tg') && reachTg(s), nx: ch.includes('nx') && reachNx(s), recent: rec, reach: r }; });
+    return { id: s.id, name: s.name, batch: i.batch || '', target: i.target || 0, owed: i.owed || 0, group: i.group || null, late_n: i.late_n || 0, months: i.months || [], risk: i.risk || null, tg: ch.includes('tg') && reachTg(s), nx: ch.includes('nx') && reachNx(s), recent: rec, reach: r, paused: (i.paused || []).map(pausedT), hes: i.hes || null }; });
+  { const pm = prevMap(students.map(x => x.id)); for (const x of students) x.prev = (pm.get(String(x.id)) || []).map(prevT); } // v2.50.2
   const RK = { r: 0, y: 1, g: 2 }; if (kind === 'collect') students.sort((a, b) => (RK[(a.risk || {}).k] ?? 1) - (RK[(b.risk || {}).k] ?? 1) || b.target - a.target); // v2.50 the 🔴 first
   const risk = { r: 0, y: 0, g: 0 }; for (const x of students) if (x.reach && !x.recent && x.risk) risk[x.risk.k]++;
   return { risk, sums: { target, owed, cur: cur || 'SAR', target_t: money(target, cur), owed_t: money(owed, cur) }, by_batch: [...by.values()].sort((a, b) => b.target - a.target || b.n - a.n).map(b => ({ ...b, target_t: money(b.target, cur), owed_t: money(b.owed, cur) })), students: students.slice(0, 2000) };
@@ -194,7 +213,7 @@ async function nxFile(conv, file, name, mime) {
 /* ---------------- right before a message: still owing? (a collecting campaign) ---------------- */
 async function stillOwes(m, cmp) {
   if (cmp.kind !== 'collect' || String(m.student).startsWith('c')) return { ok: true };
-  const nu = await require('./csbot').userById(m.student); if (!nu) return { ok: true, unknown: true };
+  const nu = await require('./csbot').userById(m.student, { strict: true }); if (!nu) return { ok: true, unknown: true }; // v2.50.2 Nerdio not answering → thrown (the message waits), never «sent unchecked»
   const s = OR().studentOf(nu, require('./v244').authorOf([nu])), f = J(cmp.filter), lm = linkMap(), inS = scopeFn(f, courseMap(), lm.get(s.id)), info = instInfo(s, inS), x = instMatch(info, f.inst || {});
   if (!x || !x.target) return { ok: false, why: 'دفع قبل ما الرسالة تتبعت' };
   const inf = J(m.info); inf.target = x.target; inf.owed = info.owed; inf.rows = x.rows.map(r => ({ k: r.key, a: r.a, d: r.d })); inf.due = x.rows.length ? dayLabel(x.rows[0].d) : inf.due;
@@ -235,9 +254,10 @@ async function sendNext(tgOk = true) {
   const gap = () => set('out_next', Date.now() + (c.gap[0] + Math.random() * Math.max(0, c.gap[1] - c.gap[0])) * 1000);
   const isFu = m.status !== 'queued';
   if (isFu) { let why = m.stop_at || stopSet().has(String(m.student)) ? 'طلب ماحدش يبعتله' : m.promise_at && !m.promise_told ? 'وعد يدفع' : null; try { require('./customers').ensure(); const ch = m.tg_user ? one('SELECT last_in_at FROM tgc_chats WHERE user_id=?', m.tg_user) : null; if (!why && (m.reply_at || m.nx_reply_at || (ch && ch.last_in_at > m.sent_at))) why = 'رد'; } catch { /* */ }
-    if (!why) { try { const x = await stillOwes(m, m); if (!x.ok) why = 'دفع'; } catch { /* sent anyway */ } }
+    if (!why) { try { const x = await stillOwes(m, m); if (!x.ok) why = 'دفع'; } catch (e) { // v2.50.2 never without the check: Nerdio doesn't answer → again in 5 minutes; still nothing after about an hour (12 tries) → this follow-up doesn't go
+        const n = (m.fu_check_n || 0) + 1; run('UPDATE out_msgs SET fu_check_n=? WHERE id=?', n, m.id); if (n < 12) { set('out_next', Date.now() + 5 * 60e3); return false; } why = 'نيرديو مابيردّش'; } }
     if (why) { run("UPDATE out_msgs SET fu_status='skipped' WHERE id=?", m.id); return true; } }
-  if (!isFu) { let chk; try { chk = await stillOwes(m, m); } catch (e) { const n = (m.check_n || 0) + 1; run('UPDATE out_msgs SET check_n=? WHERE id=?', n, m.id); if (n < 3) { set('out_next', Date.now() + 5 * 60e3); return false; } chk = { ok: true }; }
+  if (!isFu) { let chk; try { chk = await stillOwes(m, m); } catch (e) { const n = (m.check_n || 0) + 1; run('UPDATE out_msgs SET check_n=? WHERE id=?', n, m.id); if (n < 12) { set('out_next', Date.now() + 5 * 60e3); return false; } chk = { ok: false, why: 'نيرديو مابيردّش، فماتبعتتش من غير ما نتأكد' }; } // v2.50.2 never without the check (it used to go after 3 tries): every 5 minutes for about an hour, then this one doesn't go
     if (!chk.ok) { run("UPDATE out_msgs SET status='skipped', skip_why=? WHERE id=?", chk.why, m.id); doneCheck(); return true; }
     if (chk.info) m.info = JSON.stringify(chk.info); }
   const base = isFu ? m.followup : m.message;
@@ -313,9 +333,11 @@ function campResults(cid) {
     subscribed: ms.filter(m => m.sub_at).length, fu_sent: ms.filter(m => m.fu_status === 'sent').length, fu_wait: ms.filter(m => m.fu_status === 'queued').length, call: ms.filter(m => m.call).length, blocked: ms.filter(m => ['blocked', 'likely_blocked'].includes(stateOf(m).k)).length, promised: ms.filter(m => m.promise_at && !(m.paid_amt > 0)).length, promise_late: ms.filter(m => m.promise_told && !(m.paid_amt > 0)).length, stopped: ms.filter(m => m.stop_at).length, res_at: c.res_at || null };
 }
 function campStudents(cid) {
-  ensure(); return all('SELECT * FROM out_msgs WHERE camp_id=? ORDER BY id', cid).map(m => { const inf = J(m.info), s = stateOf(m);
+  ensure(); const rows = all('SELECT * FROM out_msgs WHERE camp_id=? ORDER BY id', cid).map(m => { const inf = J(m.info), s = stateOf(m);
     return { id: m.id, student: m.student, name: m.name, batch: m.batch || inf.batch || '', target: m.target || 0, owed: m.owed || 0, target_t: money(m.target, inf.cur), owed_t: money(m.owed, inf.cur), paid_t: money(m.paid_amt, inf.cur), paid: m.paid_amt || 0,
-      state: s.k, state_t: s.t, sent_at: m.sent_at, seen_at: m.seen_at, reply: m.reply || m.nx_reply || null, reply_on: m.reply ? 'tg' : m.nx_reply ? 'nx' : null, reply_at: m.reply_at || m.nx_reply_at || null, promise_at: m.promise_at || null, promise_note: m.promise_note || null, stop: !!m.stop_at, risk: inf.risk || null, tg: m.tg_status, nx: m.nx_status, fu: m.fu_status, call: !!m.call, months: inf.months || [], group: inf.group || null }; });
+      state: s.k, state_t: s.t, sent_at: m.sent_at, seen_at: m.seen_at, reply: m.reply || m.nx_reply || null, reply_on: m.reply ? 'tg' : m.nx_reply ? 'nx' : null, reply_at: m.reply_at || m.nx_reply_at || null, promise_at: m.promise_at || null, promise_note: m.promise_note || null, stop: !!m.stop_at, risk: inf.risk || null, tg: m.tg_status, nx: m.nx_status, fu: m.fu_status, call: !!m.call, months: inf.months || [], group: inf.group || null, paused: (inf.paused || []).map(pausedT), hes: inf.hes || null }; });
+  const c = one('SELECT created_at FROM out_camps WHERE id=?', cid), pm = prevMap(rows.map(r => r.student), { except: cid, before: c ? c.created_at : null }); for (const r of rows) r.prev = (pm.get(String(r.student)) || []).map(prevT); // v2.50.2 the campaigns he got before this one
+  return rows;
 }
 
 /* ---------------- v2.50 «ماتبعتليش تاني» ---------------- */

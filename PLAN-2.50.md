@@ -60,4 +60,17 @@
     - «✏️ فيه مشكلة»: the pages + what's wrong → back to whoever sent it. The sender can cancel his own waiting lecture.
     - 30 minutes with no answer → the other supervisors too (no other → the admins), told who was late; the first one decides; written down (⏰ esc_log, kind sv).
     - the dashboard: «🎬 المحاضرات ← ⏳ منتظرة الموافقة» (and a banner on the home / lectures pages); the admin turns it on/off and sets the minutes (⚙️ الشغل).
+26. v2.50.2 the campaigns (Dec 28):
+    - the pickers: the batches picker had the same id as the campaign panel (so «تمام» didn't close it and the box never said what was picked),
+      and the random-sample box had the same id as «ما اشتركوش في» (so the sample was ignored) — both fixed; the box says what's ticked as it's ticked;
+      «✓ كل الدفعات / كل المديولات» on top goes back to all in one tap.
+    - 🟢 / 🟡 / 🔴 with its reason: in the whole picture, in the campaign's student sheet after sending, and in both Excels.
+    - ⏸ a stopped subscription on Nerdio (not the 🔒 of installments): «⏸ اشتراك «المديول» متوقف من 12 نوفمبر».
+    - the campaigns he got before: «📨 اتبعتله في «الحملة» يوم … · حالته» (the last 2 in 120 days; in the sheet, only the ones before this campaign).
+    - customer service runs campaigns (new, «ابعتلي أنا الأول», file, saved messages, pause / resume / cancel); 💰 فلوس الشهر, deleting saved messages
+      and the campaign settings stay the admin's.
+    - subscriptions campaign groups: «🤔 المترددين» (got the link / asked the price on the academy account in the last 45 days and didn't subscribe),
+      «🔁 ما جددوش», «😔 فوّتوا مديول ما اشتركوش فيه», «👥 الكل».
+    - the Nerdio check before every collecting message (first and follow-up): Nerdio not answering used to count as «not found» (sent unchecked),
+      and the first message went after 3 failed tries → now it waits (again every 5 minutes) and after about an hour that message doesn't go.
 Safety on first run: old late items logged quietly, decisions already waiting marked quietly (no escalation storm) (no pile of notices), campaigns' summaries only for new campaigns, reactions only the last day's posts.

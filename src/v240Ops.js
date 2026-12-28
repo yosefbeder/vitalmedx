@@ -38,7 +38,7 @@ module.exports = function register(route) {
   route('POST', '/api/tgfolder/sync', async ({ u }) => { admin(u); MEMO.clear(); const a = D.aid(); setImmediate(() => D.withAcademy(a, async () => { try { require('./modules').linkLectures(); } catch { /* */ } try { await OY.syncNerdio(); } catch (e) { console.error('nx pull', e.message); } return TF.sync(true); }).then(r => run("INSERT INTO settings(key,value) VALUES('tgf_backlog',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", r.left ? '1' : '0')).catch(e => console.error('tgf sync', e.message))); return { started: true }; });
 
   /* ---------- messages to students (installments, renewals, custom) ---------- */
-  const filt = b => ({ states: Array.isArray(b.states) ? b.states.map(String).filter(k => /^(now|new|wait|gone|sub|rocket|gift|lead|star|warn|red|lock|all)$/.test(k)).slice(0, 14) : null, sample: Math.max(0, Math.min(500, Number(b.sample) || 0)) || null, seed: b.seed ? String(b.seed).slice(0, 40) : null, courses: Array.isArray(b.courses) && b.courses.length ? b.courses.map(String) : null, not_courses: Array.isArray(b.not_courses) && b.not_courses.length ? b.not_courses.map(String) : null, pay: ['debt', 'overdue', 'paid'].includes(b.pay) ? b.pay : null, message: str(b.message, 3000) || null, offer: b.offer !== undefined ? str(b.offer, 500) : undefined, title: str(b.title, 100) || null,
+  const filt = b => ({ states: Array.isArray(b.states) ? b.states.map(String).filter(k => /^(now|new|wait|gone|sub|rocket|gift|lead|star|warn|red|lock|all|hes)$/.test(k)).slice(0, 14) : null, sample: Math.max(0, Math.min(500, Number(b.sample) || 0)) || null, seed: b.seed ? String(b.seed).slice(0, 40) : null, courses: Array.isArray(b.courses) && b.courses.length ? b.courses.map(String) : null, not_courses: Array.isArray(b.not_courses) && b.not_courses.length ? b.not_courses.map(String) : null, pay: ['debt', 'overdue', 'paid'].includes(b.pay) ? b.pay : null, message: str(b.message, 3000) || null, offer: b.offer !== undefined ? str(b.offer, 500) : undefined, title: str(b.title, 100) || null,
     batches: Array.isArray(b.batches) && b.batches.length ? b.batches.map(x => Math.trunc(Number(x))).filter(x => x > 0).slice(0, 60) : null, hes: ['link', 'price'].includes(b.hes) ? b.hes : null, next: Math.trunc(Number(b.next)) > 0 ? Math.trunc(Number(b.next)) : null, // v2.47.3 several batches · 🤔 the hesitant · 📅 a module starting soon
     ...camp(b) });
   // v2.50 «حملات الطلبة»: installment groups / counts / months (any of them), the marks or the whole batch, who's left out, channels, a start time, the follow-up, a file
@@ -53,12 +53,12 @@ module.exports = function register(route) {
   const kindOk = k => (['overdue', 'winback', 'custom', 'feedback', 'collect', 'subs'].includes(k) ? k : fail(400, 'اختار نوع الرسايل'));
   const C2 = () => require('./camp250');
   // v2.50 «ابعتلي أنا الأول»: the message (with the first student's details), the follow-up and the file → the academy account's Saved Messages
-  route('POST', '/api/outreach/test', async ({ u, body }) => { admin(u); return wrap(async () => { const k = kindOk(body.kind), f = filt(body); let s = null;
+  route('POST', '/api/outreach/test', async ({ u, body }) => { csOk(u); /* v2.50.2 customer service runs campaigns too */ return wrap(async () => { const k = kindOk(body.kind), f = filt(body); let s = null;
     if (body.sample !== false) { try { const aud = await OR.audience(k, { ...f, exclude: null }); s = aud[0] ? { name: aud[0].name, info: aud[0].info } : null; } catch { /* the made-up example */ } }
     return C2().testSend(k, { ...f, att_path: f.att ? C2().attOf(f.att) : null }, s); }); });
-  route('POST', '/api/outreach/attach', async ({ u, files = {} }) => { admin(u); return wrap(() => C2().saveAtt(files.file)); }); // the schedule (image / PDF) that goes with a campaign
+  route('POST', '/api/outreach/attach', async ({ u, files = {} }) => { csOk(u); return wrap(() => C2().saveAtt(files.file)); }); // the schedule (image / PDF) that goes with a campaign
   route('GET', '/api/outreach/templates', async ({ u }) => { csOk(u); return C2().tpls(); });
-  route('POST', '/api/outreach/templates', async ({ u, body }) => { admin(u); return wrap(() => C2().tplSave(u, body)); });
+  route('POST', '/api/outreach/templates', async ({ u, body }) => { csOk(u); return wrap(() => C2().tplSave(u, body)); });
   route('DELETE', '/api/outreach/templates/:id', async ({ u, p }) => { admin(u); return C2().tplDel(int(p.id)); });
   route('GET', '/api/outreach/:id/students', async ({ u, p }) => { csOk(u); const c = OR.camp(int(p.id)) || fail(404, 'مش موجودة'); return { camp: c, rows: C2().campStudents(c.id) }; }); // each student: aim, owes, state, paid
   route('POST', '/api/outreach/results', async ({ u }) => { csOk(u); return wrap(async () => ({ r: await C2().results(true) })); }); // read the results now (seen / answered / paid / subscribed)
@@ -79,12 +79,12 @@ module.exports = function register(route) {
     const c = D.one('SELECT c.code, c.name FROM cust c WHERE c.tg_user=?', uid);
     return { user_id: uid, student: c || null, msgs: ms.map(m => ({ at: m.at, from: m.out ? 'إحنا' : 'هو', text: m.text, media: m.media })) }; });
   route('GET', '/api/outreach-report', async ({ u }) => { csOk(u); return { lines: C2().reportLines() }; }); // the morning report's lines
-  route('POST', '/api/outreach/preview', async ({ u, body }) => { admin(u); return wrap(() => OR.preview(kindOk(body.kind), filt(body))); });
-  route('POST', '/api/outreach', async ({ u, body }) => { admin(u); return wrap(() => OR.create(u, kindOk(body.kind), filt(body))); });
+  route('POST', '/api/outreach/preview', async ({ u, body }) => { csOk(u); return wrap(() => OR.preview(kindOk(body.kind), filt(body))); });
+  route('POST', '/api/outreach', async ({ u, body }) => { csOk(u); return wrap(() => OR.create(u, kindOk(body.kind), filt(body))); });
   route('GET', '/api/outreach', async ({ u }) => { csOk(u); return { camps: OR.list(), cfg: OR.cfg() }; });
   route('GET', '/api/outreach/:id', async ({ u, p, q }) => { csOk(u); const c = OR.camp(int(p.id)) || fail(404, 'مش موجودة'); return { camp: c, msgs: OR.msgs(c.id, q) }; });
   route('GET', '/api/outreach/:id/no-contact', async ({ u, p }) => { csOk(u); return OR.noContact(int(p.id)); }); // phones: customer service calls them
-  route('POST', '/api/outreach/:id/status', async ({ u, p, body }) => { admin(u); return wrap(() => OR.setStatus(int(p.id), body.status)); });
+  route('POST', '/api/outreach/:id/status', async ({ u, p, body }) => { csOk(u); return wrap(() => OR.setStatus(int(p.id), body.status)); });
   route('PUT', '/api/outreach/settings', async ({ u, body }) => { admin(u);
     if (body.daily !== undefined) { const n = int(body.daily); if (!(n >= 1 && n <= 200)) fail(400, 'العدد في اليوم من 1 لـ 200'); setS('out_daily', n); }
     for (const k of ['from', 'to']) if (body[k] !== undefined) { if (!HM.test(body[k])) fail(400, 'المواعيد لازم HH:MM'); setS('out_' + k, body[k]); }

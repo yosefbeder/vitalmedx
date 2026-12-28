@@ -64,13 +64,14 @@ async function findAll(phone) {
   return us.filter(u => !u.deletedAt && digits(u.mobileNumber).slice(-9) === tail);
 }
 // v2.47.1 Nerdio's search doesn't look at account ids: then by his phone, then his name, as we know them (the match is always by id)
-async function userById(id) {
-  const find = async s => { if (!s) return null; const b = await NX().read('get:users', null, { search: String(s), limit: '10' }).catch(() => null); return ((b && b.users) || []).find(u => u.id === id) || null; };
+async function userById(id, o = {}) { // v2.50.2 o.strict: Nerdio not answering is said (thrown), not taken as «not found»
+  let down = false; const find = async s => { if (!s) return null; const b = await NX().read('get:users', null, { search: String(s), limit: '10' }).catch(() => { down = true; return null; }); return ((b && b.users) || []).find(u => u.id === id) || null; };
   let u = await find(id); if (u) return u; let row = null;
   try { require('./customers').ensure(); row = D.one('SELECT phone, name FROM cust WHERE nerdio_id=?', id); } catch { /* */ }
   if (!row || !row.phone) try { row = D.one('SELECT phone, name FROM stu_late WHERE nerdio_id=?', id) || row; } catch { /* */ }
-  if (!row) return null;
-  return (await find(row.phone)) || (row.phone && !String(row.phone).startsWith('+') ? await find('+' + String(row.phone).replace(/\D/g, '')) : null) || (await find(row.name)) || null;
+  const nd = () => { if (o.strict && down) throw Object.assign(new Error('نيرديو مابيردّش دلوقتي'), { nx_down: true }); return null; };
+  if (!row) return nd();
+  return (await find(row.phone)) || (row.phone && !String(row.phone).startsWith('+') ? await find('+' + String(row.phone).replace(/\D/g, '')) : null) || (await find(row.name)) || nd();
 }
 const mask = p => (p ? '…' + digits(p).slice(-4) : '—');
 
