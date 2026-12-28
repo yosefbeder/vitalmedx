@@ -12,7 +12,7 @@ module.exports = function register(route) {
   const staff = u => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); };
   const boss = u => { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'للأدمن والمشرف بس'); };
   const canB = (u, bid) => { const ids = L.batchIds(u); if (ids && !ids.includes(Number(bid))) fail(403, 'الدفعة دي مش بتاعتك'); const b = AC.batch(bid); if (!b) fail(404, 'الدفعة مش موجودة'); return b; };
-  const wrap = async fn => { try { return await fn(); } catch (e) { if (e.status) fail(e.status, e.message); throw e; } };
+  const wrap = async fn => { try { return await fn(); } catch (e) { if (e.status) { try { fail(e.status, e.message); } catch (h) { if (e.need_sure) h.need_sure = true; if (e.need_reason) h.need_reason = true; throw h; } } throw e; } }; // v2.50 «متأكد؟» / «اكتب المشكلة» reach the page
 
   // v2.41 the supervisor/admin removes a subject added to a batch by mistake (its doctors list + module links; old lectures stay)
   route('DELETE', '/api/ac/batch-subjects/:bid/:sid', async ({ u, p }) => { boss(u); const bid = int(p.bid), sid = int(p.sid); const ids = L.batchIds(u); if (ids && !ids.includes(bid)) fail(403, 'مش مسموح'); AC.ensure();
@@ -68,11 +68,11 @@ module.exports = function register(route) {
   route('POST', '/api/ac/jobs/:id', async ({ u, p: params, body }) => {
     staff(u); AC.ensure(); // v2.40 the batch follower decides the first look / review when the settings say so (decide() checks)
     const j = one('SELECT * FROM ac_jobs WHERE id=?', int(params.id)) || fail(404, 'مش موجود');
-    return wrap(() => AC.decide(u, j, String(body.action || ''), { doctor_id: int(body.doctor_id), note: body.note, reason: typeof body.reason === 'string' ? body.reason.slice(0, 500) : undefined, i: body.i != null ? int(body.i) : undefined, price: body.price != null && body.price !== '' ? Number(body.price) : undefined, subject_id: int(body.subject_id) || undefined, module_id: int(body.module_id) || undefined, type: typeof body.type === 'string' ? body.type : undefined, section_id: typeof body.section_id === 'string' && body.section_id ? body.section_id.slice(0, 80) : undefined, place_skip: !!body.place_skip })); // v2.46.24 the clone's place
+    return wrap(() => AC.decide(u, j, String(body.action || ''), { doctor_id: int(body.doctor_id), note: body.note, reason: typeof body.reason === 'string' ? body.reason.slice(0, 500) : undefined, i: body.i != null ? int(body.i) : undefined, price: body.price != null && body.price !== '' ? Number(body.price) : undefined, subject_id: int(body.subject_id) || undefined, module_id: int(body.module_id) || undefined, type: typeof body.type === 'string' ? body.type : undefined, section_id: typeof body.section_id === 'string' && body.section_id ? body.section_id.slice(0, 80) : undefined, place_skip: !!body.place_skip, sure: body.sure === true || body.sure === 1 || body.sure === '1' })); // v2.46.24 the clone's place · v2.50 «متأكد؟» after the check found something
   });
   // v2.34 the file before / after cleaning, and the supervisor's own edited copy
   route('GET', '/api/ac/jobs/:id/file', async ({ u, p, q, res }) => {
-    staff(u); AC.ensure(); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); canB(u, j.batch_id);
+    staff(u); AC.ensure(); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!(u.role === 'supervisor' && AC.canDecide(u, j))) canB(u, j.batch_id); // v2.50 the other supervisor an escalated file went to opens it too
     const f = one('SELECT * FROM lfiles WHERE id=?', j.lfile_id) || fail(404, 'الملف مش موجود'), fs = require('node:fs');
     let buf = null, name = f.file_name || 'file', mime = f.mime || 'application/octet-stream';
     let gd = null; try { gd = JSON.parse(j.data || '{}').guide_id; } catch { /* */ } const gg = q.which === 'guide' && gd ? require('./guide').get(gd) : null;

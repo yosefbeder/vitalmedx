@@ -118,6 +118,12 @@ module.exports = function register(route) {
   route('GET', '/api/rx/:id/report', async ({ u, p, q }) => { admin(u); return wrap(() => RX().report(int(p.id), q.fresh === '1')); });
   route('POST', '/api/rx/run', async ({ u }) => { admin(u); const aid = D.aid(); setImmediate(() => D.withAcademy(aid, () => RX().tick(true)).catch(e => console.error('rx run', e.message))); return { started: true }; });
   route('GET', '/api/money-month', async ({ u, q }) => { admin(u); return wrap(() => require('./v250').moneyMonth(q.fresh === '1')); }); // v2.50 💰 فلوس الشهر
+  // v2.50 «⏳ محاضرات منتظرة الموافقة»
+  const team = u => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); };
+  route('GET', '/api/sv/pending', async ({ u }) => { team(u); return { on: require('./svhold').on(), wait_min: require('./svhold').waitMin(), rows: require('./svhold').list(u) }; });
+  route('GET', '/api/sv/jobs/:id/file', async ({ u, p, q, res }) => { team(u); const x = await wrap(async () => require('./svhold').fileOf(u, int(p.id), int(q.i) || 0));
+    res.writeHead(200, { 'content-type': x.mime, 'content-disposition': `${q.dl === '1' ? 'attachment' : 'inline'}; filename="file"; filename*=UTF-8''${encodeURIComponent(x.name)}`, 'cache-control': 'no-store' }); res.end(x.buf); });
+  route('POST', '/api/sv/jobs/:id/cancel', async ({ u, p }) => { team(u); return wrap(async () => require('./svhold').cancel(u, int(p.id))); });
   route('GET', '/api/esc-log', async ({ u, q }) => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); return require('./v250').escLog({ from: Number(q.from) || undefined }); });
   route('GET', '/api/tg-inbox', async ({ u, q }) => { csOk(u); return OR.inbox({ all: q.all === '1' }).map(x => ({ ...x, tg_user: undefined })); });
   // v2.46.18 the students' messages of the academy account: stopped / back on (admin only)

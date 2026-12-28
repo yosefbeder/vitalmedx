@@ -1192,7 +1192,7 @@ async function askBatch(chat, tg, d) { const user = one('SELECT * FROM users WHE
 const nameFromFile = n => String(n || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 // the file is compared before anything else: 🔴 ≥ 90% · 🟠 ≥ 75% · 🟢 nothing like it
 async function lecFileIn(chat, tg, d, doc) {
-  d.lec_file_id = doc.file_id; d.lec_name = doc.file_name || null; d.name = d.name || nameFromFile(doc.file_name); setFlow(tg, 'new', 'cmp', d);
+  d.lec_file_id = doc.file_id; d.lec_name = doc.file_name || null; d.lec_mime = doc.mime_type || null; d.name = d.name || nameFromFile(doc.file_name); setFlow(tg, 'new', 'cmp', d);
   await send(chat, '⏳ بقارن الملف بكل المحاضرات والملفات وفيديوهات نيرديو…');
   let r = null; try { const buf = await dlFile(doc.file_id); if (buf) r = await Promise.race([require('./docindex').checkUpload({ buf, name: doc.file_name || 'file', mime: doc.mime_type }, { title: d.name }), new Promise(res => setTimeout(() => res(null), 150e3))]); } catch (e) { console.error('nf compare', e.message); }
   const c = r && r.ok ? require('./leaders').cmpColor(r) : null; d.cmp = c ? { level: c.level, pct: c.top ? c.top.pct : null } : null; setFlow(tg, 'new', 'cmp', d);
@@ -1385,6 +1385,14 @@ async function onFlowCallback(q, from, chat) {
       if (!d.lec_file_id) { setFlow(from, 'new', 'file0', d); return send(chat, '📎 ملف المحاضرة مطلوب: ابعته الأول، أو دوس «📝 طلب من غير ملف».', kb([[{ text: '📝 طلب من غير ملف', callback_data: 'nf:nofile:0' }]])); } // v2.46.7
       if (a === 'gof') d.force = 1;
       try {
+        // v2.50 «⏳ محاضرات منتظرة الموافقة»: from the bot too, the file goes to the batch supervisor first (his own sends / the admin's go straight on)
+        if (d.lec_file_id && require('./svhold').needs(user, d.batch_id, true, d)) {
+          const buf = await dlFile(d.lec_file_id).catch(() => null);
+          if (!buf) return send(chat, '⚠️ الملف أكبر من 20 ميجا والبوت مش بيقدر ينزّله علشان يوصل للمشرف. ابعت المحاضرة من الداشبورد ← ابعت محاضرة.');
+          const r0 = await require('./actions').createLecture(user, { ...d, prep: 'self', _via: 'bot' }, { lec: { buf, name: d.lec_name || 'lecture.pdf', mime: d.lec_mime || 'application/pdf' } });
+          endFlow(from); if (q.message) await call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => null);
+          return send(chat, r0 && r0.pending ? r0.msg || '⏳ المحاضرة راحت للمشرف، وأول ما يوافق هتتبعت للدكتور.' : `اتبعتت لـ ${(r0 || {}).doctor || 'الدكتور'} ✓${r0 && r0.id ? ` #${r0.id}` : ''}`);
+        }
         const r = await require('./actions').createLecture(user, d, {}); endFlow(from); { const aid0 = D.aid(); setTimeout(() => D.withAcademy(aid0, () => require('./nxplace').tgStart(user, 'L' + r.id)).catch(() => null), 1500); } /* v2.46.21 where it goes on Nerdio, right after sending */
         if (d.lec_file_id) { const doc = one('SELECT tg_id FROM users WHERE id=?', d.doctor_id); if (doc && doc.tg_id) { const fm = await sendByKind(doc.tg_id, 'document', d.lec_file_id, `ملف المحاضرة #${r.id}`); if (fm && fm.message_id) run('INSERT INTO lecture_msgs(lecture_id,chat,msg_id) VALUES(?,?,?)', r.id, String(doc.tg_id), fm.message_id); } run('UPDATE lectures SET lec_file=? WHERE id=?', d.lec_file_id, r.id); }
         if (q.message) await call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => null);

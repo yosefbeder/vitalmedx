@@ -61,6 +61,7 @@ function lateNow(T = Date.now()) {
 function stillOpen(r) {
   if (r.kind === 'q') { const t = one('SELECT sent_doctor_at, reply_at, closed_at, sent_by, replied_by, closed_by FROM tickets WHERE id=?', r.ref); return t && !t.sent_doctor_at && !t.reply_at && !t.closed_at ? { open: true } : { open: false, by: t ? t.sent_by || t.replied_by || t.closed_by || null : null }; }
   if (r.kind === 'r') { const t = one('SELECT returned_at, closed_at, returned_by, closed_by FROM tickets WHERE id=?', r.ref); return t && !t.returned_at && !t.closed_at ? { open: true } : { open: false, by: t ? t.returned_by || t.closed_by || null : null }; }
+  if (r.kind === 'sv') { const j = one('SELECT status, decided_by FROM ac_jobs WHERE id=?', r.ref); return j && ['pending', 'working'].includes(j.status) ? { open: true } : { open: false, by: j ? j.decided_by || null : null }; } // v2.50 a lecture waiting for the supervisor's approval
   if (r.kind === 'u') { const l = one('SELECT uploaded_at, uploaded_by FROM lectures WHERE id=?', r.ref); return l && !l.uploaded_at ? { open: true } : { open: false, by: l ? l.uploaded_by || null : null }; }
   return { open: false };
 }

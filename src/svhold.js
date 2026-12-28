@@ -1,0 +1,238 @@
+'use strict';
+// v2.50 «⏳ محاضرات منتظرة الموافقة»: no file reaches a doctor before a supervisor approves it.
+//  • every way a lecture with a file is sent (the dashboard «ابعت محاضرة», the bot, the copy edited by hand) waits for the batch supervisor;
+//    the batch supervisor's own sends and the admin's are the approval. The team's files wait in «🗳 القرارات» as before (their approval),
+//    and «📚 طلب مراجعة» waits for its approval as before; both now come with the files themselves and what the check found.
+//  • the supervisor gets the very file(s) the doctor will get (prepared first when the team prepares it) + what the check found written in it
+//    (a university name / abbreviation, a name with © at the foot of the page), then «✅ وافق وابعت للدكتور» or «✏️ فيه مشكلة»
+//    (the pages and what's wrong, back to whoever sent it).
+//  • half an hour with no answer → the other supervisors too, told who was late (no other supervisor → the admins); the first one decides.
+//    Written down for the owner (⏰ the escalations page).
+//  • the doctor's time starts when it's approved: the lecture is made then.
+const D = require('./db');
+const L = require('./logic');
+const fs = require('node:fs');
+const path = require('node:path');
+const { one, all, run, setting } = D;
+const err = (m, status = 400, x = {}) => Object.assign(new Error(m), { status, ...x });
+const AC = () => require('./autocoord');
+const bot = () => require('./bot');
+const on = () => setting('sv_on') !== '0';
+const waitMin = () => { const n = Number(setting('sv_wait_min')); return n >= 5 && n <= 240 ? n : 30; };
+const batch = id => one('SELECT * FROM batches WHERE id=?', id);
+const uname = id => (id ? (one('SELECT name FROM users WHERE id=?', id) || {}).name || '' : '');
+const isBoss = (u, bid) => !!u && (u.role === 'admin' || (u.role === 'supervisor' && (batch(bid) || {}).supervisor_id === u.id));
+// a lecture with a file, sent by someone who isn't the batch supervisor / the admin, and not approved yet → it waits
+function needs(u, bid, hasFile, body = {}) { return on() && !!hasFile && !!u && !u.ac && !body.sv_ok && !isBoss(u, bid); }
+const parse = j => { try { return JSON.parse(j.data || '{}') || {}; } catch { return {}; } };
+const dr = n => AC().dr(n);
+
+/* ---------------- the check: what's written in the file (no AI, no cost) ---------------- */
+const { execFile } = require('node:child_process');
+const exec1 = (cmd, args) => new Promise(res => execFile(cmd, args, { maxBuffer: 64 * 1024 * 1024, timeout: 90e3 }, (e, out) => res(e ? null : out)));
+async function pdfPages(buf) {
+  const tmp = path.join(require('node:os').tmpdir(), `svscan-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`); fs.writeFileSync(tmp, buf);
+  try { const out = await exec1('pdftotext', ['-layout', '-enc', 'UTF-8', tmp, '-']); if (out == null) return null; const p = String(out).split('\f'); if (p.length > 1 && !p[p.length - 1].trim()) p.pop(); return p.map((text, i) => ({ n: i + 1, text })); }
+  finally { try { fs.rmSync(tmp, { force: true }); } catch { /* */ } }
+}
+const xmlText = b => String(b).replace(/<\/(w:p|a:p)>/g, '\n').replace(/<[^>]+>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (m, c) => String.fromCharCode(Number(c))).replace(/&amp;/g, '&');
+function officePages(buf) {
+  try { const z = require('./xlsx').unzip(buf), names = Object.keys(z), num = n => parseInt(n.replace(/\D+/g, ''), 10) || 0, txt = n => xmlText(z[n]().toString('utf8'));
+    const sl = names.filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => num(a) - num(b));
+    if (sl.length) return [...sl.map((n, i) => ({ n: i + 1, text: txt(n) })), { n: 0, text: names.filter(n => /^ppt\/(slideMasters|slideLayouts)\/[^/]+\.xml$/.test(n)).map(txt).join('\n') }]; // 0 = the template every page is drawn on
+    const wd = names.filter(n => /^word\/(document|header\d*|footer\d*)\.xml$/.test(n)); if (wd.length) return [{ n: -1, text: wd.map(txt).join('\n') }]; // -1 = a Word file has no pages
+  } catch { /* not a file we can read */ }
+  return null;
+}
+const COPY = /©|\(c\)\s*\d{4}|copyright|all rights reserved|جميع الحقوق|حقوق الطبع/i;
+const INST = /(?<![\p{L}])(?:Univ(?:ersity|\.)|Coll[ae]ge\s+of\s+Medicine|Faculty\s+of\s+Medicine|School\s+of\s+Medicine|Medical\s+College|جامع[ةه]|كلي[ةه]\s+الطب)(?![\p{L}])/giu;
+function hitsOf(pages) {
+  let re = null; try { re = require('./clean').termRe(); } catch { /* no list */ }
+  const map = new Map(), add = (kind, text, n) => { const t = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 90); if (t.length < 2) return; const k = kind + '|' + t.toLowerCase(); if (!map.has(k)) map.set(k, { kind, text: t, pages: [] }); const h = map.get(k); if (!h.pages.includes(n)) h.pages.push(n); };
+  for (const p of pages || []) { const tx = String(p.text || ''); if (!tx.trim()) continue; const lines = tx.split('\n');
+    const uniHere = []; if (re) { re.lastIndex = 0; for (const m of tx.matchAll(re)) { const t = m[0]; if (/https?:|www\.|@|\//i.test(t) || (t.match(/\d/g) || []).length >= 7) continue; add('uni', t, p.n); uniHere.push(t.replace(/\s+/g, ' ').trim().toLowerCase()); } } // links / phones are the cleaning's job, not a university
+    const copyL = new Set(); for (const ln of lines) if (COPY.test(ln)) { add('copy', ln, p.n); copyL.add(ln.replace(/\s+/g, ' ').trim().slice(0, 90).toLowerCase()); }
+    for (const ln of lines) { INST.lastIndex = 0; const lo = ln.replace(/\s+/g, ' ').trim().toLowerCase(); if (INST.test(ln) && !copyL.has(lo.slice(0, 90)) && !uniHere.some(t => lo.includes(t)) && !/university\s+press/i.test(ln)) add('inst', ln, p.n); } // a line already shown (its university / ©) once; «University Press» is a book
+  }
+  const ord = { uni: 0, copy: 1, inst: 2 }; return [...map.values()].sort((a, b) => ord[a.kind] - ord[b.kind] || a.pages[0] - b.pages[0]).slice(0, 10);
+}
+function kindOf(buf, name, mime) {
+  const ext = (String(name || '').match(/\.([a-z0-9]{2,5})$/i) || [])[1]; const e = ext ? ext.toLowerCase() : '';
+  if (buf.slice(0, 5).toString('latin1') === '%PDF-' || e === 'pdf' || /pdf/.test(mime || '')) return 'pdf';
+  if (buf[0] === 0x50 && buf[1] === 0x4b) return 'office';
+  return null;
+}
+async function scanBuf(buf, name, mime) {
+  if (!buf || !buf.length) return null; const k = kindOf(buf, name, mime);
+  const pages = k === 'pdf' ? await pdfPages(buf) : k === 'office' ? officePages(buf) : null;
+  if (!pages) return { ok: false, hits: [] };
+  return { ok: true, pages: pages.filter(p => p.n > 0).length, hits: hitsOf(pages) };
+}
+// several files: «ملف 2 · صفحة 3»
+async function scanList(files) {
+  const out = { ok: false, hits: [] }, many = files.length > 1;
+  for (const [i, f] of files.entries()) { const buf = f.buf || (f.path && fs.existsSync(f.path) ? fs.readFileSync(f.path) : null); if (!buf) continue;
+    const r = await scanBuf(buf, f.name, f.mime).catch(() => null); if (!r || !r.ok) continue; out.ok = true;
+    for (const h of r.hits) out.hits.push(many ? { ...h, file: i + 1 } : h); }
+  out.hits = out.hits.slice(0, 10); return out;
+}
+const KIND = { uni: 'اسم/اختصار جامعة', copy: 'اسم صاحب الملف ©', inst: 'اسم جامعة/كلية' };
+const pagesTxt = h => { const nums = h.pages.filter(n => n > 0); return `${h.file ? `ملف ${h.file} · ` : ''}${[nums.length ? `صفحة ${nums.slice(0, 6).join('، ')}${nums.length > 6 ? '…' : ''}` : '', h.pages.includes(0) ? 'في قالب كل الصفحات' : '', h.pages.includes(-1) ? 'في الملف' : ''].filter(Boolean).join(' + ')}`; };
+function scanLine(sc) {
+  if (!sc) return ''; if (!sc.ok) return '🔎 الفحص: مقدرتش أقرا الكلام اللي في الملف، بصّ عليه بعينك';
+  if (!(sc.hits || []).length) return '🔎 الفحص: مفيش اسم جامعة ولا اسم في فوتر الصفحات مكتوب (اللوجو صورة: بصّ عليه بعينك)';
+  return `⛔ الفحص لقى كلام لازم يتشال قبل الدكتور:\n${sc.hits.map(h => `• ${KIND[h.kind] || ''} «${h.text}» · ${pagesTxt(h)}`).join('\n')}`;
+}
+const scanWarn = sc => (sc && (sc.hits || []).length ? `⛔ الفحص لقى: ${sc.hits.slice(0, 4).map(h => `«${h.text.slice(0, 40)}» (${pagesTxt(h)})`).join('، ')}` : '');
+function needSure(sc, x = {}) { if (sc && (sc.hits || []).length && !x.sure) throw err(`${scanWarn(sc)}\nمتأكد إنك عايز تبعته للدكتور كده؟`, 409, { need_sure: true }); }
+
+/* ---------------- the waiting lecture ---------------- */
+function keep(f, tag) {
+  if (!f || !f.buf || !f.buf.length) return null; const aid = D.aid(), dir = path.join(D.DATA_DIR, 'attachments', ...(aid === 1 ? [] : [`a${aid}`]), 'sv'); fs.mkdirSync(dir, { recursive: true });
+  const fp = path.join(dir, `sv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${tag}-${String(f.name || 'file').replace(/[^\w.\-]+/g, '_').slice(-60)}`); fs.writeFileSync(fp, f.buf);
+  return { path: fp, name: f.name || 'file', mime: f.mime || 'application/octet-stream' };
+}
+const load = x => (x && x.path && fs.existsSync(x.path) ? { buf: fs.readFileSync(x.path), name: x.name || 'file', mime: x.mime || 'application/octet-stream' } : null);
+const rm = x => { if (x && x.path) try { fs.rmSync(x.path, { force: true }); } catch { /* */ } };
+// what the supervisor sees = what the doctor gets
+function shown(d) {
+  const out = [], main = d.ready || d.lec; if (main) out.push({ ...main, label: d.ready ? d.ready.label || 'نسخة الدكتور بعد التجهيز' : 'ملف المحاضرة' });
+  const rq = (d.b && d.b.rq_files) || []; rq.forEach((x, i) => out.push({ ...x, label: rq.length > 1 ? `📎 ملف ${i + 1} من ${rq.length}` : '📎 الملف' }));
+  if (d.qsrc) out.push({ ...d.qsrc, label: 'مرجع ملف الأسئلة' }); return out;
+}
+// from createLecture, once everything about the lecture checked out (the dup / the doctor / the module): kept, and the supervisor is asked
+async function hold(u, x) {
+  AC().ensure();
+  const lec = x.lecFromRq ? null : keep(x.files.lec, 'lec'), qsrc = keep(x.files.qsrc, 'qsrc');
+  const b = { ...x.body }; delete b._other; delete b.sv_ok; delete b.sv_at;
+  Object.assign(b, { force: 1, force_dup: 1, no_module: true, module_id: x.mid || null, name: x.name, type: x.type, kind: x.kind });
+  const via = b._via || null; delete b._via;
+  const data = { title: x.name, b, by: u.id, doctor_id: x.did, lec, qsrc, team: !!x.teamOn, step: x.teamOn ? 'prep' : 'wait', via };
+  const j = AC()._job('svsend', x.bid, data); if (!j) throw err('مقدرتش أسجّل المحاضرة، جرّب تاني');
+  D.audit && D.audit(u.id, 'sv_hold', { job: j.id, batch: x.bid, doctor: x.did, name: x.name });
+  const aid = D.aid();
+  if (x.teamOn) setImmediate(() => D.withAcademy(aid, () => prep(j.id)).catch(e => console.error('sv prep', e.message)));
+  else await ask(j.id).catch(e => console.error('sv ask', e.message));
+  return { pending: true, sv: true, job_id: j.id, doctor: x.doc && x.doc.name, msg: `⏳ «${x.name}» راحت للمشرف${x.teamOn ? ' بعد ما الفريق يجهّزها' : ''}، وأول ما يوافق هتتبعت لـ ${dr((x.doc || {}).name || '')}. تابعها من «⏳ محاضرات منتظرة الموافقة».` };
+}
+// «فريق المتابعة يجهّزه»: prepared first, so the supervisor approves the very copy the doctor gets
+async function prep(jid) {
+  const j = one('SELECT * FROM ac_jobs WHERE id=?', jid); if (!j || j.status !== 'pending') return; const d = parse(j), f = load(d.lec); let ready = null, perr = null;
+  if (f) { try { const r = await AC().prepOut({ lec: f }, { batch_id: j.batch_id, name: d.title, subject_id: d.b.subject_id || null, type: d.b.type, ref: 'sv' + j.id });
+      const k = keep(r.out, 'doc'); if (k) ready = { ...k, guide_id: r.doc && r.g ? r.g.id : null, label: r.out.label || 'نسخة الدكتور بعد التجهيز', notes: (r.notes || []).slice(0, 3) }; } catch (e) { perr = e.message; } }
+  const j2 = one('SELECT * FROM ac_jobs WHERE id=?', jid); if (!j2 || j2.status !== 'pending') { rm(ready); return; }
+  const d2 = parse(j2); d2.ready = ready; if (perr) d2.prep_err = perr; d2.step = 'wait'; run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify(d2), jid);
+  return ask(jid);
+}
+function cardText(j, d, head = '') {
+  const b = batch(j.batch_id) || {}, bb = d.b || {}, T = (L.TYPES || {})[bb.type] || '';
+  const ln = [`${head ? head + '\n\n' : ''}⏳ محاضرة رايحة للدكتور ومستنية موافقتك`, `🏫 دفعة ${b.code || ''} · ${dr(uname(d.doctor_id))}`, `📄 «${d.title}»${T ? ` · ${T}` : ''}${bb.price != null && bb.price !== '' ? ` · ${bb.price} جنيه` : ''}`, `📤 من ${uname(d.by)} · ${L.localHM(j.created_at)}`];
+  if (bb.doc_note) ln.push(`📝 للدكتور: ${String(bb.doc_note).slice(0, 500)}`);
+  if (d.team) { if (d.ready) { ln.push('🧽 ده الملف بعد ما الفريق جهّزه، زي ما هيوصل للدكتور بالظبط'); for (const n of d.ready.notes || []) ln.push('• ' + n); } else ln.push(`⚠️ التجهيز ماكملش${d.prep_err ? ` (${d.prep_err})` : ''}، فالملف هيروح زي ما هو`); }
+  const sl = scanLine(d.scan); if (sl) ln.push(sl);
+  ln.push('', 'الملف فوق 👆 افتحه وبصّ عليه. لو تمام دوس «وافق»، ولو فيه مشكلة دوس «فيه مشكلة» واكتب الصفحات والمشكلة.', '(أو من الداشبورد ← ⏳ محاضرات منتظرة الموافقة)');
+  return ln.join('\n');
+}
+const kbOf = j => ({ inline_keyboard: [[{ text: '✅ وافق وابعت للدكتور', callback_data: `ac:so:${j.id}` }], [{ text: '✏️ فيه مشكلة (رجّعه)', callback_data: `ac:sx:${j.id}` }]] });
+async function card(j, d, to, head = '') {
+  const B = bot(), files = shown(d), text = cardText(j, d, head);
+  for (const u of to) { if (!u || !u.tg_id) continue;
+    for (const f of files) { const x = load(f); if (x) await B.sendFile('sendDocument', 'document', u.tg_id, x.buf, x.name, `${f.label}: «${d.title}»`, x.mime).catch(() => null); }
+    await B.send(u.tg_id, text, { reply_markup: kbOf(j) }).catch(() => null); }
+}
+async function ask(jid, o = {}) {
+  const j = one('SELECT * FROM ac_jobs WHERE id=?', jid); if (!j || j.status !== 'pending') return; const d = parse(j);
+  if (!d.scan) d.scan = await scanList(shown(d)).catch(() => null);
+  const to = o.to || AC().deciders(j.batch_id); if (!d.asked_at) d.asked_at = Date.now();
+  d.told = [...new Set([...(d.told || []), ...to.map(x => x.id).filter(Boolean)])]; run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify(d), j.id);
+  await card(j, d, to, o.head || '');
+}
+function drop(d, sent) { rm(d.lec); rm(d.qsrc); rm(d.ready); if (!sent) for (const x of (d.b && d.b.rq_files) || []) rm(x); }
+async function decide(u, j, a, x = {}, d = parse(j)) {
+  const by = d.by ? one('SELECT * FROM users WHERE id=? AND active=1', d.by) : null, code = (batch(j.batch_id) || {}).code || '', tellBy = t => (by && by.tg_id ? bot().send(by.tg_id, t).catch(() => null) : null);
+  if (a === 'back') { const why = String(x.reason || '').trim(); if (why.length < 3) throw err('اكتب الصفحات اللي فيها مشكلة والمشكلة إيه', 400, { need_reason: true });
+    if (!Number(run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result=? WHERE id=? AND status='pending'", Date.now(), u.id, 'رجعت: ' + why.slice(0, 300), j.id).changes)) throw err('القرار ده اتاخد قبل كده');
+    drop(d, false); D.audit && D.audit(u.id, 'sv_back', { job: j.id, why: why.slice(0, 300) });
+    await tellBy(`✏️ ${u.name} رجّع «${d.title}» (دفعة ${code}) ومابعتهاش للدكتور:\n${why}\n\nعدّل الملف وابعتها تاني من «ابعت محاضرة».`);
+    return { ok: true, msg: 'رجعت للي بعتها بالصفحات والمشكلة' }; }
+  if (a !== 'ok') throw err('مش معروف');
+  if (d.step === 'prep') throw err('الملف لسه بيتجهز، استنى دقيقة ويوصلك');
+  needSure(d.scan, x);
+  if (!Number(run("UPDATE ac_jobs SET status='working' WHERE id=? AND status='pending'", j.id).changes)) throw err('القرار ده اتاخد قبل كده');
+  let r; try {
+    const maker = by && ['admin', 'supervisor', 'coordinator'].includes(by.role) ? by : u, files = {}, main = load(d.ready || d.lec), q = load(d.qsrc);
+    if (main) files.lec = main; if (q) files.qsrc = q;
+    r = await require('./actions').createLecture(maker, { ...d.b, prep: 'self', sv_ok: u.id, sv_at: d.asked_at || j.created_at }, files);
+    if (d.ready && d.ready.guide_id) { try { require('./guide').attach(d.ready.guide_id, r.id); } catch (e) { console.error('sv guide', e.message); } }
+    run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result=?, lecture_id=? WHERE id=?", Date.now(), u.id, `اتوافق واتبعتت #${r.id}`, r.id, j.id);
+    D.audit && D.audit(u.id, 'sv_ok', { job: j.id, lecture: r.id });
+    drop(d, true);
+    const NP = require('./nxplace'); if (d.b.nx_section) { try { await NP.choose(maker, 'L' + r.id, String(d.b.nx_section)); } catch { /* the usual place */ } } else if ((d.via === 'bot' || d.b.nx_new) && maker.tg_id) NP.tgStart(maker, 'L' + r.id).catch(() => null); // where it goes up on Nerdio: as the sender chose / asked of him now
+    await tellBy(`✅ ${u.name} وافق على «${d.title}» واتبعتت لـ ${dr(r.doctor)} ✓ #${r.id}`);
+  } catch (e) { run("UPDATE ac_jobs SET status='pending' WHERE id=? AND status='working'", j.id); throw e; }
+  return { ok: true, msg: `اتبعتت لـ ${dr(r.doctor)} ✓ #${r.id}`, lecture_id: r.id };
+}
+// whoever sent it changed his mind (or the batch supervisor / the admin)
+function cancel(u, jid) {
+  const j = one("SELECT * FROM ac_jobs WHERE id=? AND kind='svsend'", jid); if (!j) throw err('مش موجودة', 404); const d = parse(j);
+  if (!(u.id === d.by || isBoss(u, j.batch_id))) throw err('اللي بعتها بس (أو المشرف) يقدر يلغيها', 403);
+  if (!Number(run("UPDATE ac_jobs SET status='done', decided_at=?, decided_by=?, result=? WHERE id=? AND status='pending'", Date.now(), u.id, `اتلغت (${u.name})`, j.id).changes)) throw err('القرار ده اتاخد قبل كده');
+  drop(d, false); D.audit && D.audit(u.id, 'sv_cancel', { job: j.id }); return { ok: true, msg: 'اتلغت ومش هتروح للدكتور' };
+}
+
+/* ---------------- half an hour with no answer → the other supervisors too ---------------- */
+const KINDS = ['svsend', 'nofile', 'clean'];
+const titleOf = (j, d) => (j.kind === 'nofile' ? (d.d || {}).name : d.title) || (j.lfile_id ? (one('SELECT title FROM lfiles WHERE id=?', j.lfile_id) || {}).title : '') || '';
+let busy = false;
+async function escTick(T = Date.now()) {
+  if (!on() || busy) return 0; busy = true; let n = 0;
+  try { AC().ensure();
+    const jobs = all(`SELECT * FROM ac_jobs WHERE status='pending' AND kind IN (${KINDS.map(() => '?').join(',')}) AND created_at>?`, ...KINDS, T - 14 * L.DAY);
+    // the first round after the update: what's already waiting is marked quietly (nobody hears about old things at once)
+    if (!setting('sv_esc_since')) { for (const j of jobs) { const d = parse(j); if (!d.esc_at) run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify({ ...d, esc_at: T, esc_quiet: 1 }), j.id); }
+      run("INSERT INTO settings(key,value) VALUES('sv_esc_since',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(T)); return 0; }
+    const W = waitMin() * 60e3;
+    for (const j of jobs) {
+      const d = parse(j); if (d.esc_at || (j.kind === 'svsend' && (d.step === 'prep' || !d.asked_at))) continue;
+      if (T - (d.asked_at || j.created_at) < W) continue;
+      const first = AC().deciders(j.batch_id), told = new Set([...(d.told || []), ...first.map(x => x.id), d.by, ...(j.kind === 'clean' ? AC().followers(j.batch_id).map(x => x.id) : [])].filter(Boolean).map(Number)); // whoever sent it never approves it himself
+      let to = all("SELECT id, tg_id, name FROM users WHERE role='supervisor' AND active=1 AND tg_id IS NOT NULL ORDER BY id").filter(x => !told.has(Number(x.id)));
+      if (!to.length) to = all("SELECT id, tg_id, name FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL ORDER BY id").filter(x => !told.has(Number(x.id)));
+      const d2 = { ...d, esc_at: T, esc_to: to.map(x => x.id) };
+      if (!Number(run("UPDATE ac_jobs SET data=? WHERE id=? AND data=? AND status='pending'", JSON.stringify(d2), j.id, j.data).changes)) continue; // once
+      const late = first.map(x => uname(x.id)).filter(Boolean).join(' و') || 'المشرف', title = titleOf(j, d), b = batch(j.batch_id) || {};
+      try { require('./v250').ensure(); run('INSERT OR IGNORE INTO esc_log(kind,ref,batch_id,coord_id,sup_id,what,at,win_end,admin_at) VALUES(?,?,?,?,?,?,?,?,?)', 'sv', j.id, j.batch_id, d.by || b.coordinator_id || null, (first[0] || {}).id || b.supervisor_id || null, `موافقة «${title}» قبل الدكتور`, T, T, T); } catch (e) { console.error('sv esc log', e.message); }
+      D.audit && D.audit(null, 'sv_esc', { job: j.id, to: d2.esc_to });
+      if (!to.length) continue;
+      const head = `⏰ ${late} عدّى عليه ${waitMin()} دقيقة ومراجعش «${title}» (دفعة ${b.code || ''})، فوصلتلك. لو وافقت أو رجّعتها انت الأول، قرارك هو اللي هيمشي.`;
+      try { if (j.kind === 'svsend') await card(j, d2, to, head); else if (j.kind === 'nofile') await AC()._nofileAsk(j, d2, to, head); else await AC()._cleanAsk(j, to, head); n++; } catch (e) { console.error('sv esc', e.message); }
+    }
+  } finally { busy = false; }
+  return n;
+}
+
+/* ---------------- «⏳ محاضرات منتظرة الموافقة» (dashboard) ---------------- */
+function list(u) {
+  AC().ensure(); const ids = L.batchIds(u), T = Date.now();
+  const rows = all(`SELECT j.*, b.code FROM ac_jobs j LEFT JOIN batches b ON b.id=j.batch_id WHERE j.status IN ('pending','working') AND j.kind IN ('svsend','nofile','clean')${ids ? ` AND (j.batch_id IN (${(ids.length ? ids : [0]).join(',')}) OR j.data LIKE '%"esc_to"%')` : ''} ORDER BY j.id`);
+  const out = [];
+  for (const j of rows) { const d = parse(j); if (ids && !ids.includes(j.batch_id) && !(d.esc_to || []).map(Number).includes(Number(u.id))) continue;
+    const f = j.lfile_id ? one('SELECT id, title, doc_ok FROM lfiles WHERE id=?', j.lfile_id) : null, nb = d.d || {};
+    const files = j.kind === 'svsend' ? shown(d).map((x, i) => ({ i, label: x.label, name: x.name })) : j.kind === 'nofile' ? (nb.rq_files || []).map((x, i) => ({ i, label: `📎 ملف ${i + 1}`, name: x.name })) : [];
+    const sup = (j.kind === 'clean' && ['follower', 'both'].includes(d.to) ? [...AC().followers(j.batch_id), ...(d.to === 'both' ? AC().deciders(j.batch_id) : [])] : AC().deciders(j.batch_id)).map(x => uname(x.id)).filter(Boolean);
+    out.push({ id: j.id, kind: j.kind, batch: j.code, title: titleOf(j, d), doctor: uname(j.kind === 'svsend' ? d.doctor_id : j.kind === 'nofile' ? nb.doctor_id : f && f.doc_ok) || null,
+      by: j.kind === 'clean' ? 'فريق المتابعة' : uname(d.by), at: j.created_at, since: d.asked_at || j.created_at, mins: Math.round((T - (d.asked_at || j.created_at)) / 60e3),
+      step: j.kind === 'svsend' && d.step === 'prep' ? 'prep' : 'wait', sup, esc_at: d.esc_quiet ? null : d.esc_at || null, esc: (d.esc_to || []).map(uname).filter(Boolean),
+      hits: ((d.scan || {}).hits || []).length, scan: d.scan && d.scan.ok ? scanLine(d.scan) : '', files, lfile_id: j.lfile_id || null, guide: !!d.guide_id,
+      can: AC().canDecide(u, j), mine: Number(d.by) === Number(u.id), note: j.kind === 'svsend' ? (d.b || {}).doc_note || null : nb.doc_note || null });
+  }
+  return out;
+}
+function fileOf(u, jid, i) {
+  const j = one("SELECT * FROM ac_jobs WHERE id=? AND kind IN ('svsend','nofile')", jid); if (!j) throw err('مش موجودة', 404); const d = parse(j), ids = L.batchIds(u);
+  if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) throw err('مش مسموح', 403);
+  if (ids && !ids.includes(j.batch_id) && !(d.esc_to || []).map(Number).includes(Number(u.id)) && Number(d.by) !== Number(u.id)) throw err('الدفعة دي مش بتاعتك', 403);
+  const fl = j.kind === 'svsend' ? shown(d) : ((d.d || {}).rq_files || []), x = load(fl[Number(i) || 0]); if (!x) throw err('الملف مش موجود', 404); return x;
+}
+
+module.exports = { on, needs, isBoss, hold, prep, ask, decide, cancel, escTick, list, fileOf, scanBuf, scanList, scanLine, scanWarn, needSure, waitMin, _shown: shown };

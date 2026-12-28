@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.50.0';
+const VERSION = '2.50.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1344,6 +1344,9 @@ route('PUT', '/api/settings', async ({ u, body }) => {
   // v2.39 the new way of working (owner switches): questions file from doctors, batch-follower scores, the lecture guide, dollar rate
   // v2.40 first look before any work, who reviews the guide before the doctor
   if ('guide_review' in body) { if (!['follower', 'supervisor', 'both', 'none'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); run("INSERT INTO settings(key,value) VALUES('guide_review',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.guide_review); }
+  // v2.50 «⏳ محاضرات منتظرة الموافقة»: on / off, and the supervisor's minutes before the other supervisors get it too
+  if ('sv_on' in body) run("INSERT INTO settings(key,value) VALUES('sv_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.sv_on === false || body.sv_on === '0' || body.sv_on === 0 || body.sv_on === 'off' ? '0' : '1');
+  if ('sv_wait_min' in body && body.sv_wait_min !== '' && body.sv_wait_min != null) { const n = int(body.sv_wait_min); if (!(n >= 5 && n <= 240)) fail(400, 'مهلة المشرف من 5 لـ 240 دقيقة'); run("INSERT INTO settings(key,value) VALUES('sv_wait_min',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   if ('guide_review_min' in body) { const n = int(body.guide_review_min); if (!(n >= 5 && n <= 1440)) fail(400, 'المهلة من 5 دقايق لـ 1440'); run("INSERT INTO settings(key,value) VALUES('guide_review_min',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   for (const k of ['q_required', 'coord_scores', 'guide_on', 'precheck_on']) if (k in body) run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, body[k] === true || body[k] === '1' || body[k] === 'on' ? '1' : '0');
   if ('usd_egp' in body) { const n = Number(body.usd_egp); if (!(n > 1 && n < 1000)) fail(400, 'سعر الدولار غلط'); run("INSERT INTO settings(key,value) VALUES('usd_egp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
@@ -1698,7 +1701,7 @@ route('PUT', '/api/bots/:kind', async ({ u, p, body }) => {
 route('GET', '/api/visibility', async ({ u }) => { need(u, 'admin'); return require('./vis').view(); });
 route('PUT', '/api/visibility', async ({ u, body }) => { need(u, 'admin'); audit(u.id, 'visibility'); return require('./vis').save(body); });
 route('GET', '/api/work-settings', async ({ u }) => { if (!require('./vis').can(u, 'set_work')) fail(403, 'مش مسموح'); const JS = k => { try { return JSON.parse(setting(k) || '{}') || {}; } catch { return {}; } };
-  return { precheck_on: setting('precheck_on') === '1', guide_review: setting('guide_review') || 'supervisor', guide_review_min: Number(setting('guide_review_min') || 60),
+  return { precheck_on: setting('precheck_on') === '1', guide_review: setting('guide_review') || 'supervisor', guide_review_min: Number(setting('guide_review_min') || 60), sv_on: setting('sv_on') !== '0', sv_wait_min: require('./svhold').waitMin(),
     doctor_confirm: setting('doctor_confirm') !== '0', match: { ...require('./autocoord').matchTh(), content_on: setting('ac_match_content_on') !== '0' },
     guide_mode: require('./guide').MODES.includes(setting('guide_mode')) ? setting('guide_mode') : 'questions', guide_mode_u: JS('guide_mode_u'), guide_mode_b: JS('guide_mode_b'),
     q_counts: require('./guide').qCounts(), guide_key: setting('guide_key') || 'main', guide_key_u: JS('guide_key_u'), guide_key_b: JS('guide_key_b'), guide_model: setting('guide_model') || '', guide_model_u: { ...JS('guide_models'), ...JS('guide_model_u') }, guide_model_b: JS('guide_model_b'),
@@ -1708,6 +1711,9 @@ route('PUT', '/api/work-settings', async ({ u, body }) => {
   if (!require('./vis').can(u, 'set_work')) fail(403, 'مش مسموح'); const set = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v));
   if ('precheck_on' in body) set('precheck_on', body.precheck_on ? '1' : '0');
   if ('guide_review' in body) { if (!['follower', 'supervisor', 'both', 'none'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); set('guide_review', body.guide_review); }
+  // v2.50 «⏳ محاضرات منتظرة الموافقة»: on / off, and the supervisor's minutes before the other supervisors get it too
+  if ('sv_on' in body && u.role === 'admin') run("INSERT INTO settings(key,value) VALUES('sv_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.sv_on === false || body.sv_on === '0' || body.sv_on === 0 || body.sv_on === 'off' ? '0' : '1');
+  if ('sv_wait_min' in body && body.sv_wait_min !== '' && body.sv_wait_min != null && u.role === 'admin') { const n = int(body.sv_wait_min); if (!(n >= 5 && n <= 240)) fail(400, 'مهلة المشرف من 5 لـ 240 دقيقة'); run("INSERT INTO settings(key,value) VALUES('sv_wait_min',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
   if ('guide_review_min' in body) { const n = int(body.guide_review_min); if (!(n >= 5 && n <= 1440)) fail(400, 'المهلة من 5 دقايق لـ 1440'); set('guide_review_min', n); }
   // v2.41 doctor confirmed at the start · matching % (name / content / last year) · questions only or summary + questions (academy > university > batch)
   if ('doctor_confirm' in body) set('doctor_confirm', body.doctor_confirm ? '1' : '0');
@@ -1852,7 +1858,7 @@ function timed(name, pr) { const t0 = Date.now(); return Promise.resolve(pr).fin
 function fail500(res, e) {
   {
     if (res.headersSent) return;
-    if (e instanceof HttpError) return send(res, e.code, { error: e.message, ...(e.dup ? { dup: e.dup } : {}), ...(e.need_module ? { need_module: true, choices: (e.choices || []).map(m => ({ id: m.id, name: m.name })) } : {}), ...(e.warn ? { warn: true } : {}) });
+    if (e instanceof HttpError) return send(res, e.code, { error: e.message, ...(e.dup ? { dup: e.dup } : {}), ...(e.need_module ? { need_module: true, choices: (e.choices || []).map(m => ({ id: m.id, name: m.name })) } : {}), ...(e.warn ? { warn: true } : {}), ...(e.need_sure ? { need_sure: true } : {}), ...(e.need_reason ? { need_reason: true } : {}) });
     if (/UNIQUE constraint failed: users.email/.test(e.message)) return send(res, 400, { error: 'الإيميل ده مستخدم قبل كده' });
     if (/UNIQUE constraint failed/.test(e.message)) return send(res, 400, { error: 'القيمة دي موجودة قبل كده' });
     console.error(e); send(res, 500, { error: 'حصل خطأ في السيرفر' });

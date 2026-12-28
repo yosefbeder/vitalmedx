@@ -23,6 +23,7 @@ async function createLecture(u, body, files = {}) {
   const bot = require('./bot');
   // v2.46.24 «📚 طلب مراجعة»: its files (saved when it was asked) go to the doctor as they are; the first one is the lecture's file, the rest come with it
   const rq = Array.isArray(body.rq_files) ? body.rq_files.filter(x => x && x.path && require('node:fs').existsSync(x.path)) : [];
+  const lecFromRq = !!(rq.length && !files.lec); // v2.50 kept as it is when it waits for the supervisor
   if (rq.length && !files.lec) { files = { ...files, lec: { buf: require('node:fs').readFileSync(rq[0].path), name: rq[0].name || 'file', mime: rq[0].mime || 'application/octet-stream' } }; body = { ...body, prep: 'self' }; }
   if (!['admin', 'coordinator', 'supervisor'].includes(u.role)) fail(403, 'مش مسموح');
   const bid = req1(int(body.batch_id), 'الدفعة'); if (!canBatch(u, bid)) fail(403, 'الدفعة دي مش بتاعتك');
@@ -54,6 +55,10 @@ async function createLecture(u, body, files = {}) {
     const other = lsha ? one('SELECT l.id, b.code FROM lectures l JOIN batches b ON b.id=l.batch_id WHERE l.lec_sha=? AND l.batch_id<>? ORDER BY l.id DESC LIMIT 1', lsha, bid) : null; if (other) body._other = `اتشرح قبل كده لدفعة ${other.code} (#${other.id})`; }
   // v2.46.11 every lecture gets its module: the one running for the batch (by the subject when several run together); several → the follower / supervisor picks
   let autoMid = null; if (!int(body.module_id)) { const MR = require('./modules').moduleFor(bid, subj, Date.now(), true); if (MR.id) autoMid = MR.id; else if (MR.choices.length > 1 && !body.no_module) { const e = new HttpError(409, `فيه ${MR.choices.length} موديولات شغالين للدفعة دي: اختار المحاضرة تبع أنهي موديول (${MR.choices.map(m => m.name).join('، ')})`); e.need_module = true; e.choices = MR.choices; throw e; } }
+  // v2.45 «فريق المتابعة يجهّزه» (the default): the file is cleaned and prepared (questions / explanation as the batch is set) and then sent to the doctor
+  const teamOn = files.lec && !u.ac && body.prep !== 'self' && body.prep !== undefined ? true : files.lec && !u.ac && body.prep === undefined && process.env.VMX_MANUAL_PREP !== '0' && require('./db').setting('manual_prep') !== '0';
+  // v2.50 «⏳ محاضرات منتظرة الموافقة»: a lecture with a file waits for the batch supervisor (his own sends and the admin's are the approval); the lecture is made when it's approved
+  if (require('./svhold').needs(u, bid, !!(files.lec || files.qsrc), body)) return require('./svhold').hold(u, { bid, did, doc, body, files, lecFromRq, teamOn, name, type, kind, mid: int(body.module_id) || autoMid || null });
   const r = run('INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,no_q,q_at,q_ok_at,priority,covers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', D.nextId('lectures'),
     bid, did, coord, type, kind, name, price, t0, noq ? 1 : 0, noq ? t0 : null, noq ? t0 : null, pr, covers.length ? JSON.stringify(covers) : null);
   if (NO && noq) run('UPDATE lectures SET no_notes_by=?, no_notes_at=?, no_notes_why=? WHERE id=?', u.id, t0, doc.notes_exempt ? 'الدكتور معفي من النوتس' : str(body.no_notes_why, 300) || 'من غير نوتس', Number(r.lastInsertRowid));
@@ -69,8 +74,6 @@ async function createLecture(u, body, files = {}) {
     fs.mkdirSync(dir, { recursive: true }); const fp = path.join(dir, `lec-${l.id}-${String(files.lec.name || 'file').replace(/[^\w.\-]+/g, '_').slice(-60)}`);
     fs.writeFileSync(fp, files.lec.buf); run('UPDATE lectures SET lec_path=?, lec_name=?, lec_mime=? WHERE id=?', fp, files.lec.name || 'file', files.lec.mime || 'application/octet-stream', l.id);
   }
-  // v2.45 «فريق المتابعة يجهّزه» (the default): the file is cleaned and prepared (questions / explanation as the batch is set) and then sent to the doctor
-  const teamOn = files.lec && !u.ac && body.prep !== 'self' && body.prep !== undefined ? true : files.lec && !u.ac && body.prep === undefined && process.env.VMX_MANUAL_PREP !== '0' && require('./db').setting('manual_prep') !== '0';
   if (teamOn) { require('./autocoord').ensure(); run('UPDATE lectures SET team_at=? WHERE id=?', Date.now(), l.id); const aid = require('./db').aid();
     setImmediate(() => require('./db').withAcademy(aid, () => require('./autocoord').prepManual(l.id, files, u.id)).catch(e => console.error('prep manual', e.message)));
     return { id: l.id, team: true, doctor: doc.name, jumped: 0, delivered_to_bot: null, ...(body._other ? { other_batch: body._other } : {}) }; }
@@ -80,7 +83,8 @@ async function createLecture(u, body, files = {}) {
     rq.slice(1).forEach((x, i) => { const id = Number(run('INSERT INTO lecture_files(lecture_id,n,path,name,mime) VALUES(?,?,?,?,?)', l.id, i + 2, x.path, x.name || 'file', x.mime || null).lastInsertRowid); try { fl.push({ buf: fs.readFileSync(x.path), name: x.name || 'file', mime: x.mime, field: null, lf_id: id, label: `📎 ملف ${i + 2} من ${rq.length}` }); } catch { /* gone */ } }); }
   if (files.qsrc) fl.push({ ...files.qsrc, field: 'src_q_file', label: 'مرجع ملف الأسئلة' });
   const sent = await bot.sendLecture(l, fl);
-  if (files.lec && !u.ac && !body.review_req) await bot.fileToSupervisor(one('SELECT * FROM lectures WHERE id=?', l.id), u).catch(e => console.error('file review', e.message));
+  if (files.lec && !u.ac && !body.review_req && !body.sv_ok) await bot.fileToSupervisor(one('SELECT * FROM lectures WHERE id=?', l.id), u).catch(e => console.error('file review', e.message));
+  if (body.sv_ok) { try { run('UPDATE lectures SET fr_sent_at=?, fr_at=?, fr_ok=1, fr_by=? WHERE id=?', Number(body.sv_at) || t0, Date.now(), int(body.sv_ok), l.id); } catch (e) { console.error('sv review', e.message); } } // v2.50 the supervisor's approval before the doctor = his look at the file
   const today = all('SELECT COUNT(*) n FROM lectures WHERE doctor_id=? AND sent_at>=?', did, L.dayStart())[0].n;
   try { require('./leaders').onLecture(one('SELECT * FROM lectures WHERE id=?', l.id)); } catch (e) { console.error('leaders link', e.message); }
   // v2.42 the same content sent again (to this doctor or another one): the supervisor knows right away, before the second doctor starts

@@ -79,6 +79,7 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
   try {
     const admin = new Client(); await admin.login('admin@vitalmedx.app', 'admin-pass-123');
     await admin.req('PUT', '/api/settings', { q_required: '1', coord_scores: '1', guide_on: '0' }); // the older tests below check the old way (questions file, follower scores); v2.39 block switches them off
+    await admin.req('PUT', '/api/settings', { sv_on: '0' }); // v2.50 the older tests send straight to the doctor; «⏳ محاضرات منتظرة الموافقة» has its own block below
     const ALLDAY = { coordinator: { start: '00:00', end: '24:00' }, supervisor: { start: '00:00', end: '24:00' } }; await admin.req('PUT', '/api/settings', { timing: ALLDAY }); // tests must not depend on the time of day
     ok((await admin.req('GET', '/api/batches')).length === 19, '19 دفعة');
     // CSRF guard
@@ -4499,6 +4500,121 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
         const rk = await admin.req('GET', '/api/rankings'); ok((rk.lists.doctor || []).every(x => x.shown != null && x.shown_of >= (rk.lists.doctor || []).length) && new Set((rk.lists.doctor || []).map(x => x.shown)).size === (rk.lists.doctor || []).length, 'v2.50 the ranking page: the real place and the shown one, all different');
         A1(() => { for (const id of mine) DB.run('DELETE FROM lectures WHERE id=?', id); DB.run('DELETE FROM rank_pen WHERE uid=?', dN); DB.run('UPDATE users SET active=0 WHERE id=?', dN); }); }
       { const BKx = require('../src/bank'); ok(typeof BKx.notifyDecHigh === 'function' && BKx.notifyDecHigh({ id: 0, name: 'Test', subjects: '[]' }, 90) >= 0, 'v2.50 «رفض بنفسه وتقييمه عالي»: the admins hear'); }
+      { // v2.50 «⏳ محاضرات منتظرة الموافقة»: no file reaches a doctor before a supervisor approves it (no page-by-page review)
+        const SV = require('../src/svhold'), ACx = require('../src/autocoord');
+        const mkPdf = pages => { const o = []; o[1] = '<< /Type /Catalog /Pages 2 0 R >>'; o[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'; const kids = [];
+          pages.forEach((lines, i) => { const cs0 = 4 + i * 2, pg = 5 + i * 2, txt = lines.map((l, k) => `BT /F1 12 Tf 50 ${750 - k * 20} Td (${String(l).replace(/([()\\])/g, '\\$1')}) Tj ET`).join('\n');
+            o[cs0] = `<< /Length ${Buffer.byteLength(txt)} >>\nstream\n${txt}\nendstream`; o[pg] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${cs0} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`; kids.push(`${pg} 0 R`); });
+          o[2] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages.length} >>`; let out = '%PDF-1.4\n'; const offs = []; for (let i = 1; i < o.length; i++) { offs[i] = Buffer.byteLength(out); out += `${i} 0 obj\n${o[i]}\nendobj\n`; }
+          const x = Buffer.byteLength(out); out += `xref\n0 ${o.length}\n0000000000 65535 f \n` + offs.slice(1).map(v => String(v).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<< /Size ${o.length} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`; return Buffer.from(out, 'latin1'); };
+        const uqu = n => mkPdf([['Approach to Respiratory Infections ' + n, 'Community acquired pneumonia'], ['Pathology Department, Collage of Medicine, UQU, Alaa Alkhotani (c) 2024', 'Umm Al-Qura University']]);
+        const plain = n => mkPdf([['Cardiac cycle ' + n, 'Systole and diastole'], ['Heart sounds ' + n]]);
+        const bp = A1(() => DB.one('SELECT coordinator_id, supervisor_id FROM batches WHERE id=?', b11.id)), msU = A1(() => DB.one('SELECT * FROM users WHERE id=?', bp.supervisor_id)), mnU = A1(() => DB.one("SELECT * FROM users WHERE email='menna@vitalmedx.app'")), wU = A1(() => DB.one('SELECT * FROM users WHERE id=?', bp.coordinator_id));
+        const mn = new Client(); A1(() => DB.run('UPDATE users SET tg_id=NULL WHERE id=?', mnU.id)); await mn.login('menna@vitalmedx.app', pw['menna@vitalmedx.app']); // logged in before her Telegram is set (no login code)
+        const oldTg = { ms: msU.tg_id, mn: mnU.tg_id }; A1(() => { DB.run("UPDATE users SET tg_id='7701' WHERE id=?", msU.id); DB.run("UPDATE users SET tg_id='7702' WHERE id=?", mnU.id); });
+        const drS = A1(() => DB.one("SELECT u.id, u.name, u.tg_id FROM users u WHERE u.role='doctor' AND u.active=1 AND u.tg_id IS NOT NULL ORDER BY u.id"));
+        const chatOf = c => String(c.body.chat_id || ((String(c.body.text || '').match(/name="chat_id"\r\n\r\n([^\r]+)\r\n/) || [])[1] || ''));
+        const docTo = id => tgCalls.filter(c => c.method === 'sendDocument' && chatOf(c) === String(id)), txtTo = (id, re) => tgCalls.find(c => c.method === 'sendMessage' && String(c.body.chat_id) === String(id) && re.test(c.body.text || ''));
+        const cbk = async (from, data) => { await hook({ update_id: upd++, callback_query: { id: 'sv' + upd, from: { id: Number(from) }, data, message: { message_id: 7000 + upd, chat: { id: Number(from) } } } }); await sleep(150); };
+        let nSend = 0; const sendW = async (buf, x = {}) => { nSend++; const fd5 = new FormData(); fd5.append('batch_id', b11.id); fd5.append('doctor_id', drS.id); fd5.append('type', 'theory'); fd5.append('name', x.name || `SV lecture ${nSend}`); fd5.append('force', '1'); fd5.append('no_module', '1'); if (x.prep !== null) fd5.append('prep', x.prep || 'self'); if (x.note) fd5.append('doc_note', x.note);
+          fd5.append('lec', new Blob([buf], { type: 'application/pdf' }), `sv${nSend}.pdf`); return (x.as || walaa).req('POST', '/api/lectures', fd5); };
+        const jobOf = id => A1(() => DB.one('SELECT * FROM ac_jobs WHERE id=?', id)), dataOf = id => JSON.parse(jobOf(id).data || '{}'), lecN = nm => A1(() => DB.one('SELECT COUNT(*) n FROM lectures WHERE name=?', nm)).n;
+        // who waits: the follower / another batch's supervisor; never the batch supervisor or the admin
+        await admin.req('PUT', '/api/settings', { sv_on: '1', sv_wait_min: '30' }); ok((await admin.req('GET', '/api/work-settings')).sv_on === true && (await admin.req('GET', '/api/work-settings')).sv_wait_min === 30, 'v2.50 «موافقة المشرف قبل الدكتور» on (30 minutes before the other supervisor)');
+        A1(() => DB.run("DELETE FROM settings WHERE key='sv_esc_since'")); await A1(() => SV.escTick()); // the first round after the update: what already waits (the older tests' decisions) is marked quietly (its own test below)
+        await admin.req('PUT', '/api/settings', { sv_wait_min: '3' }).then(() => ok(false, 'wait 3'), e => ok(e.status === 400, 'v2.50 the supervisor\'s minutes: 5–240'));
+        ok(A1(() => SV.needs(wU, b11.id, true, {})) && A1(() => SV.needs(mnU, b11.id, true, {})) && !A1(() => SV.needs(msU, b11.id, true, {})) && !A1(() => SV.needs(aU, b11.id, true, {})) && !A1(() => SV.needs(wU, b11.id, false, {})) && !A1(() => SV.needs(wU, b11.id, true, { sv_ok: 1 })) && !A1(() => SV.needs({ ...aU, ac: true }, b11.id, true, {})), 'v2.50 a file waits when the follower (or another batch\'s supervisor) sends it; the batch supervisor\'s / the admin\'s own send is the approval');
+        // 1) the dashboard «ابعت محاضرة»: the file goes to the supervisor, not the doctor
+        tgCalls.length = 0; const s1 = await sendW(uqu(1), { note: 'ركز على الجزء التاني' }); await sleep(200);
+        ok(s1.pending && s1.sv && s1.job_id && /للمشرف/.test(s1.msg) && !s1.id && lecN('SV lecture 1') === 0, 'v2.50 the follower sends → «⏳ عند المشرف», no lecture yet');
+        ok(!docTo(drS.tg_id).length && !tgCalls.some(c => chatOf(c) === String(drS.tg_id) && /SV lecture 1/.test(JSON.stringify(c.body))), 'v2.50 the doctor gets nothing before the approval');
+        const card1 = txtTo('7701', /مستنية موافقتك/); ok(docTo('7701').length === 1 && card1 && /ac:so:/.test(JSON.stringify(card1.body.reply_markup)) && /ac:sx:/.test(JSON.stringify(card1.body.reply_markup)) && /ركز على الجزء التاني/.test(card1.body.text), 'v2.50 the batch supervisor gets the very file + «✅ وافق» / «✏️ فيه مشكلة»');
+        ok(/⛔ الفحص/.test(card1.body.text) && /UQU/.test(card1.body.text) && /صفحة 2/.test(card1.body.text) && /Alaa Alkhotani/.test(card1.body.text), 'v2.50 the check shows the university abbreviation and the name at the foot of the page, with the page');
+        ok(!docTo('7702').length && !txtTo('7702', /مستنية موافقتك/), 'v2.50 the other supervisor isn\'t told yet');
+        ok(!/Claude|AI|ذكاء/.test(card1.body.text), 'v2.50 the card says nothing about AI');
+        let pw1 = await walaa.req('GET', '/api/sv/pending'); const r1 = pw1.rows.find(x => x.id === s1.job_id);
+        ok(r1 && r1.mine && !r1.can && r1.step === 'wait' && r1.hits >= 2 && r1.files.length === 1 && r1.sup.includes(msU.name) && r1.doctor === drS.name, 'v2.50 «⏳ محاضرات منتظرة الموافقة»: the follower sees his lecture waiting (at whom, since when, what the check found)');
+        ok((await sup.req('GET', '/api/sv/pending')).rows.find(x => x.id === s1.job_id).can && !(await mn.req('GET', '/api/sv/pending')).rows.some(x => x.id === s1.job_id), 'v2.50 the batch supervisor can decide; the other supervisor doesn\'t see it before the half hour');
+        const fr1 = await fetch(`http://127.0.0.1:${PORT}/api/sv/jobs/${s1.job_id}/file?i=0`, { headers: { cookie: walaa.cookie, 'x-requested-with': 'vm' } }); ok(fr1.status === 200 && (await fr1.text()).startsWith('%PDF'), 'v2.50 the file opens from the dashboard');
+        await cs.req('GET', `/api/sv/jobs/${s1.job_id}/file?i=0`).then(() => ok(false, 'cs file'), e => ok(e.status === 403, 'v2.50 customer service doesn\'t open it'));
+        await walaa.req('POST', `/api/ac/jobs/${s1.job_id}`, { action: 'ok' }).then(() => ok(false, 'walaa ok'), e => ok(e.status === 403, 'v2.50 the follower can\'t approve his own lecture'));
+        await sup.req('POST', `/api/ac/jobs/${s1.job_id}`, { action: 'ok' }).then(() => ok(false, 'no sure'), e => ok(e.status === 409 && e.body.need_sure && /UQU/.test(e.body.error), 'v2.50 the check found something: «متأكد؟» first'));
+        tgCalls.length = 0; const a1 = await sup.req('POST', `/api/ac/jobs/${s1.job_id}`, { action: 'ok', sure: 1 }); await sleep(200);
+        const L1x = a1.lecture_id && A1(() => DB.one('SELECT * FROM lectures WHERE id=?', a1.lecture_id));
+        ok(a1.ok && L1x && L1x.name === 'SV lecture 1' && L1x.created_by === wU.id && L1x.doctor_id === drS.id && L1x.fr_by === msU.id && L1x.fr_ok === 1 && L1x.doc_note === 'ركز على الجزء التاني' && L1x.sent_at >= jobOf(s1.job_id).created_at, 'v2.50 approved → the lecture is made now (sent by the follower, looked at by the supervisor, its time starts now)');
+        ok(docTo(drS.tg_id).length >= 1 && txtTo(wU.tg_id, /وافق/), 'v2.50 the doctor gets it, and the follower hears it was approved');
+        ok(jobOf(s1.job_id).status === 'done' && !fs.existsSync(dataOf(s1.job_id).lec.path), 'v2.50 the decision is closed and the waiting copy removed');
+        await sup.req('POST', `/api/ac/jobs/${s1.job_id}`, { action: 'ok', sure: 1 }).then(() => ok(false, 'twice'), e => ok(/قبل كده/.test(e.message), 'v2.50 approved once only'));
+        // 2) «✏️ فيه مشكلة»: the pages and what's wrong go back to the follower; nothing reaches the doctor
+        tgCalls.length = 0; const s2 = await sendW(plain(2)); ok(s2.pending && !/⛔/.test(txtTo('7701', /مستنية موافقتك/).body.text) && /مفيش اسم جامعة/.test(txtTo('7701', /مستنية موافقتك/).body.text), 'v2.50 a clean file: the check says it found nothing written');
+        await sup.req('POST', `/api/ac/jobs/${s2.job_id}`, { action: 'back' }).then(() => ok(false, 'no why'), e => ok(e.status === 400, 'v2.50 «فيه مشكلة» needs the pages / the problem'));
+        const b2 = await sup.req('POST', `/api/ac/jobs/${s2.job_id}`, { action: 'back', reason: '📄 الصفحات: 2\n📝 اللوجو لسه موجود' }); await sleep(150);
+        ok(b2.ok && jobOf(s2.job_id).status === 'done' && /اللوجو/.test(jobOf(s2.job_id).result) && lecN('SV lecture 2') === 0 && txtTo(wU.tg_id, /الصفحات: 2[\s\S]*اللوجو لسه موجود/) && !fs.existsSync(dataOf(s2.job_id).lec.path), 'v2.50 back to the follower with the pages and the problem, no lecture');
+        // 3) the same from Telegram: «✅ وافق» → «متأكد؟» → sent; «✏️ فيه مشكلة» → the problem typed → back
+        tgCalls.length = 0; const s3 = await sendW(plain(3)); await cbk('7701', `ac:so:${s3.job_id}`); ok(tgCalls.some(c => c.method === 'sendMessage' && /متأكد/.test(c.body.text || '') && JSON.stringify(c.body.reply_markup || '').includes(`ac:y:${s3.job_id}:so`)), 'v2.50 Telegram: «وافق» asks «متأكد؟»');
+        await cbk('7701', `ac:y:${s3.job_id}:so`); ok(jobOf(s3.job_id).status === 'done' && lecN('SV lecture 3') === 1, 'v2.50 Telegram: confirmed → it goes to the doctor');
+        tgCalls.length = 0; const s4 = await sendW(plain(4)); await cbk('7701', `ac:sx:${s4.job_id}`); ok(txtTo('7701', /إيه المشكلة/), 'v2.50 Telegram «فيه مشكلة»: asks what (and which pages)');
+        await hook(msg(7701, { text: 'صفحة 1 و 2: اسم الدكتورة تحت' })); await sleep(150); await cbk('7701', `ac:y:${s4.job_id}:sx`);
+        ok(jobOf(s4.job_id).status === 'done' && /صفحة 1 و 2/.test(jobOf(s4.job_id).result) && lecN('SV lecture 4') === 0 && txtTo(wU.tg_id, /صفحة 1 و 2: اسم الدكتورة تحت/), 'v2.50 Telegram: the problem goes back to the follower, nothing to the doctor');
+        // 4) half an hour with no answer → the other supervisor too, told who was late; the first one decides
+        tgCalls.length = 0; const s5 = await sendW(plain(5)); A1(() => { const d5 = dataOf(s5.job_id); d5.asked_at = Date.now() - 31 * 60e3; DB.run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify(d5), s5.job_id); });
+        await A1(() => SV.escTick()); await until(() => dataOf(s5.job_id).esc_at && txtTo('7702', /«SV lecture 5»[^\n]*وصلتلك/));
+        const e5 = txtTo('7702', /«SV lecture 5»[^\n]*وصلتلك/), d5 = dataOf(s5.job_id); ok(e5 && new RegExp(msU.name.replace(/[.]/g, '\\.')).test(e5.body.text) && /30 دقيقة/.test(e5.body.text) && docTo('7702').some(c => /SV lecture 5/.test(c.body.text || '')) && /ac:so:/.test(JSON.stringify(e5.body.reply_markup)) && (d5.esc_to || []).includes(mnU.id), 'v2.50 the other supervisor gets the file, told the first one was late');
+        ok(!txtTo('7701', /«SV lecture 5»[^\n]*وصلتلك/) && (await A1(() => SV.escTick())) === 0, 'v2.50 told once');
+        const lg5 = A1(() => DB.one("SELECT * FROM esc_log WHERE kind='sv' AND ref=?", s5.job_id)); ok(lg5 && lg5.sup_id === msU.id && /SV lecture 5/.test(lg5.what), 'v2.50 written down: this supervisor was late on this lecture');
+        const pm5 = await mn.req('GET', '/api/sv/pending'), rw5 = pm5.rows.find(x => x.id === s5.job_id); ok(rw5 && rw5.can && rw5.esc_at && rw5.esc.includes(mnU.name), 'v2.50 «⏳ منتظرة الموافقة» shows it to the other supervisor, escalated');
+        ok((await mn.req('GET', '/api/ac/overview')).pending.some(j => j.id === s5.job_id && /اتأخرت/.test(j.esc_line || '')), 'v2.50 … and in «🗳 القرارات»');
+        const a5 = await mn.req('POST', `/api/ac/jobs/${s5.job_id}`, { action: 'ok' }); ok(a5.ok && lecN('SV lecture 5') === 1 && A1(() => DB.one('SELECT fr_by FROM lectures WHERE id=?', a5.lecture_id)).fr_by === mnU.id, 'v2.50 the other supervisor approved first → it went');
+        await cbk('7701', `ac:so:${s5.job_id}`); ok(tgCalls.some(c => c.method === 'answerCallbackQuery' && /قبل كده/.test(c.body.text || '')), 'v2.50 the first supervisor\'s button after that: «اتاخد قبل كده»');
+        await A1(() => require('../src/v250').escTick()); const lg5b = A1(() => DB.one("SELECT * FROM esc_log WHERE kind='sv' AND ref=?", s5.job_id)); ok(lg5b.done_at && lg5b.done_by === mnU.id, 'v2.50 the record says who decided in the end');
+        // 5) the follower takes it back before anyone decides
+        const s6 = await sendW(plain(6)); await hasnaaLike(); async function hasnaaLike() { const other = A1(() => DB.one("SELECT email FROM users WHERE role='coordinator' AND id<>? AND active=1 ORDER BY id", wU.id)); if (!other || !pw[other.email]) return; const oc = new Client(); await oc.login(other.email, pw[other.email]); await oc.req('POST', `/api/sv/jobs/${s6.job_id}/cancel`, {}).then(() => ok(false, 'other cancel'), e => ok(e.status === 403, 'v2.50 another follower can\'t cancel it')); }
+        const c6 = await walaa.req('POST', `/api/sv/jobs/${s6.job_id}/cancel`, {}); ok(c6.ok && jobOf(s6.job_id).status === 'done' && lecN('SV lecture 6') === 0 && !(await walaa.req('GET', '/api/sv/pending')).rows.some(x => x.id === s6.job_id), 'v2.50 the follower cancels his own waiting lecture');
+        // 6) «فريق المتابعة يجهّزه»: prepared first, the supervisor approves the very copy the doctor gets
+        const gOn = A1(() => DB.setting('guide_on')); A1(() => DB.run("INSERT INTO settings(key,value) VALUES('guide_on','0') ON CONFLICT(key) DO UPDATE SET value='0'"));
+        tgCalls.length = 0; const s7 = await sendW(plain(7), { prep: 'team' }); ok(s7.pending && /يجهّز/.test(s7.msg), 'v2.50 the team prepares it, then the supervisor');
+        await until(() => dataOf(s7.job_id).step === 'wait' && txtTo('7701', /الفريق جهّزه/), 15000); ok(dataOf(s7.job_id).ready && fs.existsSync(dataOf(s7.job_id).ready.path) && txtTo('7701', /الفريق جهّزه/), 'v2.50 prepared → the prepared copy goes to the supervisor');
+        const a7 = await sup.req('POST', `/api/ac/jobs/${s7.job_id}`, { action: 'ok' }); ok(a7.ok && lecN('SV lecture 7') === 1 && !A1(() => DB.one('SELECT team_at FROM lectures WHERE id=?', a7.lecture_id)).team_at, 'v2.50 approved → the prepared copy straight to the doctor (not prepared twice)');
+        A1(() => DB.run("INSERT INTO settings(key,value) VALUES('guide_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", gOn || '0'));
+        // 7) the batch supervisor's / the admin's own send: no waiting
+        const s8 = await sendW(plain(8), { as: sup }); ok(s8.id && !s8.pending && lecN('SV lecture 8') === 1, 'v2.50 the batch supervisor\'s own send goes straight to the doctor');
+        // 8) «📚 طلب مراجعة» with files: its approval now comes with the files and the check, and it is the supervisor's look (no second wait)
+        tgCalls.length = 0; const rfd = new FormData(); rfd.append('batch_id', b11.id); rfd.append('doctor_id', drS.id); rfd.append('name', 'SV review request'); rfd.append('price', '300'); rfd.append('note', 'راجعهم'); rfd.append('force', '1'); rfd.append('file1', new Blob([uqu(9)], { type: 'application/pdf' }), 'rq1.pdf');
+        const rq = await walaa.req('POST', '/api/review-request', rfd); await sleep(200); const fo = txtTo('7701', /طلب مراجعة/);
+        ok(rq.pending && docTo('7701').length === 1 && fo && /ac:fo:/.test(JSON.stringify(fo.body.reply_markup)) && /⛔ الفحص/.test(fo.body.text) && /UQU/.test(fo.body.text), 'v2.50 «طلب مراجعة»: the supervisor gets the files themselves + what the check found');
+        await sup.req('POST', `/api/ac/jobs/${rq.job_id}`, { action: 'ok' }).then(() => ok(false, 'rq no sure'), e => ok(e.status === 409 && e.body.need_sure, 'v2.50 … «متأكد؟» when the check found something'));
+        const a9 = await sup.req('POST', `/api/ac/jobs/${rq.job_id}`, { action: 'ok', sure: 1 }); await sleep(100); const l9 = A1(() => DB.one("SELECT * FROM lectures WHERE name='SV review request'"));
+        ok(a9.ok && l9 && l9.fr_by === msU.id && !A1(() => DB.one("SELECT 1 x FROM ac_jobs WHERE kind='svsend' AND data LIKE '%SV review request%'")), 'v2.50 approved → to the doctor, no second wait');
+        // 9) the team's files: the follower's OK isn't the last look (review «both»)
+        await admin.req('PUT', '/api/settings', { guide_review: 'both' }); const pdf9 = path.join(DATA, 'v250-sv.pdf'); fs.writeFileSync(pdf9, plain(10));
+        const fT = Number(A1(() => DB.run("INSERT INTO lfiles(batch_id,title,file_name,mime,status,arrived_at,received_at,path) VALUES(?,?,?,?,'new',?,?,?)", b11.id, 'SV team file', 'tf.pdf', 'application/pdf', Date.now(), Date.now(), pdf9).lastInsertRowid));
+        A1(() => { DB.run('DELETE FROM ac_jobs WHERE lfile_id=?', fT); try { DB.run('DELETE FROM guides WHERE lfile_id=?', fT); } catch { /* */ } }); await A1(() => ACx.skipClean(A1(() => DB.one('SELECT * FROM lfiles WHERE id=?', fT)), 'test'));
+        const jT = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='clean' AND lfile_id=? AND status='pending' ORDER BY id DESC", fT)); ok(jT && /الفحص/.test(jT.data), 'v2.50 the team file\'s approval card carries the check too');
+        const wT = await walaa.req('POST', `/api/ac/jobs/${jT.id}`, { action: 'ok' }); const jT2 = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='clean' AND lfile_id=? AND status='pending' ORDER BY id DESC", fT));
+        ok(wT.ok && /للمشرف/.test(wT.msg) && jobOf(jT.id).status === 'done' && /عند المشرف/.test(jobOf(jT.id).result) && jT2 && jT2.id !== jT.id && JSON.parse(jT2.data).sup === 1 && A1(() => DB.one('SELECT status FROM lfiles WHERE id=?', fT)).status !== 'doctor', 'v2.50 the follower approved → it goes on to the batch supervisor, not the doctor');
+        await walaa.req('POST', `/api/ac/jobs/${jT2.id}`, { action: 'ok' }).then(() => ok(false, 'walaa 2nd'), e => ok(e.status === 403, 'v2.50 … and that one is the supervisor\'s alone'));
+        ok((await walaa.req('GET', '/api/sv/pending')).rows.some(x => x.id === jT2.id && x.kind === 'clean'), 'v2.50 the team file shows in «⏳ منتظرة الموافقة» too');
+        A1(() => DB.run("UPDATE ac_jobs SET status='skipped' WHERE id=?", jT2.id)); await admin.req('PUT', '/api/settings', { guide_review: 'supervisor' });
+        // 10) «محدش» in the settings doesn't skip the supervisor while this is on
+        await admin.req('PUT', '/api/settings', { guide_review: 'none' }); const fZ = Number(A1(() => DB.run("INSERT INTO lfiles(batch_id,title,file_name,mime,status,arrived_at,received_at,path) VALUES(?,?,?,?,'new',?,?,?)", b11.id, 'SV none file', 'tz.pdf', 'application/pdf', Date.now(), Date.now(), pdf9).lastInsertRowid));
+        A1(() => DB.run('DELETE FROM ac_jobs WHERE lfile_id=?', fZ)); await A1(() => ACx.skipClean(A1(() => DB.one('SELECT * FROM lfiles WHERE id=?', fZ)), 'test')); const jZ = A1(() => DB.one("SELECT * FROM ac_jobs WHERE kind='clean' AND lfile_id=? ORDER BY id DESC", fZ));
+        ok(jZ && jZ.status === 'pending' && A1(() => DB.one('SELECT status FROM lfiles WHERE id=?', fZ)).status !== 'doctor', 'v2.50 review «محدش» + this on → it still waits for the supervisor');
+        A1(() => DB.run("UPDATE ac_jobs SET status='skipped' WHERE id=?", jZ.id)); await admin.req('PUT', '/api/settings', { guide_review: 'supervisor' });
+        // 11) the bot: «ابعت محاضرة» from Telegram waits too
+        tgCalls.length = 0; A1(() => require('../src/bot').setFlow(String(wU.tg_id), 'new', 'confirm', { batch_id: b11.id, doctor_id: drS.id, type: 'theory', kind: 'new', name: 'SV bot lecture', lec_file_id: 'ACsvbot1', lec_name: 'svbot.pdf', lec_mime: 'application/pdf', force: 1, no_module: true }));
+        await cbk(wU.tg_id, 'nf:go:0'); await until(() => txtTo(wU.tg_id, /للمشرف/), 4000);
+        ok(txtTo(wU.tg_id, /للمشرف/) && lecN('SV bot lecture') === 0 && !docTo(drS.tg_id).length && A1(() => DB.one("SELECT 1 x FROM ac_jobs WHERE kind='svsend' AND status='pending' AND data LIKE '%SV bot lecture%'")), 'v2.50 the bot: the follower\'s lecture waits for the supervisor, the doctor gets nothing');
+        { const jb = A1(() => DB.one("SELECT id FROM ac_jobs WHERE kind='svsend' AND status='pending' AND data LIKE '%SV bot lecture%'")); const ab = await sup.req('POST', `/api/ac/jobs/${jb.id}`, { action: 'ok' }); ok(ab.ok && lecN('SV bot lecture') === 1, 'v2.50 the bot\'s lecture approved → to the doctor'); }
+        // 12) the first round after the update is quiet (old waiting files aren't sent around at once)
+        const s13 = await sendW(plain(13)); A1(() => { const d13 = dataOf(s13.job_id); d13.asked_at = Date.now() - 90 * 60e3; DB.run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify(d13), s13.job_id); DB.run("DELETE FROM settings WHERE key='sv_esc_since'"); });
+        tgCalls.length = 0; await A1(() => SV.escTick()); ok(dataOf(s13.job_id).esc_quiet === 1 && !txtTo('7702', /وصلتلك/), 'v2.50 the first round after the update marks what waits quietly');
+        await walaa.req('POST', `/api/sv/jobs/${s13.job_id}/cancel`, {});
+        // 13) off → straight to the doctor as before; only the admin turns it off
+        await walaa.req('PUT', '/api/work-settings', { sv_on: false }).catch(() => null); ok(A1(() => DB.setting('sv_on')) !== '0', 'v2.50 only the admin turns the approval off');
+        await admin.req('PUT', '/api/settings', { sv_on: '0' }); const s14 = await sendW(plain(14)); ok(s14.id && !s14.pending, 'v2.50 turned off → straight to the doctor as before');
+        ok(/svwait/.test(fs.readFileSync(path.join(root, 'public/app.js'), 'utf8')) && /محاضرات منتظرة الموافقة/.test(fs.readFileSync(path.join(root, 'public/app.js'), 'utf8')), 'v2.50 the dashboard has «⏳ محاضرات منتظرة الموافقة»');
+        A1(() => { DB.run('UPDATE users SET tg_id=? WHERE id=?', oldTg.ms || null, msU.id); DB.run('UPDATE users SET tg_id=? WHERE id=?', oldTg.mn || null, mnU.id); });
+      }
       tgu.close(); delete process.env.TGUSER_URL; delete process.env.ANTHROPIC_API_KEY;
     }
     // static

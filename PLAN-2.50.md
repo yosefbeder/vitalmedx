@@ -51,4 +51,13 @@
     only allowed, never negative, albums once, slow; its report (best posts, averages, best hours).
 24. Doctors' shown place: down with lateness (1 place per 2/3/4 late lectures by his load), up with commitment (starts after 2 days, a place per 3),
     never above the shift, idle days don't count, carries over months, unique numbers (fakes count as people), real + shown on the ranking page.
-Safety on first run: old late items logged quietly (no pile of notices), campaigns' summaries only for new campaigns, reactions only the last day's posts.
+25. «⏳ محاضرات منتظرة الموافقة» (after lecture 402: a «طلب مراجعة» approved in 45 seconds from a message with no files in it):
+    - no lecture with a file reaches a doctor before a supervisor approves it: the dashboard «ابعت محاضرة», the bot, the copy edited by hand,
+      «طلب مراجعة» (its approval), and the team's files (the batch follower's OK → the batch supervisor after him; «محدش» in the settings still passes by him).
+      The batch supervisor's own send / the admin's are the approval. The lecture is made when it's approved (the doctor's time starts then).
+    - the supervisor gets the very file(s) the doctor will get (prepared first when «فريق المتابعة يجهّزه»), and a check (no AI) of what's written in them:
+      a university name / abbreviation, a name with © at the foot of the page, «College of Medicine»… with the page; found → «متأكد؟» before it goes.
+    - «✏️ فيه مشكلة»: the pages + what's wrong → back to whoever sent it. The sender can cancel his own waiting lecture.
+    - 30 minutes with no answer → the other supervisors too (no other → the admins), told who was late; the first one decides; written down (⏰ esc_log, kind sv).
+    - the dashboard: «🎬 المحاضرات ← ⏳ منتظرة الموافقة» (and a banner on the home / lectures pages); the admin turns it on/off and sets the minutes (⚙️ الشغل).
+Safety on first run: old late items logged quietly, decisions already waiting marked quietly (no escalation storm) (no pile of notices), campaigns' summaries only for new campaigns, reactions only the last day's posts.
