@@ -73,4 +73,12 @@
       «🔁 ما جددوش», «😔 فوّتوا مديول ما اشتركوش فيه», «👥 الكل».
     - the Nerdio check before every collecting message (first and follow-up): Nerdio not answering used to count as «not found» (sent unchecked),
       and the first message went after 3 failed tries → now it waits (again every 5 minutes) and after about an hour that message doesn't go.
+    - (Dec 29) «رد 0»: the academy account's chats were read fully only at night (02:00–06:00), so replies during the day weren't counted
+      (campaign 3: 0 shown, ~20 real). Now each campaign student's chat is looked at directly every hour (its newest message, 50 chats at a time,
+      nothing marked as read; his messages after ours read once per new message) → «رد» + what he wrote, and «شاف»; the hourly reading of the
+      account picks the chat up too. Right before a follow-up his chat is looked at again: answered → no follow-up.
+      (tguser /seen now also returns each chat's newest message: top, top_out, top_at, top_text.)
+    - the results every hour (was 2).
+    - campaign settings: «لو فيه كذا حملة شغالة»: ورا بعض (default, as before) / بالتناوب (the campaign that sent least recently goes next).
+    - (live, no update) the daily limit 70 → 150 at the owner's word.
 Safety on first run: old late items logged quietly, decisions already waiting marked quietly (no escalation storm) (no pile of notices), campaigns' summaries only for new campaigns, reactions only the last day's posts.

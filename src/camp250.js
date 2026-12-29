@@ -27,7 +27,7 @@ function ensure() {
   const cols = (t, list) => { for (const [c, ty] of list) try { D.cur().exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${ty}`); } catch { /* there */ } };
   cols('out_camps', [['start_at', 'INTEGER'], ['channels', 'TEXT'], ['followup', 'TEXT'], ['fu_days', 'INTEGER'], ['fu_on', 'INTEGER'], ['att_path', 'TEXT'], ['att_name', 'TEXT'], ['att_mime', 'TEXT'], ['target', 'INTEGER'], ['owed', 'INTEGER'], ['cur', 'TEXT'], ['res_at', 'INTEGER']]);
   cols('out_msgs', [['target', 'INTEGER'], ['owed', 'INTEGER'], ['batch', 'TEXT'], ['tg_msg_id', 'INTEGER'], ['tg_status', 'TEXT'], ['nx_status', 'TEXT'], ['nx_conv', 'TEXT'], ['nx_error', 'TEXT'], ['seen_at', 'INTEGER'], ['tg_hidden', 'INTEGER'],
-    ['paid_amt', 'INTEGER'], ['paid_at', 'INTEGER'], ['sub_at', 'INTEGER'], ['fu_status', 'TEXT'], ['fu_at', 'INTEGER'], ['fu_text', 'TEXT'], ['call', 'INTEGER'], ['blocked', 'INTEGER'], ['fu_check_n', 'INTEGER'], ['check_n', 'INTEGER'], ['skip_why', 'TEXT'], ['nx_reply_at', 'INTEGER'], ['nx_reply', 'TEXT'], ['promise_at', 'INTEGER'], ['promise_by', 'INTEGER'], ['promise_note', 'TEXT'], ['promise_told', 'INTEGER'], ['stop_at', 'INTEGER']]);
+    ['paid_amt', 'INTEGER'], ['paid_at', 'INTEGER'], ['sub_at', 'INTEGER'], ['fu_status', 'TEXT'], ['fu_at', 'INTEGER'], ['fu_text', 'TEXT'], ['call', 'INTEGER'], ['blocked', 'INTEGER'], ['fu_check_n', 'INTEGER'], ['check_n', 'INTEGER'], ['skip_why', 'TEXT'], ['nx_reply_at', 'INTEGER'], ['nx_reply', 'TEXT'], ['promise_at', 'INTEGER'], ['promise_by', 'INTEGER'], ['promise_note', 'TEXT'], ['promise_told', 'INTEGER'], ['stop_at', 'INTEGER'], ['rp_top', 'INTEGER']]);
   cols('out_camps', [['sum_at', 'INTEGER']]); if (!setting('camp_sum_since')) set('camp_sum_since', Date.now()); // v2.50 the «it's over» summary: only for campaigns from now on
   D.cur().exec(`CREATE TABLE IF NOT EXISTS out_tpl(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT, text TEXT NOT NULL, followup TEXT, by INTEGER, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS nx_convs(conv_id TEXT PRIMARY KEY, enrollment_id TEXT, student_id TEXT, course_id TEXT, last_at INTEGER, last_role TEXT, at INTEGER);
@@ -249,11 +249,13 @@ async function sendNext(tgOk = true) {
   const hm = L.localHM(); if (!(hm >= c.from && hm < c.to)) return false;
   if (one("SELECT COUNT(*) n FROM out_msgs WHERE (sent_at>=? AND status='sent') OR fu_at>=?", L.dayStart(), L.dayStart()).n >= c.daily) return false;
   if (Date.now() < Number(setting('out_next') || 0)) return false;
-  const T = Date.now(), m = one(`SELECT m.*, c.kind, c.message, c.offer, c.channels, c.att_path, c.att_name, c.att_mime, c.filter, c.followup FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE c.status='running' AND COALESCE(c.start_at,0)<=? AND (m.status='queued' OR m.fu_status='queued')${tgOk ? '' : " AND COALESCE(c.channels,'tg') NOT LIKE '%tg%'"} ORDER BY (m.status='queued') DESC, c.id, m.id LIMIT 1`, T);
+  const rr = c.order === 'rr', T = Date.now(), m = one(`SELECT m.*, c.kind, c.message, c.offer, c.channels, c.att_path, c.att_name, c.att_mime, c.filter, c.followup FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE c.status='running' AND COALESCE(c.start_at,0)<=? AND (m.status='queued' OR m.fu_status='queued')${tgOk ? '' : " AND COALESCE(c.channels,'tg') NOT LIKE '%tg%'"} ORDER BY ${rr ? `(SELECT COALESCE(MAX(MAX(COALESCE(x.sent_at,0)), MAX(COALESCE(x.fu_at,0))),0) FROM out_msgs x WHERE x.camp_id=c.id), ` : ''}(m.status='queued') DESC, c.id, m.id LIMIT 1`, T); // v2.50.2 «بالتناوب»: the campaign that sent least recently goes next
   if (!m) return false;
   const gap = () => set('out_next', Date.now() + (c.gap[0] + Math.random() * Math.max(0, c.gap[1] - c.gap[0])) * 1000);
   const isFu = m.status !== 'queued';
   if (isFu) { let why = m.stop_at || stopSet().has(String(m.student)) ? 'طلب ماحدش يبعتله' : m.promise_at && !m.promise_told ? 'وعد يدفع' : null; try { require('./customers').ensure(); const ch = m.tg_user ? one('SELECT last_in_at FROM tgc_chats WHERE user_id=?', m.tg_user) : null; if (!why && (m.reply_at || m.nx_reply_at || (ch && ch.last_in_at > m.sent_at))) why = 'رد'; } catch { /* */ }
+    // v2.50.2 his chat on the academy account looked at right now (not only last night's reading): answered → no follow-up
+    if (!why && m.tg_user && m.tg_msg_id) { try { await tgLook([m]); if (m.reply_at || m.reply) why = 'رد'; } catch (e) { if (e.status === 429 || e.code === 'login' || e.code === 'down') { const n = (m.fu_check_n || 0) + 1; run('UPDATE out_msgs SET fu_check_n=? WHERE id=?', n, m.id); if (n < 12) { set('out_next', Date.now() + 5 * 60e3); return false; } why = 'مقدرناش نتأكد إنه ماردّش'; } } }
     if (!why) { try { const x = await stillOwes(m, m); if (!x.ok) why = 'دفع'; } catch (e) { // v2.50.2 never without the check: Nerdio doesn't answer → again in 5 minutes; still nothing after about an hour (12 tries) → this follow-up doesn't go
         const n = (m.fu_check_n || 0) + 1; run('UPDATE out_msgs SET fu_check_n=? WHERE id=?', n, m.id); if (n < 12) { set('out_next', Date.now() + 5 * 60e3); return false; } why = 'نيرديو مابيردّش'; } }
     if (why) { run("UPDATE out_msgs SET fu_status='skipped' WHERE id=?", m.id); return true; } }
@@ -276,20 +278,36 @@ function followupsLeft(cid) { const c = one('SELECT * FROM out_camps WHERE id=?'
 
 /* ---------------- after sending: seen / answered / paid / subscribed / blocked, the follow-up and the call list ---------------- */
 let resBusy = false;
+/* v2.50.2 answered on the academy account, looked at directly: the chats were read fully only at night (02:00–06:00),
+   so a student who answered during the day stayed «ما ردّش» (and could get the follow-up). Now: each chat's newest message (50 at a time,
+   nothing is marked as read); something after our message → his messages after ours are read (once per new message). Also «شاف». */
+async function tgLook(ms) {
+  const TU = require('./tguser'), want = ms.filter(m => m.tg_user && m.tg_msg_id && (!m.seen_at || !m.reply)); if (!want.length) return 0;
+  const ids = [...new Set(want.map(m => Number(m.tg_user)))], map = {}; let n = 0;
+  for (let i = 0; i < ids.length; i += 50) { const r = await TU.call('POST', '/seen', { user_ids: ids.slice(i, i + 50) }); Object.assign(map, (r && r.seen) || {}); }
+  for (const m of want) { const x = map[String(m.tg_user)]; if (!x) continue;
+    if (x.read_out && x.read_out >= m.tg_msg_id && !m.seen_at) { run('UPDATE out_msgs SET seen_at=? WHERE id=? AND seen_at IS NULL', Date.now(), m.id); m.seen_at = Date.now(); }
+    run('UPDATE out_msgs SET tg_hidden=? WHERE id=?', x.hidden ? 1 : 0, m.id); m.tg_hidden = x.hidden ? 1 : 0;
+    if (m.reply || !x.top || x.top <= Math.max(Number(m.tg_msg_id) || 0, Number(m.rp_top) || 0)) continue; // nothing new after our message
+    let his = null; try { his = (await TU.history(m.tg_user, m.tg_msg_id, 100)).filter(h => !h.out); } catch (e) { if (e.status === 429) throw e; if (x.top_out === 0) his = [{ at: x.top_at, text: x.top_text }]; else continue; } // couldn't read → again next time
+    run('UPDATE out_msgs SET rp_top=? WHERE id=?', x.top, m.id); m.rp_top = x.top;
+    try { require('./customers').ensure(); run('UPDATE tgc_chats SET top_id=MAX(top_id, ?) WHERE user_id=?', x.top, m.tg_user); } catch { /* the hourly reading picks the chat up too */ }
+    if (!his.length) continue; const at = Number(his[0].at) || Date.now(), txt = his.map(h => String(h.text || (h.media ? `[${h.media}]` : '')).trim()).filter(Boolean).join('\n').slice(0, 1500) || null;
+    run('UPDATE out_msgs SET reply_at=COALESCE(reply_at,?), reply=COALESCE(reply,?), seen_at=COALESCE(seen_at,?) WHERE id=?', at, txt, at, m.id); m.reply_at = m.reply_at || at; m.reply = m.reply || txt; m.seen_at = m.seen_at || at; n++; }
+  return n;
+}
 async function results(force) {
   ensure(); if (resBusy) return null; resBusy = true;
   try {
     const since = Date.now() - 21 * DAY, camps = all("SELECT * FROM out_camps WHERE created_at>? AND kind IN ('collect','subs','custom','overdue','winback','feedback') AND status IN ('running','done','paused')", since); if (!camps.length) return null;
-    if (!force && Date.now() - Number(setting('out_res_at') || 0) < 2 * 3600e3) return null; set('out_res_at', Date.now());
+    if (!force && Date.now() - Number(setting('out_res_at') || 0) < 3600e3) return null; set('out_res_at', Date.now()); // v2.50.2 every hour (was 2)
     const ms = all(`SELECT m.*, c.kind, c.filter FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE c.id IN (${camps.map(c => c.id).join(',')}) AND m.status='sent'`); if (!ms.length) return { n: 0 };
     // answered: the reply the inbox caught, or a message from him in the account after ours (read every hour by «👥 العملاء»), or on Nerdio after ours
     try { require('./customers').ensure(); for (const m of ms) if (!m.reply_at && m.tg_user) { const ch = one('SELECT last_in_at FROM tgc_chats WHERE user_id=?', m.tg_user); if (ch && ch.last_in_at && ch.last_in_at > m.sent_at) { run('UPDATE out_msgs SET reply_at=? WHERE id=?', ch.last_in_at, m.id); m.reply_at = ch.last_in_at; } } } catch { /* no customers */ }
     try { if (ms.some(m => m.nx_conv)) { await nxConvs(true); for (const m of ms) if (m.nx_conv && !m.nx_reply_at) { const c = one('SELECT last_at, last_role, last_text FROM nx_convs WHERE conv_id=?', m.nx_conv); if (c && c.last_role === 'STUDENT' && c.last_at > m.sent_at) { run('UPDATE out_msgs SET nx_reply_at=?, nx_reply=? WHERE id=?', c.last_at, c.last_text || null, m.id); m.nx_reply = c.last_text || null; m.nx_reply_at = c.last_at; } } } } catch (e) { console.error('camp nx replies', e.message); }
+    try { await tgLook(ms); } catch (e) { console.error('camp tg replies', e.message); } // v2.50.2 the academy account, looked at directly (+ «شاف»)
     // v2.50 «ماتبعتليش تاني / بطّلوا رسايل»: out of every campaign from now on (customer service sees the list and can bring him back)
     for (const m of ms) if (!m.stop_at) { const t = [m.reply, m.nx_reply].filter(Boolean).join('\n'); if (t && stopWords(t)) { markStop(m, t, 'auto'); m.stop_at = Date.now(); } }
-    // seen / hidden (Telegram): the last of our messages he read, and whether his «last seen» is hidden from the account
-    try { const ids = [...new Set(ms.filter(m => m.tg_user && m.tg_msg_id && !m.seen_at).map(m => Number(m.tg_user)))]; for (let i = 0; i < ids.length; i += 50) { const r = await require('./tguser').call('POST', '/seen', { user_ids: ids.slice(i, i + 50) }).catch(() => null); const map = (r && r.seen) || {};
-        for (const m of ms) { const x = map[String(m.tg_user)]; if (!x) continue; if (x.read_out && m.tg_msg_id && x.read_out >= m.tg_msg_id) { run('UPDATE out_msgs SET seen_at=? WHERE id=? AND seen_at IS NULL', Date.now(), m.id); m.seen_at = Date.now(); } run('UPDATE out_msgs SET tg_hidden=? WHERE id=?', x.hidden ? 1 : 0, m.id); m.tg_hidden = x.hidden ? 1 : 0; } } } catch (e) { console.error('camp seen', e.message); }
     // paid / subscribed: the students read again from Nerdio
     let st = null; try { st = await studentsCached(true); } catch (e) { console.error('camp results', e.message); }
     if (st) { const by = new Map(st.map(s => [s.id, s])), lm = linkMap(), cm = courseMap();
@@ -418,4 +436,4 @@ async function doneSummaries() {
 const lastTick = new Map(); // per academy
 async function tick() { const aid = D.aid(); if (Date.now() - (lastTick.get(aid) || 0) < 10 * 60e3) return; lastTick.set(aid, Date.now()); try { await results(); } catch (e) { console.error('camp results', e.message); } try { await doneSummaries(); } catch (e) { console.error('camp summary', e.message); } try { await promiseTick(); } catch (e) { console.error('camp promises', e.message); } }
 
-module.exports = { riskOf, ensure, dueStartOf, monthOf, monthLabel, dayLabel, instInfo, instMatch, GROUPS, scopeFn, courseMap, audience, fill, overview, reachTg, reachNx, reachable, chOf, nxConvs, nxConvOf, nxText, nxFile, stillOwes, sendOne, sendNext, results, stateOf, campResults, campStudents, testSend, saveAtt, attOf, tpls, tplSave, tplDel, reportLines, tick, doneSummaries, promiseTick, setPromise, stopWords, markStop, stopSet, stopList, stopUndo, stopAdd, money, studentsCached, _cache: stuCache };
+module.exports = { riskOf, ensure, dueStartOf, monthOf, monthLabel, dayLabel, instInfo, instMatch, GROUPS, scopeFn, courseMap, audience, fill, overview, reachTg, reachNx, reachable, chOf, nxConvs, nxConvOf, nxText, nxFile, stillOwes, sendOne, sendNext, results, stateOf, campResults, campStudents, testSend, saveAtt, attOf, tpls, tplSave, tplDel, reportLines, tick, doneSummaries, promiseTick, setPromise, stopWords, markStop, stopSet, stopList, stopUndo, stopAdd, money, studentsCached, tgLook, _cache: stuCache };

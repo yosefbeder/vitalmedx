@@ -89,6 +89,7 @@ module.exports = function register(route) {
     if (body.daily !== undefined) { const n = int(body.daily); if (!(n >= 1 && n <= 200)) fail(400, 'العدد في اليوم من 1 لـ 200'); setS('out_daily', n); }
     for (const k of ['from', 'to']) if (body[k] !== undefined) { if (!HM.test(body[k])) fail(400, 'المواعيد لازم HH:MM'); setS('out_' + k, body[k]); }
     if (body.gap_min !== undefined || body.gap_max !== undefined) { const a = int(body.gap_min), b = int(body.gap_max); if (!(a >= 20 && b >= a && b <= 1800)) fail(400, 'الفاصل بين الرسايل غلط (من 20 ثانية)'); setS('out_gap_min', a); setS('out_gap_max', b); }
+    if (body.order !== undefined) { if (!['seq', 'rr'].includes(body.order)) fail(400, 'الترتيب: ورا بعض أو بالتناوب'); setS('out_order', body.order); } // v2.50.2
     if (body.offer !== undefined) setS('out_offer', str(body.offer, 500)); if ('on' in body) setS('out_on', body.on ? '1' : '0');
     if (body.wb_days !== undefined) { const n = int(body.wb_days); if (!(n >= 14 && n <= 120)) fail(400, 'أقل حاجة بين رسايل «ما جددوش» أسبوعين (14 يوم)'); setS('out_wb_days', n); }
     if (body.od_days !== undefined) { const n = int(body.od_days); if (!(n >= 1 && n <= 60)) fail(400, 'الأيام بين رسايل الأقساط من 1 لـ 60'); setS('out_od_days', n); }

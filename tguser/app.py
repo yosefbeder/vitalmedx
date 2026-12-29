@@ -776,12 +776,21 @@ async def seen(req):
         except Exception:
             traceback.print_exc(); continue
         users = {u.id: u for u in r.users}
+        tops = {}  # v2.50.2 each chat's newest message: who wrote it and when (did he answer after our message?)
+        for m in (r.messages or []):
+            mp = getattr(getattr(m, "peer_id", None), "user_id", None)
+            if mp is not None:
+                tops[(mp, m.id)] = m
         for d in r.dialogs:
             pid = getattr(d.peer, "user_id", None)
             if pid is None:
                 continue
             u = users.get(pid); st = getattr(u, "status", None) if u else None
-            out[str(pid)] = {"read_out": d.read_outbox_max_id or 0, "hidden": st is None or isinstance(st, types.UserStatusEmpty)}
+            tm = tops.get((pid, d.top_message))
+            out[str(pid)] = {"read_out": d.read_outbox_max_id or 0, "hidden": st is None or isinstance(st, types.UserStatusEmpty),
+                             "top": d.top_message or 0, "top_out": (1 if getattr(tm, "out", False) else 0) if tm is not None else None,
+                             "top_at": int(tm.date.timestamp() * 1000) if tm is not None and getattr(tm, "date", None) else None,
+                             "top_text": (getattr(tm, "message", None) or "")[:1000] if tm is not None else ""}
     return ok(seen=out)
 
 
