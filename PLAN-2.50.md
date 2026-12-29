@@ -81,4 +81,21 @@
     - the results every hour (was 2).
     - campaign settings: «لو فيه كذا حملة شغالة»: ورا بعض (default, as before) / بالتناوب (the campaign that sent least recently goes next).
     - (live, no update) the daily limit 70 → 150 at the owner's word.
+27. v2.50.3 (Dec 29) — agreed with the owner at 03:39–03:48:
+    - the academy Telegram account read within the hour: the hourly round refreshes the newest 200 chats first (the list was refreshed only at night),
+      so «مستنيين رد», «⏰ متأخرين ومبيردوش», the hesitant and the problems follow during the day (the full night read stays).
+    - campaign replies followed every 15 minutes for 3 days after sending (every new message, and whether customer service answered him).
+    - a promise with a day in his reply («راح اسدد يوم ١ يناير», «هدفع يوم 5», «بكرة», «الخميس», «5/1», «اول الشهر», «بعد يومين») → «🗓 وعد يدفع»
+      by itself («من رده»), same flow as customer service's (no follow-up; the day passes unpaid → the alert + 📞). No day → customer service asks.
+      Customer service's own promise is never overwritten.
+    - «مش مكمّل / ما اشتركت / لغيت» → «🚪 مش مكمّلين» for review («✓ فعلًا مش مكمّل» = out of installment campaigns; «↩️ مكمّل»);
+      «دفعت / تم التحويل» → «💳 بيقول دفع» for review; both stop the follow-up. «لا عاد تزعجني» joins the stop words.
+    - he answered and nobody answered him for 30 minutes → customer service on Telegram (admins if none): name + code, what he wrote, what was
+      understood, his chat link; once per new message; «شكرًا / تمام» alone needs no answer; not at night (09:00–23:59).
+    - 🧪 test accounts (the customers' mark, a hand-set one stays through the night sync) in no campaign, count, late list or 💰 فلوس الشهر;
+      🧪 button next to any student in the campaign screens + «🧪 حسابات التجربة».
+    - the campaign sheet's filters (they combine: «رد + ما دفعش»); the Excel takes what's filtered, with the code and the chat.
+    - every student in the campaign screens: «الاسم KF226-119», 💬 his last messages with the academy account inline (nothing marked as read)
+      + 📄 his file, ↗️ his chat on Telegram — the sheet, the picture, «🚫», «🚪», «💳», «🧪», and the alert.
+    - (live, no update) KF226-119 محمد put on «🚫 ماتبعتليش تاني» at the owner's word (🔒 and 🚩 left as they are).
 Safety on first run: old late items logged quietly, decisions already waiting marked quietly (no escalation storm) (no pile of notices), campaigns' summaries only for new campaigns, reactions only the last day's posts.

@@ -97,7 +97,9 @@ function modulePairs() {
 // v2.47 students linked to their chat on the academy account («👥 العملاء»): reached by their Telegram id (no username / phone needed),
 // and the account keeps showing them by their code («KF226-014 محمد») when a phone has to be used
 function linkMap() { try { const C = require('./customers'); C.ensure(); return new Map(all('SELECT *, (tg_user IN (SELECT user_id FROM tgc_chats) OR tg_by IN (\'phone\',\'bot\')) chat FROM cust WHERE nerdio_id IS NOT NULL').map(c => [c.nerdio_id, { tg: c.tg_user, chat: !!c.chat, label: c.code ? C.label(c) : null, ban: !!c.ban, batch: c.batch_id || null }])); } catch { return new Map(); } } // v2.47.1 the whole row: his name carries his state; ⛔ students get no group messages
-async function audience(kind, f = {}) {
+// v2.50.3 🧪 test accounts never in a campaign
+async function audience(kind, f = {}) { const ts = require('./camp250').testSet(), r = await audience0(kind, f); return r.filter(s => !ts.has(String(s.id))); }
+async function audience0(kind, f = {}) {
   if (kind === 'collect' || kind === 'subs') return require('./camp250').audience(kind, f); // v2.50 «حملات الطلبة»
   // v2.47.1 «📊 حالة العملاء»: a message to the students of one mark (or several), whoever we know (Nerdio's or the registration bot's)
   // v2.47.3 🤔 the hesitant (🔗 got the link / 💰 asked the price, didn't subscribe): by their chat on the academy account, known students or not
@@ -162,7 +164,7 @@ const KIND_L = { overdue: 'الأقساط المتأخرة', winback: 'ما جد
 const gapDays = kind => kind === 'winback' ? Math.max(14, Number(setting('out_wb_days') || 14)) : kind === 'overdue' ? Math.max(1, Number(setting('out_od_days') || 3)) : 1; // v2.50 «تحصيل» / «اشتراكات»: not twice the same day
 const recent = kind => new Set(all("SELECT student FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE c.kind=? AND (m.sent_at>? OR (m.status='queued' AND c.status IN ('running','paused')))", kind, Date.now() - gapDays(kind) * 86400e3).map(x => x.student));
 async function preview(kind, f = {}) {
-  ensure(); const C2 = require('./camp250'); C2.ensure(); const ch = C2.chOf(f), stops = C2.stopSet(), aud = (await audience(kind, f)).filter(s => !stops.has(String(s.id))), reach = aud.filter(s => C2.reachable(s, ch)), r = rng(Date.now());
+  ensure(); const C2 = require('./camp250'); C2.ensure(); const ch = C2.chOf(f), stops = C2.stopSet(), gone = ['collect', 'overdue'].includes(kind) ? C2.goneSet() : new Set(), aud = (await audience(kind, f)).filter(s => !stops.has(String(s.id)) && !gone.has(String(s.id))), reach = aud.filter(s => C2.reachable(s, ch)), r = rng(Date.now());
   const dup = recent(kind);
   const fresh = reach.filter(s => !dup.has(s.id));
   const ov = C2.overview(kind, aud, f, dup); // v2.50 the whole picture first: how many, the money we aim at, what they owe in all, per batch, every student
@@ -174,7 +176,7 @@ async function create(u, kind, f = {}) {
   if ((kind === 'custom' || kind === 'feedback' || kind === 'collect' || kind === 'subs') && !String(f.message || '').trim()) throw err('اكتب الرسالة');
   if (ch.includes('tg') && !ch.includes('nx') && !await TU.ready()) throw err('حساب تليجرام الأكاديمية مش متسجل دخول. ادخل عليه من الإعدادات الأول');
   if (ch.includes('nx') && !require('./nerdiomcp').connected()) throw err('نيرديو مش مربوط للأكاديمية دي');
-  const stops = C2.stopSet(), aud = (await audience(kind, f)).filter(s => !stops.has(String(s.id))), dup = recent(kind), att = f.att ? C2.attOf(f.att) : null; /* v2.50 «ماتبعتليش تاني»: never again, any kind */ if (f.att && !att) throw err('الملف اللي اترفع مش موجود، ارفعه تاني');
+  const stops = C2.stopSet(), gone = ['collect', 'overdue'].includes(kind) ? C2.goneSet() : new Set(), aud = (await audience(kind, f)).filter(s => !stops.has(String(s.id)) && !gone.has(String(s.id))), dup = recent(kind), att = f.att ? C2.attOf(f.att) : null; /* v2.50 «ماتبعتليش تاني»: never again, any kind */ if (f.att && !att) throw err('الملف اللي اترفع مش موجود، ارفعه تاني');
   const T = Date.now(), start = Number(f.start_at) > T ? Number(f.start_at) : null, fu = f.fu_on !== false && String(f.followup || '').trim() ? 1 : 0;
   const id = Number(run('INSERT INTO out_camps(kind,title,message,offer,filter,status,created_by,created_at,start_at,channels,followup,fu_days,fu_on,att_path,att_name,att_mime) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', kind, f.title || KIND_L[kind], ['custom', 'feedback', 'collect', 'subs'].includes(kind) ? String(f.message).slice(0, 3000) : null, kind === 'winback' ? (f.offer ?? cfg().offer) || null : null,
     JSON.stringify({ ...f, att: undefined, message: undefined, followup: undefined }), 'running', u ? u.id : null, T, start, ch.join(','), fu ? String(f.followup).slice(0, 3000) : null, Math.max(1, Math.min(14, Number(f.fu_days) || 2)), fu, att, att ? f.att_name || null : null, att ? f.att_mime || null : null).lastInsertRowid);
@@ -264,7 +266,7 @@ function close(u, id) { ensure(); const x = one('SELECT * FROM tg_inbox WHERE id
 async function syncLate(force) {
   ensure(); if (!force && setting('stu_late_day') === L.dayStr()) return 0;
   const NX = require('./nerdiomcp'); if (!NX.connected()) return 0;
-  const st = await module.exports.students(), T = Date.now(), seen = new Set(); set('stu_late_day', L.dayStr());
+  const ts0 = require('./camp250').testSet(), st = (await module.exports.students()).filter(x => !ts0.has(String(x.id))), T = Date.now(), seen = new Set(); set('stu_late_day', L.dayStr()); // v2.50.3 🧪 not in the late lists
   for (const x of st) { if (!(x.overdue > 0 || x.enr.some(e => e.overdue))) continue; seen.add(x.id);
     const o = one('SELECT * FROM stu_late WHERE nerdio_id=?', x.id), courses = JSON.stringify(x.enr.filter(e => e.overdue || e.remaining > 0).map(e => e.title).slice(0, 5));
     if (!o) run('INSERT INTO stu_late(nerdio_id,name,phone,username,first_at,since,amount,currency,paid,courses,last_seen) VALUES(?,?,?,?,?,?,?,?,?,?,?)', x.id, x.name, x.phone, x.username, T, x.since, x.debt, x.currency, x.paid, courses, T);

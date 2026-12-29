@@ -66,6 +66,11 @@ module.exports = function register(route) {
   route('POST', '/api/outreach/msgs/:id/promise', async ({ u, p, body }) => { csOk(u); return wrap(() => C2().setPromise(u, int(p.id), body.date ? String(body.date) : '', str(body.note, 300))); });
   route('POST', '/api/outreach/msgs/:id/stop', async ({ u, p }) => { csOk(u); return wrap(() => C2().stopAdd(u, int(p.id))); });
   route('GET', '/api/outreach/stops', async ({ u }) => { csOk(u); return C2().stopList(); });
+  // v2.50.3 «🚪 مش مكمّلين» / «💳 بيقول دفع» (from his reply) and 🧪 test accounts
+  route('GET', '/api/outreach/flags', async ({ u, q }) => { csOk(u); const k = ['gone', 'saypaid'].includes(q.kind) ? q.kind : 'gone'; return { rows: C2().flagList(k), counts: C2().flagCounts() }; });
+  route('POST', '/api/outreach/flags/:id', async ({ u, p, body }) => { csOk(u); return wrap(() => C2().flagSet(u, int(p.id), String(body.state || ''))); });
+  route('GET', '/api/outreach/tests', async ({ u }) => { csOk(u); return C2().testList(); });
+  route('POST', '/api/outreach/tests', async ({ u, body }) => { csOk(u); return wrap(() => C2().testMark(u, str(body.student, 80), !!body.on, str(body.name || '', 120) || null)); });
   route('POST', '/api/outreach/stops/:student/undo', async ({ u, p }) => { csOk(u); return wrap(() => C2().stopUndo(u, decodeURIComponent(String(p.student)))); });
     // v2.50 the academy Telegram account read from here (no Chrome, no Telegram open): the newest chats and one chat's last messages. Reads only; nothing is marked read
   route('GET', '/api/tg-account/recent', async ({ u, q }) => { if (u.role !== 'admin') fail(403, 'للأدمن بس'); const TU = require('./tguser'); if (!await TU.ready()) fail(400, 'حساب التليجرام بتاع الأكاديمية مش متوصل');
@@ -81,7 +86,7 @@ module.exports = function register(route) {
   route('GET', '/api/outreach-report', async ({ u }) => { csOk(u); return { lines: C2().reportLines() }; }); // the morning report's lines
   route('POST', '/api/outreach/preview', async ({ u, body }) => { csOk(u); return wrap(() => OR.preview(kindOk(body.kind), filt(body))); });
   route('POST', '/api/outreach', async ({ u, body }) => { csOk(u); return wrap(() => OR.create(u, kindOk(body.kind), filt(body))); });
-  route('GET', '/api/outreach', async ({ u }) => { csOk(u); return { camps: OR.list(), cfg: OR.cfg() }; });
+  route('GET', '/api/outreach', async ({ u }) => { csOk(u); return { camps: OR.list(), cfg: OR.cfg(), flags: C2().flagCounts() }; }); // v2.50.3 + the lists waiting for review
   route('GET', '/api/outreach/:id', async ({ u, p, q }) => { csOk(u); const c = OR.camp(int(p.id)) || fail(404, 'مش موجودة'); return { camp: c, msgs: OR.msgs(c.id, q) }; });
   route('GET', '/api/outreach/:id/no-contact', async ({ u, p }) => { csOk(u); return OR.noContact(int(p.id)); }); // phones: customer service calls them
   route('POST', '/api/outreach/:id/status', async ({ u, p, body }) => { csOk(u); return wrap(() => OR.setStatus(int(p.id), body.status)); });

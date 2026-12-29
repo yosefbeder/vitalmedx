@@ -62,7 +62,7 @@ function ensure() {
   // «❌ ترشيح غلط»: why (the team's words) and what the platform learned from it
   D.cur().exec('CREATE TABLE IF NOT EXISTS cust_rec_fb(id INTEGER PRIMARY KEY, rec_id INTEGER, kind TEXT, cust_id INTEGER, user_id INTEGER, sample TEXT, learned TEXT, reason TEXT, by INTEGER, at INTEGER)');
   for (const [k, t] of [['round', 'INTEGER NOT NULL DEFAULT 1'], ['dg_chat', 'TEXT'], ['dg_mid', 'INTEGER'], ['dg_bot', 'TEXT'], ['wrong_reason', 'TEXT']]) if (!one("SELECT 1 x FROM pragma_table_info('cust_recs') WHERE name=?", k)) D.cur().exec(`ALTER TABLE cust_recs ADD COLUMN ${k} ${t}`);
-  for (const [k, t] of [['odn', 'INTEGER NOT NULL DEFAULT 0'], ['inst_off', 'INTEGER NOT NULL DEFAULT 0'], ['ban', 'INTEGER NOT NULL DEFAULT 0'], ['test', 'INTEGER NOT NULL DEFAULT 0'], ['ban_reason', 'TEXT'], ['ban_at', 'INTEGER'], ['ban_by', 'INTEGER']]) if (!one("SELECT 1 x FROM pragma_table_info('cust') WHERE name=?", k)) D.cur().exec(`ALTER TABLE cust ADD COLUMN ${k} ${t}`);
+  for (const [k, t] of [['odn', 'INTEGER NOT NULL DEFAULT 0'], ['inst_off', 'INTEGER NOT NULL DEFAULT 0'], ['ban', 'INTEGER NOT NULL DEFAULT 0'], ['test', 'INTEGER NOT NULL DEFAULT 0'], ['ban_reason', 'TEXT'], ['ban_at', 'INTEGER'], ['ban_by', 'INTEGER'], ['test_m', 'INTEGER']]) if (!one("SELECT 1 x FROM pragma_table_info('cust') WHERE name=?", k)) D.cur().exec(`ALTER TABLE cust ADD COLUMN ${k} ${t}`);
   try { require('./modules').ensure(); require('./nerdio').ensure(); OR().ensure(); } catch { /* */ }
   // v2.47.3 🤔 who asked about the price (💰) / got a module's subscription link (🔗, which module) and didn't subscribe · a chat's old
   // messages looked at once for links · a chat matched to a student by its name (🔗 الربط بالاسم): the suggestion and what was decided
@@ -302,11 +302,11 @@ function upsertStudent(s, map, T = Date.now()) {
   if (!c) { const tg = s.tg && !one('SELECT 1 x FROM cust WHERE tg_user=?', s.tg) ? s.tg : null;
     const id = Number(run('INSERT INTO cust(nerdio_id,name,phone,phone_t,batch_id,tg_user,tg_by,tg_at,mods,paid,debt,overdue,currency,courses,last_paid_at,joined,seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       s.id, s.name || null, s.phone || null, t9, bid, tg, tg ? 'nerdio' : null, tg ? T : null, mods, s.paid || 0, s.debt || 0, s.overdue || 0, s.currency || null, courses, lastPaid, s.joined || null, T, T, T).lastInsertRowid);
-    run('UPDATE cust SET odn=?, inst_off=?, test=? WHERE id=?', Number(s.odn) || 0, s.allowed === false ? 1 : 0, isTest(s) ? 1 : 0, id); // v2.47.1
+    run('UPDATE cust SET odn=?, inst_off=?, test=COALESCE(test_m,?) WHERE id=?', Number(s.odn) || 0, s.allowed === false ? 1 : 0, isTest(s) ? 1 : 0, id); // v2.47.1 (v2.50.3 a hand-set 🧪 stays)
     return { c: get(id), fresh: true };
   }
   const nb = c.m_batch ? c.batch_id : (bid || c.batch_id), linkTg = !c.m_link && !c.tg_user && s.tg && !one('SELECT 1 x FROM cust WHERE tg_user=? AND id<>?', s.tg, c.id);
-  run('UPDATE cust SET odn=?, inst_off=?, test=? WHERE id=?', Number(s.odn) || 0, s.allowed === false ? 1 : 0, isTest(s) ? 1 : 0, c.id); // v2.47.1
+  run('UPDATE cust SET odn=?, inst_off=?, test=COALESCE(test_m,?) WHERE id=?', Number(s.odn) || 0, s.allowed === false ? 1 : 0, isTest(s) ? 1 : 0, c.id); // v2.47.1 (v2.50.3 a hand-set 🧪 stays)
   run(`UPDATE cust SET nerdio_id=?, name=?, phone=?, phone_t=?, batch_id=?, mods=?, paid=?, debt=?, overdue=?, currency=?, courses=?, last_paid_at=?, joined=COALESCE(joined,?), seen_at=?, updated_at=?${linkTg ? ', tg_user=?, tg_by=?, tg_at=?' : ''} WHERE id=?`,
     s.id, c.m_name ? c.name : (s.name || c.name), s.phone || c.phone, t9 || c.phone_t, nb, mods, s.paid || 0, s.debt || 0, s.overdue || 0, s.currency || c.currency, courses, lastPaid, s.joined || null, T, T, ...(linkTg ? [s.tg, 'nerdio', T] : []), c.id);
   if (nb !== c.batch_id && c.batch_id) log(c.id, 'batch', c.batch_id, nb, null, 'nerdio');
@@ -329,8 +329,8 @@ async function fromNerdio(nid) {
 }
 
 /* ================= the academy account: chats (READ ONLY) ================= */
-async function syncChats() {
-  const r = await TU().dialogs(), T = Date.now();
+async function syncChats(limit) {
+  const r = await TU().dialogs(limit), T = Date.now();
   for (const x of r.chats || []) {
     run(`INSERT INTO tgc_chats(user_id,name,username,phone,contact,last_at,last_out,top_id,unread,seen_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET name=excluded.name, username=excluded.username, phone=COALESCE(excluded.phone,phone), contact=excluded.contact, last_at=excluded.last_at, last_out=excluded.last_out, top_id=excluded.top_id, unread=excluded.unread, seen_at=excluded.seen_at, updated_at=excluded.updated_at`,
       x.user_id, x.name || null, x.username || null, x.phone || null, x.contact ? 1 : 0, x.last_at || null, x.last_out ? 1 : 0, x.top_id || 0, x.unread || 0, T, T); }
@@ -645,7 +645,10 @@ function hourTick(T = Date.now()) {
   set('cust_hr_at', String(T)); hrRun.set(aid, T);
   setImmediate(() => D.withAcademy(aid, async () => {
     if (!await TU().ready()) return; const dl = Date.now() + 12 * 60e3, out = { at: Date.now() };
-    if (setting('cust_day_read') !== '0') { out.read = await readChats(dl, Number(setting('cust_hr_chats') || 80)); out.settled = settle(); out.linked = linkAll(); try { out.feedback = await toFeedback(); } catch (e) { console.error('cust feedback', e.message); } }
+    // v2.50.3 the newest chats first (who wrote since): the list itself was refreshed only at night, so a message during the day waited for the night
+    //   («مستنيين رد», «⏰ متأخرين ومبيردوش», the hesitant, the problems all stayed a day behind). The newest 200 chats, then their new messages.
+    if (setting('cust_day_read') !== '0') { try { out.list = await syncChats(Number(setting('cust_hr_list') || 200)); } catch (e) { tgWait(e); if (e && e.status === 429) return set('cust_hr', JSON.stringify(out)); }
+      out.read = await readChats(dl, Number(setting('cust_hr_chats') || 80)); out.settled = settle(); out.linked = linkAll(); try { out.feedback = await toFeedback(); } catch (e) { console.error('cust feedback', e.message); } }
     if (Date.now() < Number(setting('cust_tg_wait') || 0)) return set('cust_hr', JSON.stringify(out));
     out.named = await renameAll(dl, Number(setting('cust_hr_names') || 25));
     try { out.links = await linkScan(dl, Number(setting('cust_lk_chats') || 40)); } catch (e) { tgWait(e); } // v2.47.3 once: links we sent before

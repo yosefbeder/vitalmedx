@@ -37,7 +37,7 @@ function outFile(name) { const path = require('node:path'), fs = require('node:f
 // v2.43 views / reactions / forwards / poll voters of channel posts + members
 async function stats(chat, ids) { return call('POST', '/stats', { acc: acc(), chat: String(chat), ids }); }
 // v2.47 reading the account for the customers' file (only reads, nothing marked as read) + the name the account shows for a student
-const dialogs = () => call('GET', '/dialogs?limit=6000', null, { timeout: 15 * 60e3 });
+const dialogs = (limit = 6000) => call('GET', `/dialogs?limit=${Math.max(1, Math.min(6000, Number(limit) || 6000))}`, null, { timeout: 15 * 60e3 }); // v2.50.3 the hourly reading: the newest chats only
 const history = (userId, after, limit) => call('GET', `/history?user_id=${Number(userId)}&after=${Number(after) || 0}&limit=${Number(limit) || 400}`, null, { timeout: 5 * 60e3 }).then(j => j.msgs || []);
 const recent = (limit, unread) => call('GET', `/recent?limit=${Math.min(200, Number(limit) || 40)}${unread ? '&unread=1' : ''}`, null, { timeout: 120e3 }).then(j => j.chats || []); // v2.50 read the account without opening Telegram (marks nothing read)
 const lastMsgs = (userId, n) => call('GET', `/history?user_id=${Number(userId)}&last=${Math.min(200, Number(n) || 30)}`, null, { timeout: 60e3 }).then(j => j.msgs || []);
