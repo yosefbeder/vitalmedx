@@ -64,7 +64,7 @@ function tagAcademy(chat, text) {
 }
 // every ordinary private message carries the open-threads keyboard (so it never disappears)
 // v2.46.11 every step of a command can go back one step or be cancelled: the step's question is kept, «⬅️ رجوع» shows the one before
-const NAV_KINDS = new Set(['rwrong', 'npn', 'tsr', 'new', 'nfp', 'nvn', 'gapn', 'prq', 'rtq', 'leave', 'lvedit', 'rev', 'lst', 'addto', 'oldy', 'qe', 'swhy', 'cwhy', 'lmiss', 'gfx', 'frn', 'dfp', 'tkq']);
+const NAV_KINDS = new Set(['mpno', 'rwrong', 'npn', 'tsr', 'new', 'nfp', 'nvn', 'gapn', 'prq', 'rtq', 'leave', 'lvedit', 'rev', 'lst', 'addto', 'oldy', 'qe', 'swhy', 'cwhy', 'lmiss', 'gfx', 'frn', 'dfp', 'tkq']);
 const NAV_ROW = [{ text: '⬅️ رجوع', callback_data: 'fl:b' }, { text: '✖️ إلغاء', callback_data: 'fl:x' }];
 function flowNow(tg) { try { return one('SELECT * FROM bot_flows WHERE tg_id=? AND at>?', String(tg), Date.now() - 20 * 60e3); } catch { return null; } }
 const send = (chat_id, text, extra = {}) => {
@@ -602,6 +602,10 @@ async function onCallback(q) {
     if (k === 'b') { const ms = all("SELECT id, name FROM modules WHERE batch_id=? AND status='open' ORDER BY term DESC, ord DESC, id DESC LIMIT 10", Number(v)); setFlow(from, 'lst', 'q', { bid: Number(v), mid: null });
       if (!ms.length) return send(chat, 'اكتب اسم المحاضرة (أو ابعت ملفها):'); return send(chat, 'أنهي مديول؟ (الشغالة دلوقتي بس)', kb([...ms.map(m => [{ text: require('./clean').cleanTitle(m.name).slice(0, 40), callback_data: `ls:m:${m.id}` }]), [{ text: 'مش عارف / كل الشغال', callback_data: 'ls:m:0' }]])); }
     const fl = one("SELECT * FROM bot_flows WHERE tg_id=? AND kind='lst'", from), d = fl ? JSON.parse(fl.data || '{}') : {}; setFlow(from, 'lst', 'q', { ...d, mid: Number(v) || null }); return send(chat, 'اكتب اسم المحاضرة (أو ابعت ملفها):'); }
+  if (/^mp:(ok|no|ed):\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u || !u.owner_id) return ans(q, 'لمالك المنصة بس'); const [, k, id] = q.data.split(':'); // v2.51 «💵 مبلغ يدوي»
+    if (k === 'ok') { try { const r = await require('./manpay').decide(u, Number(id), 'ok'); await ans(q, '✓'); await module.exports.editKeyboard(q, []).catch(() => null); return send(chat, r.msg); } catch (e) { return ans(q, e.message); } }
+    if (k === 'ed') { await ans(q); return send(chat, '✏️ تغيير المبلغ من الداشبورد: الحسابات ← 💵 طلبات مبالغ يدوية.'); }
+    await ans(q); setFlow(from, 'mpno', 'why', { id: Number(id) }); await module.exports.editKeyboard(q, []).catch(() => null); return send(chat, '✍️ اكتب سبب الرفض (هيوصل للي طلب):'); }
   if (/^nv:(ok|pb|mi|el):\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); const [, k, id] = q.data.split(':'); // v2.46.7 «اتأكدت منها على نيرديو»
     if (k === 'ok') { try { const r = require('./nxverify').check(u, Number(id), 'ok'); await ans(q, '✓'); await module.exports.editKeyboard(q, []).catch(() => null); return send(chat, r.msg); } catch (e) { return ans(q, e.message); } }
     await ans(q); if (k === 'pb') return send(chat, 'المشكلة إيه؟', kb([[{ text: '❌ ما لقيتهاش خالص', callback_data: `nv:mi:${id}` }], [{ text: '📍 لقيتها في مكان تاني', callback_data: `nv:el:${id}` }]]));
@@ -1289,6 +1293,7 @@ async function onFlowInput(fl, m, user, chat, tg, text, mc) {
     else res = LI.answer(d.bid, d.mid, text);
     if (!res.length) return send(chat, m.document ? '📚 الملف ده مش شبه أي محاضرة شغالة عندنا، يعني لسه ما وصلتناش.' : `مش لاقي محاضرة شغالة قريبة من «${text}». جرّب اسم تاني (أو ابعت ملفها).`);
     for (const x of res) { const rows = []; if (x.student) rows.push([{ text: '📋 انسخ الرد للطالب', copy_text: { text: String(x.student).slice(0, 256) } }]); if (x.urge) rows.push([{ text: '⏰ استعجل الإظهار', callback_data: `ls:u:${x.urge}` }]); await send(chat, `📚 ${x.text}${x.student ? `\n\n💬 للطالب: ${x.student}` : ''}`, rows.length ? kb(rows) : {}); } return null; } // v2.46.22 the ready message for the student
+  if (fl.kind === 'mpno' && text) { try { const r = await require('./manpay').decide(user, d.id, 'no', { reason: text }); endFlow(tg); return send(chat, r.msg); } catch (e) { endFlow(tg); return send(chat, '⚠️ ' + e.message); } } // v2.51
   if (fl.kind === 'nvn' && text) { try { const r = require('./nxverify').check(user, d.id, d.kind, text); endFlow(tg); return send(chat, '✓ ' + r.msg); } catch (e) { if (!e.need_reason) endFlow(tg); return send(chat, '⚠️ ' + e.message); } }
   if (fl.kind === 'gapn' && text) return gapNoteDone(chat, tg, user, d, text.slice(0, 300)); // v2.46.7
   if (fl.kind === 'rwrong' && text) { if (text.trim().length < 3) return send(chat, 'اكتب السبب في جملة.'); endFlow(tg); try { const r = await require('./customers').recWrong(user, d.id, text); return send(chat, r.msg); } catch (e) { return send(chat, '⚠️ ' + e.message); } } // v2.47.2 «❌ ترشيح غلط»
