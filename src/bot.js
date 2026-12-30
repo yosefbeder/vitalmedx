@@ -1177,6 +1177,7 @@ function menuRows0(u) {
   const staff = [[b('➕ محاضرة جديدة', 'new'), b('⏰ المتأخر', 'late')], [b('✅ مستني اعتماد', 'appr'), b('⬆️ مستني رفع', 'upl')], [b('❓ الأسئلة والمشاكل', 'tk'), b('📅 امتحان', 'exam')], [b('🗃 ملفات السنة اللي فاتت', 'oldy')]];
   if (u.role === 'coordinator') return [...staff, [b('📝 مهام اليوم', 'ck'), b('💬 ابعت رسالة', 'msg')]];
   if (u.role === 'supervisor') return [...staff, [b('📊 التقرير اليومي', 'rep'), b('💬 ابعت رسالة', 'msg')]];
+  if (!u.owner_id) return [[b('📊 التقرير اليومي', 'rep'), b('⚖️ قرارات مستنية', 'pen')], ...staff, [b('💬 ابعت رسالة', 'msg')]]; // v2.51 an academy's admin: no money summary (the owner's)
   return [[b('📊 التقرير اليومي', 'rep'), b('⚖️ قرارات مستنية', 'pen')], [b('💰 ملخص الحسابات', 'fin'), b('💬 ابعت رسالة', 'msg')], ...staff, ...(u.owner_id ? [[b('🧭 تقرير المشرف العام', 'ovr')]] : []), ...(u.owner_id && !(D.academy(D.aid()) || {}).bot_token && shared().length > 1 ? [[b(`🏫 الأكاديمية: ${setting('brand')}`.slice(0, 40), 'acad')]] : [])];
 }
 const showMenu = (chat, u, title) => send(chat, title || 'اختار:', kb(menuRows(u)));
@@ -1502,7 +1503,7 @@ async function menuAction(a, user, chat, tg) {
       if (!ps.length) return send(chat, 'مفيش قرارات مستنية ✓');
       for (const p of ps) await send(chat, `${p.name}\n${p.kind}${p.amount ? ` · ${money(p.amount)}` : ''}\nالسبب: ${p.reason}`, kb([[{ text: 'اعتماد ✓', callback_data: `pa:${p.id}:ok` }, { text: 'رفض', callback_data: `pa:${p.id}:no` }]]));
       return; }
-    case 'fin': { const rows = all("SELECT id, role FROM users WHERE active=1 AND role!='admin'"), tot = {}; for (const r of rows) { const p = L.payable(r.id); tot[r.role] = (tot[r.role] || 0) + p.net; }
+    case 'fin': { if (!user.owner_id) return send(chat, 'ملخص الحسابات لمالك المنصة بس.'); const rows = all("SELECT id, role FROM users WHERE active=1 AND role!='admin'"), tot = {}; for (const r of rows) { const p = L.payable(r.id); tot[r.role] = (tot[r.role] || 0) + p.net; }
       const sum = Object.values(tot).reduce((s, x) => s + x, 0);
       return send(chat, `المستحق دلوقتي (مااتقفلش):\n${Object.entries(tot).map(([r, v]) => `${RN[r]}: ${money(v)}`).join('\n')}\nالإجمالي: ${money(sum)}\n\nالتفاصيل والتقفيل من اللوحة ← الحسابات.`); }
   }

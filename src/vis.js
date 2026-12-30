@@ -29,7 +29,7 @@ const J = s => { try { return JSON.parse(s || '{}') || {}; } catch { return {}; 
 const read = () => J(D.setting('vis')), readG = () => J(D.setting('vis_grant'));
 const hidden = (u, key) => !!(u && ROLES.includes(u.role) && (read()[u.role] || []).includes(key));
 const hideList = u => (u && ROLES.includes(u.role) ? read()[u.role] || [] : []);
-const grants = u => (u && u.role === 'admin' ? GRANTS.map(g => g.key) : u && ROLES.includes(u.role) ? readG()[u.role] || [] : []);
+const grants = u => (u && u.role === 'admin' ? ('owner_id' in u && !u.owner_id ? [] /* v2.51 an academy's admin: the settings are the owner's */ : GRANTS.map(g => g.key)) : u && ROLES.includes(u.role) ? readG()[u.role] || [] : []);
 const can = (u, key) => grants(u).includes(key);
 function view() { return { catalog: CATALOG, grants_catalog: GRANTS, roles: { supervisor: 'المشرفين', coordinator: 'متابعين الدفعات' }, hidden: read(), grants: readG() }; }
 function save(b) {

@@ -164,7 +164,7 @@ route('GET', '/api/me', async ({ u, req }) => {
   const ac = D.academy(D.aid());
   const bu = ac.bot_username || process.env.BOT_USERNAME || null;
   x.codes = u.role === 'doctor' ? {} : (() => { try { return Object.fromEntries(require('./codefmt').map()); } catch { return {}; } })(); // v2.42 batch codes with an arrow (doctors never see codes)
-  return { ...x, owner: !!u.owner_id, accounts: !u.owner_id && req ? (accts => accts.length > 1 ? accts : undefined)(accountsOf(A.readRaw(req, 'accts', 'accts:'))) : undefined, fb: ['admin', 'supervisor', 'cs'].includes(x.role) || require('./feedback').handlers().includes(x.id), bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, hide: require('./vis').hideList(x), grants: require('./vis').grants(x), owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
+  return { ...x, owner: !!u.owner_id, accounts: !u.owner_id && req ? (accts => accts.length > 1 ? accts : undefined)(accountsOf(A.readRaw(req, 'accts', 'accts:'))) : undefined, fb: ['admin', 'supervisor', 'cs'].includes(x.role) || require('./feedback').handlers().includes(x.id), bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, hide: [...require('./vis').hideList(x), ...require('./ownerOnly').hideMore(u)], otabs: require('./ownerOnly').tabsOff(u), feats: require('./ownerOnly').feats(), acad: require('./ownerOnly').acad(u), grants: require('./ownerOnly').acad(u) ? [] : require('./vis').grants(x), owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
     impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), notes: L.notesOn(), notes_self: x.role === 'doctor' ? L.notesSelf(x.id) : undefined, pb: { sup: setting('pb_sup') === '1', on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     timing: { coordinator: L.timing('coordinator'), supervisor: L.timing('supervisor'), cs: L.timing('cs') }, timing_users: (() => { try { return JSON.parse(setting('timing_users') || '{}'); } catch { return {}; } })(),
     score_level: setting('score_level') || 'medium',
@@ -1115,6 +1115,8 @@ const WIPE = {
   audit: { label: 'سجل العمليات', tables: ['audit'] },
   batches: { label: 'الجامعات والدفعات', note: 'لازم معاها المحاضرات والأسئلة والامتحانات والاشتراكات، وتعيين المسؤولين والمشرفين على الدفعات بيتشال', needs: ['lectures', 'tickets', 'exams', 'daily'], tables: ['batches', 'universities'] },
 };
+// v2.51 the customers' system (customers, campaigns, subscriptions) for this academy's team: the owner turns it on / off per academy
+route('PUT', '/api/own-feats', async ({ u, body }) => { if (!u.owner_id) fail(403, 'مالك المنصة بس'); run("INSERT INTO settings(key,value) VALUES('own_feats',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body && body.on ? '1' : '0'); return { on: require('./ownerOnly').feats() }; });
 route('GET', '/api/reset', async ({ u }) => { need(u, 'admin'); if (!u.owner_id) fail(403, 'مالك المنصة بس');
   return Object.entries(WIPE).map(([k, w]) => ({ key: k, label: w.label, note: w.note || '', needs: w.needs || [], count: w.tables.reduce((a, t) => a + one(`SELECT COUNT(*) n FROM ${t}`).n, 0) })); });
 route('POST', '/api/reset', async ({ u, body }) => {
@@ -1212,9 +1214,10 @@ route('PUT', '/api/rankings', async ({ u, body }) => {
 });
 
 /* users & settings (admin) */
-route('GET', '/api/users', async ({ u }) => { need(u, 'admin'); return all('SELECT u.id,u.name,u.email,u.role,u.active,u.salary,u.phone,u.link_code,(u.tg_id IS NOT NULL) linked, d.price_theory,d.price_practical,d.price_revision,d.capacity FROM users u LEFT JOIN doctors d ON d.user_id=u.id WHERE u.owner_id IS NULL ORDER BY u.role,u.name').map(x => ({ ...x, locked: x.email && lockRow(x.email)?.locked ? 1 : 0 })); });
+const noPay = (u, b) => { if (b && u && !u.owner_id) for (const k of ['salary', 'price_theory', 'price_practical', 'price_revision', 'capacity']) delete b[k]; return b; }; // v2.51 an academy's admin: no salaries or prices (the money is the owner's)
+route('GET', '/api/users', async ({ u }) => { need(u, 'admin'); const pay = !!u.owner_id; return all('SELECT u.id,u.name,u.email,u.role,u.active,u.salary,u.phone,u.link_code,(u.tg_id IS NOT NULL) linked, d.price_theory,d.price_practical,d.price_revision,d.capacity FROM users u LEFT JOIN doctors d ON d.user_id=u.id WHERE u.owner_id IS NULL ORDER BY u.role,u.name').map(x => { const r = { ...x, locked: x.email && lockRow(x.email)?.locked ? 1 : 0 }; if (!pay) for (const k of ['salary', 'price_theory', 'price_practical', 'price_revision']) delete r[k]; return r; }); });
 route('POST', '/api/users', async ({ u, body }) => {
-  need(u, 'admin');
+  need(u, 'admin'); noPay(u, body);
   const role = ['admin', 'supervisor', 'coordinator', 'cs', 'doctor'].includes(body.role) ? body.role : fail(400, 'الصلاحية غلط');
   if (role === 'admin' && !u.owner_id) fail(403, 'مدير الأكاديمية بيضيفه مالك المنصة بس');
   if (D.emailTaken(str(body.email, 200), D.aid())) fail(400, 'الإيميل ده مستخدم قبل كده في الأكاديمية دي');
@@ -1229,7 +1232,7 @@ route('POST', '/api/users', async ({ u, body }) => {
   return { id, link_code: one('SELECT link_code FROM users WHERE id=?', id).link_code };
 });
 route('PATCH', '/api/users/:id', async ({ u, body, p }) => {
-  need(u, 'admin'); const id = int(p.id);
+  need(u, 'admin'); noPay(u, body); const id = int(p.id);
   const tu = one('SELECT owner_id, role FROM users WHERE id=?', id) || fail(404, 'مش موجود'); if (tu.owner_id) fail(400, 'ده حساب مالك المنصة، بيتعدل من حسابه هو');
   if (tu.role === 'admin' && !u.owner_id && id !== u.id) fail(403, 'مالك المنصة بس اللي يعدّل مدير الأكاديمية');
   if (id === u.id && 'active' in body && !int(body.active)) fail(400, 'مينفعش توقف حسابك إنت');
@@ -1842,6 +1845,7 @@ async function handle(req, res, r, url, pathname) {
   try {
     const u = A.userFromReq(req); if (!r.public && !u) fail(401, 'سجل دخول الأول');
     if (u && require('./vis').guard(u, pathname)) fail(403, 'الجزء ده مقفول لدورك'); // v2.40 the owner chose what this role sees
+    if (u) { const og = require('./ownerOnly').guard(u, req.method, pathname); if (og) fail(403, og); } // v2.51 the owner's own (settings, money, customers…): never for an academy's admin
     const { body, files } = req.method === 'GET' ? { body: {}, files: {} } : await parse(req);
     const p = r.re.exec(pathname).groups || {};
     if (req.method !== 'GET') fastClear(u);
