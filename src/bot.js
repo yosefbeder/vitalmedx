@@ -604,7 +604,7 @@ async function onCallback(q) {
     const fl = one("SELECT * FROM bot_flows WHERE tg_id=? AND kind='lst'", from), d = fl ? JSON.parse(fl.data || '{}') : {}; setFlow(from, 'lst', 'q', { ...d, mid: Number(v) || null }); return send(chat, 'اكتب اسم المحاضرة (أو ابعت ملفها):'); }
   if (/^mp:(ok|no|ed):\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u || !u.owner_id) return ans(q, 'لمالك المنصة بس'); const [, k, id] = q.data.split(':'); // v2.51 «💵 مبلغ يدوي»
     if (k === 'ok') { try { const r = await require('./manpay').decide(u, Number(id), 'ok'); await ans(q, '✓'); await module.exports.editKeyboard(q, []).catch(() => null); return send(chat, r.msg); } catch (e) { return ans(q, e.message); } }
-    if (k === 'ed') { await ans(q); return send(chat, '✏️ تغيير المبلغ من الداشبورد: الحسابات ← 💵 طلبات مبالغ يدوية.'); }
+    if (k === 'ed') { await ans(q); return send(chat, '✏️ تغيير المبلغ من الداشبورد: الدكاترة ← 💵 المبالغ اليدوية.'); }
     await ans(q); setFlow(from, 'mpno', 'why', { id: Number(id) }); await module.exports.editKeyboard(q, []).catch(() => null); return send(chat, '✍️ اكتب سبب الرفض (هيوصل للي طلب):'); }
   if (/^nv:(ok|pb|mi|el):\d+$/.test(q.data || '')) { const u = one('SELECT * FROM users WHERE tg_id=? AND active=1', from); if (!u) return ans(q); const [, k, id] = q.data.split(':'); // v2.46.7 «اتأكدت منها على نيرديو»
     if (k === 'ok') { try { const r = require('./nxverify').check(u, Number(id), 'ok'); await ans(q, '✓'); await module.exports.editKeyboard(q, []).catch(() => null); return send(chat, r.msg); } catch (e) { return ans(q, e.message); } }

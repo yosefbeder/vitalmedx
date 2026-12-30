@@ -917,9 +917,9 @@ V.reports = async () => {
   } else {
     $('#main').innerHTML = `<div class="row sp"><h2>تقارير ${esc(day)}</h2>${dayPick}</div>${rep.html}
     <section class="panel"><h3>تقارير المشرفين</h3>${r.supervisors.map(s => `<div class="panel"><b>${esc(s.name)}</b> ${s.body ? `<span class="mut">${fmt(s.created_at)}</span><p style="white-space:pre-wrap">${esc(s.body)}</p>` : '<p class="red">لسه مارفعش تقريره</p>'}</div>`).join('')}</section>
-    <section class="panel"><div class="row sp"><h3>برومبت التحليل اليومي</h3><button class="btn a sm" id="cp">نسخ البرومبت</button></div><p class="mut">انسخه وحطه في أي ذكاء اصطناعي يحللك اليوم ويقولك تعمل إيه بكرة.</p><pre class="prompt" id="pt">بيحمّل…</pre></section>`;
-    api('GET', '/api/prompt?day=' + day).then(p => { $('#pt').textContent = p.text; });
-    $('#cp').onclick = async () => { try { await navigator.clipboard.writeText($('#pt').textContent); toast('اتنسخ'); } catch { toast('حدد النص وانسخه بإيدك'); } };
+    ${ME.acad ? '' : `<section class="panel"><div class="row sp"><h3>برومبت التحليل اليومي</h3><button class="btn a sm" id="cp">نسخ البرومبت</button></div><p class="mut">انسخه وحطه في أي ذكاء اصطناعي يحللك اليوم ويقولك تعمل إيه بكرة.</p><pre class="prompt" id="pt">بيحمّل…</pre></section>`}`;
+    if (!ME.acad) api('GET', '/api/prompt?day=' + day).then(p => { $('#pt').textContent = p.text; }).catch(() => null); // v2.51 the owner's (an academy's admin doesn't get it)
+    if ($('#cp')) $('#cp').onclick = async () => { try { await navigator.clipboard.writeText($('#pt').textContent); toast('اتنسخ'); } catch { toast('حدد النص وانسخه بإيدك'); } };
   }
   bindAutoReport(rep, day);
   $('#rday').onchange = () => { cache.rday = $('#rday').value; V.reports(); };
@@ -2020,7 +2020,7 @@ async function acServ() {
   } catch (e) { box.innerHTML = empty(e.message); }
 }
 async function acNer(o) {
-  const box = $('#acner'), r = await api('GET', '/api/nerdio'), admin = ME.role === 'admin', mods = r.modules.filter(m => m.batch_id === ACB);
+  const box = $('#acner'), r = await api('GET', '/api/nerdio'), admin = ME.role === 'admin' && !ME.acad /* v2.51 the connection is the owner's */, mods = r.modules.filter(m => m.batch_id === ACB);
   const ST = { pending: ['في الطابور', 'pd'], working: ['⏳ بيترفع', 'rv'], sent: ['اترفع ✓', 'ok'], error: ['فيه مشكلة', 'bad'] }, PART = { theory: 'نظري', practical: 'عملي' }, KIND = { main: 'أساسي', review: 'مراجعة' };
   const jobs = r.jobs.filter(j => j.batch_id === ACB); let courses = null;
   if (r.mcp) { try { courses = (await api('GET', '/api/nerdio/courses')).courses; } catch (e) { courses = null; } }
@@ -2391,7 +2391,7 @@ V.settings = async () => {
     const us = await api('GET', '/api/users');
     body = `<details class="panel"><summary><b>إضافة مستخدم</b></summary><form id="uf" style="margin-top:10px"><div class="two"><label>الاسم<input name="name" required></label><label>الإيميل<input name="email" type="email" dir="ltr" required></label></div><div class="two"><label>الصلاحية<select name="role" id="ur">${opts(Object.entries(ROLE).filter(([k]) => k !== 'admin' || ME.owner), 'doctor')}</select></label><label>كلمة المرور (8+)<input name="password" minlength="8" required dir="ltr"></label></div><div class="two"><label>الموبايل<input name="phone" dir="ltr"></label>${ME.acad ? '' : `<label id="sal">المرتب الشهري<input name="salary" type="number" step="0.01" value="0"></label>`}</div>
     ${ME.acad ? '' : `<div id="dcf" class="four"><label>سعر النظري<input type="number" step="0.01" name="price_theory" value="0"></label><label>سعر العملي<input type="number" step="0.01" name="price_practical" value="0"></label><label>سعر المراجعة<input type="number" step="0.01" name="price_revision" value="0"></label>${ME.owner ? '<label>المحاضرات المتفق شرحها في اليوم<input type="number" name="capacity" value="3"></label>' : ''}</div>`}<button class="btn a">إضافة</button></form></details>
-    <div class="panel" style="padding:6px 10px"><table class="stack"><thead><tr><th>الاسم</th><th>الدور</th><th>الإيميل</th><th>البوت</th><th></th></tr></thead><tbody>${us.map(u => `<tr${u.active ? '' : ' style="opacity:.5"'}><td><b>${esc(u.name)}</b>${u.role !== 'doctor' && u.role !== 'admin' && !ME.acad ? `<div class="mut">مرتب ${money(u.salary)}</div>` : ''}</td><td>${ROLE[u.role]}</td><td dir="ltr">${esc(u.email)}</td><td>${u.linked ? '<span class="ok">مربوط ✓</span>' : `<code>${esc(u.link_code)}</code>`}</td><td>${u.locked ? `<button class="btn r sm" data-unl="${u.id}" title="اتقفل بعد 5 محاولات دخول غلط">🔒 مقفول · افتحه</button> ` : ''}<button class="btn g sm" data-ue="${u.id}">تعديل</button>${u.role !== 'admin' && u.active ? ` <button class="btn g sm" data-imp="${u.id}">ادخل كـ ${esc(u.name.split(' ').slice(0, 2).join(' '))}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+    <div class="panel" style="padding:6px 10px"><table class="stack"><thead><tr><th>الاسم</th><th>الدور</th><th>الإيميل</th><th>البوت</th><th></th></tr></thead><tbody>${us.map(u => `<tr${u.active ? '' : ' style="opacity:.5"'}><td><b>${esc(u.name)}</b>${u.role !== 'doctor' && u.role !== 'admin' && !ME.acad ? `<div class="mut">مرتب ${money(u.salary)}</div>` : ''}</td><td>${ROLE[u.role]}</td><td dir="ltr">${esc(u.email)}</td><td>${u.linked ? '<span class="ok">مربوط ✓</span>' : `<code>${esc(u.link_code)}</code>`}</td><td>${u.locked ? `<button class="btn r sm" data-unl="${u.id}" title="اتقفل بعد 5 محاولات دخول غلط">🔒 مقفول · افتحه</button> ` : ''}<button class="btn g sm" data-ue="${u.id}">تعديل</button>${u.role !== 'admin' && u.active && !ME.acad ? ` <button class="btn g sm" data-imp="${u.id}">ادخل كـ ${esc(u.name.split(' ').slice(0, 2).join(' '))}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
     cache.users = us;
   } else if (ST === 'batches') {
     const [unis, bs, us] = await Promise.all([api('GET', '/api/universities'), api('GET', '/api/batches'), api('GET', '/api/users')]);

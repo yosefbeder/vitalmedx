@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.50.3';
+const VERSION = '2.51.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -1220,7 +1220,7 @@ route('PUT', '/api/rankings', async ({ u, body }) => {
 
 /* users & settings (admin) */
 const noPay = (u, b) => { if (b && u && !u.owner_id) for (const k of ['salary', 'price_theory', 'price_practical', 'price_revision', 'capacity']) delete b[k]; return b; }; // v2.51 an academy's admin: no salaries or prices (the money is the owner's)
-route('GET', '/api/users', async ({ u }) => { need(u, 'admin'); const pay = !!u.owner_id; return all('SELECT u.id,u.name,u.email,u.role,u.active,u.salary,u.phone,u.link_code,(u.tg_id IS NOT NULL) linked, d.price_theory,d.price_practical,d.price_revision,d.capacity FROM users u LEFT JOIN doctors d ON d.user_id=u.id WHERE u.owner_id IS NULL ORDER BY u.role,u.name').map(x => { const r = { ...x, locked: x.email && lockRow(x.email)?.locked ? 1 : 0 }; if (!pay) for (const k of ['salary', 'price_theory', 'price_practical', 'price_revision']) delete r[k]; return r; }); });
+route('GET', '/api/users', async ({ u }) => { need(u, 'admin'); const pay = !!u.owner_id; return all('SELECT u.id,u.name,u.email,u.role,u.active,u.salary,u.phone,u.link_code,(u.tg_id IS NOT NULL) linked, d.price_theory,d.price_practical,d.price_revision,d.capacity FROM users u LEFT JOIN doctors d ON d.user_id=u.id WHERE u.owner_id IS NULL ORDER BY u.role,u.name').map(x => { const r = { ...x, locked: x.email && lockRow(x.email)?.locked ? 1 : 0 }; if (!pay) for (const k of ['salary', 'price_theory', 'price_practical', 'price_revision', 'capacity']) delete r[k]; return r; }); });
 route('POST', '/api/users', async ({ u, body }) => {
   need(u, 'admin'); noPay(u, body);
   const role = ['admin', 'supervisor', 'coordinator', 'cs', 'doctor'].includes(body.role) ? body.role : fail(400, 'الصلاحية غلط');
@@ -1873,6 +1873,7 @@ function fail500(res, e) {
   {
     if (res.headersSent) return;
     if (e instanceof HttpError) return send(res, e.code, { error: e.message, ...(e.dup ? { dup: e.dup } : {}), ...(e.need_module ? { need_module: true, choices: (e.choices || []).map(m => ({ id: m.id, name: m.name })) } : {}), ...(e.warn ? { warn: true } : {}), ...(e.need_sure ? { need_sure: true } : {}), ...(e.need_reason ? { need_reason: true } : {}) });
+    if (e && Number.isInteger(e.status) && e.status >= 400 && e.status < 500) return send(res, e.status, { error: e.message }); // v2.51 a module's own refusal (status on a plain Error)
     if (/UNIQUE constraint failed: users.email/.test(e.message)) return send(res, 400, { error: 'الإيميل ده مستخدم قبل كده' });
     if (/UNIQUE constraint failed/.test(e.message)) return send(res, 400, { error: 'القيمة دي موجودة قبل كده' });
     console.error(e); send(res, 500, { error: 'حصل خطأ في السيرفر' });

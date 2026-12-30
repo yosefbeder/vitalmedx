@@ -883,10 +883,11 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
     const owners = (await mgr.req('GET', '/api/users')).filter(x => x.role === 'admin');
     const ownRow = DB.withAcademy(2, () => DB.one('SELECT id FROM users WHERE owner_id IS NOT NULL'));
     if (ownRow) await mgr.req('PATCH', '/api/users/' + ownRow.id, { password: 'hacked1234' }).then(() => ok(false), e => ok(e.status === 400, 'manager cannot touch owner account'));
-    await mgr.req('PUT', '/api/settings', { deadline_hours: '48' });
-    ok((await admin.req('GET', '/api/settings')).deadline_hours === '24' && (await mgr.req('GET', '/api/settings')).deadline_hours === '48', 'settings per academy');
-    await mgr.req('PUT', '/api/settings', { brand: 'DRs Academy ✨' }); ok((await mgr.req('GET', '/api/me')).brand === 'DRs Academy ✨', 'manager renames own academy');
-    await mgr.req('PUT', '/api/settings', { brand: 'DRs Academy' });
+    await mgr.req('PUT', '/api/settings', { deadline_hours: '48' }).then(() => ok(false), e => ok(e.status === 403, 'v2.51 the academy\'s admin: the settings are the owner\'s'));
+    await admin.req('POST', '/api/academies/2/switch'); await admin.req('PUT', '/api/settings', { deadline_hours: '48', brand: 'DRs Academy ✨' }); const s2 = await admin.req('GET', '/api/settings');
+    await admin.req('POST', '/api/academies/1/switch'); ok(s2.deadline_hours === '48' && (await admin.req('GET', '/api/settings')).deadline_hours === '24', 'settings per academy (the owner sets them inside each academy)');
+    ok((await mgr.req('GET', '/api/me')).brand === 'DRs Academy ✨', 'the owner renames an academy (its admin sees it)');
+    await admin.req('POST', '/api/academies/2/switch'); await admin.req('PUT', '/api/settings', { brand: 'DRs Academy' }); await admin.req('POST', '/api/academies/1/switch');
     // owner switches academy
     await admin.req('POST', '/api/academies/2/switch'); const me2 = await admin.req('GET', '/api/me');
     ok(me2.academy.id === 2 && me2.academies.length === 2 && (await admin.req('GET', '/api/users')).some(x => x.email === 'coord@drs.app'), 'owner switched to DRs');
@@ -1260,9 +1261,9 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       await mgr.req('PUT', '/api/rankings/joint', { on: { coordinator: true } }).then(() => ok(false), e => ok(e.status === 403, 'only main owner sets joint ranking'));
       const before = await walaa.req('GET', '/api/myrank'); ok(!before.joint, 'not joint by default');
       await admin.req('PUT', '/api/rankings/joint', { on: { coordinator: true }, shift: {} });
-      const jr = await walaa.req('GET', '/api/myrank'), loc1 = (await admin.req('GET', '/api/rankings')).lists.coordinator.length, loc2 = (await mgr.req('GET', '/api/rankings')).lists.coordinator.length, N = loc1 + loc2; ok(jr.joint && jr.of === N && N > loc1 && jr.rank >= 1, 'coordinator ranked across both academies');
+      const jr = await walaa.req('GET', '/api/myrank'), loc1 = (await admin.req('GET', '/api/rankings')).lists.coordinator.length, loc2 = (await (async () => { await admin.req('POST', '/api/academies/2/switch'); const n = (await admin.req('GET', '/api/rankings')).lists.coordinator.length; await admin.req('POST', '/api/academies/1/switch'); return n; })()), N = loc1 + loc2; /* v2.51 the ranking is the owner's: he reads academy 2's */ ok(jr.joint && jr.of === N && N > loc1 && jr.rank >= 1, 'coordinator ranked across both academies');
       const dc2 = new Client(); await dc2.login('coord@drs.app', 'abcdefgh1'); const jr2 = await dc2.req('GET', '/api/myrank'); ok(jr2.of === N, 'other academy sees same field size');
-      const mr = await mgr.req('GET', '/api/rankings'); ok(mr.lists.coordinator.every(x => x.joint_of === N) && mr.lists.coordinator[0].joint_rank >= 1 && mr.joint === undefined, 'manager sees only X of N');
+      await mgr.req('GET', '/api/rankings').then(() => ok(false), e => ok(e.status === 403, 'v2.51 the ranking is the owner\'s: never the academy\'s admin'));
       const ar = await admin.req('GET', '/api/rankings'); ok(ar.joint.coordinator.length === N && new Set(ar.joint.coordinator.map(x => x.academy)).size === 2, 'owner sees full joint table');
       ok(!(await doc.req('GET', '/api/myrank')).joint, 'doctors stay per academy');
       await admin.req('PUT', '/api/rankings/joint', { on: { coordinator: true }, shift: { coordinator: { shift: 2, extra: 20 } } });
@@ -4447,6 +4448,50 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
         A1(() => C2.tplSave(aU, { name: 'قسط يناير', text: 'السلام عليكم {name}', kind: 'collect' })); A1(() => C2.tplSave(aU, { name: 'قسط يناير', text: 'نسخة 2 {name}', kind: 'collect' })); const tp5 = A1(() => C2.tpls()).filter(t => t.name === 'قسط يناير');
         ok(tp5.length === 1 && tp5[0].text === 'نسخة 2 {name}', 'v2.50 saved messages (the same name updates it)'); A1(() => C2.tplDel(tp5[0].id)); ok(!A1(() => C2.tpls()).some(t => t.name === 'قسط يناير'), 'v2.50 a saved message deleted');
         ok(Array.isArray(await A1(() => C2.audience('subs', { fresh: true, states: ['all'], batches: [b11.id], not_courses: ['C-NOW'] }))), 'v2.50 «حملة اشتراكات» for a whole batch, not in a module');
+        { // v2.51 ⚠️ one late installment / 🚩 not committed: out of a subscriptions campaign when chosen (even a 😔 who missed a module)
+          const CUS = require('../src/customers'), all0 = await A1(() => C2.audience('subs', { fresh: true, states: ['all'], batches: [b11.id] })), withC = all0.filter(x => x.cust_id);
+          if (withC.length >= 2) { const [w1, r1] = withC, o1 = A1(() => DB.one('SELECT odn, overdue FROM cust WHERE id=?', w1.cust_id)), o2 = A1(() => DB.one('SELECT odn, overdue FROM cust WHERE id=?', r1.cust_id));
+            A1(() => { DB.run('UPDATE cust SET odn=1, overdue=1 WHERE id=?', w1.cust_id); DB.run('UPDATE cust SET odn=2, overdue=2 WHERE id=?', r1.cust_id); });
+            const pw = A1(() => (CUS.stateOf(DB.one('SELECT * FROM cust WHERE id=?', w1.cust_id)) || {}).pay), pr = A1(() => (CUS.stateOf(DB.one('SELECT * FROM cust WHERE id=?', r1.cust_id)) || {}).pay);
+            const aw = await A1(() => C2.audience('subs', { fresh: true, states: ['all'], batches: [b11.id], ex_warn: true })), ar = await A1(() => C2.audience('subs', { fresh: true, states: ['all'], batches: [b11.id], ex_red: true })), an = await A1(() => C2.audience('subs', { fresh: true, states: ['all'], batches: [b11.id] }));
+            ok(pw === '⚠️' && pr === '🚩', 'v2.51 (the marks: one late installment ⚠️, two 🚩)');
+            ok(!aw.some(x => x.id === w1.id) && aw.some(x => x.id === r1.id) && !ar.some(x => x.id === r1.id) && ar.some(x => x.id === w1.id) && an.some(x => x.id === w1.id) && an.some(x => x.id === r1.id), 'v2.51 «⚠️ عليهم قسط متأخر» / «🚩 مش ملتزمين» each takes out its own, and nobody is out unless chosen');
+            A1(() => { DB.run('UPDATE cust SET odn=?, overdue=? WHERE id=?', o1.odn, o1.overdue, w1.cust_id); DB.run('UPDATE cust SET odn=?, overdue=? WHERE id=?', o2.odn, o2.overdue, r1.cust_id); }); }
+          else ok(true, 'v2.51 (no linked students in this batch to mark)'); }
+        { // v2.51 «⏭ شيله من الحملة دي بس»: a waiting message out of this campaign only (no 🚫)
+          const cid9 = Number(A1(() => DB.run("INSERT INTO out_camps(kind,title,message,status,created_by,created_at) VALUES('subs','v251 skip','x {name}','running',?,?)", aU.id, Date.now())).lastInsertRowid);
+          const mid9 = Number(A1(() => DB.run("INSERT INTO out_msgs(camp_id,student,name,status) VALUES(?,?,?,'queued')", cid9, 'S-V251', 'طالب تجربة')).lastInsertRowid);
+          A1(() => C2.skipOne(aU, mid9)); const m9 = A1(() => DB.one('SELECT status, skip_why FROM out_msgs WHERE id=?', mid9));
+          ok(m9.status === 'skipped' && /اتشال من الحملة دي/.test(m9.skip_why) && !A1(() => C2.stopSet()).has('S-V251'), 'v2.51 ⏭ out of this campaign only: skipped here, never on «🚫 ماتبعتليش تاني»');
+          let e9 = null; try { A1(() => C2.skipOne(aU, mid9)); } catch (e) { e9 = e; } ok(e9 && /اتبعتت أو اتشالت/.test(e9.message), 'v2.51 ⏭ only while it waits');
+          ok(A1(() => DB.one('SELECT status FROM out_camps WHERE id=?', cid9)).status === 'done', 'v2.51 its last waiting message out → the campaign is over'); }
+        { // v2.51 our own payment page link («nerdio.app/enrollments» in the collecting campaigns) is no subscription link
+          const CUS = require('../src/customers');
+          ok(CUS.linkOf('ادفع من هنا https://nerdio.app/enrollments') === null && CUS.linkOf('https://nerdio.app/payments/abc') === null && !!CUS.linkOf('اشترك من هنا: https://nerdio.app/medx-academy/foundation-2-2-1'), 'v2.51 the payments page ≠ «🔗 got the link»; a module\'s own link still is');
+          A1(() => { CUS.ensure(); DB.run("INSERT OR REPLACE INTO tgc_chats(user_id,name,staff,link_at,link_url,lk_scan) VALUES(?,?,0,?,?,1)", 9925101, 'v251', Date.now() - 3600e3, 'https://nerdio.app/enrollments'); DB.run("INSERT OR REPLACE INTO tgc_chats(user_id,name,staff,link_at,link_url,lk_scan) VALUES(?,?,0,?,?,1)", 9925102, 'v251b', Date.now() - 3600e3, 'https://nerdio.app/medx-academy/foundation-2-2-1'); DB.run("DELETE FROM settings WHERE key='v251_lk'"); });
+          const nfix = A1(() => CUS.linkFix()), nfix2 = A1(() => CUS.linkFix()); const c1 = A1(() => DB.one('SELECT link_at, link_url, lk_scan FROM tgc_chats WHERE user_id=?', 9925101)), c2 = A1(() => DB.one('SELECT link_at, lk_scan FROM tgc_chats WHERE user_id=?', 9925102));
+          ok(nfix >= 1 && nfix2 === 0 && c1.link_at == null && c1.link_url == null && c1.lk_scan == null && c2.link_at && c2.lk_scan === 1, 'v2.51 the wrong «got the link» marks wiped once (and that chat read again); a real link kept');
+          A1(() => DB.run('DELETE FROM tgc_chats WHERE user_id IN (9925101, 9925102)')); }
+        { // v2.51 each module's money from its enrollments: free ones out, a bundle shared by its courses' prices, the late part
+          const NX9 = require('../src/nerdio'), PAST = new Date(Date.now() - 60 * 864e5).toISOString(), FUT = new Date(Date.now() + 30 * 864e5).toISOString();
+          const r1 = [{ courseId: 'C1', currency: 'SAR', totalAmountCent: 30000, amountPaidCent: 10000, remainingAmountCent: 20000, installments: [{ amountCent: 10000, dueDate: PAST, payment: { status: 'CONFIRMED' } }, { amountCent: 10000, dueDate: PAST }, { amountCent: 10000, dueDate: FUT }] },
+            { courseId: 'C1', currency: 'SAR', isFree: true, totalAmountCent: 0, amountPaidCent: 0, remainingAmountCent: 0 },
+            { courseId: 'C1', currency: 'SAR', bundlePurchaseId: 'B1', course: { priceCent: 30000 }, totalAmountCent: 50000, amountPaidCent: 50000, remainingAmountCent: 0 }];
+          const r2 = [{ courseId: 'C2', currency: 'SAR', bundlePurchaseId: 'B1', course: { priceCent: 20000 }, totalAmountCent: 50000, amountPaidCent: 50000, remainingAmountCent: 0 }];
+          const sh = NX9.bundleShares([r1, r2]), m1 = NX9.moneyOf(r1, sh).SAR, m2 = NX9.moneyOf(r2, sh).SAR;
+          ok(m1.t === 60000 && m1.p === 40000 && m1.r === 20000 && m1.l === 10000 && m1.n === 2 && m2.t === 20000 && m2.p === 20000, 'v2.51 a module\'s money: free out, the bundle split by its courses\' prices (30k + 20k of 50k), what\'s late');
+          const solo = NX9.moneyOf(r2, NX9.bundleShares([r2])).SAR; ok(solo.t === 20000, 'v2.51 only one course of a bundle linked here: that course takes its own price, not the whole bundle');
+          const mm = NX9.mainCur({ SAR: m1, EGP: { t: 100, p: 0, r: 100, l: 0, n: 1 } }); ok(mm.cur === 'SAR' && mm.t === 600 && mm.p === 400 && mm.more && mm.more[0].cur === 'EGP', 'v2.51 the main currency in whole units, the other one beside it'); }
+        { // v2.51 between two modules: the analysis shows the module that just ended (never «مفيش أرقام»), and no drop alert for it
+          const NX9 = require('../src/nerdio'), AC9 = require('../src/autocoord'), ms9 = A1(() => DB.all('SELECT * FROM modules WHERE batch_id=? ORDER BY id LIMIT 2', b11.id));
+          if (ms9.length === 2) { const keep = ms9.map(m => ({ ...m })), day = d => new Date(Date.now() + d * 864e5).toISOString().slice(0, 10);
+            A1(() => { NX9.subsEnsure(); DB.run('UPDATE modules SET nerdio_course_id=?, nerdio_ok=1, start_date=?, end_date=?, status=? WHERE id=?', 'CV251A', day(-70), day(-3), 'done', ms9[0].id); DB.run('UPDATE modules SET nerdio_course_id=?, nerdio_ok=1, start_date=?, end_date=?, status=? WHERE id=?', 'CV251B', day(10), day(70), 'open', ms9[1].id);
+              for (const [m, c, n] of [[ms9[0].id, 'CV251A', 40], [ms9[1].id, 'CV251B', 3]]) DB.run('INSERT OR REPLACE INTO module_subs(module_id,course_id,subs,paid,free,new_y,overdue,expired,at,money) VALUES(?,?,?,?,0,0,0,0,?,?)', m, c, n, n, Date.now(), JSON.stringify({ SAR: { t: n * 35000, p: n * 20000, r: n * 15000, l: 0, n } })); });
+            const rr = A1(() => AC9.retention([b11.id])[0]), rm = A1(() => AC9.retention([b11.id], { money: true })[0]);
+            ok(rr && rr.risk !== 'unknown' && rr.now === 40 && rr.last_done && rr.last_done.next && rr.modules.every(m => m.money === undefined), 'v2.51 no module running: the one that just ended stands in, with the next one; no money unless asked');
+            ok(rm.modules.find(m => m.id === ms9[0].id).money.t === 14000 && rm.modules.find(m => m.id === ms9[0].id).money.p === 8000, 'v2.51 the owner\'s view: each module\'s money in whole units');
+            A1(() => { for (const m of keep) DB.run('UPDATE modules SET nerdio_course_id=?, nerdio_ok=?, start_date=?, end_date=?, status=? WHERE id=?', m.nerdio_course_id, m.nerdio_ok, m.start_date, m.end_date, m.status, m.id); DB.run('DELETE FROM module_subs WHERE course_id IN (?,?)', 'CV251A', 'CV251B'); }); }
+          else ok(true, 'v2.51 (not enough modules here)'); }
         { const AJ = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8'), ids = [...AJ.matchAll(/\bid="([a-z0-9]+)"/g)].map(x => x[1]), msIds = [...AJ.matchAll(/msel\('([a-z0-9]+)'/g)].map(x => x[1]);
           ok(!msIds.some(x => ids.includes(x)) && msIds.includes('cpbat') && !msIds.includes('cpb') && /batches: mselVal\('cpbat'\)/.test(AJ) && /sample: Number\(\$\('#cpsamp'\)\.value\)/.test(AJ), 'v2.50.2 every picker has its own id (the batch picker and the sample box no longer clash) ' + msIds.filter(x => ids.includes(x)));
           ok(/data-mselall/.test(AJ) && /const mselLab/.test(AJ) && /mselLab\(d\); done\(\)/.test(AJ) && /'اختار المجموعة', true\)/.test(AJ), 'v2.50.2 «تمام» closes it, the box shows what\'s ticked, «✓ كل الدفعات / كل المديولات» on top');
@@ -4755,6 +4800,50 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       }
       tgu.close(); delete process.env.TGUSER_URL; delete process.env.ANTHROPIC_API_KEY;
     }
+    { // v2.51 «مالك المنصة» vs «أدمن الأكاديمية»: the academy's admin runs the usual work; the owner's own is refused (menu, API, bot)
+      const st = async (c, m, u, b) => { try { await c.req(m, u, b); return 200; } catch (e) { return e.status; } };
+      await admin.req('POST', '/api/users', { name: 'مدير أكاديمية', email: 'mgr251@test.com', role: 'admin', password: 'manager-pass-1' });
+      const mgr = new Client(); await mgr.login('mgr251@test.com', 'manager-pass-1'); const me = await mgr.req('GET', '/api/me');
+      ok(me.acad === true && me.owner === false && me.otabs.includes('finance') && me.otabs.includes('customers') && me.otabs.includes('general') && me.hide.includes('nav_finance') && !(me.grants || []).length, 'v2.51 the academy admin: the owner\'s tabs, pages and grants hidden');
+      const off = [['GET', '/api/finance'], ['GET', '/api/settings'], ['PUT', '/api/settings', { brand: 'x' }], ['GET', '/api/customers/summary'], ['GET', '/api/outreach'], ['GET', '/api/subs/modules'], ['GET', '/api/ac/retention'], ['GET', '/api/audit'], ['GET', '/api/rankings'], ['GET', '/api/teams'], ['PUT', '/api/own-feats', { on: true }], ['GET', '/api/work-hub'], ['GET', '/api/backup/status'], ['PUT', '/api/ac/config', {}], ['GET', '/api/money-month']];
+      const leaked = []; for (const [m, u, b] of off) { const c = await st(mgr, m, u, b); if (c !== 403) leaked.push(`${m} ${u} → ${c}`); } ok(!leaked.length, 'v2.51 the owner\'s own refused for the academy admin' + (leaked.length ? ' → ' + leaked.join(' | ') : ''));
+      const bs = await mgr.req('GET', '/api/batches'), ls = await mgr.req('GET', '/api/lectures'), ds = await mgr.req('GET', '/api/doctors'), us = await mgr.req('GET', '/api/users');
+      ok(bs.length === (await admin.req('GET', '/api/batches')).length && bs.length > 5 && Array.isArray(ls) && ds.length > 0 && us.length > 0 && us.every(x => !('salary' in x) && !('price_theory' in x)), 'v2.51 … the usual work stays (all his academy\'s batches, lectures, doctors, his team — without salaries or prices)');
+      const sv1 = await mgr.req('POST', '/api/users', { name: 'مشرف جديد', email: 'sv251@test.com', role: 'supervisor', password: 'super-pass-1', salary: 9000 });
+      ok(sv1.id && DB.withAcademy(1, () => DB.one('SELECT salary FROM users WHERE id=?', sv1.id)).salary === 0 && (await st(mgr, 'POST', '/api/users', { name: 'أدمن تاني', email: 'adm2@test.com', role: 'admin', password: 'admin-pass-22' })) === 403, 'v2.51 he adds his team (no salary set by him), never another admin');
+      const dr1 = await mgr.req('POST', '/api/users', { name: 'د. جديد 251', email: 'dr251@test.com', role: 'doctor', password: 'doctor-pass-251', price_theory: 999 });
+      ok(DB.withAcademy(1, () => DB.one('SELECT price_theory FROM doctors WHERE user_id=?', dr1.id)).price_theory === 0, 'v2.51 … and no prices: the owner sets them');
+      await mgr.req('PATCH', '/api/users/' + sv1.id, { active: 0 }); ok(DB.withAcademy(1, () => DB.one('SELECT active FROM users WHERE id=?', sv1.id)).active === 0, 'v2.51 he removes from his team too');
+      // the customers' system for an academy's team: on in academy 1 (as before), the owner turns it off / on
+      ok((await st(sup, 'GET', '/api/customers/summary')) === 200 && (await admin.req('GET', '/api/me')).feats === true, 'v2.51 academy 1: the supervisors keep «العملاء» as before');
+      await admin.req('PUT', '/api/own-feats', { on: false }); const supMe = await sup.req('GET', '/api/me');
+      ok((await st(sup, 'GET', '/api/customers/summary')) === 403 && (await st(cs, 'GET', '/api/outreach')) === 403 && supMe.otabs.includes('customers') && (await st(admin, 'GET', '/api/customers/summary')) === 200, 'v2.51 switched off: the team loses the customers\' system, the owner keeps it');
+      await admin.req('PUT', '/api/own-feats', { on: true }); ok((await st(cs, 'GET', '/api/outreach')) === 200 && !(await sup.req('GET', '/api/me')).otabs.length, 'v2.51 … and back on');
+      // «💵 المبالغ اليدوية»: asked by the supervisor / academy admin, decided by the owner only
+      const doc = ds[0], b0 = bs[0], subj = (await admin.req('GET', '/api/subjects')).subjects[0];
+      let e1 = null; try { await mgr.req('POST', '/api/manpay', { doctor_id: doc.id, batch_id: b0.id, what: 'لايف' }); } catch (e) { e1 = e; } ok(e1 && e1.status === 400, 'v2.51 no amount → refused (the amount is a must)');
+      const tg0 = tgCalls.length, r1 = await mgr.req('POST', '/api/manpay', { doctor_id: doc.id, batch_id: b0.id, subject_id: subj.id, amount: 1000, what: 'مراجعة لايف ساعتين' });
+      ok(r1.id && (await st(mgr, 'POST', `/api/manpay/${r1.id}/decide`, { action: 'ok' })) === 403 && (await st(sup, 'POST', `/api/manpay/${r1.id}/decide`, { action: 'ok' })) === 403, 'v2.51 only the owner decides a manual amount');
+      const ownTg = DB.withAcademy(1, () => DB.all('SELECT tg_id FROM users WHERE owner_id IS NOT NULL AND tg_id IS NOT NULL'));
+      ok(!ownTg.length || tgCalls.slice(tg0).some(c => /طلب مبلغ يدوي/.test((c.body || {}).text || '') && JSON.stringify(c.body).includes(`mp:ok:${r1.id}`)), 'v2.51 the request reaches the owner on the bot with ✅ / ❌');
+      const d1 = await admin.req('POST', `/api/manpay/${r1.id}/decide`, { action: 'ok', amount: 800 }), ex1 = DB.withAcademy(1, () => DB.one('SELECT * FROM extra_pay WHERE id=?', d1.row.extra_id));
+      ok(d1.row.status === 'ok' && d1.row.final === 800 && ex1 && ex1.amount === 800 && ex1.user_id === doc.id && ex1.note === `شغل يدوي: ${subj.name}` && !/مراجعة لايف/.test(ex1.note), 'v2.51 approved with another amount → «مستحقات إضافية» for the doctor, «شغل يدوي: المادة» only (never the supervisor\'s words)');
+      const r2 = await sup.req('POST', '/api/manpay', { doctor_id: doc.id, batch_id: (await sup.req('GET', '/api/batches'))[0].id, amount: 300, what: 'حل أسئلة' }); let e2 = null; try { await admin.req('POST', `/api/manpay/${r2.id}/decide`, { action: 'no' }); } catch (e) { e2 = e; }
+      ok(e2 && e2.status === 400, 'v2.51 a refusal needs its reason'); const d2 = await admin.req('POST', `/api/manpay/${r2.id}/decide`, { action: 'no', reason: 'اتحسبت في محاضرة' });
+      ok(d2.row.status === 'no' && d2.row.reason === 'اتحسبت في محاضرة' && !d2.row.extra_id && (await sup.req('GET', '/api/manpay')).every(x => x.by === (DB.withAcademy(1, () => DB.one("SELECT id FROM users WHERE email='mohamed.saleh@vitalmedx.app'")).id)), 'v2.51 refused with why; the supervisor sees his own requests');
+      const supB = (await sup.req('GET', '/api/batches')).map(b => b.id), notMine = bs.find(b => !supB.includes(b.id)); if (notMine) ok((await st(sup, 'POST', '/api/manpay', { doctor_id: doc.id, batch_id: notMine.id, amount: 100, what: 'x شرح' })) === 403, 'v2.51 a supervisor asks only in his own batches');
+      // «🧩 تيمات الدكاترة»: the owner only
+      ok((await st(sup, 'GET', '/api/teams')) === 403, 'v2.51 the teams: nobody but the owner'); const t1 = await admin.req('POST', '/api/teams', { name: 'تيم الباطنة' });
+      await admin.req('PATCH', '/api/teams/' + t1.id, { members: [{ doctor_id: doc.id, subjects: [subj.id] }], cover: { batches: [b0.id] }, note: 'للتوسع' }); const tl = await admin.req('GET', '/api/teams'), tt = tl.teams.find(x => x.id === t1.id);
+      ok(tt && tt.members.length === 1 && tt.members[0].subjects[0].id === subj.id && tt.members[0].rate >= 1 && tt.rate === tt.members[0].rate && tt.batches[0].id === b0.id && !tl.free.some(d => d.id === doc.id), 'v2.51 a team: its doctors with their subjects and ريت (lectures a day), what it covers; who\'s left out of any team');
+      let e3 = null; try { await admin.req('POST', '/api/teams', { name: 'تيم الباطنة' }); } catch (e) { e3 = e; } ok(e3 && e3.status === 400, 'v2.51 two teams never share a name'); await admin.req('DELETE', '/api/teams/' + t1.id); ok(!(await admin.req('GET', '/api/teams')).teams.some(x => x.id === t1.id), 'v2.51 a team deleted');
+      // the money of each module and the campaign's daily limit
+      ok((await admin.req('GET', '/api/subs/modules')).every(b => b.modules.every(m => 'money' in m)) && (await sup.req('GET', '/api/subs/modules').catch(() => [])).every(b => b.modules.every(m => !('money' in m))), 'v2.51 each module\'s money: the owner only');
+      ok((await admin.req('PUT', '/api/outreach/settings', { daily: 250 })).daily === 250 && (await st(admin, 'PUT', '/api/outreach/settings', { daily: 251 })) === 400, 'v2.51 the daily limit goes up to 250');
+      await admin.req('PUT', '/api/outreach/settings', { daily: 40 });
+      const AJ = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+      ok(/table class="stack noxl"><thead><tr><th>الطالب<\/th><th>الدفعة<\/th>\$\{subsK/.test(AJ) && /data-cpskip/.test(AJ) && /cpsxw/.test(AJ) && /cpsxr/.test(AJ) && /❓ اللي عندهم شكوى أو سؤال مفتوح/.test(AJ) && !/⚠️ اللي عندهم شكوى مفتوحة/.test(AJ), 'v2.51 the subscriptions campaign: its own sheet (one Excel), ⏭, ⚠️ / 🚩, ❓ for an open complaint');
+      ok(/function batchCharts/.test(AJ) && /vTipOn\(box\)/.test(AJ) && /V\.teams = async/.test(AJ) && /V\.manpay = async/.test(AJ), 'v2.51 the pages: the charts, the teams, the manual amounts'); }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');
     { // v2.46.1 customer service reaches every lecture: search, where it is now, its card, without the money
