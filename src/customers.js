@@ -67,6 +67,9 @@ function ensure() {
   // v2.47.3 🤔 who asked about the price (💰) / got a module's subscription link (🔗, which module) and didn't subscribe · a chat's old
   // messages looked at once for links · a chat matched to a student by its name (🔗 الربط بالاسم): the suggestion and what was decided
   for (const [k, t] of [['price_at', 'INTEGER'], ['link_at', 'INTEGER'], ['link_mod', 'INTEGER'], ['link_url', 'TEXT'], ['lk_scan', 'INTEGER'], ['nm_at', 'INTEGER'], ['rs_scan', 'INTEGER']]) if (!one("SELECT 1 x FROM pragma_table_info('tgc_chats') WHERE name=?", k)) D.cur().exec(`ALTER TABLE tgc_chats ADD COLUMN ${k} ${t}`);
+  // v2.51 the «got the link» marks that came from our own campaigns' payment link (nerdio.app/enrollments) wiped, and those chats read
+  //  again for a real subscription link sent before it (once)
+  if (!setting('v251_lk')) { try { for (const ch of all("SELECT user_id, link_url FROM tgc_chats WHERE link_url IS NOT NULL")) if (nxAcct(ch.link_url)) run('UPDATE tgc_chats SET link_at=NULL, link_url=NULL, link_mod=NULL, lk_scan=NULL WHERE user_id=?', ch.user_id); set('v251_lk', '1'); } catch (e) { console.error('v251 links', e.message); } }
   D.cur().exec(`CREATE TABLE IF NOT EXISTS cust_nm(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, cust_id INTEGER NOT NULL, sure INTEGER NOT NULL DEFAULT 0, why TEXT, status TEXT NOT NULL DEFAULT 'sug', at INTEGER, by INTEGER, done_at INTEGER, sent_at INTEGER, UNIQUE(user_id, cust_id));
     CREATE INDEX IF NOT EXISTS cust_nm_s ON cust_nm(status);`);
   // v2.47.3 🇪🇬 the Egyptian numbers taken out of the account's contacts (and kept from its stories): never added back
@@ -424,7 +427,11 @@ function modLinks() { let sig = ''; try { const x = turnOnce('ml', () => one("SE
   if (mlC.aid === D.aid() && mlC.sig === sig) return mlC.m; const m = new Map();
   try { for (const x of all("SELECT m.id, m.share_link FROM modules m JOIN batches b ON b.id=m.batch_id WHERE m.share_link IS NOT NULL AND m.share_link<>'' ORDER BY b.active DESC, m.id DESC")) { const k = slugOf(x.share_link); if (k && !m.has(k)) m.set(k, x.id); } } catch { /* */ }
   mlC = { sig, aid: D.aid(), m }; return m; }
-const linkOf = text => { const x = NX_LINK.exec(String(text || '')); if (!x) return null; const url = x[0].replace(/[.,،!؟?]+$/, ''); return { url, mod: modLinks().get(slugOf(url)) || null }; };
+// v2.51 Nerdio's own pages (the installments / payments page our collecting campaigns send, the login…) are no subscription link:
+//  a student who got «https://nerdio.app/enrollments» to pay his installment isn't «🤔 got the link and didn't subscribe»
+const NX_ACCT = /^\/(enrollments|payments?|checkout\/success|login|sign-?in|sign-?up|register|profile|account|settings|notifications|wallet|my-courses|my-learning|reset-password|forgot-password)(\/|$|\?|#)/i;
+const nxAcct = url => { try { return NX_ACCT.test(new URL(url).pathname); } catch { return false; } };
+const linkOf = text => { const x = NX_LINK.exec(String(text || '')); if (!x) return null; const url = x[0].replace(/[.,،!؟?]+$/, ''); if (nxAcct(url)) return null; return { url, mod: modLinks().get(slugOf(url)) || null }; };
 // v2.47.3 🇪🇬 Egyptian numbers out of the academy account's contacts — their chats stay, nothing is sent to them — and kept from its stories
 // («إخفاء قصصي عن»); the account doesn't see theirs (not contacts any more). Whoever's saved name has «تيم» / team stays. Never added back:
 // not when his name is updated, not when a student is linked by an Egyptian number (Telegram says whose it is, then it's taken out).
@@ -881,7 +888,7 @@ function hesitant(u, kind, f = {}, T = Date.now()) {
     const k = ch.link_at && ch.link_at > since ? 'link' : 'price'; if (kind && k !== kind) continue;
     const at = k === 'link' ? ch.link_at : ch.price_at, c = custOfUser(ch.user_id); if (c && (c.ban || c.test || goneC(c) || isLeader(c))) continue;
     const m = k === 'link' && ch.link_mod ? one('SELECT id, name, batch_id, nerdio_course_id FROM modules WHERE id=?', ch.link_mod) : null, cs = c ? J(c.courses, []) : [];
-    const subd = c && (m && m.nerdio_course_id ? cs.some(e => e.c === m.nerdio_course_id && !unpaidX(e)) : cs.some(e => !unpaidX(e) && (e.a || 0) >= at - 2 * DAY) || (k === 'price' && (stateOf(c, T) || {}).subscribed));
+    const subd = c && (m && m.nerdio_course_id ? cs.some(e => e.c === m.nerdio_course_id && !unpaidX(e)) : cs.some(e => !unpaidX(e) && (e.a || 0) >= at - 2 * DAY) || ((k === 'price' || !m) && (stateOf(c, T) || {}).subscribed)); // v2.51 a link to no known module: subscribed now = not hesitant
     if (subd) continue; const bid = (c && c.batch_id) || (m && m.batch_id) || null;
     if (sc && !(bid && sc.includes(bid))) continue; if (bset && !(bid && bset.has(bid))) continue;
     const q = k === 'price' || ch.price_at ? one("SELECT text FROM tgc_issues WHERE user_id=? AND cat='inquiry' ORDER BY at DESC LIMIT 1", ch.user_id) : null;

@@ -45,7 +45,7 @@ module.exports = function register(route) {
   const bool = (v, d) => (v === undefined || v === null || v === '' ? d : v === true || v === 1 || v === '1' || v === 'true');
   const camp = b => { const i = b.inst && typeof b.inst === 'object' ? b.inst : {};
     return { inst: { groups: (Array.isArray(i.groups) ? i.groups : []).map(String).filter(g => ['cur', 'late1', 'late2'].includes(g)), late_n: (Array.isArray(i.late_n) ? i.late_n : []).map(Number).filter(n => [1, 2, 3].includes(n)), months: (Array.isArray(i.months) ? i.months : []).map(String).filter(m => /^\d{4}-\d{2}$/.test(m)).slice(0, 24), months_all: bool(i.months_all, false) },
-      exclude: Array.isArray(b.exclude) ? b.exclude.map(String).slice(0, 3000) : null, only: onlyOf(b), ex_lead: b.ex_lead === undefined ? undefined : bool(b.ex_lead, true), ex_open: b.ex_open === undefined ? undefined : bool(b.ex_open, true), ex_free: b.ex_free === undefined ? undefined : bool(b.ex_free, true),
+      exclude: Array.isArray(b.exclude) ? b.exclude.map(String).slice(0, 3000) : null, only: onlyOf(b), ex_lead: b.ex_lead === undefined ? undefined : bool(b.ex_lead, true), ex_open: b.ex_open === undefined ? undefined : bool(b.ex_open, true), ex_warn: b.ex_warn === undefined ? undefined : !!b.ex_warn, ex_red: b.ex_red === undefined ? undefined : !!b.ex_red, ex_free: b.ex_free === undefined ? undefined : bool(b.ex_free, true),
       goal_courses: Array.isArray(b.goal_courses) && b.goal_courses.length ? b.goal_courses.map(String) : null, channels: (Array.isArray(b.channels) ? b.channels : String(b.channels || 'tg').split(',')).map(String).filter(c => ['tg', 'nx'].includes(c)),
       start_at: Number(b.start_at) > 0 ? Number(b.start_at) : null, followup: str(b.followup, 3000) || null, fu_days: Math.max(1, Math.min(14, int(b.fu_days) || 2)), fu_on: bool(b.fu_on, true), title: str(b.title, 120) || null,
       att: b.att ? String(b.att).slice(0, 200) : null, att_name: b.att_name ? String(b.att_name).slice(0, 120) : null, att_mime: b.att_mime ? String(b.att_mime).slice(0, 80) : null, fresh: bool(b.fresh, false) }; };
@@ -65,6 +65,7 @@ module.exports = function register(route) {
   // v2.50 «هدفع يوم 10»: customer service sets the day (empty = clear) · «ماتبعتليش تاني»: the list, add one by hand, bring one back
   route('POST', '/api/outreach/msgs/:id/promise', async ({ u, p, body }) => { csOk(u); return wrap(() => C2().setPromise(u, int(p.id), body.date ? String(body.date) : '', str(body.note, 300))); });
   route('POST', '/api/outreach/msgs/:id/stop', async ({ u, p }) => { csOk(u); return wrap(() => C2().stopAdd(u, int(p.id))); });
+  route('POST', '/api/outreach/msgs/:id/skip', async ({ u, p }) => { csOk(u); return wrap(() => C2().skipOne(u, int(p.id))); }); // v2.51 out of this campaign only
   route('GET', '/api/outreach/stops', async ({ u }) => { csOk(u); return C2().stopList(); });
   // v2.50.3 «🚪 مش مكمّلين» / «💳 بيقول دفع» (from his reply) and 🧪 test accounts
   route('GET', '/api/outreach/flags', async ({ u, q }) => { csOk(u); const k = ['gone', 'saypaid'].includes(q.kind) ? q.kind : 'gone'; return { rows: C2().flagList(k), counts: C2().flagCounts() }; });
@@ -91,7 +92,7 @@ module.exports = function register(route) {
   route('GET', '/api/outreach/:id/no-contact', async ({ u, p }) => { csOk(u); return OR.noContact(int(p.id)); }); // phones: customer service calls them
   route('POST', '/api/outreach/:id/status', async ({ u, p, body }) => { csOk(u); return wrap(() => OR.setStatus(int(p.id), body.status)); });
   route('PUT', '/api/outreach/settings', async ({ u, body }) => { admin(u);
-    if (body.daily !== undefined) { const n = int(body.daily); if (!(n >= 1 && n <= 200)) fail(400, 'العدد في اليوم من 1 لـ 200'); setS('out_daily', n); }
+    if (body.daily !== undefined) { const n = int(body.daily); if (!(n >= 1 && n <= 250)) fail(400, 'العدد في اليوم من 1 لـ 250'); setS('out_daily', n); } // v2.51 up to 250
     for (const k of ['from', 'to']) if (body[k] !== undefined) { if (!HM.test(body[k])) fail(400, 'المواعيد لازم HH:MM'); setS('out_' + k, body[k]); }
     if (body.gap_min !== undefined || body.gap_max !== undefined) { const a = int(body.gap_min), b = int(body.gap_max); if (!(a >= 20 && b >= a && b <= 1800)) fail(400, 'الفاصل بين الرسايل غلط (من 20 ثانية)'); setS('out_gap_min', a); setS('out_gap_max', b); }
     if (body.order !== undefined) { if (!['seq', 'rr'].includes(body.order)) fail(400, 'الترتيب: ورا بعض أو بالتناوب'); setS('out_order', body.order); } // v2.50.2
