@@ -343,3 +343,13 @@ details.msel>summary::after{content:' ▾';opacity:.6}
 details.msel .mselbox{position:absolute;z-index:30;inset-inline-start:0;top:100%;margin-top:4px;background:var(--card,#fff);border:1px solid var(--line,#ddd);border-radius:10px;padding:8px;max-height:320px;overflow:auto;min-width:220px;box-shadow:0 6px 20px rgba(0,0,0,.12)}
 details.msel .mselbox label{display:block;padding:4px 2px;white-space:nowrap;cursor:pointer}
 details.msel .mselbox .btn{margin-top:6px;width:100%}
+/* v2.51 رسم الاشتراكات والفلوس لكل دفعة (ألوان متراجعة بأداة الألوان: فاتح وغامق) */
+.vc{--c-sub:#2f86d6;--c-ok:#278f52;--c-tot:#bd8a10;--c-left:#d9476e;--c-grid:#0000000f;--c-axis:#00000026}
+body.dark .vc{--c-sub:#5aa6ec;--c-ok:#3fb871;--c-tot:#c4920c;--c-left:#f0627f;--c-grid:#ffffff10;--c-axis:#ffffff2e}
+.vc{position:relative;margin:8px 0 2px}.vc svg{display:block;width:100%;height:auto;overflow:visible}
+.vc .bs{fill:var(--c-sub)}.vc .bo{fill:var(--c-ok)}.vc .bt{fill:var(--c-tot)}.vc .bl{fill:var(--c-left)}
+.vc .gl{stroke:var(--c-grid);stroke-width:1}.vc .ax{stroke:var(--c-axis);stroke-width:1}
+.vc text{fill:var(--muted);font-size:11px;font-family:var(--f)}.vc .vl{fill:var(--ink);font-weight:600}
+.vc rect[data-tip]{cursor:pointer}.vc .hit{fill:transparent}
+.vc .lg{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:2px 0 4px}.vc .lg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:5px;vertical-align:-1px}
+.vtip{position:fixed;z-index:9999;pointer-events:none;background:var(--panel);color:var(--ink);border:1px solid var(--line);box-shadow:0 6px 20px #0003;border-radius:10px;padding:7px 10px;font-size:12.5px;line-height:1.7;max-width:260px}

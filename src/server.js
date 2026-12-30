@@ -929,7 +929,7 @@ route('GET', '/api/prompt', async ({ u, q }) => { need(u, 'admin'); return { tex
 route('GET', '/api/subs', async ({ u, q }) => { need(u, 'admin', 'cs', 'supervisor', 'coordinator'); const bid = int(q.batch); if (bid && !canBatch(u, bid)) fail(403, 'مش مسموح'); return all(`SELECT s.*, b.code FROM subs s JOIN batches b ON b.id=s.batch_id ${bid ? 'WHERE s.batch_id=?' : ''} ORDER BY s.day DESC, s.id DESC LIMIT 300`, ...(bid ? [bid] : [])); });
 // v2.47.3 each batch's modules with their subscribers from Nerdio (every day): now, a week / a month ago, against the module before
 route('GET', '/api/subs/modules', async ({ u }) => { need(u, 'admin', 'cs', 'supervisor', 'coordinator'); const ids = L.batchIds(u), NX = require('./nerdio');
-  return all('SELECT id, code, year, expected_subs FROM batches WHERE active=1 ORDER BY code').filter(b => !ids || ids.includes(b.id)).map(b => ({ id: b.id, code: b.code, year: b.year, expected: b.expected_subs || null, modules: NX.modSubs(b.id) })).filter(b => b.modules.length); });
+  return all('SELECT id, code, year, expected_subs FROM batches WHERE active=1 ORDER BY code').filter(b => !ids || ids.includes(b.id)).map(b => ({ id: b.id, code: b.code, year: b.year, expected: b.expected_subs || null, modules: NX.modSubs(b.id, Date.now(), { money: !!u.owner_id }) })).filter(b => b.modules.length); }); // v2.51 each module's money: the owner only
 route('POST', '/api/subs', async ({ u, body }) => {
   need(u, 'admin', 'cs');
   const rows = Array.isArray(body.rows) ? body.rows : [body], day = str(body.day, 10) || L.dayStr();

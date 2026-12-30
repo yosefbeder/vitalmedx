@@ -250,6 +250,6 @@ module.exports = function register(route) {
   route('POST', '/api/ac/gaps/mark', async ({ u, body }) => { staff(u); const b = canB(u, int(body.batch_id)); return wrap(() => AC.markGap(u, b.id, { gkey: String(body.key || '') }, String(body.mark || ''), body.note)); }); // v2.46.7
   route('GET', '/api/ac/gaps/marks', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return AC.gapMarks(b.id); });
   route('DELETE', '/api/ac/gaps/mark', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); AC.ensure(); run('DELETE FROM gap_marks WHERE batch_id=? AND gkey=?', b.id, String(q.key || '')); return { ok: true }; });
-  route('GET', '/api/ac/retention', async ({ u }) => { boss(u); const ids = L.batchIds(u) || all('SELECT id FROM batches WHERE active=1').map(x => x.id); return AC.retention(ids); });
+  route('GET', '/api/ac/retention', async ({ u }) => { boss(u); const ids = L.batchIds(u) || all('SELECT id FROM batches WHERE active=1').map(x => x.id); return AC.retention(ids, { money: !!u.owner_id }); }); // v2.51 the money in the chart: the owner only
   route('POST', '/api/ac/retention/:id/ideas', async ({ u, p: params }) => { boss(u); const b = canB(u, int(params.id)); return wrap(() => AC.retentionIdeas(b.id)); });
 };

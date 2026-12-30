@@ -451,7 +451,29 @@ async function replaceFile(lid, by = null) {
 function subsEnsure() { run('CREATE TABLE IF NOT EXISTS module_subs(module_id INTEGER PRIMARY KEY, course_id TEXT, subs INTEGER, paid INTEGER, free INTEGER, new_y INTEGER, overdue INTEGER, expired INTEGER, at INTEGER, error TEXT)');
   // v2.47.3 every day's number kept (a week ago, a month ago); started with the last numbers there are
   if (!one("SELECT 1 x FROM sqlite_master WHERE name='module_subs_day'")) { D.cur().exec('CREATE TABLE module_subs_day(module_id INTEGER NOT NULL, day TEXT NOT NULL, subs INTEGER, paid INTEGER, free INTEGER, PRIMARY KEY(module_id, day))');
-    try { const L = require('./logic'); for (const r of all('SELECT * FROM module_subs WHERE subs IS NOT NULL AND at IS NOT NULL')) run('INSERT OR IGNORE INTO module_subs_day(module_id,day,subs,paid,free) VALUES(?,?,?,?,?)', r.module_id, L.dayStr(r.at), r.subs, r.paid, r.free); } catch (e) { console.error('subs history', e.message); } } }
+    try { const L = require('./logic'); for (const r of all('SELECT * FROM module_subs WHERE subs IS NOT NULL AND at IS NOT NULL')) run('INSERT OR IGNORE INTO module_subs_day(module_id,day,subs,paid,free) VALUES(?,?,?,?,?)', r.module_id, L.dayStr(r.at), r.subs, r.paid, r.free); } catch (e) { console.error('subs history', e.message); } }
+  // v2.51 the money of each module (what it should bring / came / left / late, per currency), kept every day too
+  const k = D.aid(); if (!moneyCols.has(k)) { for (const t of ['module_subs', 'module_subs_day']) if (!one(`SELECT 1 x FROM pragma_table_info('${t}') WHERE name='money'`)) { D.cur().exec(`ALTER TABLE ${t} ADD COLUMN money TEXT`); if (t === 'module_subs') set('nx_subs_day', ''); /* read again today, so the money shows from the first day */ } moneyCols.add(k); } }
+const moneyCols = new Set();
+// v2.51 a module's money, from the same enrollments as its subscribers (free ones out): what its subscriptions should bring, what came,
+// what's left and how much of that is late — per currency, in cents. A bundle's money sits whole on every course of it, so each course
+// takes its share by its own price among the bundle's courses seen here (sh: bundle id → { course id → price }); evenly when no price
+function moneyOf(rows, sh = new Map(), t = Date.now()) { const O = require('./outreach'), out = {};
+  for (const e of rows || []) { const bp = e.bundlePurchase || {}; if (e.isFree || bp.isFree || e.forgivenAt || bp.forgivenAt) continue;
+    const tot = Number(e.totalAmountCent) || 0, pd = Number(e.amountPaidCent) || 0, rem = e.remainingAmountCent != null ? Math.max(0, Number(e.remainingAmountCent) || 0) : Math.max(0, tot - pd); if (!tot && !pd && !rem) continue;
+    const b = e.bundlePurchaseId || bp.id || null, cs = b ? sh.get(String(b)) : null, mine = cs && cs[e.courseId] != null ? cs[e.courseId] : null;
+    const all0 = cs ? Object.values(cs) : [], sum = all0.reduce((a, v) => a + (v || 0), 0), share = !cs ? 1 : all0.length < 2 ? (mine > 0 && tot > mine ? mine / tot : 1) /* only this course of it is linked here: its own price */ : sum > 0 && mine > 0 ? mine / sum : 1 / all0.length;
+    const xs = O.instOf(e).filter(i => i && !O.instPaid(i) && !/^(CANCEL|VOID|WAIVE|FORGIV)/i.test(String(i.status || ''))), per = b && xs.length ? rem / xs.length : 0;
+    const late = Math.min(rem, xs.filter(i => O.instLate(i, t)).reduce((a, i) => a + (b ? per : Number(i.amountCent) || 0), 0));
+    const cur = String(e.currency || (e.course && e.course.currency) || 'SAR').toUpperCase(), m = out[cur] || (out[cur] = { t: 0, p: 0, r: 0, l: 0, n: 0 });
+    m.t += tot * share; m.p += pd * share; m.r += rem * share; m.l += late * share; m.n++; }
+  for (const m of Object.values(out)) for (const f of ['t', 'p', 'r', 'l']) m[f] = Math.round(m[f]);
+  return out; }
+// v2.51 the bundles seen across the modules' enrollments: bundle id → { course id → its price } (for moneyOf's shares)
+function bundleShares(lists) { const sh = new Map();
+  for (const rows of lists) for (const e of rows || []) { const b = e.bundlePurchaseId || (e.bundlePurchase && e.bundlePurchase.id); if (!b || !e.courseId) continue;
+    const m = sh.get(String(b)) || {}; if (m[e.courseId] == null) m[e.courseId] = Number(e.course && e.course.priceCent) || 0; sh.set(String(b), m); }
+  return sh; }
 function subsOf(rows, t = Date.now()) { const L = require("./logic"), today0 = L.dayStart(t), y0 = today0 - 864e5, o = { subs: 0, paid: 0, free: 0, new_y: 0, overdue: 0, expired: 0 };
   for (const e of rows || []) { const bp = e.bundlePurchase || {}; if (e.isExpired || bp.isExpired) { o.expired++; continue; } o.subs++;
     const free = !!(e.isFree || bp.isFree || e.forgivenAt || bp.forgivenAt); if (free) o.free++; else o.paid++;
@@ -461,30 +483,43 @@ function subsOf(rows, t = Date.now()) { const L = require("./logic"), today0 = L
 async function subsSync({ force = false } = {}) { ensure(); subsEnsure(); const L = require('./logic'), day = L.dayStr();
   if (!force && setting('nx_subs_day') === day) return { skipped: true }; if (!NX().connected()) return { error: 'Nerdio مش متوصل' };
   if (!force && Date.now() - Number(setting('nx_subs_try') || 0) < 30 * 60e3) return { skipped: true }; set('nx_subs_try', String(Date.now())); // a failed day retries every 30 minutes at most
-  set('nx_subs_day', day); let n = 0;
+  set('nx_subs_day', day); let n = 0; const got = [];
   for (const m of all('SELECT m.id, m.nerdio_course_id c FROM modules m JOIN batches b ON b.id=m.batch_id WHERE b.active=1 AND m.nerdio_course_id IS NOT NULL')) {
     try { const rows = []; for (let pg = 1; pg <= 40; pg++) { const r = await NX().read('get:courses/[courseId]/enrollments', { courseId: m.c }, { page: String(pg), limit: '100' }); const d = (r && (r.data || (r.body && r.body.data))) || []; rows.push(...d);
         const meta = (r && (r.metadata || (r.body && r.body.metadata))) || {}; if (!d.length || pg >= (meta.totalPages || 1)) break; }
-      const o = subsOf(rows); run('INSERT INTO module_subs(module_id,course_id,subs,paid,free,new_y,overdue,expired,at,error) VALUES(?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(module_id) DO UPDATE SET course_id=excluded.course_id, subs=excluded.subs, paid=excluded.paid, free=excluded.free, new_y=excluded.new_y, overdue=excluded.overdue, expired=excluded.expired, at=excluded.at, error=NULL', m.id, m.c, o.subs, o.paid, o.free, o.new_y, o.overdue, o.expired, Date.now()); n++;
-      run('INSERT INTO module_subs_day(module_id,day,subs,paid,free) VALUES(?,?,?,?,?) ON CONFLICT(module_id,day) DO UPDATE SET subs=excluded.subs, paid=excluded.paid, free=excluded.free', m.id, day, o.subs, o.paid, o.free); } // v2.47.3 the day's number kept
+      got.push({ m, rows }); }
+    catch (e) { run('INSERT INTO module_subs(module_id,course_id,at,error) VALUES(?,?,?,?) ON CONFLICT(module_id) DO UPDATE SET error=excluded.error', m.id, m.c, Date.now(), String(e.message || e).slice(0, 200)); } }
+  // v2.51 written once every module is read: a bundle's money is shared among its courses (all of them must be seen first)
+  const sh = bundleShares(got.map(g => g.rows));
+  for (const { m, rows } of got) {
+    try { const o = subsOf(rows), mo = JSON.stringify(moneyOf(rows, sh)); run('INSERT INTO module_subs(module_id,course_id,subs,paid,free,new_y,overdue,expired,at,error,money) VALUES(?,?,?,?,?,?,?,?,?,NULL,?) ON CONFLICT(module_id) DO UPDATE SET course_id=excluded.course_id, subs=excluded.subs, paid=excluded.paid, free=excluded.free, new_y=excluded.new_y, overdue=excluded.overdue, expired=excluded.expired, at=excluded.at, error=NULL, money=excluded.money', m.id, m.c, o.subs, o.paid, o.free, o.new_y, o.overdue, o.expired, Date.now(), mo); n++;
+      run('INSERT INTO module_subs_day(module_id,day,subs,paid,free,money) VALUES(?,?,?,?,?,?) ON CONFLICT(module_id,day) DO UPDATE SET subs=excluded.subs, paid=excluded.paid, free=excluded.free, money=excluded.money', m.id, day, o.subs, o.paid, o.free, mo); } // v2.47.3 the day's number kept (v2.51 + its money)
     catch (e) { run('INSERT INTO module_subs(module_id,course_id,at,error) VALUES(?,?,?,?) ON CONFLICT(module_id) DO UPDATE SET error=excluded.error', m.id, m.c, Date.now(), String(e.message || e).slice(0, 200)); } }
   if (!n && !force) set('nx_subs_day', ''); /* v2.46.14 nothing came (the link was down): try again later today, not tomorrow */ return { ok: true, modules: n }; }
 function subsList() { subsEnsure(); return Object.fromEntries(all('SELECT * FROM module_subs').map(r => [r.module_id, r])); }
 // v2.47.3 «الاشتراكات» by module, from Nerdio every day (nobody types a number): each module of the batch in order — subscribers now
 // (paid / free), the change since a week and a month ago, and against the module before it
-function modSubs(bid, T = Date.now()) { subsEnsure(); const L = require('./logic'), today = L.dayStr(T), d7 = L.dayStr(T - 7 * 864e5), d28 = L.dayStr(T - 28 * 864e5), clean = t => require('./clean').cleanTitle(t || '');
+// v2.51 opts.money (the owner only): each module's money too — {cur, t: what it should bring, p: came, r: left, l: late, n} in its main currency
+//  (whole units), the money that came since a week ago, and the module before it's money
+const J0 = v => { try { return JSON.parse(v || 'null'); } catch { return null; } };
+function mainCur(mo) { const xs = Object.entries(mo || {}).filter(([, m]) => m && (m.t || m.p)); if (!xs.length) return null; const [cur, m] = xs.sort((a, b) => (b[1].t || 0) - (a[1].t || 0))[0];
+  return { cur, t: Math.round((m.t || 0) / 100), p: Math.round((m.p || 0) / 100), r: Math.round((m.r || 0) / 100), l: Math.round((m.l || 0) / 100), n: m.n || 0, more: xs.length > 1 ? xs.filter(([c]) => c !== cur).map(([c, x]) => ({ cur: c, t: Math.round((x.t || 0) / 100), p: Math.round((x.p || 0) / 100), r: Math.round((x.r || 0) / 100) })) : undefined }; }
+function modSubs(bid, T = Date.now(), opts = {}) { subsEnsure(); const L = require('./logic'), today = L.dayStr(T), d7 = L.dayStr(T - 7 * 864e5), d28 = L.dayStr(T - 28 * 864e5), clean = t => require('./clean').cleanTitle(t || '');
   const at = (mid, d) => { const r = one('SELECT subs FROM module_subs_day WHERE module_id=? AND day<=? AND subs IS NOT NULL ORDER BY day DESC LIMIT 1', mid, d); return r ? r.subs : null; };
+  const paidAt = (mid, d, cur) => { const r = one('SELECT money FROM module_subs_day WHERE module_id=? AND day<=? AND money IS NOT NULL ORDER BY day DESC LIMIT 1', mid, d), m = r && J0(r.money); return m && m[cur] ? Math.round((m[cur].p || 0) / 100) : null; };
   const out = [], DAY = 864e5, days = r => (r.start && r.end ? (Date.parse(r.end) - Date.parse(r.start)) / DAY : null);
   for (const m of all('SELECT id, name, code, status, start_date s, end_date e, nerdio_course_id c FROM modules WHERE batch_id=? AND nerdio_course_id IS NOT NULL AND COALESCE(nerdio_ok,1)=1 ORDER BY term, ord, id', bid)) {
     const x = one('SELECT * FROM module_subs WHERE module_id=? AND course_id=?', m.id, m.c), now = x && x.subs != null ? x.subs : null, w = now != null ? at(m.id, d7) : null, mo = now != null ? at(m.id, d28) : null;
     const state = m.status === 'done' || m.status === 'closed' || (m.e && m.e < today) ? 'done' : m.s && m.s > today ? 'soon' : 'running';
     out.push({ id: m.id, name: clean(m.name), code: m.code || null, start: m.s || null, end: m.e || null, state, now, paid: x ? x.paid : null, free: x ? x.free : null, new_y: x ? x.new_y : null, overdue: x ? x.overdue : null, at: x ? x.at : null, error: x && x.error ? x.error : null,
-      week: w != null ? now - w : null, month: mo != null ? now - mo : null, prev: null, vs_prev: null, vs_prev_pct: null }); }
+      week: w != null ? now - w : null, month: mo != null ? now - mo : null, prev: null, vs_prev: null, vs_prev_pct: null });
+    if (opts.money) { const r = out[out.length - 1], mm = x ? mainCur(J0(x.money)) : null; r.money = mm; if (mm) { const p7 = paidAt(m.id, d7, mm.cur); r.money.week = p7 != null ? mm.p - p7 : null; } } }
   // «the module before it»: the one that ended just before this one started (a week or two of overlap is fine) — never a module running
   // alongside it, nor a long track that runs all term (both need their dates; 4 months or less)
   for (const r of out) { const dr = days(r); if (r.now == null || dr == null || dr > 120) continue; const s0 = Date.parse(r.start);
     const p = out.filter(q => q !== r && q.now != null && days(q) != null && days(q) <= 120 && Date.parse(q.start) < s0 && q.end < r.end && Date.parse(q.end) <= s0 + 14 * DAY && Date.parse(q.end) >= s0 - 45 * DAY).sort((a, b) => b.start.localeCompare(a.start))[0];
-    if (p) { r.prev = { name: p.name, now: p.now }; r.vs_prev = r.now - p.now; r.vs_prev_pct = p.now > 0 ? Math.round((r.now / p.now - 1) * 100) : null; } }
+    if (p) { r.prev = { name: p.name, now: p.now }; r.vs_prev = r.now - p.now; r.vs_prev_pct = p.now > 0 ? Math.round((r.now / p.now - 1) * 100) : null;
+      if (opts.money && p.money) r.prev.money = { cur: p.money.cur, t: p.money.t, p: p.money.p, r: p.money.r }; } }
   return out; }
 // v2.47.3 Nerdio's own reminder before an installment is due (it sends it, not us): turned on once for every course linked to a module
 // that takes installments and has none set (3 days and a day before, «nx_remind_days»); a course that already has its days is left as is.
@@ -500,4 +535,4 @@ async function remindSync() { ensure(); if (setting('nx_remind_on') === '0' || !
     catch (e) { done[m.c] = { ok: 0, at: T, error: String(e.message || e).slice(0, 120) }; out.failed++; } }
   set('nx_remind', JSON.stringify(done)); return out; }
 
-module.exports = { nxFileOf, replaceFile, modSubs, remindSync, autoState, videoOnly, cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { moneyOf, bundleShares, mainCur, nxFileOf, replaceFile, modSubs, remindSync, autoState, videoOnly, cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
