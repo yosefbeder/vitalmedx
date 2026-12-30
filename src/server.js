@@ -1082,6 +1082,11 @@ route('POST', '/api/extra', async ({ u, body }) => { need(u, 'admin'); run('INSE
 /* deletes (admin) */
 route('DELETE', '/api/penalties/:id', async ({ u, p }) => { need(u, 'admin'); const x = one('SELECT settlement_id FROM penalties WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (x.settlement_id) fail(400, 'دخل في حساب اتقفل، امسح التقفيل الأول'); run('DELETE FROM penalties WHERE id=?', int(p.id)); return { ok: true }; });
 route('DELETE', '/api/bonuses/:id', async ({ u, p }) => { need(u, 'admin'); run('DELETE FROM bonuses WHERE id=? AND settlement_id IS NULL', int(p.id)); return { ok: true }; });
+// v2.51 «👥 تيمات الدكاترة»: the owner only (planning)
+route('GET', '/api/teams', async ({ u }) => require('./teams').list(u));
+route('POST', '/api/teams', async ({ u, body }) => require('./teams').create(u, body || {}));
+route('PATCH', '/api/teams/:id', async ({ u, p, body }) => require('./teams').save(u, int(p.id), body || {}));
+route('DELETE', '/api/teams/:id', async ({ u, p }) => require('./teams').remove(u, int(p.id)));
 // v2.51 «➕ مبلغ يدوي»: the supervisor / the academy's admin asks, the owner decides
 route('GET', '/api/manpay', async ({ u, q }) => require('./manpay').list(u, q && q.status ? String(q.status) : null));
 route('POST', '/api/manpay', async ({ u, body }) => require('./manpay').create(u, body || {}));
