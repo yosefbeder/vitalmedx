@@ -180,32 +180,61 @@ function cancel(u, jid) {
   drop(d, false); D.audit && D.audit(u.id, 'sv_cancel', { job: j.id }); return { ok: true, msg: 'اتلغت ومش هتروح للدكتور' };
 }
 
-/* ---------------- half an hour with no answer → the other supervisors too ---------------- */
+/* ---------------- v2.52 the approval chain (before the doctor gets the file) ----------------
+   the batch's follower first (the one who sent it, or the team's file goes to him) → the batch's supervisor has half an hour →
+   another follower (never the one before) has half an hour of followers' hours (9 AM – midnight; the clock stops outside) → a third… in turn
+   until someone approves. The supervisor (and the admin) can approve at any moment. A follower counts as late only after an hour of his hours.
+   Nobody is taken off: everyone asked before can still decide; the first decision wins. */
 const KINDS = ['svsend', 'nofile', 'clean'];
+const FOL_NEXT = 30 * 60e3, FOL_LATE = 60 * 60e3;
+const folMs = (a, b) => L.bizMs('coordinator', a, b);
 const titleOf = (j, d) => (j.kind === 'nofile' ? (d.d || {}).name : d.title) || (j.lfile_id ? (one('SELECT title FROM lfiles WHERE id=?', j.lfile_id) || {}).title : '') || '';
+// the next follower in turn (one queue per academy, so it goes round): not asked before, not the one who sent it
+function nextFollower(skip) {
+  const fs0 = all("SELECT id, tg_id, name FROM users WHERE role='coordinator' AND active=1 AND tg_id IS NOT NULL ORDER BY id").filter(x => !skip.has(Number(x.id)));
+  if (!fs0.length) return null; const last = Number(setting('sv_rot_last') || 0), x = fs0.find(f => f.id > last) || fs0[0];
+  run("INSERT INTO settings(key,value) VALUES('sv_rot_last',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(x.id)); return x;
+}
+async function sendTo(j, d2, to, head) { if (j.kind === 'svsend') return card(j, d2, to, head); if (j.kind === 'nofile') return AC()._nofileAsk(j, d2, to, head); return AC()._cleanAsk(j, to, head); }
+const logEsc = (kind, ref, j, coord, sup, what, T) => { try { require('./v250').ensure(); run('INSERT OR IGNORE INTO esc_log(kind,ref,batch_id,coord_id,sup_id,what,at,win_end,admin_at) VALUES(?,?,?,?,?,?,?,?,?)', kind, ref, j.batch_id, coord || null, sup || null, what, T, T, T); } catch (e) { console.error('sv esc log', e.message); } };
 let busy = false;
 async function escTick(T = Date.now()) {
   if (!on() || busy) return 0; busy = true; let n = 0;
   try { AC().ensure();
     const jobs = all(`SELECT * FROM ac_jobs WHERE status='pending' AND kind IN (${KINDS.map(() => '?').join(',')}) AND created_at>?`, ...KINDS, T - 14 * L.DAY);
-    // the first round after the update: what's already waiting is marked quietly (nobody hears about old things at once)
-    if (!setting('sv_esc_since')) { for (const j of jobs) { const d = parse(j); if (!d.esc_at) run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify({ ...d, esc_at: T, esc_quiet: 1 }), j.id); }
-      run("INSERT INTO settings(key,value) VALUES('sv_esc_since',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(T)); return 0; }
-    const W = waitMin() * 60e3;
+    // the first round after the update: what's already waiting starts the chain from now (nobody hears about old things at once)
+    const quiet = !setting('sv_chain_since'); if (quiet) run("INSERT INTO settings(key,value) VALUES('sv_chain_since',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(T));
     for (const j of jobs) {
-      const d = parse(j); if (d.esc_at || (j.kind === 'svsend' && (d.step === 'prep' || !d.asked_at))) continue;
-      if (T - (d.asked_at || j.created_at) < W) continue;
-      const first = AC().deciders(j.batch_id), told = new Set([...(d.told || []), ...first.map(x => x.id), d.by, ...(j.kind === 'clean' ? AC().followers(j.batch_id).map(x => x.id) : [])].filter(Boolean).map(Number)); // whoever sent it never approves it himself
-      let to = all("SELECT id, tg_id, name FROM users WHERE role='supervisor' AND active=1 AND tg_id IS NOT NULL ORDER BY id").filter(x => !told.has(Number(x.id)));
-      if (!to.length) to = all("SELECT id, tg_id, name FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL ORDER BY id").filter(x => !told.has(Number(x.id)));
-      const d2 = { ...d, esc_at: T, esc_to: to.map(x => x.id) };
+      const d = parse(j); if (j.kind === 'svsend' && (d.step === 'prep' || !d.asked_at)) continue;
+      const d2 = { ...d, told: [...(d.told || [])], esc_to: [...(d.esc_to || [])], fol_at: { ...(d.fol_at || {}) }, late: [...(d.late || [])] }, b = batch(j.batch_id) || {}, title = titleOf(j, d);
+      if (!d2.st) { // where the chain stands: the team's file asked of the follower first, otherwise the supervisor first; already sent to the other supervisors (before v2.52) = on to the followers
+        d2.st = d.esc_at ? 'fol' : j.kind === 'clean' && d.to === 'follower' ? 'fol1' : 'sup'; d2.st_at = quiet || d.esc_at ? T : (d.asked_at || j.created_at);
+        if (d2.st === 'fol1') for (const f of AC().followers(j.batch_id)) d2.fol_at[f.id] = d2.fol_at[f.id] || d2.st_at;
+        if (j.kind === 'svsend' && d.by && !d2.fol_at[d.by]) d2.fol_at[d.by] = -1; } // the one who sent it approved it by sending (never late, never asked again)
+      if (quiet) { d2.st_at = T; for (const k of Object.keys(d2.fol_at)) if (d2.fol_at[k] > 0) d2.fol_at[k] = T; }
+      const skip = new Set([...d2.told, ...d2.esc_to, d.by, ...Object.keys(d2.fol_at), ...(j.kind === 'clean' ? AC().followers(j.batch_id).map(x => x.id) : [])].filter(Boolean).map(Number)); // «another follower»: never the first one again
+      let to = [], head = '', step = null;
+      if (!quiet && d2.st === 'fol1' && folMs(d2.st_at, T) >= FOL_NEXT) { // the batch's follower didn't answer in half an hour → the supervisor
+        const late = Object.keys(d2.fol_at).filter(k => d2.fol_at[k] > 0).map(k => uname(Number(k))).filter(Boolean).join(' و') || 'متابع الدفعة';
+        to = AC().deciders(j.batch_id).filter(x => x.id && !d2.told.map(Number).includes(Number(x.id))); step = 'sup';
+        head = `⏰ ${late} عدّى عليه نص ساعة ومراجعش «${title}» (دفعة ${b.code || ''})، فوصلتلك. أول قرار هو اللي هيمشي.`;
+        if (!to.length) step = 'fol'; } // the supervisor had it already («both»): on to the next follower now
+      else if (!quiet && d2.st === 'sup' && T - d2.st_at >= waitMin() * 60e3) { // the supervisor's half an hour → another follower
+        const sups = AC().deciders(j.batch_id); logEsc('sv', j.id, j, d.by || b.coordinator_id, (sups[0] || {}).id || b.supervisor_id, `موافقة «${title}» قبل الدكتور`, T);
+        step = 'fol'; head = `⏰ ${sups.map(x => uname(x.id)).filter(Boolean).join(' و') || 'المشرف'} عدّى عليه ${waitMin()} دقيقة ومراجعش «${title}» (دفعة ${b.code || ''})، فوصلتلك. بصّ على الملف ووافق أو رجّعه، أول قرار هو اللي هيمشي.`; }
+      else if (!quiet && d2.st === 'fol' && folMs(d2.st_at, T) >= FOL_NEXT) { step = 'fol'; head = `⏰ «${title}» (دفعة ${b.code || ''}) لسه محدش راجعها قبل ما تروح للدكتور، فوصلتلك. بصّ على الملف ووافق أو رجّعه، أول قرار هو اللي هيمشي.`; }
+      if (step === 'fol' && !to.length) { const f = nextFollower(skip); if (f) { to = [f]; d2.fol_at[f.id] = T; d2.fol_n = (d2.fol_n || 0) + 1; }
+        else { to = all("SELECT id, tg_id, name FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL ORDER BY id").filter(x => !skip.has(Number(x.id))); step = 'end'; if (to.length) head = `⏰ «${title}» (دفعة ${b.code || ''}) لسه مستنية موافقة قبل الدكتور، ومفيش متابع تاني يتبعتله. وافق أو رجّعها.`; } }
+      // a follower counts as late after an hour of his hours (once each)
+      const lateNow = Object.keys(d2.fol_at).filter(k => d2.fol_at[k] > 0 && !d2.late.includes(Number(k)) && folMs(d2.fol_at[k], T) >= FOL_LATE);
+      if (!step && !lateNow.length && !quiet && d2.st) { if (d.st) continue; } // nothing new (the stage is written the first time)
+      if (step) { d2.st = step; d2.st_at = T; if (!d2.esc_at) d2.esc_at = T; d2.esc_to = [...new Set([...d2.esc_to, ...to.map(x => x.id).filter(Boolean)])]; d2.told = [...new Set([...d2.told, ...to.map(x => x.id).filter(Boolean)])]; delete d2.esc_quiet; }
+      for (const k of lateNow) d2.late.push(Number(k));
       if (!Number(run("UPDATE ac_jobs SET data=? WHERE id=? AND data=? AND status='pending'", JSON.stringify(d2), j.id, j.data).changes)) continue; // once
-      const late = first.map(x => uname(x.id)).filter(Boolean).join(' و') || 'المشرف', title = titleOf(j, d), b = batch(j.batch_id) || {};
-      try { require('./v250').ensure(); run('INSERT OR IGNORE INTO esc_log(kind,ref,batch_id,coord_id,sup_id,what,at,win_end,admin_at) VALUES(?,?,?,?,?,?,?,?,?)', 'sv', j.id, j.batch_id, d.by || b.coordinator_id || null, (first[0] || {}).id || b.supervisor_id || null, `موافقة «${title}» قبل الدكتور`, T, T, T); } catch (e) { console.error('sv esc log', e.message); }
-      D.audit && D.audit(null, 'sv_esc', { job: j.id, to: d2.esc_to });
+      lateNow.forEach(k => logEsc('svf', j.id * 100 + Math.min(99, Object.keys(d2.fol_at).indexOf(k)), j, Number(k), b.supervisor_id, `متابع اتأخر ساعة في موافقة «${title}» قبل الدكتور`, T));
+      if (step) D.audit && D.audit(null, 'sv_esc', { job: j.id, step, to: to.map(x => x.id) });
       if (!to.length) continue;
-      const head = `⏰ ${late} عدّى عليه ${waitMin()} دقيقة ومراجعش «${title}» (دفعة ${b.code || ''})، فوصلتلك. لو وافقت أو رجّعتها انت الأول، قرارك هو اللي هيمشي.`;
-      try { if (j.kind === 'svsend') await card(j, d2, to, head); else if (j.kind === 'nofile') await AC()._nofileAsk(j, d2, to, head); else await AC()._cleanAsk(j, to, head); n++; } catch (e) { console.error('sv esc', e.message); }
+      try { await sendTo(j, d2, to, head); n++; } catch (e) { console.error('sv esc', e.message); }
     }
   } finally { busy = false; }
   return n;

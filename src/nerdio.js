@@ -34,6 +34,10 @@ const cfg = () => ({ on: setting('nerdio_on') === '1', chan: setting('nerdio_cha
 // v2.39 may students download the PDFs we put on Nerdio? one switch per kind (lectures on, collections / question banks off by default)
 const DL_DEF = { lectures: '1', collections: '0', bank: '0' };
 const dlOn = kind => (setting('nerdio_dl_' + kind) ?? DL_DEF[kind]) === '1';
+const NOTES_WAIT = 6 * 3600e3;
+const notesOf = l => { if (!l || !l.notes_at) return []; try { return (JSON.parse(l.notes_files || '[]') || []).filter(x => x && x.f && x.k === 'pdf').slice(0, 5); } catch { return []; } };
+// v2.52 the doctor's notes came after the lecture went up: the same job runs again and adds only what's missing (nothing goes up twice)
+function notesLate(lid) { ensure(); const j = one('SELECT * FROM nerdio_jobs WHERE lecture_id=?', lid); if (!j) return false; if (j.status === 'sent') { let d = {}; try { d = JSON.parse(j.msg_ids || '{}') || {}; } catch { /* */ } d.notes_rerun = 1; run("UPDATE nerdio_jobs SET status='pending', tries=0, error=NULL, msg_ids=? WHERE id=?", JSON.stringify(d), j.id); } return true; }
 const ready4 = l => !!(l && l.video_file && l.video_ok_at && (l.no_q || l.q_ok_at));
 const noPhones = s => String(s || '').replace(/(?:\+?\d[\d\s-]{8,}\d)/g, '').trim();
 
@@ -168,6 +172,7 @@ async function pushMcp(j, l, p, fail, forceCourse) {
     const items = pts.length ? pts.map(x => [x.n === 1 ? 'video' : `video${x.n}`, 'VIDEO', `${p.title} - جزء ${x.n} من ${l.parts}`, () => NX().tgToFile(x.file_id, '.mp4'), 'video/mp4', `part${x.n}.mp4`]) : [['video', 'VIDEO', p.title, () => NX().tgToFile(l.video_file, '.mp4'), 'video/mp4', 'lecture.mp4']];
     const sumOk = p.has.summary && require('node:fs').existsSync(l.sum_path); // v2.46.14 our Notes go up (and become the quiz); the doctor's MCQ PDF only when there are no Notes
     if (p.has.questions && !sumOk) { const nt = require('./logic').notesOn() && (l.q_at || 0) >= Number(setting('notes_from') || 0); items.push(['questions', 'PDF', nt ? `Notes - ${p.title}` : `MCQ ${p.title}`, () => NX().tgToFile(l.q_file, '.pdf'), 'application/pdf', nt ? 'notes.pdf' : 'mcq.pdf']); } // v2.46.10 the doctor's notes
+    notesOf(l).forEach((f, i, a) => items.push([i ? `dnotes${i + 1}` : 'dnotes', 'PDF', `Doctor Notes - ${p.title}${a.length > 1 ? ` (${i + 1})` : ''}`, () => NX().tgToFile(f.f, '.pdf'), 'application/pdf', `notes${i ? i + 1 : ''}.pdf`])); // v2.52 the doctor's own notes (his choice)
     if (sumOk) items.push(['summary', 'PDF', p.guide ? `${p.gkind === 'questions' ? 'Lecture + Questions' : 'Lecture Guide'} - ${p.title}` : `Notes ${p.title}`, async () => l.sum_path, 'application/pdf', p.guide ? 'guide.pdf' : 'notes.pdf']);
     for (const [k, type, title, get, mime, fname] of items) {
       if (done[k] || have.has(`${type}:${title}`)) { done[k] = done[k] && done[k] !== 'exists' ? done[k] : haveId.get(`${type}:${title}`) || done[k] || 'exists'; continue; } // v2.46.14 its real id (the quiz is made from it)
@@ -276,6 +281,8 @@ async function push0(j, opts = {}) {
     if (n0 === 6) await require('./autocoord').tellAll(l.batch_id, `⛔ مسؤول رفع الملفات: «${l.name}» وقفت بعد 6 محاولات ومش هتتعاد لوحدها تاني (${msg}).\n${j._done && j._done.video ? 'الفيديو اترفع، والباقي (الملف / الكويز) لأ. ' : ''}بص عليها في نيرديو، وبعدين دوس «🔁 جرّب تاني» من صفحة المحاضرة أو «🔗 نيرديو».`).catch(() => null); // v2.46.24 a clear stop
     return false; };
   try { if (!opts.force && require('./guide').openFixes(l.id).length) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏸ مستنية تصليح غلطة في دليل المحاضرة', j.id); return false; } } catch { /* no guides */ }
+  // v2.52 the doctor pressed «📒 إضافة نوتس» and hasn't finished sending them: the lecture waits for them up to 6 hours after it was approved, then goes without (they go up after it when they come)
+  if (!opts.force && l.notes_want && !l.notes_at && Date.now() - (l.video_ok_at || 0) < NOTES_WAIT) { run("UPDATE nerdio_jobs SET status='pending', error=? WHERE id=?", '⏳ مستنية نوتس الدكتور (اختارها وهيبعتها)', j.id); return false; }
   const p = payload(l);
   if (!p.module) return fail('المحاضرة مش متسجلة على موديول');
   if (!p.subject) return fail('المحاضرة مالهاش مادة');
@@ -300,8 +307,9 @@ async function push0(j, opts = {}) {
   }
   Object.assign(p, payload(l));
   run("UPDATE nerdio_jobs SET status='working', payload=? WHERE id=?", JSON.stringify(p), j.id);
+  const nOnly = (() => { try { return !!(JSON.parse(j.msg_ids || '{}') || {}).notes_rerun; } catch { return false; } })(); // v2.52 only the doctor's late notes are added: no second «اترفعت»
   if (c.mcp) { if (!(await pushMcp(j, l, p, fail))) return false; run("UPDATE nerdio_jobs SET status='sent', sent_at=?, error=? WHERE id=?", Date.now(), j._done && j._done.video_skipped ? '⚠️ ' + j._done.video_skipped : null, j.id); D.audit && D.audit(null, 'nerdio_push', { lecture: l.id, via: 'mcp' });
-    if (!(j._done && j._done.video_skipped)) { run('UPDATE lectures SET uploaded_at=COALESCE(uploaded_at,?), up_dash=1, up_chan=1 WHERE id=?', Date.now(), l.id); await tellPlaced(l, j._done).catch(e => console.error('nx placed', e.message)); } // v2.46.15 up on Nerdio = «اترفعت» (no Telegram channel any more) + the follower sees exactly where
+    if (!(j._done && j._done.video_skipped)) { run('UPDATE lectures SET uploaded_at=COALESCE(uploaded_at,?), up_dash=1, up_chan=1 WHERE id=?', Date.now(), l.id); if (nOnly) { const d1 = one('SELECT msg_ids FROM nerdio_jobs WHERE id=?', j.id); let d = {}; try { d = JSON.parse((d1 || {}).msg_ids || '{}') || {}; } catch { /* */ } delete d.notes_rerun; run('UPDATE nerdio_jobs SET msg_ids=? WHERE id=?', JSON.stringify(d), j.id); await require('./autocoord').tell(l.batch_id, `📒 نوتس الدكتور اترفعت على نيرديو جنب «${l.name}» ✓`).catch(() => null); } else await tellPlaced(l, j._done).catch(e => console.error('nx placed', e.message)); } // v2.46.15 up on Nerdio = «اترفعت» (no Telegram channel any more) + the follower sees exactly where
     return true; }
   const ids = [];
   if (c.chan) {
@@ -536,4 +544,4 @@ async function remindSync() { ensure(); if (setting('nx_remind_on') === '0' || !
     catch (e) { done[m.c] = { ok: 0, at: T, error: String(e.message || e).slice(0, 120) }; out.failed++; } }
   set('nx_remind', JSON.stringify(done)); return out; }
 
-module.exports = { moneyOf, bundleShares, mainCur, nxFileOf, replaceFile, modSubs, remindSync, autoState, videoOnly, cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };
+module.exports = { notesLate, notesOf, moneyOf, bundleShares, mainCur, nxFileOf, replaceFile, modSubs, remindSync, autoState, videoOnly, cleanEmpty, linkAlert, subsSync, subsOf, subsList, subsEnsure, quizQs, quizFor, hide, copyInto, unhide, courseFor, onWaitCb, cachedSheet, sheet, sheetText, uploadPdf, dlOn, DL_DEF, requeueSkippedVideos, bigFiles, suggest, link, reject, unlink, syncModule, syncAll, courseList, startTest, testUpload, ensure, cfg, payload, queue, push, onApproved, tick, overview, configure, mapModule, mapSubject, retry, sendNow, caption };

@@ -15,7 +15,8 @@ const W = /^(POST|PUT|PATCH|DELETE)$/;
 const ADMIN_OFF = [
   [null, /^\/api\/settings(\/|$)/], [null, /^\/api\/(work-hub|visibility|bots|backup|sandbox|reset|server|slow|audit|claude|prompt|impersonate|tgu|tgfolder|tg-account|weekly-summary|daily-report|mcp|overseer|academies|unibank|ncare|teams)(\/|$)/],
   [null, /^\/api\/ai\/(config|test|log|waiting|spend|prices|guide-costs)(\/|$)/], [W, /^\/api\/ai(\/|$)/],
-  [null, /^\/api\/(finance|settlements|bonuses|extra|transfers|money-month|rankings|score-extra|uni-rank|coord-points|price-issues|monthly-report)(\/|$)/],
+  // v2.52 the doctors' and the team's money (accounts, settlements, transfers, bonuses, extra, the monthly sheet) is the academy's admin's too: he pays them
+  [null, /^\/api\/(money-month|rankings|score-extra|uni-rank|coord-points|price-issues)(\/|$)/],
   [W, /^\/api\/(perf-bonus|work-settings|fb-settings|ld-settings|task-defs\/seed|prompt)(\/|$)/],
   [null, /^\/api\/ac\/config$/], [W, /^\/api\/nerdio$/], [null, /^\/api\/nerdio\/(test|test-upload|oauth\/start|disconnect|subjects)$/],
   [null, /^\/api\/csbot(\/|$)/], [null, /^\/api\/bank(\/|$)/],
@@ -33,10 +34,10 @@ function guard(u, method, path) {
   return null;
 }
 // what the dashboard hides (its menu tabs / page parts) for this person
-const ACAD_TABS = ['cmpwait', 'ranking', 'prices', 'customers', 'studmsg', 'nxlog', 'subs', 'retention', 'finance', 'insights', 'work', 'auto', 'rules', 'general', 'perm', 'guide', 'bots', 'ldset', 'ai', 'system', 'audit', 'ncare', 'overseer', 'claude', 'unibank', 'bank', 'academies', 'teams'];
+const ACAD_TABS = ['cmpwait', 'ranking', 'prices', 'customers', 'studmsg', 'nxlog', 'subs', 'retention', 'insights', 'work', 'auto', 'rules', 'general', 'perm', 'guide', 'bots', 'ldset', 'ai', 'system', 'audit', 'ncare', 'overseer', 'claude', 'unibank', 'bank', 'academies', 'teams'];
 const FEAT_TABS = ['customers', 'studmsg', 'nxlog', 'subs', 'retention'];
 function tabsOff(u) { if (!u || isOwner(u)) return []; if (acad(u)) return ACAD_TABS; return feats() ? [] : FEAT_TABS; }
 // the «فريق المتابعة» parts and pages hidden the old way (ME.hide)
-function hideMore(u) { if (!u || isOwner(u)) return []; const off = acad(u) ? ['ac_subs', 'ac_rules', 'ac_wset', 'nav_customers', 'nav_studmsg', 'nav_nxlog', 'nav_subs', 'nav_insights', 'nav_ranking', 'nav_finance', 'nav_audit', 'nav_workhub']
+function hideMore(u) { if (!u || isOwner(u)) return []; const off = acad(u) ? ['ac_subs', 'ac_rules', 'ac_wset', 'nav_customers', 'nav_studmsg', 'nav_nxlog', 'nav_subs', 'nav_insights', 'nav_ranking', 'nav_audit', 'nav_workhub']
   : !feats() ? ['ac_subs', 'nav_customers', 'nav_studmsg', 'nav_nxlog', 'nav_subs'] : []; return off; }
 module.exports = { isOwner, acad, feats, guard, tabsOff, hideMore, ADMIN_OFF, FEAT_OFF };

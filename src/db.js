@@ -9,7 +9,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'vitalmedx.db'); // academy #1 keeps the original file
 
 const DEFAULTS = {
-  notes_on: process.env.VMX_NOTES === '0' ? '0' : '1', notes_self: '0', // v2.46.10 the notes replace the doctors' questions file · may a doctor say «مفيش نوتس» himself (off by default)
+  notes_on: process.env.VMX_NOTES === '1' ? '1' : '0', notes_self: '0', // v2.46.10 the notes replaced the questions file · v2.52 back to the questions file; the notes are the doctor's choice (a button)
   cmp_review_by: 'both', // v2.46.7 the compare decisions go to the follower and the supervisor (either decides)
   deadline_hours: '24', remind_hours: '6', upload_minutes: '30', coord_reply_minutes: '60', cs_reply_minutes: '30',
   exam_alert_days: '10', report_time: '23:00', backup_time: '03:00', repeat_ratio: '0.5', brand: 'VitalMedX',
@@ -187,6 +187,19 @@ addCol('subjects', 'merged_into', 'INTEGER'); // v2.47 two names for the same su
 addCol('batches', 'batch_no', 'TEXT'); // v2.47 the batch's number in the public channels (KF226, UQ47…): the start of every student's code
 // v2.46.12 faster pages: indexes on what every page filters by (made once, cheap)
 for (const x of ['lec_sent ON lectures(sent_at)', 'lec_bsent ON lectures(batch_id, sent_at)', 'tk_st ON tickets(status, batch_id)', 'tk_batch ON tickets(batch_id, created_at)', 'lf_recv ON lfiles(received_at)', 'audit_user ON audit(user_id, at)', 'pl_lec ON price_log(lecture_id)']) { try { db.exec('CREATE INDEX IF NOT EXISTS ' + x); } catch { /* the table is made later */ } }
+// v2.52 the doctor's second file is the questions file again: a lecture whose file came with the questions under it (the guide made them) needs none;
+//   «تنظيف بس» and a lecture sent by hand → the doctor sends the questions file unless the sender pressed «إعفاء». The notes are optional (the doctor's button).
+for (const [c, d] of [['notes_want', 'INTEGER'], ['notes_files', 'TEXT'], ['notes_at', 'INTEGER'], ['notes_sent', 'INTEGER']]) addCol('lectures', c, d);
+addCol('bot_pending', 'mime', 'TEXT');
+if (!db.prepare("SELECT 1 FROM settings WHERE key='v252_notes'").get()) { const T = Date.now(); let n = 0;
+  try { db.prepare("INSERT INTO settings(key,value) VALUES('notes_on','0') ON CONFLICT(key) DO UPDATE SET value='0'").run();
+    // open lectures still waiting for «النوتس» whose file has the guide's questions under it: nothing more is asked (the questions are there)
+    const hasG = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guides'").get();
+    if (hasG) for (const l of db.prepare("SELECT l.id, g.json FROM lectures l JOIN guides g ON g.id=l.guide_id WHERE l.no_q=0 AND l.q_at IS NULL AND l.settlement_id IS NULL AND l.uploaded_at IS NULL").all()) {
+      let q = 0; try { q = (JSON.parse(l.json || '{}').mcqs || []).length; } catch { /* */ }
+      if (q) { db.prepare("UPDATE lectures SET no_q=1, q_at=sent_at, q_ok_at=?, no_notes_why='أسئلتها في الدليل تحت السلايدات (v2.52)' WHERE id=?").run(T, l.id); n++; } }
+  } catch (e) { console.error('v252 notes', e.message); }
+  db.prepare("INSERT INTO settings(key,value) VALUES('v252_notes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(n)); }
 }
 const vmCode = () => 'VM-' + Array.from(require('node:crypto').randomBytes(5), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
 

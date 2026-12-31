@@ -70,13 +70,16 @@ function lectureState(l) {
   return l.uploaded_at ? 'done' : 'upload';
 }
 /* ---- v2.16 مواعيد العمل والمهلات: one simple table per job (+ per person). Lateness only counts inside working hours. ---- */
-const TDEF = { coordinator: { start: '10:00', end: '24:00', q: 120, file: 30 }, supervisor: { start: '10:00', end: '24:00', q: 150, file: 60, review: 120 }, cs: { start: '00:00', end: '24:00', q: 30 } };
+const TDEF = { coordinator: { start: '09:00', end: '24:00', q: 120, file: 30 }, supervisor: { start: '10:00', end: '24:00', q: 150, file: 60, review: 120 }, cs: { start: '00:00', end: '24:00', q: 30 } };
 const jset = (k, d) => { try { return JSON.parse(setting(k) || '') || d; } catch { return d; } };
 function timing(role, uid) {
   const base = { ...TDEF[role], ...((jset('timing', {}) || {})[role] || {}) };
   if (role === 'cs' && !(jset('timing', {}).cs || {}).q && setting('cs_reply_minutes')) base.q = num('cs_reply_minutes');
-  return uid ? { ...base, ...((jset('timing_users', {}) || {})[uid] || {}) } : base;
+  const r = uid ? { ...base, ...((jset('timing_users', {}) || {})[uid] || {}) } : base;
+  if (role === 'coordinator' && setting('fol_fixed') !== '0') { r.start = FOL_H[0]; r.end = FOL_H[1]; } // v2.52 the followers' hours are the same in every academy: 9 AM to midnight (their clocks stop outside)
+  return r;
 }
+const FOL_H = ['09:00', '24:00'];
 const hmMin = v => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || '')); return m ? Math.min(1440, Number(m[1]) * 60 + Number(m[2])) : 0; };
 // working milliseconds between a and b for this job/person
 function bizMs(role, a, b, uid) {

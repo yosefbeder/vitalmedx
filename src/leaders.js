@@ -753,8 +753,14 @@ async function aiSearch(u, { batch_id, module_id, q }) {
 async function aiCompare(u, f) { if (!canAct(u, f) && !['cs'].includes(u.role)) throw Object.assign(new Error('مش مسموح'), { status: 403 }); const p = similar(f, 0.05).slice(0, 50); return aiMatch(f.title, `${subjLabel(f) || ''} ${TYPES[f.type] || ''}`.trim(), p); }
 
 // a lecture was created: link it to a waiting leader file with the same name (the coordinator just sent it to the doctor)
+// v2.52 never when the lecture came from a file (it's linked already), never across subjects, never «Lecture 3» to «Lecture 6» (the week «W4» made them look alike)
+const lecNo = t => { const m = /(?:^|[^a-z])(?:lecture|lect|lec|lab|l)\s*(\d{1,3})(?!\d)/i.exec(L.toEn(String(t || '')).replace(/[_|#\-]+/g, ' ')); return m ? Number(m[1]) : null; };
 function onLecture(l) {
-  try { ensure(); const c = all("SELECT * FROM lfiles WHERE batch_id=? AND status IN ('new','sup') AND received_at>? ", l.batch_id, Date.now() - 21 * L.DAY).map(f => ({ f, s: similarity(f.title, l.name) + (f.subject_id && f.subject_id === l.subject_id ? 0.05 : 0) })).filter(x => x.s >= 0.62).sort((a, b) => b.s - a.s)[0];
+  try { ensure(); if (!l || one('SELECT 1 x FROM lfiles WHERE lecture_id=?', l.id)) return;
+    const ln = lecNo(l.name);
+    const c = all("SELECT * FROM lfiles WHERE batch_id=? AND status IN ('new','sup') AND received_at>? ", l.batch_id, Date.now() - 21 * L.DAY)
+      .filter(f => !(f.subject_id && l.subject_id && f.subject_id !== l.subject_id) && !(ln != null && lecNo(f.title) != null && lecNo(f.title) !== ln) && !(f.type && l.type && f.type !== 'unknown' && f.type !== l.type && l.type !== 'revision'))
+      .map(f => ({ f, s: similarity(f.title, l.name) + (f.subject_id && f.subject_id === l.subject_id ? 0.05 : 0) })).filter(x => x.s >= 0.62).sort((a, b) => b.s - a.s)[0];
     if (c) run("UPDATE lfiles SET status='doctor', doc_at=COALESCE(doc_at,?), doc_by=COALESCE(doc_by,?), lecture_id=? WHERE id=?", l.sent_at || Date.now(), l.created_by || l.coordinator_id || null, l.id, c.f.id); } catch (e) { console.error('leaders onLecture', e.message); }
 }
 

@@ -38,15 +38,30 @@ const money = (c, cur) => (c ? `${Math.round(c / 100)} ${cur === 'SAR' ? 'ريا
 /* ---------------- who: students from Nerdio ---------------- */
 async function students() { // every student of this academy's Nerdio account, with what Nerdio knows about their money
   const NX = require('./nerdiomcp'); if (!NX.connected()) throw err('نيرديو مش مربوط للأكاديمية دي');
-  const out = []; for (let page = 1; page <= 60; page++) {
+  const raw = []; let au = null; for (let page = 1; page <= 60; page++) {
     const b = await NX.read('get:users', null, { page: String(page), limit: '100', role: 'student' }); const us = (b && b.users) || [];
-    const au = require('./v244').authorOf(us.concat(out.length ? [] : us)); // v2.44 only this academy's own courses count
-    for (const u of us) { if (u.deletedAt) continue;
-      out.push(studentOf(u, au)); }
+    if (!au) au = require('./v244').authorOf(us); // v2.44 only this academy's own courses count
+    for (const u of us) if (!u.deletedAt) raw.push(u);
     const pg = b && b.pagination; if (!pg || page >= pg.totalPages || !us.length) break;
   }
-  return out;
+  await bundleAmounts(raw).catch(e => console.error('bundle amounts', e.message)); // v2.52 each bundle installment's own amount
+  return raw.map(u => studentOf(u, au));
 }
+/* v2.52 a bundle's installments in the student's own record carry no amount (it used to be what's left ÷ how many are left, which is wrong when
+   they differ): the bundle's purchases list has each installment's amount. Read once in a while; anything missing → the old split. */
+const BAM = new Map(); let bamAt = 0;
+async function bundleAmounts(users) {
+  if (Date.now() - bamAt < 30 * 60e3 && BAM.size) return; const NX = require('./nerdiomcp'), ids = new Set();
+  for (const u of users) for (const e of u.enrollments || []) { const bp = e.bundlePurchase || {}, bid = bp.bundleId || (bp.bundle && bp.bundle.id) || e.bundleId || null; if (e.bundlePurchaseId && bid) ids.add(bid); }
+  if (!ids.size) return; const next = new Map();
+  for (const bid of [...ids].slice(0, 40)) {
+    for (let page = 1; page <= 10; page++) { let b = null; try { b = await NX.read('get:bundles/[id]/purchases', { id: bid }, { page: String(page), limit: '100' }); } catch { break; }
+      const ps = (b && (b.purchases || b.items || b.data || (Array.isArray(b) ? b : []))) || []; if (!ps.length) break;
+      for (const p of ps) { const xs = (p.installments || []).map(i => ({ id: i.id || null, d: dueOf(i), a: Number(i.amountCent) || 0 })).filter(x => x.a > 0); if (p.id && xs.length) next.set(String(p.id), xs); }
+      const pg = b && b.pagination; if (!pg || page >= (pg.totalPages || 1) || ps.length < 100) break; } }
+  if (next.size) { BAM.clear(); for (const [k, v] of next) BAM.set(k, v); } bamAt = Date.now();
+}
+const bundleAmt = (e, i) => { const xs = BAM.get(String(e.bundlePurchaseId || (e.bundlePurchase || {}).id || '')); if (!xs) return 0; const d = dueOf(i), x = xs.find(y => (i.id && y.id === i.id) || (d && y.d && Math.abs(y.d - d) < 36e5 * 12)); return x ? x.a : 0; };
 // one Nerdio user → what we need about his money (also used by the CS staff bot)
 const dueOf = i => Date.parse(i.dueDate || i.dueAt || i.date || '') || null;
 // v2.47.2 Nerdio leaves an installment's status empty: late = its day is over and it isn't paid (its payment confirmed); «OVERDUE» if it says so.
@@ -63,7 +78,7 @@ function firstAt(e) { const ps = (e.payments || []).filter(p => p && p.createdAt
 function unpaidOf(e, T = Date.now()) {
   const xs = instOf(e).filter(i => i && !instPaid(i) && !/^(CANCEL|VOID|WAIVE|FORGIV)/i.test(String(i.status || '')) && dueOf(i)), bundle = !!(e.bundlePurchase || e.bundlePurchaseId);
   const per = bundle && xs.length ? Math.round((e.remainingAmountCent || 0) / xs.length) : 0;
-  return xs.map(i => ({ d: dueOf(i), a: bundle ? per : (i.amountCent || 0), late: instLate(i, T) }));
+  return xs.map(i => ({ d: dueOf(i), a: bundle ? (Number(i.amountCent) > 0 ? Number(i.amountCent) : bundleAmt(e, i) || per) : (i.amountCent || 0), late: instLate(i, T) })); // v2.52 a bundle installment's own amount when Nerdio has it
 }
 // v2.50 his paid installments: the day each was due and the day it was paid (the installment's payment, found among the enrollment's payments)
 function paidHist(e) {
@@ -73,7 +88,7 @@ function paidHist(e) {
 function studentOf(u, author) {
   if (author) u = { ...u, enrollments: (u.enrollments || []).filter(e => !e.course || !e.course.author || !e.course.author.id || e.course.author.id === author) }; // v2.44 another author's course never counts
   const T = Date.now(), lateOf = e => (freeOf(e) ? [] : instOf(e).filter(i => instLate(i, T)));
-  const enr = (u.enrollments || []).map(e => ({ id: e.id, course: e.courseId, title: (e.course || {}).title || '', paid: e.amountPaidCent || 0, total: e.totalAmountCent || 0, free: !!e.isFree || !!e.forgivenAt || !!(e.bundlePurchase && e.bundlePurchase.isFree), remaining: e.remainingAmountCent || 0, expired: !!(e.isExpired || (e.bundlePurchase && e.bundlePurchase.isExpired)), exp_at: Date.parse(e.expiredAt || (e.bundlePurchase && e.bundlePurchase.expiredAt) || '') || null, /* v2.50.2 ⏸ when his subscription was stopped */
+  const enr = (u.enrollments || []).map(e => ({ id: e.id, course: e.courseId, title: (e.course || {}).title || '', paid: e.amountPaidCent || 0, total: e.totalAmountCent || 0, free: !!e.isFree || !!e.forgivenAt || !!(e.bundlePurchase && (e.bundlePurchase.isFree || e.bundlePurchase.forgivenAt)), prog: e.progress && e.progress.completed != null ? Number(e.progress.completed) || 0 : null, ptot: e.progress && e.progress.total != null ? Number(e.progress.total) || 0 : null, /* v2.52 a forgiven bundle is free too · how much of the module he opened */ remaining: e.remainingAmountCent || 0, expired: !!(e.isExpired || (e.bundlePurchase && e.bundlePurchase.isExpired)), exp_at: Date.parse(e.expiredAt || (e.bundlePurchase && e.bundlePurchase.expiredAt) || '') || null, /* v2.50.2 ⏸ when his subscription was stopped */
     overdue: lateOf(e).length > 0, odn: lateOf(e).length, since: Math.min(...lateOf(e).map(dueOf).filter(Boolean), Infinity),
     bundle: e.bundlePurchaseId || null, at: Date.parse(e.createdAt || e.enrolledAt || '') || firstAt(e), lp: lastPaid(e), cur: e.currency || null, ins: freeOf(e) ? [] : unpaidOf(e, T), hist: freeOf(e) ? [] : paidHist(e), // v2.50 how he paid before (🟢 / 🟡 / 🔴) // v2.50 each unpaid installment (its day + amount) for «حملات التحصيل»
     // v2.47.3 each confirmed payment (its own currency, and Nerdio's EGP) — «🏛 بنك الجامعات» without a sheet
@@ -164,12 +179,14 @@ const KIND_L = { overdue: 'الأقساط المتأخرة', winback: 'ما جد
 const gapDays = kind => kind === 'winback' ? Math.max(14, Number(setting('out_wb_days') || 14)) : kind === 'overdue' ? Math.max(1, Number(setting('out_od_days') || 3)) : 1; // v2.50 «تحصيل» / «اشتراكات»: not twice the same day
 const recent = kind => new Set(all("SELECT student FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE c.kind=? AND (m.sent_at>? OR (m.status='queued' AND c.status IN ('running','paused')))", kind, Date.now() - gapDays(kind) * 86400e3).map(x => x.student));
 async function preview(kind, f = {}) {
-  ensure(); const C2 = require('./camp250'); C2.ensure(); const ch = C2.chOf(f), stops = C2.stopSet(), gone = ['collect', 'overdue'].includes(kind) ? C2.goneSet() : new Set(), aud = (await audience(kind, f)).filter(s => !stops.has(String(s.id)) && !gone.has(String(s.id))), reach = aud.filter(s => C2.reachable(s, ch)), r = rng(Date.now());
+  ensure(); const C2 = require('./camp250'); C2.ensure(); const exR = {}, stopped = []; f = { ...f, _ex: exR, _stopped: stopped }; // v2.52 who is out and why, before anything goes
+  const ch = C2.chOf(f), stops = C2.stopSet(), gone = ['collect', 'overdue'].includes(kind) ? C2.goneSet() : new Set(), aud = (await audience(kind, f)).filter(s => !stops.has(String(s.id)) && !gone.has(String(s.id))), reach = aud.filter(s => C2.reachable(s, ch)), r = rng(Date.now());
   const dup = recent(kind);
   const fresh = reach.filter(s => !dup.has(s.id));
   const ov = C2.overview(kind, aud, f, dup); // v2.50 the whole picture first: how many, the money we aim at, what they owe in all, per batch, every student
   return { kind, label: KIND_L[kind], gap_days: gapDays(kind), total: aud.length, reachable: reach.length, no_contact: aud.length - reach.length, recent: reach.length - fresh.length, will_send: fresh.length, channels: ch,
-    sample: fresh.slice(0, 3).map(s => compose(kind, { name: s.name, info: JSON.stringify(s.info) }, { message: f.message, offer: cfg().offer }, r)), names: fresh.slice(0, 30).map(s => s.name), ...ov };
+    sample: fresh.slice(0, 3).map(s => compose(kind, { name: s.name, info: JSON.stringify(s.info) }, { message: f.message, offer: cfg().offer }, r)), names: fresh.slice(0, 30).map(s => s.name), ...ov,
+    excluded: Object.values(exR).sort((a, b) => b.n - a.n), stopped: stopped.sort((a, b) => b.days - a.days).slice(0, 300), stopped_msg: kind === 'collect' ? 'أهلًا يا دكتور، معاك خدمة عملاء الأكاديمية 🌷 كنا عايزين نطمن عليك: لسه مكمّل معانا في المديول؟ لو فيه أي حاجة مضايقاك أو محتاج نرتب القسط بطريقة تناسبك قولنا.' : null };
 }
 async function create(u, kind, f = {}) {
   ensure(); const C2 = require('./camp250'); C2.ensure(); const ch = C2.chOf(f);
@@ -183,8 +200,45 @@ async function create(u, kind, f = {}) {
   let n = 0, nc = 0, tgt = 0, owed = 0, cur = null; for (const s of aud) { if (dup.has(s.id)) continue; const reach = C2.reachable(s, ch); if (!reach) nc++; const i = s.info || {}; cur = cur || i.cur || null; if (reach) { tgt += i.target || 0; owed += i.owed || 0; }
     run('INSERT INTO out_msgs(camp_id,student,name,username,phone,info,status,to_user,to_name,target,owed,batch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', id, s.id, s.name || null, s.username || null, s.phone || null, JSON.stringify(i), reach ? 'queued' : 'no_tg', s.tg_link || null, s.tg_label || null, i.target || 0, i.owed || 0, i.batch || null); n++; }
   run('UPDATE out_camps SET target=?, owed=?, cur=? WHERE id=?', tgt, owed, cur, id);
+  if (kind === 'subs') { const pr = { g: 0, y: 0, r: 0 }; for (const s of aud) if (!dup.has(s.id) && C2.reachable(s, ch) && s.info && s.info.pred) pr[s.info.pred.k]++; run('UPDATE out_camps SET aim=? WHERE id=?', f.aim != null ? f.aim : C2.aimOf(pr), id); } // v2.52 the number of subscriptions aimed at
   D.audit && u && D.audit(u.id, 'outreach_create', { id, kind, n, channels: ch.join(','), start_at: start });
   return { id, queued: n - nc, no_contact: nc, start_at: start };
+}
+// v2.52 «✏️ تعديل»: a campaign's name always; while it isn't cancelled, its channels, its message and its follow-up (they apply to whoever
+//   didn't get them yet: what went already stays as it went), and for «اشتراكات» the number aimed at.
+async function edit(u, id, b = {}) {
+  ensure(); const C2 = require('./camp250'); C2.ensure(); const c = one('SELECT * FROM out_camps WHERE id=?', id); if (!c) throw err('الحملة مش موجودة', 404);
+  const sets = [], args = [], did = [];
+  if (b.title !== undefined) { const t = String(b.title || '').trim().slice(0, 100); if (t.length < 2) throw err('اكتب اسم الحملة'); if (t !== c.title) { sets.push('title=?'); args.push(t); did.push('الاسم'); } }
+  const more = ['channels', 'message', 'followup', 'fu_on', 'aim'].some(k => b[k] !== undefined);
+  if (more && c.status === 'cancelled') throw err('الحملة اتلغت: تقدر تغيّر اسمها بس');
+  let ch = null;
+  if (b.channels !== undefined) {
+    ch = (Array.isArray(b.channels) ? b.channels : String(b.channels || '').split(',')).map(String).filter(x => ['tg', 'nx'].includes(x)); ch = [...new Set(ch)];
+    if (!ch.length) throw err('اختار قناة واحدة على الأقل (تليجرام أو شات نيرديو)');
+    const was = String(c.channels || 'tg').split(',').filter(Boolean).sort().join(','); if (ch.slice().sort().join(',') === was) ch = null; // the same channels: nothing to check or change
+  }
+  if (ch) {
+    if (ch.includes('nx') && !require('./nerdiomcp').connected()) throw err('نيرديو مش مربوط للأكاديمية دي');
+    if (ch.includes('tg') && !ch.includes('nx') && !await TU.ready()) throw err('حساب تليجرام الأكاديمية مش متسجل دخول. ادخل عليه من الإعدادات الأول');
+    sets.push('channels=?'); args.push(ch.join(',')); did.push('القنوات');
+  }
+  if (b.message !== undefined) { if (!['custom', 'feedback', 'collect', 'subs'].includes(c.kind)) throw err('الحملة دي رسالتها بتتكتب لوحدها'); const t = String(b.message || '').trim(); if (!t) throw err('اكتب الرسالة'); if (t.slice(0, 3000) !== String(c.message || '').trim()) { sets.push('message=?'); args.push(t.slice(0, 3000)); did.push('الرسالة'); } }
+  if (b.followup !== undefined || b.fu_on !== undefined) { const t = String(b.followup !== undefined ? b.followup || '' : c.followup || '').trim().slice(0, 3000), on = b.fu_on === undefined ? !!t : !!b.fu_on && !!t;
+    if ((t || null) !== (c.followup ? String(c.followup).trim() || null : null) || (on ? 1 : 0) !== (c.fu_on ? 1 : 0)) { sets.push('followup=?', 'fu_on=?'); args.push(t || null, on ? 1 : 0); did.push('المتابعة');
+      if (!on) run("UPDATE out_msgs SET fu_status=NULL WHERE camp_id=? AND fu_status='queued'", id); } } // follow-up off: the ones waiting don't go
+  if (b.aim !== undefined) { if (c.kind !== 'subs') throw err('المستهدف لحملات الاشتراكات بس'); const n = b.aim === null || b.aim === '' ? null : Number(b.aim); if (n !== null && !(Number.isInteger(n) && n >= 0 && n <= 100000)) throw err('المستهدف رقم صحيح'); if (n !== (c.aim == null ? null : Number(c.aim))) { sets.push('aim=?'); args.push(n); did.push('المستهدف'); } }
+  if (!sets.length) throw err('مفيش حاجة اتغيّرت');
+  sets.push('edited_at=?', 'edited_by=?'); args.push(Date.now(), u ? u.id : null);
+  run(`UPDATE out_camps SET ${sets.join(', ')} WHERE id=?`, ...args, id);
+  // new channels: whoever couldn't be reached before may be now (and the other way round), only for the ones not sent yet
+  let req = 0, noc = 0;
+  if (ch) for (const m of all("SELECT id, student, username, phone, to_user, info, status FROM out_msgs WHERE camp_id=? AND status IN ('queued','no_tg')", id)) {
+    const inf = J(m.info), ok = (ch.includes('tg') && !!(m.username || m.phone || m.to_user)) || (ch.includes('nx') && C2.reachNx({ id: m.student, enr: inf.enr_ids && inf.enr_ids.length ? inf.enr_ids : String(m.student).match(/^[cu]/) ? [] : [1] }));
+    if (ok && m.status === 'no_tg') { run("UPDATE out_msgs SET status='queued' WHERE id=?", m.id); req++; } else if (!ok && m.status === 'queued') { run("UPDATE out_msgs SET status='no_tg' WHERE id=?", m.id); noc++; } }
+  if (ch && req && c.status === 'done') run("UPDATE out_camps SET status='running', done_at=NULL WHERE id=?", id);
+  D.audit && u && D.audit(u.id, 'outreach_edit', { id, what: did, channels: ch ? ch.join(',') : undefined, requeued: req || undefined });
+  return { ...camp(id), msg: `✓ اتعدّل: ${did.join('، ')}${req ? ` · ${req} طالب بقى ينفع يوصلهم وهيتبعتلهم` : ''}${noc ? ` · ${noc} مابقاش ينفع يوصلهم بالقنوات دي` : ''}` };
 }
 function setStatus(id, status) { ensure(); if (!['running', 'paused', 'cancelled'].includes(status)) throw err('حالة غلط'); run('UPDATE out_camps SET status=? WHERE id=?', status, id); if (status === 'cancelled') run("UPDATE out_msgs SET status='skipped' WHERE camp_id=? AND status='queued'", id); return camp(id); }
 function camp(id) { ensure(); const c = one('SELECT * FROM out_camps WHERE id=?', id); if (!c) return null; const s = Object.fromEntries(all('SELECT status, COUNT(*) n FROM out_msgs WHERE camp_id=? GROUP BY status', id).map(x => [x.status, x.n]));
@@ -337,4 +391,4 @@ function reportText(r0, r1) {
     return out.join('\n');
   } catch { return ''; }
 }
-module.exports = { instLate, instPaid, instOf, inboxOff, inboxOnOff, studentOf, syncLate, noReply, setInstallments, risk, addNote, notes, history, gapDays, ensure, cfg, preview, create, setStatus, camp, list, msgs, noContact, inbox, answer, close, tick, readInbox, sendNext, reportText, compose, rng, KIND_L, audience, students, modulePairs };
+module.exports = { _unpaidOf: (...a) => unpaidOf(...a), edit, instLate, instPaid, instOf, inboxOff, inboxOnOff, studentOf, syncLate, noReply, setInstallments, risk, addNote, notes, history, gapDays, ensure, cfg, preview, create, setStatus, camp, list, msgs, noContact, inbox, answer, close, tick, readInbox, sendNext, reportText, compose, rng, KIND_L, audience, students, modulePairs };

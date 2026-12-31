@@ -638,6 +638,7 @@ function docOut(g, title) {
 }
 // v2.41 names of the file: «Lecture + Questions» (questions only) or «Lecture Guide»
 const isQ = g => !!g && g.kind === 'questions';
+const hasQ = g => { if (!g) return false; try { return (JSON.parse(g.json || '{}').mcqs || []).length > 0; } catch { return false; } }; // v2.52 the guide made questions → no questions file from the doctor
 const fileLabel = g => (isQ(g) ? 'Lecture + Questions' : 'Lecture Guide');
 const fileAr = g => (isQ(g) ? '📝 المحاضرة + الأسئلة' : '📘 دليل المحاضرة');
 // v2.43 the doctor of each lecture is told the questions file is needed too
@@ -647,4 +648,4 @@ async function askQuestions(ids) { const bot = require('./bot'), L = require('./
 // v2.46 the clean file was fixed (a missed logo): the slide pictures of the guide are made again from it, no AI (the explanations stay)
 async function reslide(gid, buf, name, mime) { ensure(); const g = get(gid); if (!g || g.status !== 'done' || !g.dir) return null; fs.mkdirSync(g.dir, { recursive: true });
   for (const f of fs.readdirSync(g.dir).filter(f => /^[sh]-\d+\.(jpg|png)$/.test(f))) fs.unlinkSync(path.join(g.dir, f)); await slidesOf(buf, name, mime, g.dir); return rerender(gid); }
-module.exports = { remake, oldLayout, relayoutIfOld, rebrand, docOut, guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };
+module.exports = { remake, oldLayout, relayoutIfOld, rebrand, docOut, guideEmpty, readPictures, realWords, qCounts, Q_COUNTS_DEF, cleanChecks, counts, existingGuide, BUILDING, reslide, DEF_RULES, cfgOf, pick, salvage, notesTokens, RULES_LIGHT, askQuestions, isQ, hasQ, fileLabel, fileAr, modeOf, MODES, qOnly, mixFor, gradeQs, MIX_DEF, batchTick, rulesView, setRules, propose, decideProp, modelFor, uniOfBatch, tokensOf, priceUsd, polish, balance, ensure, build, rerender, attach, bankAdd, bankList, bankPdf, estimate, get, reportFix, openFixes, editGuide, closeFix, cleanup, slidesOf, counts, BIG };

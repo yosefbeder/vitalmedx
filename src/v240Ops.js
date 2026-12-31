@@ -48,7 +48,8 @@ module.exports = function register(route) {
       exclude: Array.isArray(b.exclude) ? b.exclude.map(String).slice(0, 3000) : null, only: onlyOf(b), ex_lead: b.ex_lead === undefined ? undefined : bool(b.ex_lead, true), ex_open: b.ex_open === undefined ? undefined : bool(b.ex_open, true), ex_warn: b.ex_warn === undefined ? undefined : !!b.ex_warn, ex_red: b.ex_red === undefined ? undefined : !!b.ex_red, ex_free: b.ex_free === undefined ? undefined : bool(b.ex_free, true),
       goal_courses: Array.isArray(b.goal_courses) && b.goal_courses.length ? b.goal_courses.map(String) : null, channels: (Array.isArray(b.channels) ? b.channels : String(b.channels || 'tg').split(',')).map(String).filter(c => ['tg', 'nx'].includes(c)),
       start_at: Number(b.start_at) > 0 ? Number(b.start_at) : null, followup: str(b.followup, 3000) || null, fu_days: Math.max(1, Math.min(14, int(b.fu_days) || 2)), fu_on: bool(b.fu_on, true), title: str(b.title, 120) || null,
-      att: b.att ? String(b.att).slice(0, 200) : null, att_name: b.att_name ? String(b.att_name).slice(0, 120) : null, att_mime: b.att_mime ? String(b.att_mime).slice(0, 80) : null, fresh: bool(b.fresh, false) }; };
+      att: b.att ? String(b.att).slice(0, 200) : null, att_name: b.att_name ? String(b.att_name).slice(0, 120) : null, att_mime: b.att_mime ? String(b.att_mime).slice(0, 80) : null, fresh: bool(b.fresh, false),
+      aim: b.aim !== undefined && b.aim !== null && b.aim !== '' && Number.isInteger(Number(b.aim)) && Number(b.aim) >= 0 && Number(b.aim) <= 100000 ? Number(b.aim) : null }; }; // v2.52 «اشتراكات»: the number aimed at (empty = 🟢 + half of 🟡)
   const onlyOf = b => (Array.isArray(b.only) && b.only.length ? b.only.slice(0, 500).map(x => String(x).slice(0, 60)) : null); // v2.50 a campaign for chosen students (💰 فلوس الشهر)
   const kindOk = k => (['overdue', 'winback', 'custom', 'feedback', 'collect', 'subs'].includes(k) ? k : fail(400, 'اختار نوع الرسايل'));
   const C2 = () => require('./camp250');
@@ -91,6 +92,7 @@ module.exports = function register(route) {
   route('GET', '/api/outreach/:id', async ({ u, p, q }) => { csOk(u); const c = OR.camp(int(p.id)) || fail(404, 'مش موجودة'); return { camp: c, msgs: OR.msgs(c.id, q) }; });
   route('GET', '/api/outreach/:id/no-contact', async ({ u, p }) => { csOk(u); return OR.noContact(int(p.id)); }); // phones: customer service calls them
   route('POST', '/api/outreach/:id/status', async ({ u, p, body }) => { csOk(u); return wrap(() => OR.setStatus(int(p.id), body.status)); });
+  route('PATCH', '/api/outreach/:id', async ({ u, p, body }) => { csOk(u); return wrap(() => OR.edit(u, int(p.id), body || {})); }); // v2.52 ✏️ name, channels, message, follow-up, the number aimed at
   route('PUT', '/api/outreach/settings', async ({ u, body }) => { admin(u);
     if (body.daily !== undefined) { const n = int(body.daily); if (!(n >= 1 && n <= 250)) fail(400, 'العدد في اليوم من 1 لـ 250'); setS('out_daily', n); } // v2.51 up to 250
     for (const k of ['from', 'to']) if (body[k] !== undefined) { if (!HM.test(body[k])) fail(400, 'المواعيد لازم HH:MM'); setS('out_' + k, body[k]); }

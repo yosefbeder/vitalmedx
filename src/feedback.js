@@ -12,6 +12,7 @@ function ensure() {
     CREATE TABLE IF NOT EXISTS fb_drafts(tg_id TEXT PRIMARY KEY, items TEXT NOT NULL, at INTEGER NOT NULL);`);
   for (const c of ['cat TEXT', 'batch_id INTEGER']) { try { D.cur().exec(`ALTER TABLE fb_drafts ADD COLUMN ${c}`); } catch {} }
   try { D.cur().exec('ALTER TABLE feedback ADD COLUMN to_coord INTEGER'); } catch {}
+  try { D.cur().exec('ALTER TABLE feedback ADD COLUMN ticket_id INTEGER'); } catch {} // v2.52 the problem it became in «الأسئلة والمشاكل»
 }
 const botOf = aid => D.core.prepare('SELECT * FROM fb_bots WHERE aid=?').get(aid) || {};
 const TGAPI = () => process.env.TG_API || 'https://api.telegram.org';
@@ -76,18 +77,34 @@ async function onCb(aid, q) {
 }
 const one = id => D.one('SELECT * FROM feedback WHERE id=?', id);
 function preview(f) { const its = JSON.parse(f.items || '[]'); return its.map(i => (i.kind === 'text' ? i.text : `[${({ photo: 'صورة', voice: 'فويس', video: 'فيديو', document: 'ملف' })[i.kind] || i.kind}]${i.text ? ' ' + i.text : ''}`)).join('\n').slice(0, 1500); }
-// bad / problem → the admins + the people chosen for feedback, on the team bot
+// v2.52 «أي فيدباك يجي سيء يتفتح كمشكلة يتحط في الأسئلة والمشاكل»: a bad / problem feedback of a batch becomes a problem there, sent to the
+//   batch's supervisor (who closes it with «اتحلت» like any problem). The feedback page itself is the owner's only.
+const who = (f, us) => { if (!f.src_key) return null; try { return require('./customers').fbStudent(f.src_key, us) || null; } catch { return null; } };
+async function toTicket(f) {
+  ensure(); if (!f || !OPEN.includes(f.category) || !f.batch_id || f.ticket_id) return f && f.ticket_id ? D.one('SELECT * FROM tickets WHERE id=?', f.ticket_id) : null;
+  if (!D.one('SELECT 1 x FROM batches WHERE id=?', f.batch_id)) return null;
+  const by = f.by || (D.one("SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY (owner_id IS NULL), id LIMIT 1") || {}).id; if (!by) return null;
+  const st = who(f), stu = st ? [st.code, st.name].filter(Boolean).join(' · ') : null;
+  const body = `${CAT[f.category]} فيدباك من طالب (#${f.id})\n\n${preview(f) || '—'}${st && st.url && /^https:/.test(st.url) ? `\n\n💬 محادثته: ${st.url}` : ''}`;
+  const T = Date.now(), r = D.run('INSERT INTO tickets(id,kind,batch_id,body,student,created_by,created_at,priority,to_sup) VALUES(?,?,?,?,?,?,?,?,?)', D.nextId('tickets'), 'problem', f.batch_id, body.slice(0, 3800), stu, by, T, f.category === 'problem' ? 2 : 1, 1);
+  const tid = Number(r.lastInsertRowid); D.run('UPDATE feedback SET ticket_id=? WHERE id=?', tid, f.id);
+  const t = D.one('SELECT * FROM tickets WHERE id=?', tid); try { await require('./bot').notifyCoordNew(t); } catch (e) { console.error('fb ticket', e.message); }
+  if (f.to_coord) { const c = D.one('SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.coordinator_id WHERE b.id=? AND u.active=1', f.batch_id); if (c && c.tg_id) try { await require('./bot').notifyCoordNew(t, { to: c.tg_id, head: `📣 فيدباك ${CAT[f.category]} على دفعتك، ووصل للمشرف كمان:` }); } catch (e) { console.error('fb ticket coord', e.message); } } // «المشرف وماسك الدفعة»
+  return t;
+}
+// bad / problem → a problem for the batch's supervisor; the owner hears of it (the feedback is his). No batch → the owner (he picks one)
 async function alertOpen(f, again = false) {
   const bot = require('./bot'), by = D.one('SELECT name FROM users WHERE id=?', f.by) || {};
-  const b = f.batch_id ? D.one('SELECT b.code, b.supervisor_id, b.coordinator_id, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.id=?', f.batch_id) : null;
-  const ids = new Set([...D.all("SELECT id FROM users WHERE role='admin' AND active=1").map(x => x.id), ...handlers(), ...(b ? [b.supervisor_id, f.to_coord ? b.coordinator_id : null].filter(Boolean) : [])]);
-  const txt = `${again ? '⏰ لسه مفتوح: ' : ''}${CAT[f.category]} فيدباك #${f.id} من ${by.name || f.src || '—'}${b ? `\nالدفعة: ${b.code} · ${b.uni}` : ''}\n\n${preview(f)}\n\nاتعامل معاه وقفله من الداشبورد ← «الفيدباك».`; let sent = false;
-  // v2.47.3 from a student's chat: who he is and his chat (the team can tell him once it's fixed)
-  const who = us => { if (!f.src_key) return ''; try { const st = require('./customers').fbStudent(f.src_key, us); if (!st) return ''; return `\n👤 الطالب: ${[st.code, st.name].filter(Boolean).join(' · ') || 'على تليجرام'}${st.url && /^https:/.test(st.url) ? `\n💬 محادثته: ${st.url}` : ''}`; } catch { return ''; } };
-  for (const id of ids) { const u = D.one('SELECT id, role, tg_id FROM users WHERE id=? AND active=1', id); if (u && u.tg_id) { await bot.send(u.tg_id, txt + who(u)).catch(() => null); sent = true; } }
+  const t = again ? (f.ticket_id ? D.one('SELECT * FROM tickets WHERE id=?', f.ticket_id) : null) : await toTicket(f);
+  if (again && t) return; // a problem has its own reminders now
+  const b = f.batch_id ? D.one('SELECT b.code, un.name uni FROM batches b JOIN universities un ON un.id=b.university_id WHERE b.id=?', f.batch_id) : null;
+  const txt = `${again ? '⏰ لسه مفتوح: ' : ''}${CAT[f.category]} فيدباك #${f.id} من ${by.name || f.src || '—'}${b ? `\nالدفعة: ${b.code} · ${b.uni}` : ''}\n\n${preview(f)}\n\n${t ? `اتفتح كمشكلة #${t.id} لمشرف الدفعة في «الأسئلة والمشاكل».` : 'مفيش دفعة متحددة للفيدباك ده: حدد الدفعة من الداشبورد ← «الفيدباك» عشان يتفتح كمشكلة للمشرف.'}`;
+  let sent = false;
+  for (const u of D.all('SELECT id, tg_id FROM users WHERE owner_id IS NOT NULL AND active=1 AND tg_id IS NOT NULL')) { const st = who(f, u); await bot.send(u.tg_id, txt + (st ? `\n👤 الطالب: ${[st.code, st.name].filter(Boolean).join(' · ') || 'على تليجرام'}${st.url && /^https:/.test(st.url) ? `\n💬 محادثته: ${st.url}` : ''}` : '')).catch(() => null); sent = true; }
   if (!sent && bot.sendAdmin) await bot.sendAdmin(txt).catch(() => null);
 }
-async function tick() { ensure(); const h = remindHours() * L.H; for (const f of D.all("SELECT * FROM feedback WHERE status='open' AND COALESCE(reminded_at, created_at) < ?", Date.now() - h)) { D.run('UPDATE feedback SET reminded_at=? WHERE id=?', Date.now(), f.id); await alertOpen(f, true); } }
+// the reminder: only an open feedback that isn't a problem yet (no batch) — the owner's
+async function tick() { ensure(); const h = remindHours() * L.H; for (const f of D.all("SELECT * FROM feedback WHERE status='open' AND ticket_id IS NULL AND COALESCE(reminded_at, created_at) < ?", Date.now() - h)) { D.run('UPDATE feedback SET reminded_at=? WHERE id=?', Date.now(), f.id); await alertOpen(f, true); } }
 async function setBot(aid, token) {
   const call = (tok, m, b) => fetch(`${TGAPI()}/bot${tok}/${m}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b || {}) }).then(r => r.json()).catch(() => ({ ok: false }));
   const cur = botOf(aid);
@@ -109,4 +126,4 @@ async function fileStream(aid, fileId) {
   const r = await fetch(`${TGAPI()}/file/bot${b.token}/${f.file_path}`); if (!r.ok) return null;
   return { buf: Buffer.from(await r.arrayBuffer()), path: f.file_path };
 }
-module.exports = { CAT, OPEN, ensure, onUpdate, tick, setBot, botOf, fileStream, preview, handlers, alertOpen };
+module.exports = { CAT, OPEN, ensure, onUpdate, tick, setBot, botOf, fileStream, preview, handlers, alertOpen, toTicket };

@@ -81,6 +81,7 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
     await admin.req('PUT', '/api/settings', { q_required: '1', coord_scores: '1', guide_on: '0' }); // the older tests below check the old way (questions file, follower scores); v2.39 block switches them off
     await admin.req('PUT', '/api/settings', { sv_on: '0' }); // v2.50 the older tests send straight to the doctor; «⏳ محاضرات منتظرة الموافقة» has its own block below
     const ALLDAY = { coordinator: { start: '00:00', end: '24:00' }, supervisor: { start: '00:00', end: '24:00' } }; await admin.req('PUT', '/api/settings', { timing: ALLDAY }); // tests must not depend on the time of day
+    const FOLFIX = v => admin.req('PUT', '/api/settings', { fol_fixed: v }); await FOLFIX('0'); // v2.52 the followers' fixed hours (9 AM – midnight) are tested on their own
     ok((await admin.req('GET', '/api/batches')).length === 19, '19 دفعة');
     // CSRF guard
     await fetch(`http://127.0.0.1:${PORT}/api/logout`, { method: 'POST' }).then(r => ok(r.status === 403, 'csrf'));
@@ -1203,13 +1204,20 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       await fc(6001, `fb:b:${b11.id}`); ok(tgCalls.some(c => /fb:to:sc/.test(JSON.stringify(c.body.reply_markup || {}))), 'then who gets it');
       tgCalls.length = 0; await fc(6001, 'fb:to:sc'); await sleep(100);
       ok(tgCalls.some(c => String(c.body.chat_id) === '6002' && /دفعة/.test(c.body.text || '')), 'coordinator of the batch got it too');
-      ok(tgCalls.some(c => /👎 سيء فيدباك #\d+/.test(c.body.text || '')), 'bad feedback alerted to admins');
+      ok(tgCalls.some(c => /👎 سيء فيدباك #\d+/.test(c.body.text || '') && /اتفتح كمشكلة #\d+/.test(c.body.text || '')), 'v2.52 bad feedback: the owner hears it became a problem');
+      { const A1f = fn => DB.withAcademy(1, fn), tk = A1f(() => DB.one("SELECT * FROM tickets WHERE kind='problem' AND body LIKE '%فيدباك من طالب%' ORDER BY id DESC")), fb0 = A1f(() => DB.one('SELECT * FROM feedback ORDER BY id DESC'));
+        ok(tk && tk.to_sup === 1 && tk.batch_id === b11.id && fb0.ticket_id === tk.id, 'v2.52 a bad feedback opens a problem for the batch supervisor in «الأسئلة والمشاكل»');
+        const supTg = (A1f(() => DB.one('SELECT u.tg_id FROM batches b JOIN users u ON u.id=b.supervisor_id WHERE b.id=?', b11.id)) || {}).tg_id;
+        ok(!supTg || tgCalls.some(c => String(c.body.chat_id) === String(supTg) && new RegExp(`#${tk.id}`).test(c.body.text || '')), 'v2.52 the supervisor got the problem card'); }
+      await sup.req('GET', '/api/fb').then(() => ok(false), e => ok(e.status === 403, 'v2.52 the feedback page is the owner\'s only (supervisor)'));
       const fl = await admin.req('GET', '/api/fb'); const f1 = fl.list[0]; ok(fl.open === 1 && f1.category === 'bad' && f1.status === 'open' && f1.items.length === 2 && f1.items[1].kind === 'photo' && f1.batch_code && f1.to_coord === 1, 'bad feedback open in dashboard, tied to the batch');
       await cs.req('PATCH', '/api/fb/' + f1.id, { close: 1, resolution: 'x' }).then(() => ok(false), e => ok(e.status === 403, 'CS cannot close'));
-      await admin.req('PATCH', '/api/fb/' + f1.id, { close: 1 }).then(() => ok(false), e => ok(e.status === 400, 'closing needs what was done'));
-      await admin.req('PATCH', '/api/fb/' + f1.id, { close: 1, resolution: 'كلمنا الدكتور' }); ok((await admin.req('GET', '/api/fb')).open === 0, 'closed');
+      ok(f1.ticket_id && !f1.tk_closed, 'v2.52 the feedback shows its problem (still open)');
+      DB.withAcademy(1, () => DB.run("UPDATE tickets SET closed_at=?, resolution='كلمنا الدكتور' WHERE id=?", Date.now(), f1.ticket_id));
+      { const fl2 = await admin.req('GET', '/api/fb'); ok(fl2.open === 0 && fl2.list.find(x => x.id === f1.id).status === 'closed', 'v2.52 the problem closed → the feedback counts as solved'); }
       await fm(6001, { text: 'شرح ممتاز جدا' }); await fc(6001, 'fb:done'); await fc(6001, 'fb:c:star');
-      ok((await cs.req('GET', '/api/fb?cat=star')).list.length === 1, 'worth publishing saved');
+      ok((await admin.req('GET', '/api/fb?cat=star')).list.length === 1, 'worth publishing saved');
+      await cs.req('GET', '/api/fb').then(() => ok(false), e => ok(e.status === 403, 'v2.52 customer service doesn\'t see the feedback page'));
       await doc.req('GET', '/api/fb').then(() => ok(false), e => ok(e.status === 403, 'doctors never see feedback'));
     }
     /* ---------- v2.16 working hours & deadlines ---------- */
@@ -1224,6 +1232,10 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
         ok(Lg.bizMs('coordinator', day + 2 * H, day + 9 * H) === 0, 'night time not counted');
         ok(Lg.bizMs('cs', day + 2 * H, day + 3 * H) === H, 'CS works all day');
       });
+      await FOLFIX('1'); Dg.withAcademy(1, () => { const day = Lg.dayStart(Date.now() + 2 * 864e5), H = 36e5;
+        ok(Lg.bizMs('coordinator', day + 23.5 * H, day + 24 * H + 10.5 * H) === 2 * H && Lg.timing('coordinator').start === '09:00' && Lg.timing('coordinator', 99999).end === '24:00', 'v2.52 the followers\' hours are fixed 9 AM – midnight whatever the settings say (23:30 → 10:30 = 2 hours)');
+        ok(Lg.bizMs('supervisor', day + 2 * H, day + 3 * H) === H, 'v2.52 the supervisors keep their own hours');
+      }); await FOLFIX('0');
       await admin.req('PUT', '/api/settings', { timing: ALLDAY, timing_users: {} });
     }
     /* ---------- v2.15 بنك الجامعات + Claude ---------- */
@@ -3736,7 +3748,7 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
           // --- ✅ fixed: a person closed his bad feedback / problem → «قوله إنها اتحلت»
           A1(() => { require('../src/feedback').ensure(); DB.run("INSERT INTO feedback(by,category,items,status,created_at,closed_at,closed_by,resolution,src,src_key) VALUES(NULL,'bad',?,'closed',?,?,?,?,?,?)", JSON.stringify([{ kind: 'text', text: 'الفيديو بيقطع جدا' }]), T3 - 2 * D1, T3 - 36e5, aU.id, 'اتصلح السيرفر', '📥 من محادثة', 'chat:880964:7'); DB.run("INSERT INTO tgc_chats(user_id,name,username,top_id,read_id,last_at,updated_at) VALUES(880964,'Fix Me','fixme',1,1,?,?)", T3, T3); });
           const rf = A1(() => CU.buildRecs('2031-01-02', T3, 2)); ok(rf.some(r => r.user_id === 880964 && r.kind === 'fixed' && /اتحل/.test(r.reason) && /اتحلت/.test(r.msg)), 'v2.47.3 ✅ «مشكلته اتحلت: قوله» after a person closed it');
-          const fbl = await cs.req('GET', '/api/fb'), fx = fbl.list.find(f => f.src_key === 'chat:880964:7'); ok(fx && fx.student && fx.student.name === 'Fix Me' && fx.student.url === 'https://t.me/fixme', 'v2.47.3 the feedback shows the student and his chat');
+          const fbl = await admin.req('GET', '/api/fb'), fx = fbl.list.find(f => f.src_key === 'chat:880964:7'); // v2.52 the feedback page is the owner's ok(fx && fx.student && fx.student.name === 'Fix Me' && fx.student.url === 'https://t.me/fixme', 'v2.47.3 the feedback shows the student and his chat');
           A1(() => DB.run("DELETE FROM cust_recs WHERE day IN ('2031-01-01','2031-01-02')"));
           // --- 🔗 الربط بالاسم: sure → linked, likely → a suggestion (✅ / ❌), two students alike → nothing
           const bN = bx3('N1-1'), b22 = bx3('2-2'), nmc = (uid, name, username) => A1(() => DB.run('INSERT INTO tgc_chats(user_id,name,username,top_id,read_id,last_at,updated_at) VALUES(?,?,?,1,1,?,?)', uid, name, username || null, T3, T3));
@@ -4519,9 +4531,9 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
           // ⏸ a stopped subscription (which module, since when) and the campaigns he got before, in the whole picture
           RAW.N50G.enrollments[0].isExpired = true; RAW.N50G.enrollments[0].expiredAt = iso(now - 5 * DAYm); C2._cache.clear();
           const pv = await A1(() => OR.preview('collect', { ...F5, exclude: [], inst: {} })), xg = pv.students.find(x => x.id === 'N50G'), xb = pv.students.find(x => x.id === 'N50B'); // (the server runs on its own: Nerdio's stand-in is here)
-          ok(xg && xg.paused.length === 1 && /^⏸ اشتراك «.+» متوقف من \d+ /.test(xg.paused[0]), 'v2.50.2 the whole picture: «⏸ اشتراك … متوقف من …» (not the 🔒 of installments) ' + JSON.stringify(xg && xg.paused));
-          ok(xg.prev.length >= 1 && /^📨 اتبعتله في «.+» يوم \d+ .+ · .+/.test(xg.prev[0]) && xb && xb.prev.some(t => /«تحصيل يناير»/.test(t)), 'v2.50.2 … and «📨 اتبعتله في «الحملة» يوم … · حالته» ' + JSON.stringify([xg.prev, xb && xb.prev]));
-          ok(xg.risk && xg.risk.why, 'v2.50.2 the payment note carries its reason');
+          ok(!xg && (pv.excluded || []).some(e => e.k === 'closed' && e.sample.some(y => /مقفول/.test(y.state || ''))), 'v2.52 a stopped (expired) subscription is never asked for money: out of the campaign, «🔒 مقفول» with why ' + JSON.stringify((pv.excluded || []).map(e => [e.k, e.n])));
+          ok(xb && xb.prev.some(t => /«تحصيل يناير»/.test(t)) && xb.prev.every(t => /^📨 اتبعتله في «.+» يوم \d+ .+ · .+/.test(t)), 'v2.50.2 … and «📨 اتبعتله في «الحملة» يوم … · حالته» ' + JSON.stringify([xb && xb.prev]));
+          ok(xb.risk && xb.risk.why, 'v2.50.2 the payment note carries its reason');
           RAW.N50G.enrollments[0].isExpired = false; RAW.N50G.enrollments[0].expiredAt = null; C2._cache.clear();
           // the sheet after sending: the same notes (its earlier campaigns only)
           const oc = Number(A1(() => DB.run("INSERT INTO out_camps(kind,title,message,status,created_by,created_at) VALUES('collect','حملة قديمة v2502','x','done',?,?)", aU.id, Date.now() - 10 * DAYm).lastInsertRowid));
@@ -4717,7 +4729,7 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
         const jobOf = id => A1(() => DB.one('SELECT * FROM ac_jobs WHERE id=?', id)), dataOf = id => JSON.parse(jobOf(id).data || '{}'), lecN = nm => A1(() => DB.one('SELECT COUNT(*) n FROM lectures WHERE name=?', nm)).n;
         // who waits: the follower / another batch's supervisor; never the batch supervisor or the admin
         await admin.req('PUT', '/api/settings', { sv_on: '1', sv_wait_min: '30' }); ok((await admin.req('GET', '/api/work-settings')).sv_on === true && (await admin.req('GET', '/api/work-settings')).sv_wait_min === 30, 'v2.50 «موافقة المشرف قبل الدكتور» on (30 minutes before the other supervisor)');
-        A1(() => DB.run("DELETE FROM settings WHERE key='sv_esc_since'")); await A1(() => SV.escTick()); // the first round after the update: what already waits (the older tests' decisions) is marked quietly (its own test below)
+        A1(() => DB.run("DELETE FROM settings WHERE key IN ('sv_esc_since','sv_chain_since')")); await A1(() => SV.escTick()); // the first round after the update: what already waits (the older tests' decisions) is marked quietly (its own test below)
         await admin.req('PUT', '/api/settings', { sv_wait_min: '3' }).then(() => ok(false, 'wait 3'), e => ok(e.status === 400, 'v2.50 the supervisor\'s minutes: 5–240'));
         ok(A1(() => SV.needs(wU, b11.id, true, {})) && A1(() => SV.needs(mnU, b11.id, true, {})) && !A1(() => SV.needs(msU, b11.id, true, {})) && !A1(() => SV.needs(aU, b11.id, true, {})) && !A1(() => SV.needs(wU, b11.id, false, {})) && !A1(() => SV.needs(wU, b11.id, true, { sv_ok: 1 })) && !A1(() => SV.needs({ ...aU, ac: true }, b11.id, true, {})), 'v2.50 a file waits when the follower (or another batch\'s supervisor) sends it; the batch supervisor\'s / the admin\'s own send is the approval');
         // 1) the dashboard «ابعت محاضرة»: the file goes to the supervisor, not the doctor
@@ -4752,17 +4764,27 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
         tgCalls.length = 0; const s4 = await sendW(plain(4)); await cbk('7701', `ac:sx:${s4.job_id}`); ok(txtTo('7701', /إيه المشكلة/), 'v2.50 Telegram «فيه مشكلة»: asks what (and which pages)');
         await hook(msg(7701, { text: 'صفحة 1 و 2: اسم الدكتورة تحت' })); await sleep(150); await cbk('7701', `ac:y:${s4.job_id}:sx`);
         ok(jobOf(s4.job_id).status === 'done' && /صفحة 1 و 2/.test(jobOf(s4.job_id).result) && lecN('SV lecture 4') === 0 && txtTo(wU.tg_id, /صفحة 1 و 2: اسم الدكتورة تحت/), 'v2.50 Telegram: the problem goes back to the follower, nothing to the doctor');
-        // 4) half an hour with no answer → the other supervisor too, told who was late; the first one decides
+        // 4) v2.52 half an hour with no answer from the supervisor → another follower (never the one who sent it), told who was late; the first one decides
+        const hsU = A1(() => DB.one("SELECT * FROM users WHERE email='hasnaa@vitalmedx.app'")), oldCoTg = A1(() => DB.all("SELECT id, tg_id FROM users WHERE role='coordinator' AND id NOT IN (?,?)", wU.id, hsU.id));
+        A1(() => { DB.run("UPDATE users SET tg_id=NULL WHERE role='coordinator' AND id NOT IN (?,?)", wU.id, hsU.id); DB.run("UPDATE users SET tg_id='7703' WHERE id=?", hsU.id); DB.run("DELETE FROM settings WHERE key='sv_rot_last'"); });
         tgCalls.length = 0; const s5 = await sendW(plain(5)); A1(() => { const d5 = dataOf(s5.job_id); d5.asked_at = Date.now() - 31 * 60e3; DB.run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify(d5), s5.job_id); });
-        await A1(() => SV.escTick()); await until(() => dataOf(s5.job_id).esc_at && txtTo('7702', /«SV lecture 5»[^\n]*وصلتلك/));
-        const e5 = txtTo('7702', /«SV lecture 5»[^\n]*وصلتلك/), d5 = dataOf(s5.job_id); ok(e5 && new RegExp(msU.name.replace(/[.]/g, '\\.')).test(e5.body.text) && /30 دقيقة/.test(e5.body.text) && docTo('7702').some(c => /SV lecture 5/.test(c.body.text || '')) && /ac:so:/.test(JSON.stringify(e5.body.reply_markup)) && (d5.esc_to || []).includes(mnU.id), 'v2.50 the other supervisor gets the file, told the first one was late');
+        await A1(() => SV.escTick()); await until(() => dataOf(s5.job_id).esc_at && txtTo('7703', /«SV lecture 5»[^\n]*وصلتلك/));
+        const e5 = txtTo('7703', /«SV lecture 5»[^\n]*وصلتلك/), d5 = dataOf(s5.job_id); ok(e5 && new RegExp(msU.name.replace(/[.]/g, '\\.')).test(e5.body.text) && /30 دقيقة/.test(e5.body.text) && docTo('7703').some(c => /SV lecture 5/.test(c.body.text || '')) && /ac:so:/.test(JSON.stringify(e5.body.reply_markup)) && d5.st === 'fol' && d5.esc_to.map(Number).includes(hsU.id), 'v2.52 after the supervisor\'s half hour: another follower gets the very file + who was late');
+        ok(!txtTo('7702', /«SV lecture 5»/) && !txtTo(wU.tg_id, /«SV lecture 5»[^\n]*وصلتلك/), 'v2.52 … not the other supervisor, never the follower who sent it');
         ok(!txtTo('7701', /«SV lecture 5»[^\n]*وصلتلك/) && (await A1(() => SV.escTick())) === 0, 'v2.50 told once');
         const lg5 = A1(() => DB.one("SELECT * FROM esc_log WHERE kind='sv' AND ref=?", s5.job_id)); ok(lg5 && lg5.sup_id === msU.id && /SV lecture 5/.test(lg5.what), 'v2.50 written down: this supervisor was late on this lecture');
-        const pm5 = await mn.req('GET', '/api/sv/pending'), rw5 = pm5.rows.find(x => x.id === s5.job_id); ok(rw5 && rw5.can && rw5.esc_at && rw5.esc.includes(mnU.name), 'v2.50 «⏳ منتظرة الموافقة» shows it to the other supervisor, escalated');
-        ok((await mn.req('GET', '/api/ac/overview')).pending.some(j => j.id === s5.job_id && /اتأخرت/.test(j.esc_line || '')), 'v2.50 … and in «🗳 القرارات»');
-        const a5 = await mn.req('POST', `/api/ac/jobs/${s5.job_id}`, { action: 'ok' }); ok(a5.ok && lecN('SV lecture 5') === 1 && A1(() => DB.one('SELECT fr_by FROM lectures WHERE id=?', a5.lecture_id)).fr_by === mnU.id, 'v2.50 the other supervisor approved first → it went');
+        // the next follower after another half hour of followers' hours; a follower counts late only after an hour
+        const ex5 = A1(() => DB.one("SELECT * FROM users WHERE role='coordinator' AND id NOT IN (?,?) AND active=1 ORDER BY id", wU.id, hsU.id)); if (ex5) A1(() => DB.run("UPDATE users SET tg_id='7704' WHERE id=?", ex5.id));
+        tgCalls.length = 0; await A1(() => SV.escTick(Date.now() + 31 * 60e3)); const d5b = dataOf(s5.job_id);
+        ok(!ex5 || (txtTo('7704', /«SV lecture 5»/) && d5b.esc_to.map(Number).includes(ex5.id) && !txtTo('7703', /«SV lecture 5»[^\n]*وصلتلك/)), 'v2.52 still nobody: the next follower in turn after half an hour');
+        ok(!A1(() => DB.one("SELECT 1 x FROM esc_log WHERE kind='svf' AND coord_id=?", hsU.id)), 'v2.52 a follower isn\'t late before an hour');
+        await A1(() => SV.escTick(Date.now() + 62 * 60e3)); ok(A1(() => DB.one("SELECT * FROM esc_log WHERE kind='svf' AND coord_id=?", hsU.id)), 'v2.52 … after an hour of his hours he is written down late');
+        const pm5 = await mn.req('GET', '/api/sv/pending'); ok(!pm5.rows.some(x => x.id === s5.job_id), 'v2.52 the other supervisor doesn\'t get it any more');
+        await cbk('7703', `ac:so:${s5.job_id}`); await cbk('7703', `ac:y:${s5.job_id}:so`); const a5 = { lecture_id: (A1(() => DB.one('SELECT lecture_id FROM ac_jobs WHERE id=?', s5.job_id)) || {}).lecture_id };
+        ok(jobOf(s5.job_id).status === 'done' && lecN('SV lecture 5') === 1 && A1(() => DB.one('SELECT fr_by FROM lectures WHERE id=?', a5.lecture_id)).fr_by === hsU.id, 'v2.52 the follower it reached approved first → it went');
         await cbk('7701', `ac:so:${s5.job_id}`); ok(tgCalls.some(c => c.method === 'answerCallbackQuery' && /قبل كده/.test(c.body.text || '')), 'v2.50 the first supervisor\'s button after that: «اتاخد قبل كده»');
-        await A1(() => require('../src/v250').escTick()); const lg5b = A1(() => DB.one("SELECT * FROM esc_log WHERE kind='sv' AND ref=?", s5.job_id)); ok(lg5b.done_at && lg5b.done_by === mnU.id, 'v2.50 the record says who decided in the end');
+        await A1(() => require('../src/v250').escTick()); const lg5b = A1(() => DB.one("SELECT * FROM esc_log WHERE kind='sv' AND ref=?", s5.job_id)); ok(lg5b.done_at && lg5b.done_by === hsU.id, 'v2.50 the record says who decided in the end');
+        A1(() => { DB.run('UPDATE users SET tg_id=NULL WHERE id=?', hsU.id); for (const x of oldCoTg) DB.run('UPDATE users SET tg_id=? WHERE id=?', x.tg_id, x.id); });
         // 5) the follower takes it back before anyone decides
         const s6 = await sendW(plain(6)); await hasnaaLike(); async function hasnaaLike() { const other = A1(() => DB.one("SELECT email FROM users WHERE role='coordinator' AND id<>? AND active=1 ORDER BY id", wU.id)); if (!other || !pw[other.email]) return; const oc = new Client(); await oc.login(other.email, pw[other.email]); await oc.req('POST', `/api/sv/jobs/${s6.job_id}/cancel`, {}).then(() => ok(false, 'other cancel'), e => ok(e.status === 403, 'v2.50 another follower can\'t cancel it')); }
         const c6 = await walaa.req('POST', `/api/sv/jobs/${s6.job_id}/cancel`, {}); ok(c6.ok && jobOf(s6.job_id).status === 'done' && lecN('SV lecture 6') === 0 && !(await walaa.req('GET', '/api/sv/pending')).rows.some(x => x.id === s6.job_id), 'v2.50 the follower cancels his own waiting lecture');
@@ -4802,8 +4824,8 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
         ok(txtTo(wU.tg_id, /للمشرف/) && lecN('SV bot lecture') === 0 && !docTo(drS.tg_id).length && A1(() => DB.one("SELECT 1 x FROM ac_jobs WHERE kind='svsend' AND status='pending' AND data LIKE '%SV bot lecture%'")), 'v2.50 the bot: the follower\'s lecture waits for the supervisor, the doctor gets nothing');
         { const jb = A1(() => DB.one("SELECT id FROM ac_jobs WHERE kind='svsend' AND status='pending' AND data LIKE '%SV bot lecture%'")); const ab = await sup.req('POST', `/api/ac/jobs/${jb.id}`, { action: 'ok' }); ok(ab.ok && lecN('SV bot lecture') === 1, 'v2.50 the bot\'s lecture approved → to the doctor'); }
         // 12) the first round after the update is quiet (old waiting files aren't sent around at once)
-        const s13 = await sendW(plain(13)); A1(() => { const d13 = dataOf(s13.job_id); d13.asked_at = Date.now() - 90 * 60e3; DB.run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify(d13), s13.job_id); DB.run("DELETE FROM settings WHERE key='sv_esc_since'"); });
-        tgCalls.length = 0; await A1(() => SV.escTick()); ok(dataOf(s13.job_id).esc_quiet === 1 && !txtTo('7702', /وصلتلك/), 'v2.50 the first round after the update marks what waits quietly');
+        const s13 = await sendW(plain(13)); A1(() => { const d13 = dataOf(s13.job_id); d13.asked_at = Date.now() - 90 * 60e3; DB.run('UPDATE ac_jobs SET data=? WHERE id=?', JSON.stringify(d13), s13.job_id); DB.run("DELETE FROM settings WHERE key IN ('sv_esc_since','sv_chain_since')"); });
+        tgCalls.length = 0; const T13 = Date.now(); await A1(() => SV.escTick(T13)); const d13q = dataOf(s13.job_id); ok(d13q.st === 'sup' && Math.abs(d13q.st_at - T13) < 5 * 60e3 && !d13q.esc_at && !tgCalls.some(c => /وصلتلك/.test(c.body.text || '')), 'v2.50 · v2.52 the first round after the update starts the chain from now (nobody hears about old things at once)');
         await walaa.req('POST', `/api/sv/jobs/${s13.job_id}/cancel`, {});
         // 13) off → straight to the doctor as before; only the admin turns it off
         await walaa.req('PUT', '/api/work-settings', { sv_on: false }).catch(() => null); ok(A1(() => DB.setting('sv_on')) !== '0', 'v2.50 only the admin turns the approval off');
@@ -4817,15 +4839,16 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       const st = async (c, m, u, b) => { try { await c.req(m, u, b); return 200; } catch (e) { return e.status; } };
       await admin.req('POST', '/api/users', { name: 'مدير أكاديمية', email: 'mgr251@test.com', role: 'admin', password: 'manager-pass-1' });
       const mgr = new Client(); await mgr.login('mgr251@test.com', 'manager-pass-1'); const me = await mgr.req('GET', '/api/me');
-      ok(me.acad === true && me.owner === false && me.otabs.includes('finance') && me.otabs.includes('customers') && me.otabs.includes('general') && me.hide.includes('nav_finance') && !(me.grants || []).length, 'v2.51 the academy admin: the owner\'s tabs, pages and grants hidden');
-      const off = [['GET', '/api/finance'], ['GET', '/api/settings'], ['PUT', '/api/settings', { brand: 'x' }], ['GET', '/api/customers/summary'], ['GET', '/api/outreach'], ['GET', '/api/subs/modules'], ['GET', '/api/ac/retention'], ['GET', '/api/audit'], ['GET', '/api/rankings'], ['GET', '/api/teams'], ['PUT', '/api/own-feats', { on: true }], ['GET', '/api/work-hub'], ['GET', '/api/backup/status'], ['PUT', '/api/ac/config', {}], ['GET', '/api/money-month']];
+      ok(me.acad === true && me.owner === false && !me.otabs.includes('finance') && me.otabs.includes('customers') && me.otabs.includes('general') && !me.hide.includes('nav_finance') && !(me.grants || []).length, 'v2.51 the academy admin: the owner\'s tabs, pages and grants hidden (v2.52: the doctors\' and team\'s money is his)');
+      const off = [['GET', '/api/money-month'], ['GET', '/api/settings'], ['PUT', '/api/settings', { brand: 'x' }], ['GET', '/api/customers/summary'], ['GET', '/api/outreach'], ['GET', '/api/subs/modules'], ['GET', '/api/ac/retention'], ['GET', '/api/audit'], ['GET', '/api/rankings'], ['GET', '/api/teams'], ['PUT', '/api/own-feats', { on: true }], ['GET', '/api/work-hub'], ['GET', '/api/backup/status'], ['PUT', '/api/ac/config', {}], ['GET', '/api/money-month']];
       const leaked = []; for (const [m, u, b] of off) { const c = await st(mgr, m, u, b); if (c !== 403) leaked.push(`${m} ${u} → ${c}`); } ok(!leaked.length, 'v2.51 the owner\'s own refused for the academy admin' + (leaked.length ? ' → ' + leaked.join(' | ') : ''));
       const bs = await mgr.req('GET', '/api/batches'), ls = await mgr.req('GET', '/api/lectures'), ds = await mgr.req('GET', '/api/doctors'), us = await mgr.req('GET', '/api/users');
-      ok(bs.length === (await admin.req('GET', '/api/batches')).length && bs.length > 5 && Array.isArray(ls) && ds.length > 0 && us.length > 0 && us.every(x => !('salary' in x) && !('price_theory' in x)), 'v2.51 … the usual work stays (all his academy\'s batches, lectures, doctors, his team — without salaries or prices)');
+      ok(bs.length === (await admin.req('GET', '/api/batches')).length && bs.length > 5 && Array.isArray(ls) && ds.length > 0 && us.length > 0 && us.some(x => 'salary' in x) && us.every(x => !('capacity' in x)), 'v2.51 … the usual work stays (all his academy\'s batches, lectures, doctors, his team) · v2.52 with the salaries and prices, never «الريت»');
+      ok((await st(mgr, 'GET', '/api/finance')) === 200 && (await st(mgr, 'GET', '/api/monthly-report/' + ds[0].id)) !== 403 && (await st(mgr, 'GET', '/api/money-month')) === 403 && (await st(mgr, 'GET', '/api/rankings')) === 403, 'v2.52 the academy admin opens finance (doctors and team), never the students\' money or the rankings');
       const sv1 = await mgr.req('POST', '/api/users', { name: 'مشرف جديد', email: 'sv251@test.com', role: 'supervisor', password: 'super-pass-1', salary: 9000 });
-      ok(sv1.id && DB.withAcademy(1, () => DB.one('SELECT salary FROM users WHERE id=?', sv1.id)).salary === 0 && (await st(mgr, 'POST', '/api/users', { name: 'أدمن تاني', email: 'adm2@test.com', role: 'admin', password: 'admin-pass-22' })) === 403, 'v2.51 he adds his team (no salary set by him), never another admin');
+      ok(sv1.id && DB.withAcademy(1, () => DB.one('SELECT salary FROM users WHERE id=?', sv1.id)).salary === 9000 && (await st(mgr, 'POST', '/api/users', { name: 'أدمن تاني', email: 'adm2@test.com', role: 'admin', password: 'admin-pass-22' })) === 403, 'v2.51 he adds his team, never another admin · v2.52 the salary he sets is kept');
       const dr1 = await mgr.req('POST', '/api/users', { name: 'د. جديد 251', email: 'dr251@test.com', role: 'doctor', password: 'doctor-pass-251', price_theory: 999 });
-      ok(DB.withAcademy(1, () => DB.one('SELECT price_theory FROM doctors WHERE user_id=?', dr1.id)).price_theory === 0, 'v2.51 … and no prices: the owner sets them');
+      ok(DB.withAcademy(1, () => DB.one('SELECT price_theory FROM doctors WHERE user_id=?', dr1.id)).price_theory === 999, 'v2.52 … and his doctors\' prices too');
       await mgr.req('PATCH', '/api/users/' + sv1.id, { active: 0 }); ok(DB.withAcademy(1, () => DB.one('SELECT active FROM users WHERE id=?', sv1.id)).active === 0, 'v2.51 he removes from his team too');
       // the customers' system for an academy's team: on in academy 1 (as before), the owner turns it off / on
       ok((await st(sup, 'GET', '/api/customers/summary')) === 200 && (await admin.req('GET', '/api/me')).feats === true, 'v2.51 academy 1: the supervisors keep «العملاء» as before');
@@ -4835,16 +4858,26 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       // «💵 المبالغ اليدوية»: asked by the supervisor / academy admin, decided by the owner only
       const doc = ds[0], b0 = bs[0], subj = (await admin.req('GET', '/api/subjects')).subjects[0];
       let e1 = null; try { await mgr.req('POST', '/api/manpay', { doctor_id: doc.id, batch_id: b0.id, what: 'لايف' }); } catch (e) { e1 = e; } ok(e1 && e1.status === 400, 'v2.51 no amount → refused (the amount is a must)');
-      const tg0 = tgCalls.length, r1 = await mgr.req('POST', '/api/manpay', { doctor_id: doc.id, batch_id: b0.id, subject_id: subj.id, amount: 1000, what: 'مراجعة لايف ساعتين' });
-      ok(r1.id && (await st(mgr, 'POST', `/api/manpay/${r1.id}/decide`, { action: 'ok' })) === 403 && (await st(sup, 'POST', `/api/manpay/${r1.id}/decide`, { action: 'ok' })) === 403, 'v2.51 only the owner decides a manual amount');
-      const ownTg = DB.withAcademy(1, () => DB.all('SELECT tg_id FROM users WHERE owner_id IS NOT NULL AND tg_id IS NOT NULL'));
-      ok(!ownTg.length || tgCalls.slice(tg0).some(c => /طلب مبلغ يدوي/.test((c.body || {}).text || '') && JSON.stringify(c.body).includes(`mp:ok:${r1.id}`)), 'v2.51 the request reaches the owner on the bot with ✅ / ❌');
-      const d1 = await admin.req('POST', `/api/manpay/${r1.id}/decide`, { action: 'ok', amount: 800 }), ex1 = DB.withAcademy(1, () => DB.one('SELECT * FROM extra_pay WHERE id=?', d1.row.extra_id));
-      ok(d1.row.status === 'ok' && d1.row.final === 800 && ex1 && ex1.amount === 800 && ex1.user_id === doc.id && ex1.note === `شغل يدوي: ${subj.name}` && !/مراجعة لايف/.test(ex1.note), 'v2.51 approved with another amount → «مستحقات إضافية» for the doctor, «شغل يدوي: المادة» only (never the supervisor\'s words)');
-      const r2 = await sup.req('POST', '/api/manpay', { doctor_id: doc.id, batch_id: (await sup.req('GET', '/api/batches'))[0].id, amount: 300, what: 'حل أسئلة' }); let e2 = null; try { await admin.req('POST', `/api/manpay/${r2.id}/decide`, { action: 'no' }); } catch (e) { e2 = e; }
-      ok(e2 && e2.status === 400, 'v2.51 a refusal needs its reason'); const d2 = await admin.req('POST', `/api/manpay/${r2.id}/decide`, { action: 'no', reason: 'اتحسبت في محاضرة' });
-      ok(d2.row.status === 'no' && d2.row.reason === 'اتحسبت في محاضرة' && !d2.row.extra_id && (await sup.req('GET', '/api/manpay')).every(x => x.by === (DB.withAcademy(1, () => DB.one("SELECT id FROM users WHERE email='mohamed.saleh@vitalmedx.app'")).id)), 'v2.51 refused with why; the supervisor sees his own requests');
+      // v2.52 the academy admin adds it himself → in at once; a follower asks → the batch's supervisor and the academy's admins decide (not the owner), the first decision wins
+      const r1 = await mgr.req('POST', '/api/manpay', { doctor_id: doc.id, batch_id: b0.id, subject_id: subj.id, amount: 1000, what: 'مراجعة لايف ساعتين' }), x1 = DB.withAcademy(1, () => DB.one('SELECT * FROM man_pay WHERE id=?', r1.id));
+      ok(x1 && x1.status === 'ok' && DB.withAcademy(1, () => DB.one('SELECT * FROM extra_pay WHERE id=?', x1.extra_id)).amount === 1000, 'v2.52 the academy admin\'s own manual amount goes in at once');
+      const wb = b11, wbSup = DB.withAcademy(1, () => DB.one('SELECT supervisor_id FROM batches WHERE id=?', wb.id)).supervisor_id, supId = (await sup.req('GET', '/api/me')).id, mennaId = (await menna.req('GET', '/api/me')).id;
+      const deci = wbSup === supId ? sup : wbSup === mennaId ? menna : null, other = deci === sup ? menna : sup;
+      const tg0 = tgCalls.length, r3 = await walaa.req('POST', '/api/manpay', { doctor_id: doc.id, batch_id: wb.id, subject_id: subj.id, amount: 1000, what: 'مراجعة لايف ساعتين' });
+      ok(r3.id && DB.withAcademy(1, () => DB.one('SELECT status FROM man_pay WHERE id=?', r3.id)).status === 'wait', 'v2.52 a follower asks for a manual amount (it waits)');
+      const ownTg = DB.withAcademy(1, () => DB.all('SELECT tg_id FROM users WHERE owner_id IS NOT NULL AND tg_id IS NOT NULL').map(x => String(x.tg_id))), decTg = DB.withAcademy(1, () => DB.all("SELECT u.tg_id FROM users u WHERE u.tg_id IS NOT NULL AND u.active=1 AND (u.id=? OR (u.role='admin' AND u.owner_id IS NULL))", wbSup).map(x => String(x.tg_id)));
+      const mpMsgs = tgCalls.slice(tg0).filter(c => JSON.stringify(c.body || {}).includes(`mp:ok:${r3.id}`));
+      ok(decTg.length ? mpMsgs.length > 0 && mpMsgs.every(c => decTg.includes(String(c.body.chat_id))) : mpMsgs.every(c => ownTg.includes(String(c.body.chat_id))), 'v2.52 the request reaches the batch supervisor / the academy admin, not the owner (the owner only when none of them is on the bot) ' + JSON.stringify({ dec: decTg.length, own: ownTg.length, n: mpMsgs.length }));
+      ok((await st(other, 'POST', `/api/manpay/${r3.id}/decide`, { action: 'ok' })) === 403, 'v2.52 a supervisor of another batch can\'t decide it');
+      const d1 = await (deci || mgr).req('POST', `/api/manpay/${r3.id}/decide`, { action: 'ok', amount: 800 }), ex1 = DB.withAcademy(1, () => DB.one('SELECT * FROM extra_pay WHERE id=?', d1.row.extra_id));
+      ok(d1.row.status === 'ok' && d1.row.final === 800 && ex1 && ex1.amount === 800 && ex1.user_id === doc.id && ex1.note === `شغل يدوي: ${subj.name}` && !/مراجعة لايف/.test(ex1.note), 'v2.52 the batch supervisor approved it with another amount → «مستحقات إضافية», «شغل يدوي: المادة» only');
+      { const again = await mgr.req('POST', `/api/manpay/${r3.id}/decide`, { action: 'ok' }); ok(/قبل كده/.test(again.msg) && again.row.extra_id === d1.row.extra_id && again.row.final === 800, 'v2.52 decided once: the academy admin\'s late tap adds nothing'); }
+      const r2 = await walaa.req('POST', '/api/manpay', { doctor_id: doc.id, batch_id: wb.id, amount: 300, what: 'حل أسئلة' }); let e2 = null; try { await mgr.req('POST', `/api/manpay/${r2.id}/decide`, { action: 'no' }); } catch (e) { e2 = e; }
+      ok(e2 && e2.status === 400, 'v2.51 a refusal needs its reason'); const d2 = await mgr.req('POST', `/api/manpay/${r2.id}/decide`, { action: 'no', reason: 'اتحسبت في محاضرة' });
+      ok(d2.row.status === 'no' && d2.row.reason === 'اتحسبت في محاضرة' && !d2.row.extra_id, 'v2.52 the academy admin refused it with why');
+      ok((await walaa.req('GET', '/api/manpay')).every(x => x.by === (DB.withAcademy(1, () => DB.one("SELECT id FROM users WHERE email='walaa@vitalmedx.app'")).id)), 'v2.52 the follower sees only her own requests');
       const supB = (await sup.req('GET', '/api/batches')).map(b => b.id), notMine = bs.find(b => !supB.includes(b.id)); if (notMine) ok((await st(sup, 'POST', '/api/manpay', { doctor_id: doc.id, batch_id: notMine.id, amount: 100, what: 'x شرح' })) === 403, 'v2.51 a supervisor asks only in his own batches');
+      { const own = await sup.req('POST', '/api/manpay', { doctor_id: doc.id, batch_id: supB[0], amount: 150, what: 'شرح إضافي' }); ok(DB.withAcademy(1, () => DB.one('SELECT status FROM man_pay WHERE id=?', own.id)).status === 'ok', 'v2.52 the batch supervisor\'s own request goes in at once'); }
       // «🧩 تيمات الدكاترة»: the owner only
       ok((await st(sup, 'GET', '/api/teams')) === 403, 'v2.51 the teams: nobody but the owner'); const t1 = await admin.req('POST', '/api/teams', { name: 'تيم الباطنة' });
       await admin.req('PATCH', '/api/teams/' + t1.id, { members: [{ doctor_id: doc.id, subjects: [subj.id] }], cover: { batches: [b0.id] }, note: 'للتوسع' }); const tl = await admin.req('GET', '/api/teams'), tt = tl.teams.find(x => x.id === t1.id);
@@ -4857,6 +4890,159 @@ const finalTap = async from => { await until(() => lastDrf(from)); const id = la
       const AJ = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
       ok(/table class="stack noxl"><thead><tr><th>الطالب<\/th><th>الدفعة<\/th>\$\{subsK/.test(AJ) && /data-cpskip/.test(AJ) && /cpsxw/.test(AJ) && /cpsxr/.test(AJ) && /❓ اللي عندهم شكوى أو سؤال مفتوح/.test(AJ) && !/⚠️ اللي عندهم شكوى مفتوحة/.test(AJ), 'v2.51 the subscriptions campaign: its own sheet (one Excel), ⏭, ⚠️ / 🚩, ❓ for an open complaint');
       ok(/function batchCharts/.test(AJ) && /vTipOn\(box\)/.test(AJ) && /V\.teams = async/.test(AJ) && /V\.manpay = async/.test(AJ), 'v2.51 the pages: the charts, the teams, the manual amounts'); }
+    { // ================= v2.52 =================
+      const A1 = fn => DB.withAcademy(1, fn), st = async (c, m, u, b) => { try { await c.req(m, u, b); return 200; } catch (e) { return e.status; } }, Lg = require('../src/logic');
+      const dId = A1(() => DB.one("SELECT id FROM users WHERE email='dr@test.com'")).id;
+      // 3) the questions file again; the notes are the doctor's choice
+      ok(A1(() => !Lg.notesOn() && DB.setting('v252_notes') != null), 'v2.52 the doctor\'s second file is the questions file again');
+      ok(require('../src/guide').hasQ({ json: '{"mcqs":[{"q":1}]}' }) && !require('../src/guide').hasQ({ json: '{"mcqs":[]}' }) && !require('../src/guide').hasQ(null), 'v2.52 «تنظيف + أسئلة»: the guide made questions → no questions file; «تنظيف بس» → the doctor sends it');
+      let t0 = tgCalls.length; const NL = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: dId, type: 'theory', name: 'Physio – Lec 52 notes test', no_module: true }); await sleep(150);
+      ok(A1(() => DB.one('SELECT no_q FROM lectures WHERE id=?', NL.id)).no_q === 0, 'v2.52 a lecture sent by hand: the doctor sends the questions file');
+      const card = tgCalls.slice(t0).find(c => String(c.body.chat_id) === '5551' && new RegExp(`#${NL.id}`).test(c.body.text || ''));
+      ok(card && /ملف الأسئلة/.test(card.body.text) && /النوتس اختيارية/.test(card.body.text) && JSON.stringify(card.body.reply_markup || {}).includes(`nw:${NL.id}`), 'v2.52 the doctor sees «ملف الأسئلة» and the optional «📒 إضافة نوتس» button');
+      const EX = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: dId, type: 'theory', name: 'Physio – Lec 53 exempt', no_q: true, no_module: true });
+      ok(A1(() => DB.one('SELECT no_q FROM lectures WHERE id=?', EX.id)).no_q === 1, 'v2.52 «إعفاء» by whoever sends it → no questions file');
+      t0 = tgCalls.length; await cbq(5551, `nw:${NL.id}`);
+      ok(A1(() => DB.one('SELECT notes_want FROM lectures WHERE id=?', NL.id)).notes_want === 1 && tgCalls.slice(t0).some(c => String(c.body.chat_id) === '5551' && /ابعت النوتس/.test(c.body.text || '')), 'v2.52 «📒 إضافة نوتس» → he is asked for the PDF');
+      await hook(msg(5551, { document: { file_id: 'NOTES52', file_unique_id: 'nu52', file_name: 'notes.pdf', mime_type: 'application/pdf' } })); await sleep(200);
+      const nl1 = A1(() => DB.one('SELECT * FROM lectures WHERE id=?', NL.id)); ok(JSON.parse(nl1.notes_files || '[]').length === 1 && nl1.q_at == null, 'v2.52 the PDF goes to the notes; the questions file is still asked');
+      await cbq(5551, `nwd:${NL.id}`); ok(A1(() => DB.one('SELECT notes_at FROM lectures WHERE id=?', NL.id)).notes_at > 0, 'v2.52 «✅ خلصت النوتس» → kept with the lecture (goes up with the video)');
+      ok(A1(() => require('../src/nerdio').notesOf(DB.one('SELECT * FROM lectures WHERE id=?', NL.id))).length === 1, 'v2.52 … the Nerdio upload carries them as «Doctor Notes»');
+      { const l0 = A1(() => DB.one('SELECT * FROM lectures WHERE id=?', EX.id)); ok(!l0.notes_want && Lg.lectureState({ ...l0, video_at: Date.now(), video_ok_at: Date.now() }) !== 'late', 'v2.52 no notes asked → never late for them'); }
+      // the same file name of another lecture never links them («Lecture 3» vs «Lecture 6», the week «W4» made them alike)
+      const lfX = Number(A1(() => DB.run("INSERT INTO lfiles(batch_id,title,file_name,status,type,received_at,arrived_at) VALUES(?,?,?,'new','unknown',?,?)", b11.id, 'Lecture 6 PDF | #Physio - #Th - #W4', 'L6.pdf', Date.now(), Date.now()).lastInsertRowid));
+      const P3 = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: dId, type: 'theory', name: 'Lecture 3 - #Pharma - #Th - #W4', no_module: true });
+      ok(!A1(() => DB.one('SELECT lecture_id FROM lfiles WHERE id=?', lfX)).lecture_id, 'v2.52 «Lecture 3 Pharma» isn\'t linked to the waiting «Lecture 6 Physio» (no false «اتبعتت قبل كده»)');
+      const P6 = await walaa.req('POST', '/api/lectures', { force: 1, batch_id: b11.id, doctor_id: dId, type: 'theory', name: 'Lecture 6 PDF - #Physio - #Th - #W4', no_module: true });
+      ok(A1(() => DB.one('SELECT lecture_id FROM lfiles WHERE id=?', lfX)).lecture_id === P6.id, 'v2.52 … the real one still links to it'); void P3;
+      // 5) the chats between members: the owner only
+      { const cA = await sup.req('GET', '/api/chats?all=1'); ok(!(cA.others || []).length, 'v2.52 a supervisor sees only his own chats'); const cO = await admin.req('GET', '/api/chats?all=1'); ok(Array.isArray(cO.others), 'v2.52 the owner sees the team\'s chats'); }
+      // 8) the AI cost for the academy's admin (no key, no model)
+      const mgr2 = new Client(); await mgr2.login('mgr251@test.com', 'manager-pass-1');
+      A1(() => { require('../src/claude').usage(); DB.run("INSERT INTO ai_usage(day,model,calls,tin,tout,cost) VALUES(?,?,3,10,10,1.25) ON CONFLICT(day,model) DO UPDATE SET cost=cost+1.25, calls=calls+3", Lg.dayStr(), 'test-model'); });
+      const ac = await mgr2.req('GET', '/api/ai-cost'); ok(ac.month.cost >= 1.25 && ac.days.some(d => d.day === Lg.dayStr() && d.cost >= 1.25) && !JSON.stringify(ac).includes('test-model') && !('key' in ac), 'v2.52 «💲 تكاليف الـAI»: the academy admin sees the total and day by day, never the key or the model');
+      ok((await st(sup, 'GET', '/api/ai-cost')) === 403 && (await st(mgr2, 'GET', '/api/ai/config')) === 403, 'v2.52 … supervisors don\'t; the AI settings stay the owner\'s');
+      // 11) the academy card (the owner's), the phone's last 3 digits only through Claude
+      await admin.req('PUT', '/api/academies/1/card', { real_name: 'Med-x Academy', tg_public: 'https://t.me/medx_pub', tg_account: '@medx_acc', nerdio_name: 'MEDX ACADEMY', nerdio_phone: '+966 500 000 123' });
+      const acs = await admin.req('GET', '/api/academies'), c1 = acs.find(a => a.id === 1).card; ok(c1.real_name === 'Med-x Academy' && c1.nerdio_phone === '+966 500 000 123' && c1.tg_public === 'https://t.me/medx_pub', 'v2.52 «🪪 كارت التعريف» saved and shown to the owner');
+      ok((await st(mgr2, 'GET', '/api/academies')) === 403 && (await st(mgr2, 'PUT', '/api/academies/1/card', { real_name: 'x' })) === 403, 'v2.52 … the academy admin never sees or changes it');
+      await admin.req('PUT', '/api/academies/1/card', { tg_public: 'not a link' }).then(() => ok(false, 'bad link'), e => ok(e.status === 400, 'v2.52 a wrong Telegram link is refused'));
+      { const rk = await admin.req('POST', '/api/mcp/keys', { name: 'Claude 252', mode: 'read' });
+        const res = await (await fetch(`http://127.0.0.1:${PORT}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer ' + rk.key }, body: JSON.stringify({ jsonrpc: '2.0', id: 252, method: 'tools/call', params: { name: 'api_get', arguments: { path: '/api/academies' } } }) })).json();
+        const txt = ((res.result || {}).content || [{}])[0].text || ''; ok(/…123/.test(txt) && !/500 000 123|500000123/.test(txt), 'v2.52 through Claude the Nerdio phone shows its last 3 digits only'); }
+      // 10) the campaign rules (no money message to the wrong people)
+      { const C2 = require('../src/camp250'), T = Date.now(), DAYm = 864e5;
+        const sL = { id: 'x1', enr: [{ id: 'e1', course: 'c1', title: 'M1', free: false, expired: true, remaining: 50000, ins: [{ d: T - 40 * DAYm, a: 25000, late: true }] }, { id: 'e2', course: 'c2', title: 'M2', free: true, remaining: 0, ins: [{ d: T - 40 * DAYm, a: 100, late: true }] }] };
+        const i1 = A1(() => C2.instInfo(sL)); ok(!i1.rows.length && !i1.owed, 'v2.52 a closed / expired or free subscription is never asked for money');
+        const i2 = A1(() => C2.instInfo(sL, () => true, T, { all: true })); ok(i2.rows.length === 2, 'v2.52 … (still seen, to say why he\'s out)');
+        A1(() => { require('../src/outreach').ensure(); C2.ensure(); }); const mid = Number(A1(() => DB.run("INSERT INTO out_msgs(camp_id,student,name,info,status) VALUES(0,'stu52','طالب ٥٢','{}','sent')").lastInsertRowid));
+        A1(() => C2.onReply({ id: mid, camp_id: 0, kind: 'collect', student: 'stu52', name: 'طالب ٥٢' }, 'انا ما كملت الترم ده'));
+        ok(A1(() => DB.one("SELECT * FROM out_flag WHERE msg_id=? AND kind='gone'", mid)) && A1(() => C2.goneSet()).has('stu52'), 'v2.52 «ما كملت» → «مش مكمّل»: out of money messages until customer service reviews it');
+        t0 = tgCalls.length; const nT = await A1(() => C2._flagTasks ? C2._flagTasks() : 0); void nT;
+        A1(() => DB.run("UPDATE out_flag SET state='no' WHERE msg_id=?", mid)); ok(!A1(() => C2.goneSet()).has('stu52'), 'v2.52 customer service: «↩️ مكمّل» → he can be asked again');
+        const sS = { id: 'x2', enr: [{ id: 'e3', course: 'cX', title: 'M3', free: false, expired: false, remaining: 30000, prog: 0, ptot: 12, ins: [{ d: T - 45 * DAYm, a: 30000, late: true }] }] }, iS = A1(() => C2.instInfo(sS));
+        const so = A1(() => C2._stoppedOf ? C2._stoppedOf(sS, iS) : null); ok(so && so.days >= 44 && /مافتحش/.test(so.why), 'v2.52 «🟠 غالبًا وقف»: late more than a month and never opened the module → no money message');
+        const sG = { ...sS, enr: [{ ...sS.enr[0], prog: 5 }] }; ok(!A1(() => C2._stoppedOf(sG, C2.instInfo(sG))), 'v2.52 … one who opened the module is asked as usual');
+        const OR = require('../src/outreach'); ok(OR._unpaidOf && OR._unpaidOf({ bundlePurchaseId: 'bp1', remainingAmountCent: 90000, bundlePurchase: { installments: [{ dueDate: new Date(T + DAYm).toISOString(), amountCent: 60000 }, { dueDate: new Date(T + 30 * DAYm).toISOString(), amountCent: 30000 }] } }).map(x => x.a).join(',') === '60000,30000', 'v2.52 a bundle installment\'s own amount (not what\'s left ÷ how many)'); }
+      { const AJ2 = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+        ok(/id="nxmore"/.test(AJ2) && /d\.open && !d\.dataset\.loaded/.test(AJ2) && /⚙️ ربط نيرديو والإعدادات/.test(AJ2) && /box\.prepend\(lk\)/.test(AJ2), 'v2.52 «🔗 المديولات ونيرديو» opens on the batch and its modules; the review, the log and the settings only when he opens them');
+        ok(/V\.msheet = async/.test(AJ2) && /V\.aicost = async/.test(AJ2) && /closest\('\[data-keepai\]'\)/.test(AJ2) && /data-card=/.test(AJ2) && /data-fbb=/.test(AJ2) && /cpstx/.test(AJ2), 'v2.52 the pages: the monthly sheet, the AI cost (its words kept for the academy admin), the academy card, the feedback\'s batch, the 🟠 list'); }
+      // 9) «📒 كشف الشهر»
+      { const M = Lg.dayStr().slice(0, 7), MS = require('../src/monthsheet');
+        ok((await st(sup, 'GET', '/api/msheet?month=' + M)) === 403 && (await st(cs, 'GET', '/api/msheet')) === 403, 'v2.52 the monthly sheet: never the supervisors or customer service');
+        const dr9 = await admin.req('POST', '/api/users', { name: 'د. كشف ٥٢', email: 'dr-ms52@test.com', role: 'doctor', password: 'doctor-ms-52' }), T9 = Date.now();
+        A1(() => { for (const [n, pr] of [['MS52 a', 300], ['MS52 b', 450]]) DB.run('INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,video_at,q_at,video_ok_at,q_ok_at,no_q) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1)', DB.nextId('lectures'), b11.id, dr9.id, DB.one('SELECT coordinator_id c FROM batches WHERE id=?', b11.id).c, 'theory', 'new', n, pr, T9 - 5e6, T9 - 4e6, T9 - 4e6, T9 - 3e6, T9 - 3e6); });
+        await admin.req('POST', '/api/extra', { user_id: dr9.id, amount: 50, note: 'محاضرات تم شرحها خارج المنصة' }).catch(() => A1(() => DB.run('INSERT INTO extra_pay(user_id,amount,note,by,created_at) VALUES(?,?,?,?,?)', dr9.id, 50, 'x', null, T9)));
+        let v = await admin.req('POST', `/api/msheet/${M}/build`); let r9 = v.rows.find(x => x.kind === 'doctor' && x.ref === dr9.id);
+        ok(v.sheet && v.sheet.status === 'draft' && r9 && r9.total === 800 && r9.detail.lectures === 2 && r9.detail.extra === 50, 'v2.52 the draft: each doctor with his lectures and extra (300 + 450 + 50)');
+        const wId = A1(() => DB.one("SELECT id FROM users WHERE email='walaa@vitalmedx.app'")).id; await admin.req('PATCH', '/api/users/' + wId, { salary: 4500 }); v = await admin.req('POST', `/api/msheet/${M}/build`);
+        const supIds = A1(() => DB.all("SELECT id FROM users WHERE role IN ('supervisor','admin')").map(x => x.id));
+        ok(v.rows.some(x => x.kind === 'staff' && x.ref === wId && x.detail.salary === 4500) && !v.rows.some(x => x.kind === 'staff' && supIds.includes(x.ref)), 'v2.52 the team\'s salaries (followers, customer service); never the supervisors or the admin');
+        v = await mgr2.req('POST', `/api/msheet/${M}/adj`, { user_id: dr9.id, amount: -30, note: 'تأخير' }); r9 = v.rows.find(x => x.kind === 'doctor' && x.ref === dr9.id);
+        ok(r9.total === 770 && r9.adj === -30 && A1(() => DB.one("SELECT * FROM penalties WHERE user_id=? AND kind='sheet'", dr9.id)), 'v2.52 the academy admin deducts beside him: the sheet and his account both');
+        v = await admin.req('POST', `/api/msheet/${M}/ext`, { name: 'د. رحمة', amount: 2000, note: 'محاضرات اتشرحت خارج المنصة' }); ok(v.rows.some(x => x.kind === 'ext' && x.name === 'د. رحمة' && x.total === 2000 && !x.paid), 'v2.52 a payment outside the platform');
+        await admin.req('POST', '/api/msheet/commit', { name: 'اشتراك السيرفر', amount: 5000 }); v = await admin.req('GET', '/api/msheet?month=' + M); ok(v.rows.some(x => x.kind === 'commit' && x.total === 5000), 'v2.52 a monthly commitment comes into the sheet by itself');
+        ok(v.rows.some(x => x.kind === 'ai' && x.cur === 'USD'), 'v2.52 … and the month\'s AI cost');
+        t0 = tgCalls.length; const ap = await admin.req('POST', `/api/msheet/${M}/approve`); v = await admin.req('GET', '/api/msheet?month=' + M);
+        ok(ap.ok && v.sheet.status === 'approved' && v.debts.some(d => d.kind === 'doctor' && d.ref === dr9.id && d.total === 770) && v.debts.some(d => d.name === 'د. رحمة'), 'v2.52 confirmed → what isn\'t paid is a debt «ديون لسه ما تسددتش»');
+        ok((await st(admin, 'POST', `/api/msheet/${M}/adj`, { user_id: dr9.id, amount: 10, note: 'x' })) === 400, 'v2.52 a confirmed month can\'t change');
+        const rid = v.rows.find(x => x.kind === 'doctor' && x.ref === dr9.id).id; await mgr2.req('POST', '/api/msheet/paid', { ids: [rid], paid: true }); v = await admin.req('GET', '/api/msheet?month=' + M);
+        ok(!v.debts.some(d => d.id === rid) && v.rows.find(x => x.id === rid).paid === 1, 'v2.52 «تم السداد» closes his debt');
+        const nx = (() => { const [y, m] = M.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; })();
+        A1(() => DB.run('INSERT INTO lectures(id,batch_id,doctor_id,coordinator_id,type,kind,name,price,sent_at,video_at,q_at,video_ok_at,q_ok_at,no_q) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1)', DB.nextId('lectures'), b11.id, dr9.id, DB.one('SELECT coordinator_id c FROM batches WHERE id=?', b11.id).c, 'theory', 'new', 'MS52 c', 200, Date.now() - 2e6, Date.now() - 1e6, Date.now() - 1e6, Date.now(), Date.now()));
+        const v2 = await admin.req('POST', `/api/msheet/${nx}/build`), r2 = v2.rows.find(x => x.kind === 'doctor' && x.ref === dr9.id);
+        ok(r2 && r2.total === 200 && r2.detail.lectures === 1, 'v2.52 the next month: nothing of the confirmed month again, only the new lecture');
+        A1(() => DB.run('DELETE FROM ms_sheets WHERE month=?', nx));
+        ok((await A1(() => MS.tick(Date.now()))) === null, 'v2.52 no sheet is made by itself for a month that ended long before the update');
+        const ownTgs = A1(() => DB.all('SELECT tg_id FROM users WHERE owner_id IS NOT NULL AND tg_id IS NOT NULL').map(x => String(x.tg_id))), T2 = Lg.monthWin(nx).to + 36e5;
+        t0 = tgCalls.length; const tk = await A1(() => MS.tick(T2)); const shN = A1(() => DB.one('SELECT * FROM ms_sheets WHERE month=?', nx));
+        ok(tk && tk.month === nx && shN && shN.status === 'draft', 'v2.52 midnight of the 1st: last month\'s draft is made by itself');
+        ok(!ownTgs.length || tgCalls.slice(t0).some(c => ownTgs.includes(String(c.body.chat_id)) && /مسودة كشف/.test(c.body.text || '')), 'v2.52 … and goes to the owner');
+        ok((await A1(() => MS.tick(T2))) === null, 'v2.52 … once');
+        A1(() => DB.run('DELETE FROM ms_sheets WHERE month=?', nx)); }
+      { // v2.52 «حملة اشتراكات»: 🟢 / 🟡 / 🔴 with why, the number aimed at, the check right before each message, and «✏️ تعديل»
+        const C2b = require('../src/camp250'), ORb = require('../src/outreach'), admId = A1(() => DB.one("SELECT id FROM users WHERE email='admin@vitalmedx.app'")).id;
+        const mods = new Map([[99, [{ b: 99, name: 'Mod A', c: 'CA', st: '2026-10-25', status: 'done', term: 1, ord: 2, id: 1 }, { b: 99, name: 'Mod B', c: 'CB', st: '2026-08-25', status: 'done', term: 1, ord: 1, id: 2 }, { b: 99, name: 'Next', c: 'CN', st: '2099-01-10', status: 'open', term: 2, ord: 3, id: 3 }]]]);
+        const E = (c, x = {}) => ({ id: 'e' + c + Math.random(), course: c, title: c, free: false, prog: null, ptot: null, ins: [], remaining: 0, ...x }), P = (enr, f = {}, flag = null, hes = false) => A1(() => C2b.predOf({ id: 'x', enr }, 99, f, mods, flag, hes));
+        const pg = P([E('CA', { prog: 20, ptot: 40 })]), plow = P([E('CA', { prog: 2, ptot: 40 })]), pfree = P([E('CA', { free: true, prog: 30, ptot: 40 })]), pnone = P([]), pzero = P([E('CA', { prog: 0, ptot: 40 })]), pold = P([E('CB', { prog: 10, ptot: 20 })]);
+        ok(pg.k === 'g' && /Mod A/.test(pg.why) && /50%/.test(pg.why) && /Mod A/.test(pg.last), 'v2.52 🟢 paid in the last module and opened a good part of it (why + the last module)');
+        ok(plow.k === 'y' && /5%/.test(plow.why) && pfree.k === 'y' && /مجاني/.test(pfree.why), 'v2.52 🟡 opened little of it · was free in it');
+        ok(pnone.k === 'r' && /آخر مديولين/.test(pnone.why) && pzero.k === 'r' && /ما فتحش/.test(pzero.why), 'v2.52 🔴 not in the last two modules · in it and opened nothing');
+        ok(pold.k === 'y' && /Mod A/.test(pold.why) && /Mod B/.test(pold.why), 'v2.52 🟡 not in the last module but in the one before');
+        const late2 = P([E('CA', { prog: 30, ptot: 40, remaining: 200, ins: [{ d: Date.now() - 40 * 864e5, a: 100, late: true }, { d: Date.now() - 10 * 864e5, a: 100, late: true }] })]);
+        ok(late2.k === 'r' && /2 أقساط/.test(late2.why) && P([E('CA', { prog: 30, ptot: 40 })], {}, 'gone').k === 'r' && P([], {}, null, true).k === 'y', 'v2.52 🔴 two installments late · said he isn\'t going on · 🟡 asked the price lately');
+        ok(P([E('CA', { prog: 30, ptot: 40 })], { goal_courses: ['CA'] }).k !== 'g' && A1(() => C2b.aimOf({ g: 4, y: 3, r: 9 })) === 6, 'v2.52 the module we count isn\'t measured against itself · the number aimed at = every 🟢 + half of 🟡');
+        // the whole picture and the campaign: the number aimed at
+        const pv = await A1(() => ORb.preview('subs', { message: 'أهلا {name}', states: ['all'], batches: [b11.id], channels: ['tg', 'nx'] }));
+        ok(pv.pred && typeof pv.aim === 'number' && pv.aim === A1(() => C2b.aimOf(pv.pred)) && pv.students.filter(x => x.reach && !x.recent).every(x => x.pred && x.pred.t && x.pred.why) && pv.by_batch.every(b => 'g' in b && 'aim' in b), 'v2.52 the whole picture: 🟢 🟡 🔴, the number aimed at, per batch, each student with why');
+        const NXq = require('../src/nerdiomcp'), nxC0 = NXq.connected; NXq.connected = () => true; // the test stands in for a linked Nerdio (as the tests above do)
+        const csU = A1(() => DB.one("SELECT * FROM users WHERE email='cs1@vitalmedx.app'")), cr = await A1(() => ORb.create(csU, 'subs', { message: 'أهلا {name}', states: ['all'], batches: [b11.id], channels: ['tg', 'nx'], start_at: Date.now() + 864e5, aim: 3 }));
+        const rs = A1(() => C2b.campResults(cr.id));
+        ok(A1(() => DB.one('SELECT aim FROM out_camps WHERE id=?', cr.id)).aim === 3 && rs.aim === 3 && (!cr.queued || (rs.pred && rs.sub_pred && rs.sub_pred.g === 0)), 'v2.52 the number typed goes with the campaign · results: subscribed X of the aim, per group');
+        const cr2 = await A1(() => ORb.create(csU, 'subs', { message: 'أهلا {name}', states: ['all'], batches: [b11.id], channels: ['tg', 'nx'], start_at: Date.now() + 864e5, exclude: [] }));
+        ok(A1(() => DB.one('SELECT aim FROM out_camps WHERE id=?', cr2.id)).aim === A1(() => C2b.subsRes(DB.all('SELECT * FROM out_msgs WHERE camp_id=?', cr2.id), { aim: null })).aim || !cr2.queued, 'v2.52 nothing typed → 🟢 + half of 🟡 of the ones it goes to');
+        A1(() => { ORb.setStatus(cr.id, 'cancelled'); ORb.setStatus(cr2.id, 'cancelled'); });
+        // right before each message: his record read again from Nerdio
+        const CSBm = require('../src/csbot'), ub0 = CSBm.userById, T0 = Date.now();
+        const cS = Number(A1(() => DB.run("INSERT INTO out_camps(kind,title,message,filter,status,created_by,created_at,channels) VALUES('subs','v252 pre','x {name}',?,'running',?,?,'tg')", JSON.stringify({ goal_courses: ['CG1'] }), admId, T0 - 864e5)).lastInsertRowid);
+        const cA = Number(A1(() => DB.run("INSERT INTO out_camps(kind,title,message,filter,status,created_by,created_at,channels) VALUES('subs','v252 any','x {name}','{}','running',?,?,'tg')", admId, T0 - 864e5)).lastInsertRowid);
+        const mk = (cid, st, inf) => Number(A1(() => DB.run("INSERT INTO out_msgs(camp_id,student,name,username,info,status) VALUES(?,?,?,?,?,'queued')", cid, st, 'طالب ' + st, 'u' + st, JSON.stringify(inf || {}))).lastInsertRowid);
+        const m1 = mk(cS, 'NS1', { enr_ids: [] }), m2 = mk(cS, 'NS2', { enr_ids: [] }), m3 = mk(cS, 'NS3', { enr_ids: [] }), m4 = mk(cA, 'NS4', { enr_ids: ['eK'] }), m5 = mk(cA, 'NS5', { enr_ids: ['eK'] });
+        const en = (id, c, at) => ({ id, courseId: c, createdAt: new Date(at).toISOString(), course: { title: c } });
+        CSBm.userById = async id => ({ id, fullName: 'Test ' + id, enrollments: { NS1: [en('eG1', 'CG1', T0 - 36e5)], NS2: [en('eX', 'CX', T0 - 20 * 864e5)], NS3: [en('eG3', 'CG1', T0 - 10 * 864e5)], NS4: [en('eK', 'CK', T0 - 30 * 864e5), en('eNew', 'CN', T0 - 6e5)], NS5: [en('eK', 'CK', T0 - 30 * 864e5)] }[id] || [] });
+        const chk = async id => A1(() => C2b._stillOwes(DB.one('SELECT m.*, c.kind, c.filter FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE m.id=?', id), DB.one('SELECT m.*, c.kind, c.filter FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE m.id=?', id)));
+        let k1, k2, k3, k4, k5; try { k1 = await chk(m1); k2 = await chk(m2); k3 = await chk(m3); k4 = await chk(m4); k5 = await chk(m5); } finally { CSBm.userById = ub0; }
+        ok(k1 && !k1.ok && /اشترك قبل ما الرسالة توصله/.test(k1.why) && A1(() => DB.one('SELECT sub_at FROM out_msgs WHERE id=?', m1)).sub_at, 'v2.52 subscribed in the module we count after the campaign was made → no message, and it counts as «اشترك»');
+        ok(k2 && k2.ok, 'v2.52 not subscribed → the message goes');
+        ok(k3 && !k3.ok && /مشترك خلاص/.test(k3.why) && !A1(() => DB.one('SELECT sub_at FROM out_msgs WHERE id=?', m3)).sub_at, 'v2.52 in it before the campaign → no message, not counted as the campaign\'s');
+        ok(k4 && !k4.ok && A1(() => DB.one('SELECT sub_at FROM out_msgs WHERE id=?', m4)).sub_at && k5 && k5.ok, 'v2.52 «أي مديول جديد»: a new subscription since the campaign → no message · only the old one → it goes');
+        CSBm.userById = async () => { const e = new Error('down'); e.nx_down = true; throw e; }; let thr = null; try { await chk(m2); } catch (e) { thr = e; } finally { CSBm.userById = ub0; }
+        ok(thr, 'v2.52 Nerdio not answering → the check throws (the message waits, never goes unchecked)');
+        // ✏️ تعديل
+        const cE = Number(A1(() => DB.run("INSERT INTO out_camps(kind,title,message,filter,status,created_by,created_at,channels,followup,fu_on) VALUES('subs','v252 edit','قديمة {name}','{}','running',?,?,'tg','متابعة',1)", admId, T0)).lastInsertRowid);
+        const q1 = Number(A1(() => DB.run("INSERT INTO out_msgs(camp_id,student,name,username,info,status) VALUES(?,'c901','أ','ue1','{}','queued')", cE)).lastInsertRowid);
+        const q2 = Number(A1(() => DB.run("INSERT INTO out_msgs(camp_id,student,name,info,status) VALUES(?,'NE2','ب',?,'no_tg')", cE, JSON.stringify({ enr_ids: ['e9'] }))).lastInsertRowid);
+        const q3 = Number(A1(() => DB.run("INSERT INTO out_msgs(camp_id,student,name,username,info,status,sent_at,text) VALUES(?,'NE3','ج','ue3','{}','sent',?,'قديمة ج')", cE, T0)).lastInsertRowid);
+        const fq = Number(A1(() => DB.run("INSERT INTO out_msgs(camp_id,student,name,username,info,status,sent_at,fu_status) VALUES(?,'NE4','د','ue4','{}','sent',?,'queued')", cE, T0)).lastInsertRowid);
+        const ed = await A1(() => ORb.edit(csU, cE, { title: 'اسم جديد', channels: ['tg', 'nx'], message: 'جديدة {name}', followup: '', fu_on: false, aim: 7 }));
+        const cE1 = A1(() => DB.one('SELECT * FROM out_camps WHERE id=?', cE));
+        ok(cE1.title === 'اسم جديد' && cE1.channels === 'tg,nx' && cE1.message === 'جديدة {name}' && cE1.fu_on === 0 && cE1.aim === 7 && cE1.edited_by && /1 طالب بقى ينفع/.test(ed.msg || ''), 'v2.52 ✏️ name, channels, message, follow-up off, the number aimed at');
+        ok(A1(() => DB.one('SELECT status FROM out_msgs WHERE id=?', q2)).status === 'queued' && A1(() => DB.one('SELECT status FROM out_msgs WHERE id=?', q1)).status === 'queued' && A1(() => DB.one('SELECT status, text FROM out_msgs WHERE id=?', q3)).text === 'قديمة ج', 'v2.52 … 🟣 added: whoever had no way before is queued now · what went stays as it went');
+        ok(A1(() => DB.one('SELECT fu_status FROM out_msgs WHERE id=?', fq)).fu_status === null, 'v2.52 … follow-up off: the waiting follow-ups don\'t go');
+        const ed2 = await A1(() => ORb.edit(csU, cE, { channels: ['nx'] })); NXq.connected = nxC0; ok(A1(() => DB.one('SELECT status FROM out_msgs WHERE id=?', q1)).status === 'no_tg' && A1(() => DB.one('SELECT status FROM out_msgs WHERE id=?', q2)).status === 'queued' && /مابقاش ينفع/.test(ed2.msg || ''), 'v2.52 … Telegram taken off: whoever has only Telegram waits as «no way»');
+        const bad = async b => cs.req('PATCH', `/api/outreach/${cE}`, b).then(() => 0, e => e.status);
+        ok((await cs.req('PATCH', `/api/outreach/${cE}`, { title: 'اسم من الشاشة', channels: ['nx'] })).title === 'اسم من الشاشة', 'v2.52 ✏️ from the screen: the same channels sent back aren\'t checked again, only the name changes');
+        ok((await bad({ channels: [] })) === 400 && (await bad({ message: '  ' })) === 400 && (await bad({ title: 'x' })) === 400 && (await bad({ aim: 2.5 })) === 400 && (await bad({})) === 400, 'v2.52 ✏️ no channel / empty message / no name / a broken number / nothing → refused');
+        ok((await walaa.req('PATCH', `/api/outreach/${cE}`, { title: 'من متابع' }).then(() => 0, e => e.status)) === 403, 'v2.52 ✏️ customer service and the admin only');
+        A1(() => ORb.setStatus(cE, 'cancelled'));
+        ok((await bad({ message: 'تاني' })) === 400 && (await cs.req('PATCH', `/api/outreach/${cE}`, { title: 'اتلغت بس اسمها اتغيّر' })).title === 'اتلغت بس اسمها اتغيّر', 'v2.52 ✏️ a cancelled campaign: its name only');
+        const cC = Number(A1(() => DB.run("INSERT INTO out_camps(kind,title,message,filter,status,created_by,created_at,channels) VALUES('collect','v252 c','x','{}','running',?,?,'tg')", admId, T0)).lastInsertRowid);
+        ok((await cs.req('PATCH', `/api/outreach/${cC}`, { aim: 5 }).then(() => 0, e => e.status)) === 400, 'v2.52 the number aimed at is for subscriptions campaigns only');
+        A1(() => ORb.setStatus(cC, 'cancelled')); A1(() => { ORb.setStatus(cS, 'cancelled'); ORb.setStatus(cA, 'cancelled'); });
+        { const AJ = require('fs').readFileSync(require('path').join(root, 'public/app.js'), 'utf8'); ok(/data-oce=/.test(AJ) && /function cpEdit/.test(AJ) && /id="cpord"/.test(AJ) && /id="cpaim"/.test(AJ) && /const cpPred/.test(AJ) && /PATCH', `\/api\/outreach\/\$\{c\.id\}`/.test(AJ), 'v2.52 the screens: ✏️ on every campaign, the order above the list, the number aimed at in the picture, 🟢 / 🟡 / 🔴'); }
+        const o0 = A1(() => DB.setting('out_order')); await admin.req('PUT', '/api/outreach/settings', { order: 'rr' }); ok((await cs.req('GET', '/api/outreach')).cfg.order === 'rr', 'v2.52 the order (taking turns) from the campaigns page'); await admin.req('PUT', '/api/outreach/settings', { order: o0 === 'rr' ? 'rr' : 'seq' });
+      }
+    }
     // static
     const html = await fetch(`http://127.0.0.1:${PORT}/`).then(r => r.text()); ok(html.includes('app.js'), 'static');
     { // v2.46.1 customer service reaches every lecture: search, where it is now, its card, without the money

@@ -251,6 +251,7 @@ async function tickOne() {
     try { await require('./nxverify').tellNew(); } catch (e) { console.error('nerdio check', e.message); } // v2.46.7
     try { await require('./coordtasks').warnTick(); } catch (e) { console.error('coord warn', e.message); }
     try { await require('./v250').escTick(); } catch (e) { console.error('esc tick', e.message); } // v2.50 the follower is late → his supervisor at once, then the admins
+    try { await require('./monthsheet').tick(); } catch (e) { console.error('month sheet', e.message); } // v2.52 midnight of the 1st: last month's draft
     try { await require('./svhold').escTick(); } catch (e) { console.error('sv esc', e.message); } // v2.50 a lecture waiting for the supervisor half an hour → the other supervisors too
     try { await require('./rev3').tick(); } catch (e) { console.error('rev3 tick', e.message); } // v2.45 a revision every 3 lectures per doctor
     try { require('./react250').tick().catch(e => console.error('rx tick', e.message)); } catch (e) { console.error('rx tick', e.message); } // v2.50 «📢 قنوات التفاعل» (in the background: it goes slowly)
