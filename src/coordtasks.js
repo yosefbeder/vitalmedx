@@ -76,15 +76,30 @@ function tasksFrac(bids, w) {
   return ds.length ? ds.reduce((a, b) => a + b, 0) / ds.length : 0.6;
 }
 // دقة القرارات: what he decided and was turned back by the supervisor, or a lecture he sent that turned out the same as one already explained
+// v2.53 every decision of his that was found wrong (the report lists them; «دقة القرارات» counts them)
+const ACC_KIND = { undo: 'المشرف رجّع قرار على ملف من دفعاته', ld_change: 'المشرف غيّر الدكتور أو الدفعة لملف هو وزّعه', nxshow: 'قفلها «مش متغيرة» والمشرف قال محتاجة شرح جديد',
+  same_sent: 'بعت محاضرة طلعت نفس محاضرة اتشرحت قبل كده', reopened: 'قفلها «هي نفسها» والمشرف فتحها تتشرح', closed_after_explain: 'قال «مش هي» والمشرف قفلها «هي نفسها»',
+  clean_missed: 'أكد نسخة نضيفة واتعدّلت بعده (كان فاته حاجة)', clean_false: 'قال «مش نضيفة» واتبعتت زي ما هي', clean_judge: 'المشرف حكم إنه كان غلطان في خلاف على نسخة نضيفة' };
+function accuracyItems(cid, bids, w) {
+  let n = 0; const bad = [], push = (at, kind, fid, title, by, lid) => bad.push({ at, kind, label: ACC_KIND[kind], lfile_id: fid || null, lecture_id: lid || null, title: title || '', by: by || null });
+  const fT = id => (one('SELECT title FROM lfiles WHERE id=?', id) || {}).title || '', inB = id => !!(id && one(`SELECT 1 FROM lfiles WHERE id=? AND batch_id IN (${inL(bids)})`, id)), J = s => { try { return JSON.parse(s || '{}') || {}; } catch { return {}; } };
+  safe(() => { n += (one(`SELECT COUNT(*) n FROM audit WHERE user_id=? AND action IN ('lfile_reused','lfile_dup','lfile_done','lfile_cancel','lfile_sup','lfile_doctor','lfile_explain','cmp_nx_show','cmp_nx_copy','cmp_extract','clean_prob') AND at>=? AND at<?`, cid, w.from, w.to) || {}).n || 0;
+    for (const a of all(`SELECT a.detail, a.at, a.user_id FROM audit a JOIN users u ON u.id=a.user_id WHERE a.action='lfile_undo' AND u.role IN ('supervisor','admin') AND a.at>=? AND a.at<?`, w.from, w.to)) { const d = J(a.detail); if (inB(d.id)) push(a.at, 'undo', d.id, fT(d.id), a.user_id); } });
+  safe(() => { for (const c of all(`SELECT c.* FROM ld_changes c JOIN users u ON u.id=c.by_id WHERE u.role IN ('supervisor','admin') AND c.kind IN ('doctor','batch') AND c.at>=? AND c.at<? AND c.batch_id IN (${inL(bids)})`, w.from, w.to)) { const f = c.lfile_id && one('SELECT doc_by, sup_by, title FROM lfiles WHERE id=?', c.lfile_id); if (f && [f.doc_by, f.sup_by].includes(cid)) push(c.at, 'ld_change', c.lfile_id, f.title, c.by_id); } });
+  safe(() => { for (const j of all(`SELECT * FROM ac_jobs WHERE batch_id IN (${inL(bids)}) AND kind='nxshow' AND decided_by IS NOT NULL AND decided_at>=? AND decided_at<? AND result LIKE '%محتاجة شرح جديد%'`, w.from, w.to)) { if (['supervisor', 'admin'].includes(role(j.decided_by))) { const f = j.lfile_id && one('SELECT closed_by, title FROM lfiles WHERE id=?', j.lfile_id); if (f && f.closed_by === cid) push(j.decided_at, 'nxshow', j.lfile_id, f.title, j.decided_by); } } });
+  safe(() => { const X = require('./docindex'); const ls = all(`SELECT id, name, sent_at FROM lectures WHERE created_by=? AND sent_at>=? AND sent_at<?`, cid, w.from, w.to); n += ls.length;
+    for (const l of ls) { const r = X.result('l' + l.id); if (r && r.ok && r.level === 'same') push(l.sent_at, 'same_sent', null, l.name, null, l.id); } });
+  // v2.53 the new comparison screen: his «هي نفسها» reopened by the supervisor, or his «مش هي» closed by the supervisor
+  safe(() => { for (const a of all(`SELECT a.detail, a.at, a.user_id FROM audit a JOIN users u ON u.id=a.user_id WHERE a.action='lfile_explain' AND u.role IN ('supervisor','admin') AND a.user_id<>? AND a.at>=? AND a.at<?`, cid, w.from, w.to)) { const d = J(a.detail); if (Number(d.was_closed_by) === Number(cid) && inB(d.id)) push(a.at, 'reopened', d.id, fT(d.id), a.user_id); } });
+  safe(() => { for (const a of all(`SELECT a.detail, a.at, a.user_id FROM audit a JOIN users u ON u.id=a.user_id WHERE a.action IN ('lfile_dup','lfile_reused') AND u.role IN ('supervisor','admin') AND a.user_id<>? AND a.at>=? AND a.at<?`, cid, w.from, w.to)) { const d = J(a.detail);
+    if (inB(d.id) && one("SELECT 1 FROM audit WHERE user_id=? AND action='lfile_explain' AND at<? AND (detail LIKE ? OR detail LIKE ?)", cid, a.at, `{"id":${Number(d.id)},%`, `{"id":${Number(d.id)}}`)) push(a.at, 'closed_after_explain', d.id, fT(d.id), a.user_id); } });
+  // v2.53 the two confirmations of a clean copy didn't agree, and he was the one who was wrong
+  safe(() => { const CD = require('./cdisp'); n += CD.partOf(cid, w.from, w.to); for (const x of CD.wrongOf(cid, w.from, w.to)) push(x.resolved_at, x.how === 'changed' ? 'clean_missed' : x.how === 'same' ? 'clean_false' : 'clean_judge', x.lfile_id, x.title, x.decided_by); });
+  bad.sort((a, b) => a.at - b.at); return { n, bad };
+}
 function accuracyFrac(cid, bids, w) {
-  let n = 0, bad = 0;
-  safe(() => { n += (one(`SELECT COUNT(*) n FROM audit WHERE user_id=? AND action IN ('lfile_reused','lfile_dup','lfile_done','lfile_cancel','lfile_sup','lfile_doctor') AND at>=? AND at<?`, cid, w.from, w.to) || {}).n || 0;
-    for (const a of all(`SELECT a.detail FROM audit a JOIN users u ON u.id=a.user_id WHERE a.action='lfile_undo' AND u.role IN ('supervisor','admin') AND a.at>=? AND a.at<?`, w.from, w.to)) { let d = {}; try { d = JSON.parse(a.detail || '{}'); } catch { /* */ } const f = d.id && one(`SELECT 1 FROM lfiles WHERE id=? AND batch_id IN (${inL(bids)})`, d.id); if (f) bad++; } });
-  safe(() => { for (const c of all(`SELECT c.* FROM ld_changes c JOIN users u ON u.id=c.by_id WHERE u.role IN ('supervisor','admin') AND c.kind IN ('doctor','batch') AND c.at>=? AND c.at<? AND c.batch_id IN (${inL(bids)})`, w.from, w.to)) { const f = c.lfile_id && one('SELECT doc_by, sup_by FROM lfiles WHERE id=?', c.lfile_id); if (f && [f.doc_by, f.sup_by].includes(cid)) bad++; } });
-  safe(() => { for (const j of all(`SELECT * FROM ac_jobs WHERE batch_id IN (${inL(bids)}) AND kind='nxshow' AND decided_by IS NOT NULL AND decided_at>=? AND decided_at<? AND result LIKE '%محتاجة شرح جديد%'`, w.from, w.to)) { if (['supervisor', 'admin'].includes(role(j.decided_by))) { const f = j.lfile_id && one('SELECT closed_by FROM lfiles WHERE id=?', j.lfile_id); if (f && f.closed_by === cid) bad++; } } });
-  safe(() => { const X = require('./docindex'); const ls = all(`SELECT id FROM lectures WHERE created_by=? AND sent_at>=? AND sent_at<?`, cid, w.from, w.to); n += ls.length;
-    for (const l of ls) { const r = X.result('l' + l.id); if (r && r.ok && r.level === 'same') bad++; } });
-  return Math.max(0, Math.min(1, (n ? 1 : 0.6) - 0.1 * bad)); // v2.46.7 every decision the supervisor turned back takes 10% of the item (2 points of 20)
+  const { n, bad } = accuracyItems(cid, bids, w);
+  return Math.max(0, Math.min(1, (n ? 1 : 0.6) - 0.1 * bad.length)); // v2.46.7 every decision the supervisor turned back takes 10% of the item (2 points of 20)
 }
 // شكاوى الطلبة: problems / bad feedback from his batches, and whether they were closed fast
 function complaintsFrac(bids, w) {
@@ -150,4 +165,4 @@ function supToday(sid, day = L.dayStr()) {
   return { day, tasks: SUP_TASKS.map(t => { const es = ev[t.k] || [], open = es.filter(e => !e.t1), late = open.filter(e => L.bizMs('supervisor', e.t0, now) / 6e4 > t.min), oldest = open.length ? Math.min(...open.map(e => e.t0)) : null;
     return { key: t.k, label: t.label, min: t.min, open: open.length, late: late.length, done_today: es.filter(e => e.t1 && e.t1 >= ds).length, oldest, left_min: oldest ? Math.round(t.min - L.bizMs('supervisor', oldest, now) / 6e4) : null, done: !open.length, items: open.slice(0, 8).map(e => ({ title: String(e.title || '').slice(0, 80), t0: e.t0 })) }; }) };
 }
-module.exports = { SUP_TASKS, supEvents, supTasksFrac, supToday, TASKS, REVIEWS_NOTE, events, pts, tasksFrac, accuracyFrac, complaintsFrac, today, warnTick };
+module.exports = { SUP_TASKS, supEvents, supTasksFrac, supToday, TASKS, REVIEWS_NOTE, events, pts, tasksFrac, accuracyFrac, accuracyItems, ACC_KIND, complaintsFrac, today, warnTick };

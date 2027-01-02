@@ -139,6 +139,7 @@ async function syncNerdio(onlyMid) { /* v2.46.5 onlyMid: just this module (befor
       run('INSERT INTO nx_contents(content_id,module_id,title,kind,section,url,created,seen_at,hidden,section_id) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(content_id) DO UPDATE SET module_id=excluded.module_id, title=excluded.title, section=excluded.section, url=excluded.url, seen_at=excluded.seen_at, hidden=excluded.hidden, section_id=excluded.section_id', x.id, m.id, cleanT(x.title), x.type, s.parentSectionId ? NX.cleanName(s.title) : null, x.url || null, x.createdAt || null, Date.now(), x.isHidden ? 1 : 0, s.id || null); n++; }
     run('DELETE FROM nx_contents WHERE module_id=? AND seen_at<?', m.id, Date.now() - 3 * 86400e3);
   }
+  if (!onlyMid) { try { n += await require('./nxcmp').syncAll(); } catch (e) { console.error('nx cmp', e.message); } } // v2.53 the added Nerdio modules of «مقارنة فيديوهات نيرديو»
   return n;
 }
 // Nerdio items of a module that no platform lecture matches (the platform didn't make them: older, or uploaded by hand)

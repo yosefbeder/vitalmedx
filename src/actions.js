@@ -120,8 +120,11 @@ async function cancelLecture(u, l, opts = {}) {
   if (!canCancel(u, l)) fail(403, l.self_rev ? 'المراجعة دي اتعتمدت خلاص، مسحها من المدير بس.' : l.created_by !== u.id ? 'تقدر تمسح المحاضرات اللي إنت باعتها بس. كلّم المدير.' : 'الدكتور سلّم حاجة في المحاضرة دي، مينفعش تتمسح غير من المدير.');
   const msgs = all('SELECT chat, msg_id FROM lecture_msgs WHERE lecture_id=?', l.id);
   run('UPDATE tickets SET lecture_id=NULL WHERE lecture_id=?', l.id); require('./autopen').cancelAuto('lecture_id=? AND ticket_id IS NULL', l.id);
-  run('DELETE FROM price_log WHERE lecture_id=?', l.id); run('DELETE FROM lecture_msgs WHERE lecture_id=?', l.id); try { for (const x of all('SELECT path FROM lecture_files WHERE lecture_id=?', l.id)) if (x.path) require('node:fs').rmSync(x.path, { force: true }); run('DELETE FROM lecture_files WHERE lecture_id=?', l.id); } catch { /* */ } run('DELETE FROM lectures WHERE id=?', l.id);
-  audit(u.id, 'lecture_cancel', { lecture: l.id, name: l.name, doctor: l.doctor_id });
+  // v2.53 «🗑 سجل المحذوفات»: the lecture as it was + its files kept (who, when, why)
+  { let lf = []; try { lf = all('SELECT * FROM lecture_files WHERE lecture_id=?', l.id); } catch { /* */ } const row = one('SELECT * FROM lectures WHERE id=?', l.id) || l;
+    try { require('./trash').add('lecture', row, [{ path: row.lec_path, name: row.lec_name || row.name }, ...lf.map(x => ({ path: x.path, name: x.name || x.file_name || null }))], u, opts.reason); } catch (e) { console.error('trash lecture', e.message); try { for (const x of lf) if (x.path) require('node:fs').rmSync(x.path, { force: true }); } catch { /* */ } } }
+  run('DELETE FROM price_log WHERE lecture_id=?', l.id); run('DELETE FROM lecture_msgs WHERE lecture_id=?', l.id); try { run('DELETE FROM lecture_files WHERE lecture_id=?', l.id); } catch { /* */ } run('DELETE FROM lectures WHERE id=?', l.id);
+  audit(u.id, 'lecture_cancel', { lecture: l.id, name: l.name, doctor: l.doctor_id, reason: opts.reason || null });
   // v2.46.15 its leader file goes back to the team (it was left «اتبعتت للدكتور» pointing at a lecture that is gone)
   try { require('./leaders').ensure(); for (const f of all("SELECT id, title, batch_id, sup_at FROM lfiles WHERE lecture_id=?", l.id)) { run("UPDATE lfiles SET status=?, lecture_id=NULL, doc_at=NULL, doc_by=NULL, team_go_at=NULL, team_go_by=NULL WHERE id=?", f.sup_at ? 'sup' : 'new', f.id);
       require('./autocoord').tellAll(f.batch_id, `↩️ المحاضرة #${l.id} «${l.name}» اتمسحت، فالملف ${f.id} «${f.title || ''}» رجع للملفات الواردة. ابعته تاني أو اقفله.`).catch(() => null); } } catch (e) { console.error('cancel lfile', e.message); }

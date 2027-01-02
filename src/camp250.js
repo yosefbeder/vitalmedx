@@ -589,6 +589,90 @@ function campStudents(cid) {
   withWho(rows, 'student', '_tg'); for (const r of rows) delete r._tg; return rows; // v2.50.3 his code + 💬 / ↗️
 }
 
+/* ---------------- v2.53 the prediction moves with the replies · old campaigns get theirs · «🎯 طلبة ممكن يشتركوا» ---------------- */
+// every message that went to each student (the last 180 days), newest first
+function histMap(T = Date.now()) {
+  ensure(); const m = new Map();
+  for (const r of all(`SELECT m.student, m.sent_at, m.seen_at, m.reply, m.nx_reply, m.reply_at, m.nx_reply_at, m.promise_at, m.rp_flag, m.stop_at, m.sub_at, c.kind, c.title, c.id camp_id
+    FROM out_msgs m JOIN out_camps c ON c.id=m.camp_id WHERE m.sent_at IS NOT NULL AND m.sent_at>? ORDER BY m.sent_at DESC`, T - 180 * DAY)) { const k = String(r.student), a = m.get(k) || []; a.push(r); m.set(k, a); }
+  return m;
+}
+const GOOD_RE = /(ان شاء الله|انشاء الله|هشترك|حشترك|اشترك|هدفع|ادفع|بدفع|كم السعر|بكم|السعر|الرابط|رابط|لينك|طيب|تمام|اوكي|اوك|\bok\b|حاضر|موافق|ابغي|ابغى|ابي|عايز|عاوز)/;
+const BAD_RE = /(مش هشترك|مش حشترك|ما راح اشترك|مو مشترك|لا شكرا|لا ما ابي|مو محتاج|مش محتاج|غالي|مكلف|ما عندي فلوس|مافي فلوس|ظروف)/;
+// base prediction (from his Nerdio record) + what he did with our messages: promised / answered well → 🟢; refused / «مش مكمّل» → 🔴;
+// saw the last two and didn't answer → one level down; asked us to stop → out
+function adjustPred(p, hs = [], T = Date.now()) {
+  if (!p) return p; const sub = hs.filter(h => ['subs', 'winback'].includes(h.kind)), recent = sub.filter(h => T - h.sent_at < 60 * DAY), P = (k, why, adj) => ({ ...p, k, t: PRED_T[k], why, adj });
+  if (hs.some(h => h.stop_at)) return P('r', 'طلب محدش يبعتله', 'stop');
+  if (recent.some(h => h.rp_flag === 'gone')) return P('r', 'رد وقال إنه مش مكمّل', 'gone');
+  const rp = recent.find(h => h.reply || h.nx_reply), txt = rp ? norm(rp.reply || rp.nx_reply) : '';
+  if (recent.some(h => h.promise_at)) return P('g', 'رد ووعد إنه يشترك', 'promise');
+  if (rp && BAD_RE.test(txt)) return P(p.k === 'g' ? 'y' : 'r', `${p.why} · رد إنه مش هيشترك دلوقتي`, 'refused');
+  if (rp && GOOD_RE.test(txt)) return P('g', `${p.why} · رد باهتمام`, 'interested');
+  const last2 = sub.slice(0, 2);
+  if (last2.length === 2 && last2.every(h => h.seen_at && !h.reply && !h.nx_reply)) { const k = p.k === 'g' ? 'y' : 'r'; return P(k, `${p.why} · شاف آخر رسالتين ومردش`, 'ignored'); }
+  return p;
+}
+// the modules each batch is counting subscriptions in now: open, started in the last 45 days or starting in the next 30 (the current term)
+function currentGoal(bids) {
+  const today = L.dayStr(), a = addDays(today, -45), z = addDays(today, 30), out = new Set();
+  for (const [b, ms] of batchMods()) { if (bids && !bids.includes(Number(b))) continue; for (const m of ms) if (m.c && m.status !== 'done' && m.st && m.st >= a && m.st <= z) out.add(String(m.c)); }
+  return [...out];
+}
+const bidOfCode = () => { const m = new Map(); for (const b of all('SELECT id, code FROM batches')) m.set(String(b.code), b.id); return m; };
+// a subscriptions campaign made before v2.52 has no prediction / aim stored: computed once from Nerdio and kept (as if made now)
+async function backfillPred(cid) {
+  const c = one('SELECT * FROM out_camps WHERE id=?', cid); if (!c || !['subs', 'winback'].includes(c.kind)) return 0;
+  const ms = all('SELECT id, student, info, batch FROM out_msgs WHERE camp_id=?', cid), miss = ms.filter(m => !J(m.info).pred); if (!miss.length) return 0;
+  const st = await studentsCached(), byId = new Map(st.map(x => [String(x.id), x])), f = J(c.filter), mods = batchMods(), flg = flaggedSet(), bc = bidOfCode();
+  if (!(f.goal_courses && f.goal_courses.length)) f.goal_courses = currentGoal(null);
+  const p = { g: 0, y: 0, r: 0 };
+  for (const m of ms) { const inf = J(m.info); let pr = inf.pred;
+    if (!pr) { const s0 = byId.get(String(m.student)) || { id: m.student, enr: [] }, code = String(inf.batch || m.batch || '').split(/[،,]/)[0].trim(), bid = bc.get(code) || null;
+      pr = predOf(s0, bid, f, mods, flg.get(String(m.student)), inf.group === 'hes'); run('UPDATE out_msgs SET info=? WHERE id=?', JSON.stringify({ ...inf, pred: pr, pred_late: 1 }), m.id); }
+    if (pr && p[pr.k] != null) p[pr.k]++; }
+  if (c.aim == null) { try { run('UPDATE out_camps SET aim=? WHERE id=?', aimOf(p), cid); } catch { /* the column comes with v2.52 */ } }
+  return miss.length;
+}
+// the students of a campaign, with the prediction as it is now (his replies move it)
+async function campStudentsLive(cid) {
+  const c = one('SELECT kind FROM out_camps WHERE id=?', cid); if (c && ['subs', 'winback'].includes(c.kind)) { try { await backfillPred(cid); } catch (e) { console.error('pred backfill', e.message); } }
+  const rows = campStudents(cid); if (!c || !['subs', 'winback'].includes(c.kind)) return rows;
+  const T = Date.now(), hm = histMap(T); for (const r of rows) if (r.pred) { const a = adjustPred(r.pred, hm.get(String(r.student)), T); if (a !== r.pred) { r.pred0 = r.pred; r.pred = a; } }
+  return rows;
+}
+// «🎯 طلبة ممكن يشتركوا»: every 🟢 / 🟡 (🔴 only if asked) whose turn came (🟢 once a week, 🟡 every two, 🔴 once a month — settings), not subscribed
+//  in the module running now, not «ماتبعتليش», not a test account
+function likelyCfg() { const n = (k, d) => { const v = Number(setting(k)); return v >= 1 && v <= 120 ? v : d; }; return { g: n('likely_g_days', 7), y: n('likely_y_days', 14), r: n('likely_r_days', 30), remind: setting('likely_remind') !== '0' }; }
+async function likely(q = {}) {
+  ensure(); const T = Date.now(), bids = q.batch && q.batch !== 'all' ? [Number(q.batch)] : null, EX = {};
+  const f = { states: ['all'], ...(bids ? { batches: bids } : {}), goal_courses: currentGoal(bids), ex_lead: false, ex_open: true, _ex: EX };
+  const aud = await audience('subs', f), hm = histMap(T), every = likelyCfg(), withR = q.red === '1' || q.red === true, out = [], skip = { turn: 0, red: 0 };
+  for (const a of aud) { const hs = hm.get(String(a.id)) || [], p = adjustPred(a.info.pred, hs, T); if (!p || p.adj === 'stop') continue;
+    if (p.k === 'r' && !withR) { skip.red++; continue; }
+    const last = hs[0] || null, gap = (every[p.k] || 14) * DAY; if (last && T - last.sent_at < gap) { skip.turn++; continue; }
+    out.push({ id: a.id, name: a.name, batch: a.info.batch || '', pred: p, tg: !!a.tg_link, label: a.tg_label || null,
+      last: last ? { at: last.sent_at, title: last.title || '', kind: last.kind, seen: !!last.seen_at, reply: String(last.reply || last.nx_reply || '').slice(0, 160) || null } : null }); }
+  const RK = { g: 0, y: 1, r: 2 }; out.sort((a, b) => RK[a.pred.k] - RK[b.pred.k] || ((a.last || {}).at || 0) - ((b.last || {}).at || 0));
+  const cnt = { g: 0, y: 0, r: 0 }; for (const x of out) cnt[x.pred.k]++;
+  return { list: out, counts: cnt, every, skipped: skip, out: Object.values(EX).map(v => ({ k: v.k, label: v.label, n: v.n })) };
+}
+
+// v2.53 «جه دوره»: once a day (after 9:30) customer service hears how many 🟢 / 🟡 students it's their turn to get a kind message, with a link that opens the list
+async function likelyTick(force) {
+  if (setting('likely_remind') === '0') return null; const day = L.dayStr(), T = Date.now();
+  if (!force && (setting('likely_day') === day || T < L.dayStart(T) + 9.5 * 36e5)) return null;
+  if (!require('./nerdiomcp').connected()) return null;
+  const cs = all("SELECT DISTINCT tg_id FROM users WHERE role='cs' AND active=1 AND tg_id IS NOT NULL"), to = cs.length ? cs : all("SELECT DISTINCT tg_id FROM users WHERE role='admin' AND active=1 AND tg_id IS NOT NULL");
+  if (!to.length) return null;
+  if (!force && Number(run("INSERT INTO settings(key,value) VALUES('likely_day',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value", day).changes) === 0) return null; // claimed once a day
+  if (force) set('likely_day', day);
+  const r = await likely({}), n = r.counts.g + r.counts.y; if (!n) return { n: 0 };
+  const pub = (process.env.PUBLIC_URL || '').replace(/\/$/, ''), t = `🎯 النهارده جه دور ${n} ${n === 1 ? 'طالب' : 'طلبة'} ممكن يشتركوا لرسالة لطيفة:\n🟢 ${r.counts.g} متوقع يشترك · 🟡 ${r.counts.y} محتمل\nافتح القايمة واختار وابعت:${pub ? `\n${pub}/#likely` : ' «رسايل الطلبة» ← «📣 حملات الطلبة» ← «🎯 طلبة ممكن يشتركوا»'}`;
+  const bot = require('./bot'); for (const x of to) await bot.send(x.tg_id, t).catch(() => null);
+  return { n, g: r.counts.g, y: r.counts.y };
+}
+
 /* ---------------- v2.50 «ماتبعتليش تاني» ---------------- */
 const norm = t => String(t || '').replace(/[\u0640\u064B-\u065F]/g, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').toLowerCase();
 const STOP_RE = [/(?:لا|ما|م)\s?(?:عاد\s?)?(?:تزعجني|تزعجوني|تزعجنا|تزعجونا)/, /(?:لا|ما)\s?عاد\s?(?:ترسل|ترسلو|ترسلوا|تبعت|تبعتو|تبعتوا|تراسل|تراسلني|تراسلوني|تكلمني|تكلموني)/, // v2.50.3 «لا عاد تزعجني مرة ثانية وترسل لي»
@@ -670,6 +754,6 @@ async function doneSummaries() {
   return n;
 }
 const lastTick = new Map(); // per academy
-async function tick() { const aid = D.aid(); if (Date.now() - (lastTick.get(aid) || 0) < 10 * 60e3) return; lastTick.set(aid, Date.now()); try { await results(); } catch (e) { console.error('camp results', e.message); } try { await liveTick(); } catch (e) { console.error('camp live', e.message); } try { await doneSummaries(); } catch (e) { console.error('camp summary', e.message); } try { await promiseTick(); } catch (e) { console.error('camp promises', e.message); } }
+async function tick() { const aid = D.aid(); if (Date.now() - (lastTick.get(aid) || 0) < 10 * 60e3) return; lastTick.set(aid, Date.now()); try { await results(); } catch (e) { console.error('camp results', e.message); } try { await liveTick(); } catch (e) { console.error('camp live', e.message); } try { await doneSummaries(); } catch (e) { console.error('camp summary', e.message); } try { await promiseTick(); } catch (e) { console.error('camp promises', e.message); } try { await likelyTick(); } catch (e) { console.error('camp likely', e.message); } }
 
-module.exports = { aimOf, predOf, batchMods, PRED_T, _stillOwes: (...a) => stillOwes(...a), subsRes, _stoppedOf: (...a) => stoppedOf(...a), _flagTasks: (...a) => flagTasks(...a), flaggedSet, nxState, skipOne, riskOf, ensure, dueStartOf, monthOf, monthLabel, dayLabel, instInfo, instMatch, GROUPS, scopeFn, courseMap, audience, fill, overview, reachTg, reachNx, reachable, chOf, nxConvs, nxConvOf, nxText, nxFile, stillOwes, sendOne, sendNext, results, stateOf, campResults, campStudents, testSend, saveAtt, attOf, tpls, tplSave, tplDel, reportLines, tick, doneSummaries, promiseTick, setPromise, stopWords, markStop, stopSet, stopList, stopUndo, stopAdd, money, studentsCached, tgLook, parsePromise, replyKind, onReply, goneSet, flagList, flagCounts, flagSet, testSet, testMark, testList, replyAlerts, liveTick, whoMap, withWho, courtesy, _cache: stuCache };
+module.exports = { histMap, adjustPred, currentGoal, backfillPred, campStudentsLive, likely, likelyCfg, likelyTick, aimOf, predOf, batchMods, PRED_T, _stillOwes: (...a) => stillOwes(...a), subsRes, _stoppedOf: (...a) => stoppedOf(...a), _flagTasks: (...a) => flagTasks(...a), flaggedSet, nxState, skipOne, riskOf, ensure, dueStartOf, monthOf, monthLabel, dayLabel, instInfo, instMatch, GROUPS, scopeFn, courseMap, audience, fill, overview, reachTg, reachNx, reachable, chOf, nxConvs, nxConvOf, nxText, nxFile, stillOwes, sendOne, sendNext, results, stateOf, campResults, campStudents, testSend, saveAtt, attOf, tpls, tplSave, tplDel, reportLines, tick, doneSummaries, promiseTick, setPromise, stopWords, markStop, stopSet, stopList, stopUndo, stopAdd, money, studentsCached, tgLook, parsePromise, replyKind, onReply, goneSet, flagList, flagCounts, flagSet, testSet, testMark, testList, replyAlerts, liveTick, whoMap, withWho, courtesy, _cache: stuCache };

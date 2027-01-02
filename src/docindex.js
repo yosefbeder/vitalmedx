@@ -186,7 +186,7 @@ function queue() { ensure(); const nx = nxCount(); const c = s => (one('SELECT C
 
 /* ---------------- 5. compare ---------------- */
 const pagesFor = ref => cleanPages(all('SELECT n, text, words, dh, weak FROM doc_pages WHERE ref=? ORDER BY n', ref).map(p => ({ ...p })));
-function th() { const n = (k, d, lo, hi) => { const v = Number(setting(k)); return v >= lo && v <= hi ? v : d; }; const same = n('cmp_same', 88, 50, 100); return { same, review: same /* v2.46.19+ two colors only: ≥ «same» red (don't explain), below green (explain); no band in between */, extra: n('cmp_extra', 80, 50, 100), page: n('cmp_page', 60, 30, 95) / 100, quick_min: n('quick_min', 60, 5, 1440) }; }
+function th() { const n = (k, d, lo, hi) => { const v = Number(setting(k)); return v >= lo && v <= hi ? v : d; }; const same = n('cmp_same', 88, 50, 100); return { same, review: same /* v2.46.19+ two colors only: ≥ «same» red (don't explain), below green (explain); no band in between */, extra: n('cmp_extra', 80, 50, 100), nx: n('cmp_nx_same', 80, 50, 100) /* v2.53 a Nerdio video (by what the doctor said) is «the same» from 80% */, page: n('cmp_page', 60, 30, 95) / 100, quick_min: n('quick_min', 60, 5, 1440) }; }
 // page by page: for every page of A, its best page in B (text 3-word pieces; picture fingerprint for pages without text)
 function pageMatch(A, B, T) {
   const bs = B.map(p => ({ n: p.n, s: shingles(p.w), w: p.w.length, ws: new Set(p.w), dh: p.dh }));
@@ -257,7 +257,7 @@ async function compare(ref, opts = {}) {
   const here = x => (x.section === 'current') + (x.scope === 'same') + (mm.module_id && x.module_id === mm.module_id ? 1 : 0); // equal content: this module / this batch / this year first
   out.sort((a, b) => b.content - a.content || here(b) - here(a) || b.back - a.back || b.name - a.name);
   // 🎬 Nerdio: the videos — by the transcript of what the doctor SAID when Nerdio has it (the medical terms of the file found in the talk), else by name + date
-  let nerdio = []; if (setting('cmp_nerdio') === '1') { try { nerdio = await nerdioMatch(me, mine, opts); } catch (e) { console.error('nerdio match', e.message); } } // v2.46.20 the owner: no comparing with Nerdio videos (files of last year + this year + lectures only)
+  let nerdio = []; if (setting('cmp_nerdio') !== '0' && mm.module_id && require('./nxcmp').hasAny(mm.module_id)) { try { nerdio = await nerdioMatch({ ...me, module_id: mm.module_id }, mine, opts); } catch (e) { console.error('nerdio match', e.message); } } /* v2.53 with the videos of the module's «مقارنة فيديوهات نيرديو» links only (the module's own course first) */ // v2.46.20 the owner: no comparing with Nerdio videos (files of last year + this year + lectures only)
   const best = out.find(x => x.learned !== 'different') || null, learnedSame = out.find(x => x.learned === 'same');
   const weakShare = me.pages ? me.weak / me.pages : 0, unread = !me.words || weakShare > 0.3; // pictures that couldn't be read (diagrams, bad scans) on many pages → a person looks
   let level = !best ? 'new' : best.content >= T.same || best.same_file ? 'same' : best.content >= T.review ? 'review' : 'new';
@@ -267,9 +267,9 @@ async function compare(ref, opts = {}) {
   if (level === 'same' && !inHere(best)) { level = 'move'; where = { ref: best.ref, kind: best.kind }; }
   if (learnedSame && !['same', 'move'].includes(level) && learnedSame.content >= T.review) { if (inHere(learnedSame)) level = 'same'; else { level = 'move'; where = { ref: learnedSame.ref, kind: learnedSame.kind }; } } // the supervisor said before: these two are the same
   if (level === 'new' && unread) level = 'review';
-  const nxTop = nerdio.find(v => v.content != null && v.content >= T.review); if (level === 'new' && nxTop) level = 'review';
+  const nxTop = nerdio.find(v => v.content != null && v.content >= Math.min(T.review, T.nx)); if (level === 'new' && nxTop) level = 'review';
   // a Nerdio video of THIS module that says the same (≥ «same» by its transcript): already there → closed (shown again if it was hidden); in another module → moved
-  const nxSame = nerdio.find(v => v.content != null && v.content >= T.same);
+  const nxSame = nerdio.find(v => v.content != null && v.content >= T.nx);
   if (nxSame && ['new', 'review', 'move'].includes(level)) { const here = mm.module_id && nxSame.module_id === mm.module_id; if (here) { level = 'same'; where = { nerdio: nxSame.content_id, hidden: nxSame.hidden }; } else if (level !== 'move') { level = 'move'; where = { nerdio: nxSame.content_id, module_id: nxSame.module_id }; } } // a Nerdio video talks about the same things: a person looks (never automatic from a transcript)
   // the subject picked vs what the content looks like
   let subjWarn = null; try { if (mm.subject_id) { const near = out.filter(x => x.content >= 50 || x.topic >= 55).slice(0, 5).map(x => x.subject).filter(Boolean); const want = (one('SELECT name FROM subjects WHERE id=?', mm.subject_id) || {}).name;
@@ -302,13 +302,13 @@ async function transcriptOf(cid, fetchIt = true) {
   run('INSERT INTO nx_transcripts(content_id,text,words,at) VALUES(?,NULL,?,?) ON CONFLICT(content_id) DO UPDATE SET words=excluded.words, at=excluded.at', cid, w, Date.now()); return w;
 }
 // background: a few transcripts per minute until every Nerdio video has its words here
-async function transcriptTick(n = 3) { try { nxTable(); const NX = require('./nerdiomcp'); if (!NX.connected()) return 0; const xs = all("SELECT c.content_id FROM nx_contents c LEFT JOIN nx_transcripts t ON t.content_id=c.content_id WHERE c.kind='VIDEO' AND (t.content_id IS NULL OR (t.words='' AND t.at<?)) LIMIT ?", Date.now() - 3 * 864e5, n);
+async function transcriptTick(n = 3) { try { nxTable(); const NX = require('./nerdiomcp'); if (!NX.connected()) return 0; let xs = all("SELECT c.content_id FROM nx_contents c LEFT JOIN nx_transcripts t ON t.content_id=c.content_id WHERE c.kind='VIDEO' AND (t.content_id IS NULL OR (t.words='' AND t.at<?)) LIMIT ?", Date.now() - 3 * 864e5, n);
+  if (xs.length < n) { try { require('./nxcmp').ensure(); xs = xs.concat(all("SELECT c.content_id FROM nx_cmp_contents c LEFT JOIN nx_transcripts t ON t.content_id=c.content_id WHERE c.kind='VIDEO' AND (t.content_id IS NULL OR (t.words='' AND t.at<?)) LIMIT ?", Date.now() - 3 * 864e5, n - xs.length)); } catch { /* */ } } // v2.53 the added Nerdio modules' videos too
   for (const x of xs) await transcriptOf(x.content_id); return xs.length; } catch { return 0; } }
 const nxCount = () => { try { nxTable(); return { videos: (one("SELECT COUNT(*) n FROM nx_contents WHERE kind='VIDEO'") || {}).n || 0, transcripts: (one("SELECT COUNT(*) n FROM nx_transcripts WHERE words<>''") || {}).n || 0 }; } catch { return { videos: 0, transcripts: 0 }; } };
 async function nerdioMatch(me, mine, opts = {}) {
-  const OY = require('./oldyear'), LD = require('./leaders'), items = [];
-  let mods; try { mods = all('SELECT m.id, m.name, m.batch_id, m.share_link FROM modules m WHERE m.batch_id IS NOT NULL'); } catch { mods = all('SELECT m.id, m.name, m.batch_id FROM modules m WHERE m.batch_id IS NOT NULL'); }
-  for (const m of mods) for (const v of OY.nerdioOnlyAll(m.id).filter(v => v.kind === 'VIDEO')) items.push({ ...v, mname: m.name, share: m.share_link || null, scope: m.batch_id === me.batch_id ? 'same' : 'other' });
+  const LD = require('./leaders'), items = [], mrow = me.module_id ? one('SELECT share_link FROM modules WHERE id=?', me.module_id) : null; // v2.53 the videos of the module's links only (its own course + the added Nerdio modules)
+  for (const v of require('./nxcmp').videosFor(me.module_id)) items.push({ ...v, mname: v.course_title || '', share: v.own ? (mrow && mrow.share_link) || null : null, scope: v.own ? 'same' : 'other' });
   if (!items.length) return [];
   const T = terms(mine), ranked = LD.rank(me.title || '', items, v => v.title, 0).sort((a, b) => (b.scope === 'same') - (a.scope === 'same') || b.score - a.score), out = [];
   // by content: every video whose transcript is here (all of them once the background caught up) + the closest names fetched now
@@ -316,7 +316,7 @@ async function nerdioMatch(me, mine, opts = {}) {
   for (const v of ranked) {
     let content = null; if (T.length >= 8) { const w = await transcriptOf(v.content_id, named.has(v.content_id)); if (w) { const set = new Set(w.split(' ')); content = Math.round((T.filter(t => set.has(t)).length / T.length) * 100); } }
     if (content == null && !named.has(v.content_id)) continue;
-    out.push({ title: v.title, at: v.created ? Date.parse(v.created) : null, module: v.mname, module_id: v.module_id, hidden: !!v.hidden, link: v.share, name: Math.round(v.score * 100), content, by_name: content == null, scope: v.scope, content_id: v.content_id });
+    out.push({ title: v.title, at: v.created ? Date.parse(v.created) : null, module: v.mname, module_id: v.module_id, course_id: v.course_id || null, own: !!v.own, section: v.section || null, section_id: v.section_id || null, hidden: !!v.hidden, link: v.share, name: Math.round(v.score * 100), content, by_name: content == null, scope: v.scope, content_id: v.content_id });
   }
   return out.filter(v => v.name >= 50 || (v.content || 0) >= 60).sort((a, b) => (b.content || 0) - (a.content || 0) || b.name - a.name).slice(0, 8);
 }

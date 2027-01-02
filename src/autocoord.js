@@ -24,6 +24,7 @@ const dm = ms => { const d = new Date(ms + 3 * 3600e3); return `${d.getUTCDate()
 let ready = 0;
 function ensure() {
   if (ready === D.aid()) return; ready = D.aid(); try { require('./leaders').ensure(); edEnsure(); } catch { /* the leaders' files come first */ } // v2.50 the edit columns
+  try { if (!setting('v253_two')) { set('guide_review', 'two'); set('v253_two', '1'); } } catch { /* */ } // v2.53 the owner: the clean copy is confirmed by two people (the follower, then somebody else), every academy
   D.cur().exec(`CREATE TABLE IF NOT EXISTS batch_doctors(batch_id INTEGER NOT NULL, subject_id INTEGER NOT NULL, doctor_id INTEGER NOT NULL, ord INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(batch_id, subject_id, doctor_id));
     CREATE TABLE IF NOT EXISTS ac_jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, batch_id INTEGER, lfile_id INTEGER, lecture_id INTEGER, status TEXT NOT NULL DEFAULT 'pending', data TEXT, key TEXT UNIQUE, created_at INTEGER NOT NULL, decided_at INTEGER, decided_by INTEGER, result TEXT);
     CREATE INDEX IF NOT EXISTS ac_jobs_st ON ac_jobs(status);
@@ -319,17 +320,21 @@ async function approveStep(f, g = null, warn = null, o = {}) { // v2.50 o: { sup
   let sc = null; try { const G0 = require('./guide'), dO0 = g && G0.docOut(g, title), b0 = dO0 ? dO0.buf : await cleanBuf(f); if (b0) sc = await require('./svhold').scanBuf(b0, dO0 ? dO0.name : (f.clean_path && f.clean_name) || f.file_name, dO0 ? dO0.mime : (f.clean_path && f.clean_mime) || f.mime); } catch (e) { console.error('scan', e.message); }
   if (sc && sc.ok) report.unshift(require('./svhold').scanLine(sc));
   const hits = !!(sc && (sc.hits || []).length);
-  const mode = o.sup || (reviewMode() === 'none' && require('./svhold').on()) ? 'supervisor' : reviewMode(), fol = ['follower', 'both'].includes(mode) ? followers(f.batch_id) : [], to = !fol.length ? 'supervisor' : mode === 'both' ? 'both' : 'follower'; /* v2.46.5 «both»: the batch follower and the supervisor get it together, the first one decides */
+  const sec = o.second || null; // v2.53 «two»: the second confirmation (who confirmed first is never asked again)
+  const mode0 = o.sup || (reviewMode() === 'none' && require('./svhold').on()) ? 'supervisor' : reviewMode(), mode = sec ? (['admin', 'supervisor'].includes(sec.role) ? 'follower' : 'supervisor') : mode0 === 'two' ? 'follower' : mode0;
+  const fol = ['follower', 'both'].includes(mode) ? followers(f.batch_id).filter(x => !sec || Number(x.id) !== Number(sec.by)) : [], to = !fol.length ? 'supervisor' : mode === 'both' ? 'both' : 'follower'; /* v2.46.5 «both»: the batch follower and the supervisor get it together, the first one decides */
   if (mode === 'none' && hits) report.push('🛑 المراجعة قبل الدكتور مقفولة من الإعدادات، بس الملف ده وقف عندك علشان الفحص لقى حاجة مكتوبة'); // v2.50
-  const j = job('clean', f.batch_id, { title, report, unsure: !!cr.unsure, changed: !!cr.changed, guide_id: g ? g.id : null, to, ...(sc && sc.ok ? { scan: sc } : {}), ...(o.direct ? { direct: 1 } : {}), ...(o.sup ? { sup: 1 } : {}) }, { lfile_id: f.id, key: cleanKey(f, g) }); if (!j) { const o = one("SELECT * FROM ac_jobs WHERE kind='clean' AND lfile_id=? AND status='pending' ORDER BY id DESC", f.id); await tell(f.batch_id, o ? `🗳 «${title}» مستني الاعتماد من قبل (طلب #${o.id}) في «القرارات».` : `⚠️ «${title}»: مقدرتش أفتح طلب اعتماد جديد، كلّم الأدمن.`).catch(() => null); return; } /* v2.46.21 never silent */
+  const two = mode0 === 'two' || !!sec;
+  const j = job('clean', f.batch_id, { title, report, unsure: !!cr.unsure, changed: !!cr.changed, guide_id: g ? g.id : null, to, ...(sc && sc.ok ? { scan: sc } : {}), ...(o.direct ? { direct: 1 } : {}), ...(o.sup ? { sup: 1 } : {}), ...(two ? { two: sec ? 2 : 1 } : {}), ...(sec ? { second: sec, told: [Number(sec.by)], sig0: require('./cdisp').sig(f) } : {}) }, { lfile_id: f.id, key: sec ? `${cleanKey(f, g)}:2:${Date.now()}` : cleanKey(f, g) }); if (!j) { const o = one("SELECT * FROM ac_jobs WHERE kind='clean' AND lfile_id=? AND status='pending' ORDER BY id DESC", f.id); await tell(f.batch_id, o ? `🗳 «${title}» مستني الاعتماد من قبل (طلب #${o.id}) في «القرارات».` : `⚠️ «${title}»: مقدرتش أفتح طلب اعتماد جديد، كلّم الأدمن.`).catch(() => null); return; } /* v2.46.21 never silent */
   if (mode === 'none' && !cr.unsure && !hits) { close(j, 'done', null, 'اتبعتت للدكتور مباشرة (من غير مراجعة · الإعدادات)'); await assign(one('SELECT * FROM lfiles WHERE id=?', f.id) || f); return; }
-  const who = to === 'both' ? [...fol, ...deciders(f.batch_id)].filter((x, i, a) => a.findIndex(y => String(y.tg_id) === String(x.tg_id)) === i) : fol.length ? fol : deciders(f.batch_id);
-  return reviewSend(f, j, g, title, report, who, to === 'both' ? 'المتابع والمشرف (أول واحد يقرر)' : fol.length ? 'متابع الدفعة' : null);
+  let who = to === 'both' ? [...fol, ...deciders(f.batch_id)].filter((x, i, a) => a.findIndex(y => String(y.tg_id) === String(x.tg_id)) === i) : fol.length ? fol : deciders(f.batch_id);
+  if (sec) { who = who.filter(x => Number(x.id) !== Number(sec.by)); if (!who.length) { const nf = require('./svhold').nextFollowerFor ? require('./svhold').nextFollowerFor(new Set([Number(sec.by), ...followers(f.batch_id).map(x => Number(x.id))])) : null; if (nf) who = [nf]; } } // never the one who confirmed first
+  return reviewSend(f, j, g, title, report, who, sec ? `التأكيد التاني (بعد ${sec.name})` : two ? 'متابع الدفعة (التأكيد الأول من اتنين)' : to === 'both' ? 'المتابع والمشرف (أول واحد يقرر)' : fol.length ? 'متابع الدفعة' : null);
 }
 async function relayoutOld(f) { if (!f || !f.guide_id) return; try { const G = require('./guide'), g = G.get(f.guide_id); if (!g || !G.oldLayout(g)) return; const fs0 = require('node:fs'), buf = f.clean_path && fs0.existsSync(f.clean_path) ? fs0.readFileSync(f.clean_path) : await require('./leaders').fileBuf(f); await G.relayoutIfOld(f.guide_id, buf, f.clean_name || f.file_name || 'lecture.pdf', f.mime || null); } catch (e) { console.error('relayout', f.id, e.message); } }
 // v2.46.21 the same file + guide was approved before (its lecture then cancelled): a closed card doesn't block a new one any more
 function cleanKey(f, g) { const k = `clean:${f.id}${g ? ':g' + g.id : ''}`; const o = one('SELECT status FROM ac_jobs WHERE key=?', k); if (!o || o.status === 'pending') return k; return `${k}:${Date.now()}`; }
-const reviewMode = () => { const v = setting('guide_review'); return ['follower', 'supervisor', 'both', 'none'].includes(v) ? v : 'supervisor'; };
+const reviewMode = () => { const v = setting('guide_review'); return ['follower', 'supervisor', 'both', 'none', 'two'].includes(v) ? v : 'supervisor'; }; // v2.53 «two»: the follower, then somebody else confirms (two different people)
 const followers = bid => { const b = batch(bid); const u = b && b.coordinator_id ? one('SELECT id, tg_id FROM users WHERE id=? AND active=1', b.coordinator_id) : null; return u && u.tg_id ? [u] : []; };
 async function reviewSend(f, j, g, title, report, who, as) {
   const fs = require('node:fs'), b = batch(f.batch_id);
@@ -339,7 +344,7 @@ async function reviewSend(f, j, g, title, report, who, as) {
     if (dO) await bot().sendFile('sendDocument', 'document', u.tg_id, dO.buf, dO.name || gname, `${require('./guide').fileAr(g)} (نسخة الدكتور، نضيفة): «${title}»`, dO.mime).catch(() => null);
     else { const send = await cleanBuf(f); if (send) await bot().sendFile('sendDocument', 'document', u.tg_id, send, (f.clean_path && f.clean_name) || f.file_name || 'file', `🧽 ${f.clean_path ? 'النسخة النضيفة' : 'الملف (مكانش فيه حاجة تتشال)'}: «${title}»`, (f.clean_path && f.clean_mime) || f.mime).catch(() => null); else if (f.link) await bot().send(u.tg_id, `🔗 «${title}»\n${f.link}`).catch(() => null); }
   }
-  const msg = `${as ? `👀 مراجعة ${as} قبل الدكتور\n` : ''}🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, kb = { inline_keyboard: [[{ text: `✅ تمام، ابعت${g ? ' الدليل' : 'ها'} للدكتور`, callback_data: `ac:cl:${j.id}` }], [{ text: '🧽 فيه لوجو أو اختصار فاتك', callback_data: `ac:lm:${j.id}` }], ...(g ? [[{ text: '📄 ابعت الملف النضيف من غير دليل', callback_data: `ac:cg:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] };
+  const msg = `${as ? `👀 مراجعة ${as} قبل الدكتور\n` : ''}🗂 مسؤول تنظيم الملفات · دفعة ${b.code}\n🧽 «${title}» جاهزة للدكتور بعد التنضيف:\n${report.map(x => '• ' + x).join('\n')}\n\nراجع الملف اللي فوق، ولو تمام دوس «ابعتها» 👇`, kb = { inline_keyboard: [[{ text: `✅ تمام، ابعت${g ? ' الدليل' : 'ها'} للدكتور`, callback_data: `ac:cl:${j.id}` }], [{ text: '🧽 فيه لوجو أو اختصار فاتك', callback_data: `ac:lm:${j.id}` }], ...(g ? [[{ text: '📄 ابعت الملف النضيف من غير دليل', callback_data: `ac:cg:${j.id}` }]] : []), ...(j.data && /"two":2/.test(j.data) ? [[{ text: '⚠️ مش نضيفة (اكتب المشكلة)', callback_data: `ac:cp:${j.id}` }]] : []), [{ text: '✋ هتعامل معاها بنفسي', callback_data: `ac:cx:${j.id}` }]] };
   for (const u of who) await bot().send(u.tg_id, msg, { reply_markup: kb }).catch(() => null);
 }
 // v2.50 half an hour with no answer: the same card (the doctor's copy + the buttons) to the other supervisors too
@@ -465,6 +470,19 @@ async function decide(u, j, a, x = {}) {
   }
   if (j.kind === 'clean') {
     if (['ok', 'noguide'].includes(a)) require('./svhold').needSure(d.scan, x); // v2.50 the check found something written: «متأكد؟» first
+    // v2.53 «two»: the first OK asks a second person; the second OK (somebody else) sends it
+    if (['ok', 'noguide'].includes(a) && d.two) {
+      if (d.two === 2 && d.second && Number(d.second.by) === Number(u.id)) throw Object.assign(new Error(`إنت أكدت التأكيد الأول، التأكيد التاني لازم من حد تاني`), { status: 400 });
+      if (d.two === 1 && !d.direct_two) { learnStep('clean', 'ok', a, u, f); if (a === 'noguide') run('UPDATE lfiles SET guide_id=NULL WHERE id=?', f.id);
+        const who0 = { by: u.id, name: u.name, role: u.role, at: Date.now(), a, note: why ? why.slice(0, 300) : null };
+        close(j, 'done', u.id, `التأكيد الأول: ${u.name}${a === 'noguide' ? ' (من غير دليل)' : ''} · مستني التأكيد التاني` + (why ? ` · ملاحظة: ${why.slice(0, 300)}` : ''));
+        const f2 = one('SELECT * FROM lfiles WHERE id=?', f.id), g2 = a === 'ok' && d.guide_id ? require('./guide').get(d.guide_id) : null;
+        await approveStep(f2, g2, `✅ التأكيد الأول: ${u.name} (${u.role === 'coordinator' ? 'متابع' : u.role === 'supervisor' ? 'مشرف' : 'الأدمن'})${a === 'noguide' ? ' · وافق تتبعت من غير دليل' : ''}${why ? ` · ملاحظته: ${why.slice(0, 200)}` : ''}`, { second: who0, direct: !!d.direct });
+        return { ok: true, msg: '✅ التأكيد الأول اتسجل، وراحت لحد تاني يأكد قبل الدكتور' }; }
+      if (d.two === 2) { try { await require('./cdisp').onClose(j, 'ok', u); } catch (e) { console.error('clean disp', e.message); } // v2.53 who was right when the two didn't agree
+        learnStep('clean', 'ok', a, u, f); if (a === 'noguide' || (d.second && d.second.a === 'noguide')) run('UPDATE lfiles SET guide_id=NULL WHERE id=?', f.id);
+        close(j, 'done', u.id, `التأكيد التاني: ${u.name} (الأول: ${(d.second || {}).name || '—'})` + (why ? ` · ملاحظة: ${why.slice(0, 300)}` : ''));
+        await assign(one('SELECT * FROM lfiles WHERE id=?', f.id), d.direct ? { direct: true } : {}); return { ok: true, msg: '✅ اتأكدت من اتنين، واتبعتت للتوزيع على الدكتور' }; } }
     // v2.50 «⏳ محاضرات منتظرة الموافقة»: the batch follower's OK isn't the last look: the batch supervisor gets it after him (the supervisor's / the admin's OK sends it)
     if (['ok', 'noguide'].includes(a) && require('./svhold').needs(u, j.batch_id, true, {})) {
       learnStep('clean', 'ok', a, u, f); if (a === 'noguide') run('UPDATE lfiles SET guide_id=NULL WHERE id=?', f.id);
@@ -476,7 +494,8 @@ async function decide(u, j, a, x = {}) {
       close(j, 'done', u.id, 'اتوافق على النسخة النضيفة'); await assign(f, d.direct ? { direct: true } : {}); return { ok: true, msg: 'تمام، اتبعتت للتوزيع على الدكتور' }; }
     if (a === 'noguide') { learnStep('clean', 'ok', 'noguide', u, f); run('UPDATE lfiles SET guide_id=NULL WHERE id=?', f.id); close(j, 'done', u.id, 'الملف النضيف من غير دليل' + (why ? ` · السبب: ${why.slice(0, 300)}` : '')); await assign(one('SELECT * FROM lfiles WHERE id=?', f.id), d.direct ? { direct: true } : {}); return { ok: true, msg: 'الملف النضيف اتبعت للتوزيع من غير دليل' }; }
     if (a === 'orig') throw Object.assign(new Error('الملف الأصلي مابيتبعتش للدكتور خالص'), { status: 400 }); // v2.46.9 the original never goes to a doctor
-    if (a === 'skip') { close(j, 'skipped', u.id, 'المشرف هيتعامل'); return { ok: true, msg: 'تمام، سيبتهالك' }; }
+    if (a === 'prob') return require('./cdisp').open(u, j, why || x.reason || x.note); // v2.53 «⚠️ مش نضيفة» (the second confirmation)
+    if (a === 'skip') { if (d.two === 2) { try { await require('./cdisp').onClose(j, 'skip', u); } catch (e) { console.error('clean disp', e.message); } } close(j, 'skipped', u.id, 'المشرف هيتعامل'); return { ok: true, msg: 'تمام، سيبتهالك' }; }
   }
   if (j.kind === 'gbig') {
     if (u.role !== 'admin' && a === 'build') throw Object.assign(new Error('الأدمن بس اللي يوافق على تكلفة الملف الكبير'), { status: 403 });
@@ -510,9 +529,9 @@ async function decide(u, j, a, x = {}) {
 }
 async function askSure(chat, j, k, why) {
   let d = {}; try { d = JSON.parse(j.data || '{}'); } catch { /* */ } const t = d.title || '';
-  const what = { so: `تبعت «${t}» للدكتور`, sx: `ترجّع «${t}» للي بعته بالسبب ده`, cl: `تبعت «${t}» للدكتور بالدليل`, gb: `تعمل الدليل لـ«${t}»`, cg: `تبعت «${t}» للدكتور من غير الدليل`, co: `تبعت الملف الأصلي لـ«${t}» من غير التنضيف والدليل`, gn: `تبعت «${t}» من غير دليل`, fx: `ترفض الطلب «${(d.d || {}).name || ''}»`, fo: `توافق على «${(d.d || {}).name || ''}» وتبعتها للدكتور` }[k];
+  const what = { so: `تبعت «${t}» للدكتور`, sx: `ترجّع «${t}» للي بعته بالسبب ده`, cl: `تبعت «${t}» للدكتور بالدليل`, gb: `تعمل الدليل لـ«${t}»`, cg: `تبعت «${t}» للدكتور من غير الدليل`, co: `تبعت الملف الأصلي لـ«${t}» من غير التنضيف والدليل`, gn: `تبعت «${t}» من غير دليل`, fx: `ترفض الطلب «${(d.d || {}).name || ''}»`, fo: `توافق على «${(d.d || {}).name || ''}» وتبعتها للدكتور`, cp: `تقول إن «${t}» مش نضيفة` }[k];
   const sc = ['so', 'fo', 'cl', 'cg'].includes(k) ? require('./svhold').scanWarn(d.scan) : ''; // v2.50 what the check found, once more before it goes
-  return bot().send(chat, `⚠️ متأكد إنك عايز ${what}؟${why ? `\nالسبب: ${why}` : ''}${sc ? `\n\n${sc}` : ''}`, { reply_markup: { inline_keyboard: [[{ text: k === 'fx' ? '✅ أيوه، ارفض' : k === 'sx' ? '✅ أيوه، رجّعه' : '✅ أيوه، ابعت', callback_data: `ac:y:${j.id}:${k}` }, { text: '↩️ لأ', callback_data: `ac:n:${j.id}` }]] } });
+  return bot().send(chat, `⚠️ متأكد إنك عايز ${what}؟${why ? `\nالسبب: ${why}` : ''}${sc ? `\n\n${sc}` : ''}`, { reply_markup: { inline_keyboard: [[{ text: k === 'fx' ? '✅ أيوه، ارفض' : k === 'sx' ? '✅ أيوه، رجّعه' : k === 'cp' ? '✅ أيوه، سجّلها' : '✅ أيوه، ابعت', callback_data: `ac:y:${j.id}:${k}` }, { text: '↩️ لأ', callback_data: `ac:n:${j.id}` }]] } });
 }
 // the reason typed in the bot → kept on the decision, then «متأكد؟»
 async function sendWhy(chat, jid, k, text) { const j = one('SELECT * FROM ac_jobs WHERE id=?', jid); if (!j || j.status !== 'pending') return bot().send(chat, 'القرار ده اتاخد قبل كده.');
@@ -535,8 +554,10 @@ async function onTeamCb(q, u) {
   if (k === 'gq' || k === 'gc') { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q); return bot().askGapNote(q.message.chat.id, j.id, k === 'gq' ? 'before' : 'cancelled'); } // v2.46.7
   if (k === 'fp') { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q); return bot().askPrice(q.message.chat.id, j.id); } // v2.46.7
   if (k === 'sx' && !q.reason) { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q); return bot().askSendWhy(q.message.chat.id, j.id, 'sx', '✍️ إيه المشكلة في الملف؟ اكتبها في رسالة (هتوصل للي بعته علشان يعدّله).'); } // v2.50
+  if (k === 'cp' && !q.reason) { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); if (!canDecide(u, j)) return bot().answer(q, 'مش مسموح'); await bot().answer(q); return bot().askSendWhy(q.message.chat.id, j.id, 'cp', '✍️ إيه اللي مش نضيف؟ اكتب رقم الصفحة والمشكلة في رسالة.'); } // v2.53
+  if (k === 'dw') { try { const r = require('./cdisp').judge(u, Number(id), Number(did)); await bot().answer(q, '✓'); await bot().editKeyboard(q, []).catch(() => null); return bot().send(q.message.chat.id, `✓ ${r.msg}`); } catch (e) { return bot().answer(q, e.message); } } // v2.53 «مين صح؟»
   if (k === 'fx' && !q.reason) { if (!j || j.status !== 'pending') return bot().answer(q, 'القرار ده اتاخد قبل كده'); await bot().answer(q); return bot().askSendWhy(q.message.chat.id, j.id, 'fx', '✍️ ليه رفضت؟ اكتب السبب في رسالة (هيوصل للي طلبها).'); }
-  const map = { so: ['ok'], sx: ['back'], fo: ['ok'], fx: ['no'], cs: ['same'], ce: ['extract'], cf: ['full'], cn: ['nxcopy'], cm: ['moved'], cl: ['ok'], co: ['orig'], ga: ['ok'], gx: ['no'], cg: ['noguide'], gb: ['build'], gn: ['skip'], os: ['reuse'], on: ['new'], xs: ['show', { i: Number(did) }], xm: ['self'], xa: ['again'], pg: ['go'], pc: ['cancel'], ps: ['same'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], dp: ['pick', { doctor_id: Number(did) }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'] }[k];
+  const map = { so: ['ok'], sx: ['back'], fo: ['ok'], fx: ['no'], cs: ['same'], ce: ['extract'], cf: ['full'], cn: ['nxcopy'], cm: ['moved'], cl: ['ok'], co: ['orig'], ga: ['ok'], gx: ['no'], cg: ['noguide'], gb: ['build'], gn: ['skip'], os: ['reuse'], on: ['new'], xs: ['show', { i: Number(did) }], xm: ['self'], xa: ['again'], pg: ['go'], pc: ['cancel'], ps: ['same'], cx: ['skip'], ms: ['same'], mn: ['new'], a: ['pick', { doctor_id: Number(did), force: !!force }], dp: ['pick', { doctor_id: Number(did) }], qo: ['ok'], qb: ['back'], rs: ['send'], rx: ['skip'], gx: ['skip'], cp: ['prob'] }[k];
   if (!map) return bot().answer(q);
   try { const r = await decide(u, j, map[0], { ...(map[1] || {}), via: 'tg', ...(q.reason ? { reason: q.reason } : {}), ...(q.confirmed ? { sure: true } : {}) }); await bot().answer(q, '✓'); await bot().editKeyboard(q, []); return bot().send(q.message.chat.id, `✓ ${r.msg}`); }
   catch (e) { return bot().answer(q, e.message); }
@@ -1026,6 +1047,7 @@ async function tick() {
   ensure(); try { await reviewEscalate(); } catch (e) { console.error('review escalate', e.message); }
   try { await nxRetro(); } catch (e) { console.error('nx retro', e.message); }
   try { await nxStaleTick(); } catch (e) { console.error('nx stale', e.message); } // v2.46.19
+  try { await require('./cdisp').sweep(); } catch (e) { console.error('clean disp sweep', e.message); } // v2.53
   const c = cfg(), autos = all('SELECT id FROM batches WHERE auto=1 AND active=1').map(x => x.id), oks = setting('ac_auto_ok') === '1' ? all('SELECT id FROM batches WHERE auto=0 AND active=1 AND COALESCE(auto_ok,1)=1').map(x => x.id) : []; if (!autos.length && !oks.length) return;
   const inB = [...autos, ...oks].join(','), inA = autos.join(',') || '0'; // v2.46.6 «الاعتماد التلقائي بعد التسليم»: the questions review + the upload, not the daily work
   // videos: approve automatically when the admin turned that on

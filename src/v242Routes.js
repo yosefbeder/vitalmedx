@@ -21,7 +21,7 @@ const WS = [
   ['cmp_extra', 'cmp', 'تحديد السلايدات الزيادة من نسبة', 'لو التشابه النسبة دي أو أكتر، يتكتب أرقام السلايدات الجديدة بالظبط.', 'num', '80', [50, 100], 'admin'],
   ['cmp_review_by', 'cmp', 'مين يقرر في المقارنة', 'اللي يستلم الملفين جنب بعض ويقرر (ابعت السلايدات الجديدة بس، انسخ فيديو نيرديو، نفس القديمة…).', 'sel', 'both', [['supervisor', 'المشرف'], ['follower', 'متابع الدفعة'], ['both', 'الاتنين']], 'admin'],
   // ✅ المراجعة
-  ['guide_review', 'review', 'مراجعة النسخة النضيفة قبل الدكتور', 'مين يشوف النسخة اللي هتروح للدكتور قبل ما تتبعت.', 'sel', 'supervisor', [['supervisor', 'المشرف'], ['follower', 'متابع الدفعة'], ['both', 'المتابع والمشرف مع بعض'], ['none', 'من غير مراجعة']], 'admin'],
+  ['guide_review', 'review', 'مراجعة النسخة النضيفة قبل الدكتور', 'مين يشوف النسخة اللي هتروح للدكتور قبل ما تتبعت.', 'sel', 'supervisor', [['two', 'اتنين: المتابع وبعده حد تاني يأكد'], ['supervisor', 'المشرف'], ['follower', 'متابع الدفعة'], ['both', 'المتابع والمشرف مع بعض'], ['none', 'من غير مراجعة']], 'admin'],
   ['doctor_confirm', 'review', 'تأكيد الدكتور في أول الدورة', 'المتابع/المشرف يختار الدكتور بضغطة (المنصة بتقترح الأنسب).', 'bool', '1', null, 'admin'],
   // 🎬 الدكاترة
   ['df_on', 'doctors', 'متابعة الدكاترة تلقائي', 'السيرفر يستعجل الدكتور في المحاضرات المتأخرة والمهمة، ويشوف رده، ويرجعله في الميعاد اللي وعد بيه، ويبلّغ المشرف لو مردش أو عنده مشكلة.', 'bool', '1', null, 'admin'],
@@ -76,9 +76,9 @@ module.exports = function register(route) {
   route('GET', '/api/cmp/result/:ref', async ({ u, p }) => { staff(u); const ref = str(p.ref, 40); bidOk(u, refBatch(ref)); return X.result(ref) || fail(404, (require('./db').one('SELECT status FROM doc_index WHERE ref=?', ref) || {}).status === 'video' ? 'ده فيديو: الفيديوهات مش بتتقارن' : 'لسه متقارنش'); });
   route('POST', '/api/cmp/run/:ref', async ({ u, p }) => { staff(u); const ref = str(p.ref, 40); if (!/^[flox][\w]+$/.test(ref)) fail(400, 'غلط'); bidOk(u, refBatch(ref)); return wrap(() => X.compare(ref)); });
   // the PDF copy of any indexed file (every format was turned into PDF, so it opens next to the other one)
-  route('GET', '/api/cmp/pdf/:ref', async ({ req, u, p, q, res }) => { staff(u); const ref = str(p.ref, 40); bidOk(u, refBatch(ref)); const fp = X.pdfOf(ref) || fail(404, 'الملف ده لسه متحولش');
+  route('GET', '/api/cmp/pdf/:ref', async ({ req, u, p, q, res }) => { staff(u); const ref = str(p.ref, 40); /* v2.53 the pages of any batch's file: staff compare across batches */ const fp = X.pdfOf(ref) || fail(404, 'الملف ده لسه متحولش');
     return require('./fileview').send(req, res, fp, 'application/pdf', `${ref}.pdf`, q.dl !== '1'); });
-  route('GET', '/api/cmp/pages/:ref', async ({ u, p }) => { staff(u); const ref = str(p.ref, 40); bidOk(u, refBatch(ref)); const fp = X.pdfOf(ref) || fail(404, 'الملف ده لسه متحولش'); return wrap(async () => { const r = await require('./fileview').pages(fp); return { ...r, urls: r.key ? Array.from({ length: Math.min(r.pages, r.limit || 80) }, (_, i) => `/api/pages/${r.key}/${i + 1}`) : [] }; }); });
+  route('GET', '/api/cmp/pages/:ref', async ({ u, p }) => { staff(u); const ref = str(p.ref, 40); /* v2.53 the pages of any batch's file: staff compare across batches */ const fp = X.pdfOf(ref) || fail(404, 'الملف ده لسه متحولش'); return wrap(async () => { const r = await require('./fileview').pages(fp); return { ...r, urls: r.key ? Array.from({ length: Math.min(r.pages, r.limit || 80) }, (_, i) => `/api/pages/${r.key}/${i + 1}`) : [] }; }); });
   route('POST', '/api/cmp/decide/:id', async ({ u, p, body }) => { staff(u); const AC = require('./autocoord'); const j = one('SELECT * FROM ac_jobs WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); const a = { same: 'same', extract: 'extract', full: 'full', nxcopy: 'nxcopy', moved: 'moved' }[body.action] || fail(400, 'اختار');
     return wrap(() => AC.decide(u, j, a)); });
   route('POST', '/api/cmp/reindex', async ({ u }) => { admin(u); X.ensure(); const n = X.seedAll(); run("UPDATE doc_index SET status='pending', tries=0 WHERE status='error'"); return { ok: true, queued: n }; });

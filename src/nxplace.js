@@ -53,8 +53,8 @@ function suggest(c, kind, subject) {
   const tops = secs.filter(s => !s.parentSectionId).sort((a, b) => (b.content || []).length - (a.content || []).length);
   return tops.length ? { section_id: tops[0].id } : { section_id: null, missing: KIND_AR[kind] ? `القسم ${KIND_AR[kind]}` : 'Lectures', kind };
 }
-async function options(u, fid) {
-  const f = fileOf(fid); mayEdit(u, f); const { c, courseId } = await courseOf(f), kind = kindOf(f), subject = subjectOf(f), KR = NX().KIND_RE;
+async function options(u, fid, o = {}) {
+  const f = fileOf(fid); mayEdit(u, f); const { c, courseId } = await courseOf(f), kind = kindOf(f), subject = subjectOf(o.subject_id ? { ...f, subject_id: o.subject_id, subject_name: null } : f) /* v2.53 the subject just chosen in the form */, KR = NX().KIND_RE;
   const secs = c.sections || [], n = s => (s.content || []).length + (s.quizzes || []).length;
   const parts = secs.filter(s => !s.parentSectionId).map(s => ({ id: s.id, title: clean(s.title), kind: Object.keys(KR).find(k => KR[k].test(s.title)) || null, n: n(s),
     folders: secs.filter(x => x.parentSectionId === s.id).map(x => ({ id: x.id, title: clean(x.title), n: n(x) })) }));

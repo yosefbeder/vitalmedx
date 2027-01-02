@@ -31,12 +31,13 @@ const hidden = (u, key) => !!(u && ROLES.includes(u.role) && (read()[u.role] || 
 const hideList = u => (u && ROLES.includes(u.role) ? read()[u.role] || [] : []);
 const grants = u => (u && u.role === 'admin' ? ('owner_id' in u && !u.owner_id ? [] /* v2.51 an academy's admin: the settings are the owner's */ : GRANTS.map(g => g.key)) : u && ROLES.includes(u.role) ? readG()[u.role] || [] : []);
 const can = (u, key) => grants(u).includes(key);
-function view() { return { catalog: CATALOG, grants_catalog: GRANTS, roles: { supervisor: 'المشرفين', coordinator: 'متابعين الدفعات' }, hidden: read(), grants: readG() }; }
+function view() { return { catalog: CATALOG, grants_catalog: GRANTS, roles: { supervisor: 'المشرفين', coordinator: 'متابعين الدفعات' }, hidden: read(), grants: readG(), sup_subs: D.setting('sup_subs') !== '0' /* v2.53 */ }; }
 function save(b) {
   const h = {}, g = {};
   for (const r of ROLES) { h[r] = (Array.isArray((b.hidden || {})[r]) ? b.hidden[r] : []).filter(k => CATALOG.some(c => c.key === k && c.roles.includes(r))); g[r] = (Array.isArray((b.grants || {})[r]) ? b.grants[r] : []).filter(k => GRANTS.some(c => c.key === k && c.roles.includes(r))); }
   D.run("INSERT INTO settings(key,value) VALUES('vis',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(h));
   D.run("INSERT INTO settings(key,value) VALUES('vis_grant',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(g));
+  if (b.sup_subs !== undefined) D.run("INSERT INTO settings(key,value) VALUES('sup_subs',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", b.sup_subs ? '1' : '0'); // v2.53 the supervisors see the subscriber numbers
   return view();
 }
 // API paths behind each switch (refused for a role that has it hidden)

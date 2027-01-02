@@ -61,7 +61,7 @@ module.exports = function register(route) {
   route('GET', '/api/outreach/templates', async ({ u }) => { csOk(u); return C2().tpls(); });
   route('POST', '/api/outreach/templates', async ({ u, body }) => { csOk(u); return wrap(() => C2().tplSave(u, body)); });
   route('DELETE', '/api/outreach/templates/:id', async ({ u, p }) => { admin(u); return C2().tplDel(int(p.id)); });
-  route('GET', '/api/outreach/:id/students', async ({ u, p }) => { csOk(u); const c = OR.camp(int(p.id)) || fail(404, 'مش موجودة'); return { camp: c, rows: C2().campStudents(c.id) }; }); // each student: aim, owes, state, paid
+  route('GET', '/api/outreach/:id/students', async ({ u, p }) => { csOk(u); const c0 = OR.camp(int(p.id)) || fail(404, 'مش موجودة'); const rows = await C2().campStudentsLive(c0.id) /* v2.53 the prediction as it is now; an old campaign gets its own once */, c = OR.camp(c0.id) || c0; return { camp: c, rows }; }); // each student: aim, owes, state, paid
   route('POST', '/api/outreach/results', async ({ u }) => { csOk(u); return wrap(async () => ({ r: await C2().results(true) })); }); // read the results now (seen / answered / paid / subscribed)
   // v2.50 «هدفع يوم 10»: customer service sets the day (empty = clear) · «ماتبعتليش تاني»: the list, add one by hand, bring one back
   route('POST', '/api/outreach/msgs/:id/promise', async ({ u, p, body }) => { csOk(u); return wrap(() => C2().setPromise(u, int(p.id), body.date ? String(body.date) : '', str(body.note, 300))); });
@@ -88,11 +88,14 @@ module.exports = function register(route) {
   route('GET', '/api/outreach-report', async ({ u }) => { csOk(u); return { lines: C2().reportLines() }; }); // the morning report's lines
   route('POST', '/api/outreach/preview', async ({ u, body }) => { csOk(u); return wrap(() => OR.preview(kindOk(body.kind), filt(body))); });
   route('POST', '/api/outreach', async ({ u, body }) => { csOk(u); return wrap(() => OR.create(u, kindOk(body.kind), filt(body))); });
-  route('GET', '/api/outreach', async ({ u }) => { csOk(u); return { camps: OR.list(), cfg: OR.cfg(), flags: C2().flagCounts() }; }); // v2.50.3 + the lists waiting for review
+  route('GET', '/api/outreach', async ({ u }) => { csOk(u); const camps = OR.list(); for (const c of camps) if (['subs', 'winback'].includes(c.kind) && c.aim == null && c.status !== 'cancelled') C2().backfillPred(c.id).catch(e => console.error('pred backfill', e.message)); /* v2.53 an old subscriptions campaign gets its predictions + aim (shown on the next load) */ return { camps, cfg: OR.cfg(), flags: C2().flagCounts() }; }); // v2.50.3 + the lists waiting for review
   route('GET', '/api/outreach/:id', async ({ u, p, q }) => { csOk(u); const c = OR.camp(int(p.id)) || fail(404, 'مش موجودة'); return { camp: c, msgs: OR.msgs(c.id, q) }; });
   route('GET', '/api/outreach/:id/no-contact', async ({ u, p }) => { csOk(u); return OR.noContact(int(p.id)); }); // phones: customer service calls them
   route('POST', '/api/outreach/:id/status', async ({ u, p, body }) => { csOk(u); return wrap(() => OR.setStatus(int(p.id), body.status)); });
   route('PATCH', '/api/outreach/:id', async ({ u, p, body }) => { csOk(u); return wrap(() => OR.edit(u, int(p.id), body || {})); }); // v2.52 ✏️ name, channels, message, follow-up, the number aimed at
+  // v2.53 «🎯 طلبة ممكن يشتركوا»
+  route('GET', '/api/outreach-likely', async ({ u, q }) => { csOk(u); return wrap(() => C2().likely(q || {})); });
+  route('PUT', '/api/outreach-likely/cfg', async ({ u, body }) => { csOk(u); for (const [k, key] of [['g', 'likely_g_days'], ['y', 'likely_y_days'], ['r', 'likely_r_days']]) if (body[k] !== undefined) { const n = int(body[k]); if (!(n >= 1 && n <= 120)) fail(400, 'الأيام من 1 لـ 120'); setS(key, n); } if (body.remind !== undefined) setS('likely_remind', body.remind ? '1' : '0'); return C2().likelyCfg(); });
   route('PUT', '/api/outreach/settings', async ({ u, body }) => { admin(u);
     if (body.daily !== undefined) { const n = int(body.daily); if (!(n >= 1 && n <= 250)) fail(400, 'العدد في اليوم من 1 لـ 250'); setS('out_daily', n); } // v2.51 up to 250
     for (const k of ['from', 'to']) if (body[k] !== undefined) { if (!HM.test(body[k])) fail(400, 'المواعيد لازم HH:MM'); setS('out_' + k, body[k]); }

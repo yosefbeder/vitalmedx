@@ -443,8 +443,10 @@ function batchRows(u) {
         revisions, qfiles: ls.filter(l => l.q_at && !l.no_q).length, lateNow: ls.filter(l => lectureState(l) === 'late').length,
         problems: (one("SELECT COUNT(*) n FROM tickets WHERE kind='problem' AND batch_id=? AND closed_at IS NULL", b.id) || {}).n,
         exam_days: days, exam_alert: days != null && days >= 0 && days <= num('exam_alert_days') && revNear === 0 && b.rev_mode !== 'none' && !(ex0 && (ex0.no_rev || ex0.coord_done_at || ex0.sup_ok_at)) }; // v2.47 exempted / revisions confirmed for this exam → no warning // v2.47 a batch / module exempted from revisions never warns «مفيش مراجعات»
-    });
+    }).map(b => (seeSubs(u) ? b : { ...b, subs: null, subs_prev: null, subs_src: null, subs_day: null, expected_subs: null })); // v2.53
 }
+// v2.53 subscriber numbers: never a follower; a supervisor only if the academy's setting «أعداد المشتركين تظهر للمشرفين» is on
+function seeSubs(u) { return !!u && (!!u.owner_id || ['admin', 'cs'].includes(u.role) || (u.role === 'supervisor' && setting('sup_subs') !== '0')); }
 function alerts(u) {
   const out = [];
   for (const l of scopedLectures(u)) {
@@ -642,5 +644,5 @@ const availNote = (a, name) => (a.leave ? `${name} في إجازة النهار�
 const notesOn = () => setting('notes_on') !== '0';
 function notesSelf(docId) { const d = one('SELECT notes_self FROM users WHERE id=?', docId) || {}; return d.notes_self === 1 || (d.notes_self == null && setting('notes_self') === '1'); }
 const fileLbl = () => (notesOn() ? 'النوتس' : 'ملف الأسئلة');
-module.exports = { realB, testBatchIds, REAL_B, notesOn, notesSelf, fileLbl, SUP_ITEMS_V1, SUP_V1_W, coordItems, COORD_ITEMS_V1, V1_W, coordV1, v2From, coordScoresOn, SCORE_LV, strictN, SUP_DAILY, NOTE_MIN, checklistItems, supervisorChecklist, uniRank, queueSort, updateDeferrals, followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
+module.exports = { seeSubs, realB, testBatchIds, REAL_B, notesOn, notesSelf, fileLbl, SUP_ITEMS_V1, SUP_V1_W, coordItems, COORD_ITEMS_V1, V1_W, coordV1, v2From, coordScoresOn, SCORE_LV, strictN, SUP_DAILY, NOTE_MIN, checklistItems, supervisorChecklist, uniRank, queueSort, updateDeferrals, followerName, QA, SUP_ITEMS, COORD_ITEMS, GIVEN, strict, itemAdj, TDEF, timing, bizMs, holdMs, qLate, summaryList, ckDeadline, ckDue, toEn, tzOffset, LEVELS, docAvail, availNote, QA, qaScores, DEF_W, W_LABELS, weights, KINDS, typeLabel, numList, supGrace, ticketHolder, returnLate, uploadLate, sendLim, PRIORITY, monthWin, H, DAY, now, TYPES, DAILY, WEEKLY, dayStr, weekStr, dayStart, localHM, TZ, deadline, batchIds, inList, scopedLectures, scopedDoctorIds, fileState, isLate, delivered, lectureState, uploadLate, decorate,
   doctorStats, coordinatorStats, supervisorStats, csStats, payable, daySummary, batchRows, alerts, aiPrompt, coordinatorReport, fmtDur, latestSubs, dailyReport, dailyReportText };

@@ -16,7 +16,7 @@ const ATT0 = path.join(DATA_DIR, 'attachments'); fs.mkdirSync(ATT0, { recursive:
 // each academy keeps its files apart (academy #1 keeps the original folder)
 const attDir = () => { const a = D.aid(), d = a === 1 ? ATT0 : path.join(ATT0, `a${a}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
-const VERSION = '2.52.0';
+const VERSION = '2.53.0';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, '..', 'public');
 const WEBHOOK = process.env.WEBHOOK_SECRET || '';
@@ -164,7 +164,7 @@ route('GET', '/api/me', async ({ u, req }) => {
   const ac = D.academy(D.aid());
   const bu = ac.bot_username || process.env.BOT_USERNAME || null;
   x.codes = u.role === 'doctor' ? {} : (() => { try { return Object.fromEntries(require('./codefmt').map()); } catch { return {}; } })(); // v2.42 batch codes with an arrow (doctors never see codes)
-  return { ...x, owner: !!u.owner_id, accounts: !u.owner_id && req ? (accts => accts.length > 1 ? accts : undefined)(accountsOf(A.readRaw(req, 'accts', 'accts:'))) : undefined, fb: !!u.owner_id, /* v2.52 the feedback page is the owner's only */ bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, hide: [...require('./vis').hideList(x), ...require('./ownerOnly').hideMore(u)], otabs: require('./ownerOnly').tabsOff(u), feats: require('./ownerOnly').feats(), acad: require('./ownerOnly').acad(u), grants: require('./ownerOnly').acad(u) ? [] : require('./vis').grants(x), owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
+  return { ...x, see_subs: L.seeSubs(u) /* v2.53 */, version: VERSION, owner: !!u.owner_id, accounts: !u.owner_id && req ? (accts => accts.length > 1 ? accts : undefined)(accountsOf(A.readRaw(req, 'accts', 'accts:'))) : undefined, fb: !!u.owner_id, /* v2.52 the feedback page is the owner's only */ bank: !!u.owner_id || BANK.memberFor(D.aid(), u.id), bot: bu, hide: [...require('./vis').hideList(x), ...require('./ownerOnly').hideMore(u)], otabs: require('./ownerOnly').tabsOff(u), feats: require('./ownerOnly').feats(), acad: require('./ownerOnly').acad(u), grants: require('./ownerOnly').acad(u) ? [] : require('./vis').grants(x), owner: !!u.owner_id, manager: x.role === 'admin' && !u.owner_id, academy: { id: ac.id, name: ac.name }, academies: u.owner_id ? D.academies().map(a => ({ id: a.id, name: a.name })) : undefined, theme: setting('theme') || 'navy',
     impersonated_by: imp ? imp.name : null, linked: !!x.tg_id, brand: setting('brand'), notes: L.notesOn(), notes_self: x.role === 'doctor' ? L.notesSelf(x.id) : undefined, pb: { sup: setting('pb_sup') === '1', on: setting('pb_on') !== '0', base: Number(setting('pb_base') ?? 60), step: Number(setting('pb_step') ?? 10), amount: Number(setting('pb_amount') ?? 1000) }, dhikr: Number(setting('dhikr_minutes') ?? 30), qa: L.QA, types: L.TYPES, daily: L.DAILY, weekly: L.WEEKLY,
     timing: { coordinator: L.timing('coordinator'), supervisor: L.timing('supervisor'), cs: L.timing('cs') }, timing_users: (() => { try { return JSON.parse(setting('timing_users') || '{}'); } catch { return {}; } })(),
     score_level: setting('score_level') || 'medium',
@@ -312,11 +312,18 @@ route('POST', '/api/doctors/:id/suspend', async ({ u, p, body }) => {
 });
 route('GET', '/api/doctors', async ({ u }) => {
   need(u, 'admin', 'supervisor', 'coordinator', 'cs');
-  const ids = ['admin', 'coordinator', 'supervisor', 'cs'].includes(u.role) ? all("SELECT id FROM users WHERE role='doctor' AND active=1").map(r => r.id) : L.scopedDoctorIds(u);
+  const ids = u.role === 'coordinator' ? coordDocIds(u) /* v2.53 a follower: the doctors of his batches only */ : ['admin', 'supervisor', 'cs'].includes(u.role) ? all("SELECT id FROM users WHERE role='doctor' AND active=1").map(r => r.id) : L.scopedDoctorIds(u);
   return ids.map(id => doctorRow(id, u)).filter(Boolean);
 });
+// v2.53 the doctors a follower may see: who explained (or has) a lecture in his batches + who is set for a subject of them
+function coordDocIds(u) {
+  const b = L.batchIds(u) || []; if (!b.length) return [];
+  const s = new Set(L.scopedDoctorIds(u)); try { for (const r of all(`SELECT DISTINCT doctor_id id FROM batch_doctors WHERE batch_id IN (${b.join(',')})`)) s.add(r.id); } catch { /* no table yet */ }
+  return [...s].filter(id => one("SELECT 1 x FROM users WHERE id=? AND role='doctor' AND active=1", id));
+}
 route('GET', '/api/doctors/:id', async ({ u, p }) => {
   const id = int(p.id); if (u.role === 'doctor' && u.id !== id) fail(403, 'مش مسموح');
+  if (u.role === 'coordinator' && !coordDocIds(u).includes(id)) fail(403, 'الدكتور ده مش بيشرح لدفعاتك'); // v2.53
   const d = doctorRow(id, u) || fail(404, 'مش موجود');
   d.lectures = L.scopedLectures(u, 'AND doctor_id=? ORDER BY sent_at DESC LIMIT 40', id).map(l => sanitizeLecture(l, u));
   d.penalties = all('SELECT * FROM penalties WHERE user_id=? ORDER BY created_at DESC', id);
@@ -326,6 +333,32 @@ route('GET', '/api/doctors/:id', async ({ u, p }) => {
 });
 const NOTE_ROLES = ['admin', 'supervisor', 'coordinator'];
 const doctorNotes = (id, u) => all('SELECT n.id, n.body, n.created_at, n.by, w.name author, w.role author_role FROM doctor_notes n LEFT JOIN users w ON w.id=n.by WHERE n.doctor_id=? ORDER BY n.created_at DESC', id).map(n => ({ ...n, mine: n.by === u.id || u.role === 'admin' }));
+// v2.53 «📊 تقرير الدكتور»: a period (from–to, days in the academy's time) → explained (the video came in the period), on time / late,
+//  total lateness, still with him (sent in the period, no video yet) + every lecture. The supervisor: his batches only.
+// v2.53 a doctor's lectures in a period (one doctor, or every doctor side by side)
+function docRange(q) { const okD = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')), today = L.dayStr(), from = okD(q.from) ? q.from : today, to = okD(q.to) ? q.to : from;
+  if (to < from) fail(400, 'التاريخ «لحد» قبل «من»'); return { from, to, a: L.dayStart(Date.parse(from + 'T12:00:00Z')), z: L.dayStart(Date.parse(to + 'T12:00:00Z') + L.DAY) }; }
+function docRow(l, Dl) { const due = l.sent_at + Dl, free = !!(l.excused || l.deferred), late = l.video_at && !free ? Math.max(0, l.video_at - due) : 0, bc = one('SELECT code FROM batches WHERE id=?', l.batch_id) || {};
+  return { id: l.id, doctor_id: l.doctor_id, name: l.name, batch: bc.code || '', type: l.type, type_label: L.typeLabel(l), sent_at: l.sent_at, video_at: l.video_at || null, q_at: l.q_at || null, no_q: !!l.no_q, due, late_ms: late, excused: free, open: !l.video_at, open_late_ms: !l.video_at && !free && Date.now() > due ? Date.now() - due : 0 }; }
+function docBoxes(rows) { const ex = rows.filter(r => !r.open), lateR = ex.filter(r => r.late_ms > 0);
+  return { explained: ex.length, on_time: ex.length - lateR.length, late: lateR.length, late_ms: lateR.reduce((s, r) => s + r.late_ms, 0), open: rows.filter(r => r.open).length, open_late: rows.filter(r => r.open_late_ms > 0).length }; }
+const DOC_IN = 'AND ((video_at>=? AND video_at<?) OR (video_at IS NULL AND sent_at>=? AND sent_at<?))';
+route('GET', '/api/doctors/:id/report', async ({ u, p, q }) => {
+  need(u, 'admin', 'supervisor'); const id = int(p.id), d = one("SELECT id, name FROM users WHERE id=? AND role='doctor'", id) || fail(404, 'مش موجود');
+  const { from, to, a, z } = docRange(q), Dl = L.deadline();
+  const rows = L.scopedLectures(u, `AND doctor_id=? ${DOC_IN} ORDER BY COALESCE(video_at, sent_at)`, id, a, z, a, z).map(l => docRow(l, Dl));
+  return { doctor: d, from, to, boxes: docBoxes(rows), rows };
+});
+route('GET', '/api/followers/:id/report', async ({ u, p, q }) => { try { return require('./folrep').report(u, int(p.id), q || {}); } catch (e) { fail(e.status || 400, e.message); } }); // v2.53 «📊 تقرير المتابع»
+route('GET', '/api/doctors-report', async ({ u, q }) => {
+  need(u, 'admin', 'supervisor'); const { from, to, a, z } = docRange(q), Dl = L.deadline();
+  const by = new Map(); for (const l of L.scopedLectures(u, `AND doctor_id IS NOT NULL ${DOC_IN} ORDER BY COALESCE(video_at, sent_at)`, a, z, a, z)) { const r = docRow(l, Dl); if (!by.has(r.doctor_id)) by.set(r.doctor_id, []); by.get(r.doctor_id).push(r); }
+  const docs = [...by.entries()].map(([id, rows]) => { const d = one('SELECT id, name FROM users WHERE id=?', id) || { id, name: '#' + id }, b = docBoxes(rows);
+    return { id: d.id, name: d.name, ...b, total: rows.length, on_time_pct: b.explained ? Math.round(100 * b.on_time / b.explained) : null, avg_late_ms: b.late ? Math.round(b.late_ms / b.late) : 0 }; });
+  docs.sort((x, y) => y.explained - x.explained || (y.on_time_pct ?? -1) - (x.on_time_pct ?? -1) || x.name.localeCompare(y.name));
+  const sum = docBoxes([...by.values()].flat());
+  return { from, to, docs, sum };
+});
 route('POST', '/api/doctors/:id/notes', async ({ u, p, body }) => {
   need(u, ...NOTE_ROLES); const id = int(p.id); one("SELECT 1 FROM users WHERE id=? AND role='doctor'", id) || fail(404, 'مش موجود');
   run('INSERT INTO doctor_notes(doctor_id,by,body,created_at) VALUES(?,?,?,?)', id, u.id, req1(str(body.body, 2000), 'الملاحظة'), Date.now());
@@ -388,10 +421,13 @@ route('GET', '/api/lectures', async ({ u, q }) => {
   if (q.sort === 'priority' && u.role !== 'doctor') ls.sort((a, b) => b.priority - a.priority || a.sent_at - b.sent_at);
   if (u.role === 'doctor' || q.sort === 'queue') { const open = L.queueSort(ls.filter(l => !L.delivered(l))), done = ls.filter(l => L.delivered(l)).sort((a, b) => b.sent_at - a.sent_at); ls = [...open, ...done]; }
   let out = ls.map(l => sanitizeLecture(l, u));
-  if (q.state) out = out.filter(l => l.state === q.state);
+  if (q.state === 'open') { // v2.53 what isn't finished, in the order to work on it: late (most late first) → in progress (nearest deadline) → under review (oldest) → waiting upload (oldest approval)
+    const G = { late: 0, progress: 1, review: 2, upload: 3 }, raw = new Map(ls.map(l => [l.id, l])), at = d => { const l = raw.get(d.id) || d; return d.state === 'review' ? Math.max(l.video_at || 0, l.q_at || 0) || l.sent_at : d.state === 'upload' ? Math.max(l.video_ok_at || 0, l.q_ok_at || 0) || l.sent_at : l.sent_at; };
+    out = out.filter(d => d.state in G).sort((a, b) => G[a.state] - G[b.state] || at(a) - at(b) || a.id - b.id);
+  } else if (q.state) out = out.filter(l => l.state === q.state);
   if (q.q) { const nz = x => String(x || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي'), s = nz(q.q).replace(/^#/, '').trim(), words = s.split(/\s+/).filter(Boolean); // v2.46 every word: name, number, doctor, subject, batch, university
     out = out.filter(l => { const hay = nz(`#${l.id} ${l.id} ${l.name} ${l.batch_code || ''} ${l.doctor || ''} ${l.university || ''} ${l.type_label || ''} ${(one('SELECT name FROM subjects WHERE id=?', l.subject_id || 0) || {}).name || ''}`); return words.every(w => hay.includes(w)); }); }
-  out = out.slice(0, int(q.limit) || 300);
+  out = out.slice(0, int(q.limit) || (q.state === 'open' ? 800 : 300));
   // v2.48 «light=1»: the list without the big texts (the guide's / questions' JSON …) — the same lectures, a small answer
   if (q.light === '1' || q.light === 'true') out = out.map(d => { const o = {}; for (const [k, v] of Object.entries(d)) { if (['ai_sum', 'ai_q', 'sum_ai'].includes(k)) continue; if (typeof v === 'string' && v.length > 600) continue; if (v && typeof v === 'object' && JSON.stringify(v).length > 1500) continue; o[k] = v; } return o; });
   if (['admin', 'supervisor', 'coordinator'].includes(u.role)) { const NER = require('./nerdio'), raw = new Map(ls.map(l => [l.id, l])); for (const d of out) if (!d.uploaded_at && raw.get(d.id)) { try { d.auto_up = NER.autoState(raw.get(d.id)); } catch { /* */ } } } // v2.46.21 what the automatic upload waits for
@@ -486,7 +522,10 @@ route('POST', '/api/lfiles/ai-search', async ({ u, body }) => { if (!ldSee(u)) f
 const SIM_C = new Map();
 route('GET', '/api/lfiles/:id/similar', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); let sim; const sk = `${D.aid()}|${f.id}|${f.title}|${f.batch_id}`, sc = SIM_C.get(sk); if (sc && Date.now() - sc.at < 120e3) sim = sc.sim; else { try { sim = (await require('./autocoord').matchFile(f)).sim; } catch { sim = LD.similar(f, 0.25); } if (SIM_C.size > 500) SIM_C.clear(); SIM_C.set(sk, { at: Date.now(), sim }); } /* v2.46.12 kept 2 min */ const mean = LD.meanOf(f);
   let old_same = null; try { const r = require('./docindex').result('f' + f.id); const o = r && (r.old || []).find(x => x.content >= ((r.th || {}).review || 75)); if (o) old_same = { ref: o.ref, title: o.title, content: o.content, same: o.content >= ((r.th || {}).same || 90), module: o.module || null }; } catch { /* */ } // v2.46.5 the compare with LAST YEAR's file, shown on top
-  return { file: LD.row(f), similar: sim.slice(0, 12), mean: mean ? mean.list : null, mean_note: mean ? mean.note : null, old_same, cmp: LD.cmpOf(f, true) }; });
+  return { file: LD.row(f), similar: sim.slice(0, 12), mean: mean ? mean.list : null, mean_note: mean ? mean.note : null, old_same, cmp: LD.cmpOf(f, true), boxes: LD.boxesOf(f) /* v2.53 the 3 boxes */, can: LD.canAct(u, f) && ['new', 'sup', 'dup', 'reused'].includes(f.status) }; });
+// v2.53 the decisions of the new comparison screen + the pages of the new file that aren't in the old one, as a PDF
+route('POST', '/api/lfiles/:id/cmp-act', async ({ u, p, body }) => { if (!['admin', 'supervisor', 'coordinator'].includes(u.role)) fail(403, 'مش مسموح'); return ldErr(() => require('./cmpact').act(u, int(p.id), body || {})); });
+route('GET', '/api/lfiles/:id/extract.pdf', async ({ req, u, p, q, res }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); return ldErr(async () => { const x = await require('./cmpact').extractPdf(u, int(p.id), q.ref); const fp = require('node:path').join(D.DATA_DIR, 'clean', `a${D.aid()}-x${int(p.id)}-${Date.now()}.pdf`); fs.mkdirSync(require('node:path').dirname(fp), { recursive: true }); fs.writeFileSync(fp, x.buf); setTimeout(() => fs.rmSync(fp, { force: true }), 10 * 60e3).unref?.(); return require('./fileview').send(req, res, fp, 'application/pdf', x.name, q.dl !== '1'); }); });
 route('POST', '/api/lfiles/:id/ai-compare', async ({ u, p }) => { if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); return ldErr(async () => { if (!LD.canAct(u, f) && u.role !== 'cs') fail(403, 'مش مسموح'); const r = await LD.meanRun(f.id); if (!r) return LD.aiCompare(u, f); return r.list; }); });
 route('POST', '/api/lfiles/:id/act', async ({ u, p, body }) => { LD.ensure(); const f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود');
   return ldErr(() => LD.row(LD.act(u, f, String(body.act || ''), { dup_of: int(body.dup_of) || null, dup_lecture: int(body.dup_lecture) || null, lecture_id: int(body.lecture_id) || null, note: str(body.note, 1000), note_kind: body.note_kind, title: str(body.title, 200) || null, subject_id: body.subject_id, module_id: body.module_id, type: body.type, batch_id: body.batch_id, doctor_id: body.doctor_id, reason: str(body.reason, 500) }))); });
@@ -495,14 +534,19 @@ route('GET', '/api/lfiles/:id/file', async ({ req, u, p, q, res }) => {
   if (!(f.path && fs.existsSync(f.path))) { const buf = await LD.fileBuf(f); if (!buf) fail(404, 'الملف مش متاح (تليجرام مارجعوش، جرّب كمان شوية)'); f = one('SELECT * FROM lfiles WHERE id=?', f.id); }
   return require('./fileview').send(req, res, f.path, f.mime, f.file_name || 'file', q.dl !== '1'); // v2.41 from disk, with Range (iPad)
 });
+// v2.53 «🗑 سجل المحذوفات»
+route('GET', '/api/trash', async ({ u, q }) => require('./trash').list(u, q));
+route('GET', '/api/trash/:id/file', async ({ req, u, p, q, res }) => { const f = require('./trash').file(u, int(p.id), q.n); return require('./fileview').send(req, res, f.path, null, f.name, q.dl !== '1'); });
+route('POST', '/api/trash/:id/restore', async ({ u, p }) => require('./trash').restore(u, int(p.id)));
 // v2.41 the pages of a file as small pictures (compare side by side on any device)
 const pagesOf = async (file, kind, id) => { let fp = file; if (!(fp && require('./fileview').isPdf(fp) && fs.existsSync(fp))) { try { const X = require('./docindex'), ref = (kind === 'file' ? 'f' : 'l') + id; fp = X.pdfOf(ref); if (!fp) { await Promise.race([X.indexNow(ref).catch(() => null), new Promise(r => setTimeout(r, 25e3))]); fp = X.pdfOf(ref); } fp = fp || file; } catch { /* */ } } /* v2.46.9 a PowerPoint / Word file: its PDF copy */ const r = await require('./fileview').pages(fp); return { ...r, urls: r.key ? Array.from({ length: Math.min(r.pages, r.limit || 80) }, (_, i) => `/api/pages/${r.key}/${i + 1}`) : [], kind, id }; };
 route('GET', '/api/lfiles/:id/pages', async ({ u, p }) => {
-  if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); let f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح');
+  if (!ldSee(u)) fail(403, 'مش مسموح'); LD.ensure(); let f = one('SELECT * FROM lfiles WHERE id=?', int(p.id)) || fail(404, 'مش موجود'); if (!PAGE_STAFF.includes(u.role) && !ldBatchOk(u, f.batch_id)) fail(403, 'مش مسموح'); // v2.53 the pages of any batch's file (comparing a file shared by two batches)
   if (!(f.path && fs.existsSync(f.path))) { await LD.fileBuf(f); f = one('SELECT * FROM lfiles WHERE id=?', f.id); } return pagesOf(f.path, 'file', f.id); });
 route('GET', '/api/lectures/:id/pages', async ({ u, p }) => {
-  const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); if (u.role === 'doctor' ? l.doctor_id !== u.id : !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
+  const l = one('SELECT * FROM lectures WHERE id=?', int(p.id)) || fail(404, 'مش موجودة'); if (u.role === 'doctor' ? l.doctor_id !== u.id : !PAGE_STAFF.includes(u.role) && !canBatch(u, l.batch_id)) fail(403, 'مش مسموح');
   return pagesOf(await lecPath(l), 'lecture', l.id); });
+const PAGE_STAFF = ['admin', 'supervisor', 'coordinator']; // v2.53
 route('GET', '/api/pages/:key/:n', async ({ req, p, res }) => { const f = require('./fileview').pageFile(p.key, int(p.n)); if (!f) fail(404, 'لسه بتتجهز'); return require('./fileview').send(req, res, f, 'image/jpeg', `page-${int(p.n)}.jpg`); });
 // customer service (or anyone on the team) adds a lecture nobody sent yet: it goes to the coordinator and the supervisor
 route('POST', '/api/lfiles', async ({ u, body, files }) => {
@@ -660,12 +704,12 @@ route('PATCH', '/api/lectures/:id', async ({ u, body, p }) => {
     case 'unexcuse': run('UPDATE lectures SET excused=0, excuse_note=NULL WHERE id=?', l.id); break;
     case 'exempt_q': if (l.q_at && !l.no_q) fail(400, `${L.fileLbl()} اتسلم خلاص`); run('UPDATE lectures SET no_q=1, q_at=sent_at, q_ok_at=?, q_file=NULL, no_notes_by=?, no_notes_at=?, no_notes_why=? WHERE id=?', t, u.id, t, String(body.reason || '').trim().slice(0, 300) || null, l.id); break; // v2.46.10 who exempted it, when, why
     case 'unexempt_q': if (!l.no_q) fail(400, 'المحاضرة مش معفية'); if (l.settlement_id) fail(400, 'المحاضرة اتحاسبت'); run('UPDATE lectures SET no_q=0, q_at=NULL, q_ok_at=NULL, no_notes_by=NULL, no_notes_at=NULL, no_notes_why=NULL WHERE id=?', l.id); break;
-    case 'cancel': return ACT_.cancelLecture(u, l, { force: !!body.force });
+    case 'cancel': return ACT_.cancelLecture(u, l, { force: !!body.force, reason: body.reason || null });
     case 'edit': { // v2.46.15 anything of the lecture, as long as the doctor hasn't delivered it yet
       if (l.video_at) fail(400, 'الدكتور سلّم الفيديو خلاص، التعديل بعد كده من المحاضرة نفسها (السعر / الموديول)'); if (l.settlement_id) fail(400, 'المحاضرة دخلت في حساب اتقفل');
       const ch = [], nm = str(body.name, 200); if (nm && nm !== l.name) { run('UPDATE lectures SET name=? WHERE id=?', nm, l.id); ch.push(`الاسم: «${nm}»`); }
       if (body.type && L.TYPES[body.type] && body.type !== l.type) { run('UPDATE lectures SET type=? WHERE id=?', body.type, l.id); ch.push(`النوع: ${L.TYPES[body.type]}`); }
-      if ('subject_id' in body) { const sid = int(body.subject_id) || null; if (sid !== (l.subject_id || null)) { if (sid && !one('SELECT 1 FROM subjects WHERE id=?', sid)) fail(400, 'المادة مش موجودة'); run('UPDATE lectures SET subject_id=? WHERE id=?', sid, l.id); ch.push(`المادة: ${sid ? one('SELECT name FROM subjects WHERE id=?', sid).name : 'من غير مادة'}`); } }
+      if ('subject_id' in body) { const sid = int(body.subject_id) || null; if (sid !== (l.subject_id || null)) { if (sid && !one('SELECT 1 FROM subjects WHERE id=?', sid)) fail(400, 'المادة مش موجودة'); run('UPDATE lectures SET subject_id=? WHERE id=?', sid, l.id); try { if (!l.uploaded_at && l.nx_section) run('UPDATE lectures SET nx_section=NULL, nx_place=NULL WHERE id=?', l.id); /* v2.53 the place on Nerdio follows the new subject */ } catch { /* no column */ } ch.push(`المادة: ${sid ? one('SELECT name FROM subjects WHERE id=?', sid).name : 'من غير مادة'}`); } }
       if (body.module_id && int(body.module_id) !== l.module_id) { MOD.placeLecture(u, l.id, int(body.module_id)); ch.push('الموديول اتغير'); }
       if (body.priority != null && body.priority !== '' && int(body.priority) !== l.priority) run('UPDATE lectures SET priority=? WHERE id=?', Math.max(0, Math.min(3, int(body.priority))), l.id);
       let newDoc = null; if (body.doctor_id && int(body.doctor_id) !== l.doctor_id) { if (!['admin', 'supervisor'].includes(u.role)) fail(403, 'تغيير الدكتور للمشرف والأدمن بس'); if (l.q_at && !l.no_q) fail(400, 'الدكتور سلّم ملف فيها، مينفعش تتنقل لدكتور تاني');
@@ -1375,7 +1419,7 @@ route('PUT', '/api/settings', async ({ u, body }) => {
   for (const [k, lo, hi] of [['pb_base', 0, 100], ['pb_step', 1, 100], ['pb_amount', 0, 1e6]]) if (k in body && body[k] !== '') { const n = Number(body[k]); if (!(n >= lo && n <= hi)) fail(400, 'أرقام البونص غلط'); run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(n)); }
   // v2.39 the new way of working (owner switches): questions file from doctors, batch-follower scores, the lecture guide, dollar rate
   // v2.40 first look before any work, who reviews the guide before the doctor
-  if ('guide_review' in body) { if (!['follower', 'supervisor', 'both', 'none'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); run("INSERT INTO settings(key,value) VALUES('guide_review',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.guide_review); }
+  if ('guide_review' in body) { if (!['follower', 'supervisor', 'both', 'none', 'two'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); run("INSERT INTO settings(key,value) VALUES('guide_review',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.guide_review); }
   // v2.50 «⏳ محاضرات منتظرة الموافقة»: on / off, and the supervisor's minutes before the other supervisors get it too
   if ('sv_on' in body) run("INSERT INTO settings(key,value) VALUES('sv_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.sv_on === false || body.sv_on === '0' || body.sv_on === 0 || body.sv_on === 'off' ? '0' : '1');
   if ('sv_wait_min' in body && body.sv_wait_min !== '' && body.sv_wait_min != null) { const n = int(body.sv_wait_min); if (!(n >= 5 && n <= 240)) fail(400, 'مهلة المشرف من 5 لـ 240 دقيقة'); run("INSERT INTO settings(key,value) VALUES('sv_wait_min',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }
@@ -1619,7 +1663,7 @@ route('PUT', '/api/overseer/digest', async ({ u, body }) => {
   const put = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, v);
   put('dg_times', times.join(',')); put('dg_silent', silent.join(',')); put('dg_roles', roles.join(',')); return { ok: true };
 });
-route('GET', '/api/my-work', async ({ u }) => ({ text: u.owner_id ? null : require('./digest').textFor(one('SELECT * FROM users WHERE id=?', u.id)) }));
+route('GET', '/api/my-work', async ({ u }) => { if (u.owner_id) return { text: null }; const me = one('SELECT * FROM users WHERE id=?', u.id), DG = require('./digest'), r = DG.itemsFor(me); return { text: r ? DG.textFor(me) : null, ...(r || {}) }; }); // v2.53 the numbered list, each line opens its item
 route('GET', '/api/overseer/digest/preview', async ({ u, q }) => { needOwner(u); const t = one('SELECT * FROM users WHERE id=? AND owner_id IS NULL', int(q.user)) || fail(404, 'مش موجود'); return { text: require('./digest').textFor(t) || 'مفيش حاجة تتبعتله دلوقتي (الرسالة مش هتتبعت).' }; });
 route('POST', '/api/academies/:id/switch', async ({ u, p, res }) => {
   needOwner(u); const a = D.academy(int(p.id)); if (!a || !a.active) fail(400, 'الأكاديمية دي مش شغالة');
@@ -1755,7 +1799,7 @@ route('GET', '/api/work-settings', async ({ u }) => { if (!require('./vis').can(
 route('PUT', '/api/work-settings', async ({ u, body }) => {
   if (!require('./vis').can(u, 'set_work')) fail(403, 'مش مسموح'); const set = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v));
   if ('precheck_on' in body) set('precheck_on', body.precheck_on ? '1' : '0');
-  if ('guide_review' in body) { if (!['follower', 'supervisor', 'both', 'none'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); set('guide_review', body.guide_review); }
+  if ('guide_review' in body) { if (!['follower', 'supervisor', 'both', 'none', 'two'].includes(body.guide_review)) fail(400, 'اختار مين يراجع'); set('guide_review', body.guide_review); }
   // v2.50 «⏳ محاضرات منتظرة الموافقة»: on / off, and the supervisor's minutes before the other supervisors get it too
   if ('sv_on' in body && u.role === 'admin') run("INSERT INTO settings(key,value) VALUES('sv_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", body.sv_on === false || body.sv_on === '0' || body.sv_on === 0 || body.sv_on === 'off' ? '0' : '1');
   if ('sv_wait_min' in body && body.sv_wait_min !== '' && body.sv_wait_min != null && u.role === 'admin') { const n = int(body.sv_wait_min); if (!(n >= 5 && n <= 240)) fail(400, 'مهلة المشرف من 5 لـ 240 دقيقة'); run("INSERT INTO settings(key,value) VALUES('sv_wait_min',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(n)); }

@@ -29,7 +29,7 @@ const day = v => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null
 const daysTo = d => Math.round((Date.parse(d + 'T12:00:00Z') - Date.parse(L.dayStr() + 'T12:00:00Z')) / 864e5);
 
 function list(u, bid) {
-  ensure(); if (!canSee(u, bid)) fail(403, 'مش مسموح'); let subs = {}; try { subs = require('./nerdio').subsList(); } catch { /* */ }
+  ensure(); if (!canSee(u, bid)) fail(403, 'مش مسموح'); let subs = {}; try { if (L.seeSubs(u)) subs = require('./nerdio').subsList(); /* v2.53 */ } catch { /* */ }
   return all('SELECT * FROM modules WHERE batch_id=? ORDER BY term, ord, id', bid).map(m => ({ ...m, subscribers: m.nerdio_ok && m.nerdio_course_id && subs[m.id] && subs[m.id].course_id === m.nerdio_course_id ? subs[m.id] : null, state: modState(m), track_label: TRACK[m.track] || '', term_label: TERM[m.term] || '', exams: all('SELECT * FROM module_exams WHERE module_id=? ORDER BY date', m.id).map(e => ({ ...e, no_rev: revExempt(m.id) })), subjects: modSubjects(m.id), lectures: (one('SELECT COUNT(*) n FROM lectures WHERE module_id=?', m.id) || {}).n }));
 }
 function save(u, b) {
@@ -237,7 +237,7 @@ function batchIssues(bid, T = Date.now()) {
   return out;
 }
 function allModules(u) { ensure(); const ids = L.batchIds(u), inB = ids ? ` AND m.batch_id IN (${(ids.length ? ids : [0]).join(',')})` : '';
-  let subs = {}; try { subs = Object.fromEntries(all('SELECT * FROM module_subs').map(r => [r.module_id, r])); } catch { /* not yet */ }
+  let subs = {}; try { if (L.seeSubs(u)) subs = Object.fromEntries(all('SELECT * FROM module_subs').map(r => [r.module_id, r])); /* v2.53 */ } catch { /* not yet */ }
   return all(`SELECT m.*, b.code batch_code, b.year batch_year, un.name uni FROM modules m JOIN batches b ON b.id=m.batch_id JOIN universities un ON un.id=b.university_id WHERE b.active=1${inB} ORDER BY b.code, m.term, m.ord, m.id`).map(m => ({ id: m.id, name: m.name, code: m.code || null, batch: { id: m.batch_id, code: m.batch_code, year: m.batch_year, uni: m.uni }, start_date: m.start_date || null, end_date: m.end_date || null, state: modState(m),
     nerdio: m.nerdio_course_id ? { course_id: m.nerdio_course_id, title: m.nerdio_module || null, linked: !!m.nerdio_ok } : null, exams: all('SELECT id, date, title, coord_done_at, sup_ok_at FROM module_exams WHERE module_id=? ORDER BY date', m.id), lectures: (one('SELECT COUNT(*) n FROM lectures WHERE module_id=?', m.id) || {}).n, subscribers: subs[m.id] || null })); }
 // v2.46.11 one source of exams: the module. An old batch exam goes to its module (the one running around its date, or by its name); the same exam twice is kept once

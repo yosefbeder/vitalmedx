@@ -253,7 +253,7 @@ function list(u) {
       by: j.kind === 'clean' ? 'فريق المتابعة' : uname(d.by), at: j.created_at, since: d.asked_at || j.created_at, mins: Math.round((T - (d.asked_at || j.created_at)) / 60e3),
       step: j.kind === 'svsend' && d.step === 'prep' ? 'prep' : 'wait', sup, esc_at: d.esc_quiet ? null : d.esc_at || null, esc: (d.esc_to || []).map(uname).filter(Boolean),
       hits: ((d.scan || {}).hits || []).length, scan: d.scan && d.scan.ok ? scanLine(d.scan) : '', files, lfile_id: j.lfile_id || null, guide: !!d.guide_id,
-      can: AC().canDecide(u, j), mine: Number(d.by) === Number(u.id), note: j.kind === 'svsend' ? (d.b || {}).doc_note || null : nb.doc_note || null });
+      stage: j.kind === 'clean' && d.two ? (d.two === 2 ? `مستني التأكيد التاني${d.second && d.second.name ? ` (الأول: ${d.second.name})` : ''}` : 'مستني التأكيد الأول') : null /* v2.53 */, can: AC().canDecide(u, j) && !(d.two === 2 && d.second && Number(d.second.by) === Number(u.id)), mine: Number(d.by) === Number(u.id), note: j.kind === 'svsend' ? (d.b || {}).doc_note || null : nb.doc_note || null });
   }
   return out;
 }
@@ -264,4 +264,4 @@ function fileOf(u, jid, i) {
   const fl = j.kind === 'svsend' ? shown(d) : ((d.d || {}).rq_files || []), x = load(fl[Number(i) || 0]); if (!x) throw err('الملف مش موجود', 404); return x;
 }
 
-module.exports = { on, needs, isBoss, hold, prep, ask, decide, cancel, escTick, list, fileOf, scanBuf, scanList, scanLine, scanWarn, needSure, waitMin, _shown: shown };
+module.exports = { nextFollowerFor: skip => nextFollower(skip), on, needs, isBoss, hold, prep, ask, decide, cancel, escTick, list, fileOf, scanBuf, scanList, scanLine, scanWarn, needSure, waitMin, _shown: shown };

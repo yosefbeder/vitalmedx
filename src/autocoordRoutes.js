@@ -24,6 +24,7 @@ module.exports = function register(route) {
     const used = all('SELECT DISTINCT batch_id, subject_id FROM lectures WHERE subject_id IS NOT NULL');
     const c = AC.cfg();
     return {
+      disputes: (() => { try { return require('./cdisp').list(u); } catch { return []; } })(), // v2.53 «⚖️ مين صح؟»
       cfg: u.role === 'admin' ? { ...c, auto_ok: AC.setting ? AC.setting('ac_auto_ok') === '1' : false } : { video_auto: c.video_auto, auto_ok: AC.setting ? AC.setting('ac_auto_ok') === '1' : false }, ai: require('./claude').enabled(), can_decide: ['admin', 'supervisor'].includes(u.role), can_review: u.role === 'coordinator', /* v2.46.5 the batch follower takes the decisions of his batches (القرارات) */
       batches: bs.map(b => { const hid = new Set(AC.hiddenSubjects(b.id)); return { ...b, mapping: AC.mapping(b.id), subjects: [...new Set([...modSubj, ...used].filter(x => x.batch_id === b.id && !hid.has(x.subject_id)).map(x => x.subject_id))] }; }),
       subjects: all('SELECT id, name FROM subjects WHERE active=1 ORDER BY name'),
@@ -65,6 +66,7 @@ module.exports = function register(route) {
     for (const k of ['rev_days', 'rev_before', 'gap_days']) if (body[k] !== undefined) { const n = int(body[k]); if (n == null || n < 1 || n > 60) fail(400, 'رقم الأيام لازم من 1 لـ 60'); AC.set('ac_' + k, n); }
     D.audit(u.id, 'ac_config'); return AC.cfg();
   });
+  route('POST', '/api/ac/disputes/:id', async ({ u, p: params, body }) => { staff(u); return wrap(() => require('./cdisp').judge(u, int(params.id), int(body.who))); }); // v2.53 «⚖️ مين صح؟»
   route('POST', '/api/ac/jobs/:id', async ({ u, p: params, body }) => {
     staff(u); AC.ensure(); // v2.40 the batch follower decides the first look / review when the settings say so (decide() checks)
     const j = one('SELECT * FROM ac_jobs WHERE id=?', int(params.id)) || fail(404, 'مش موجود');
@@ -216,7 +218,12 @@ module.exports = function register(route) {
   route('PATCH', '/api/nerdio/modules/:id', async ({ u, p, body }) => { boss(u); const m = one('SELECT * FROM modules WHERE id=?', int(p.id)); if (!m || !myB(u).includes(m.batch_id)) fail(404, 'مش موجود'); NER.mapModule(m.id, body.nerdio_module, body.nerdio_course_id === undefined ? undefined : str(body.nerdio_course_id, 60)); return { ok: true }; });
   const NXM = require('./nerdiomcp');
   const modOf = (u, id) => { const m = one('SELECT * FROM modules WHERE id=?', int(id)); if (!m || !myB(u).includes(m.batch_id)) fail(404, 'مش موجود'); return m; };
-  route('GET', '/api/nerdio/suggest', async ({ u, q }) => { boss(u); const b = int(q.batch_id); if (!myB(u).includes(b)) fail(404, 'مش موجود'); if (!NXM.connected()) return { connected: false, modules: [] }; return wrap(async () => ({ connected: true, modules: (await NER.suggest(b)).map(m => ({ id: m.id, name: m.name, linked: m.nerdio_ok ? { id: m.nerdio_course_id, title: m.nerdio_module } : null, suggest: !m.nerdio_ok && m.nerdio_sug_id ? { id: m.nerdio_sug_id, title: m.nerdio_sug_title } : null, synced_at: m.nerdio_synced_at, note: m.nerdio_sync_note })) })); });
+  route('GET', '/api/nerdio/suggest', async ({ u, q }) => { boss(u); const b = int(q.batch_id); if (!myB(u).includes(b)) fail(404, 'مش موجود'); if (!NXM.connected()) return { connected: false, modules: [] }; return wrap(async () => ({ connected: true, modules: (await NER.suggest(b)).map(m => ({ id: m.id, name: m.name, linked: m.nerdio_ok ? { id: m.nerdio_course_id, title: m.nerdio_module } : null, suggest: !m.nerdio_ok && m.nerdio_sug_id ? { id: m.nerdio_sug_id, title: m.nerdio_sug_title } : null, synced_at: m.nerdio_synced_at, note: m.nerdio_sync_note, cmp: (() => { try { return require('./nxcmp').list(m.id); } catch { return []; } })() /* v2.53 */ })) })); });
+  // v2.53 «🎬 مقارنة فيديوهات نيرديو» links of a module (its own course is always first)
+  const modB = (u, mid) => { const m = one('SELECT id, batch_id FROM modules WHERE id=?', int(mid)) || fail(404, 'الموديول مش موجود'); if (!myB(u).includes(m.batch_id)) fail(404, 'مش موجود'); return m; };
+  route('GET', '/api/modules/:id/cmp-links', async ({ u, p }) => { boss(u); const m = modB(u, p.id); return require('./nxcmp').list(m.id); });
+  route('POST', '/api/modules/:id/cmp-links', async ({ u, p, body }) => { boss(u); const m = modB(u, p.id); return wrap(() => require('./nxcmp').add(u, m.id, body.link)); });
+  route('DELETE', '/api/modules/:id/cmp-links/:cid', async ({ u, p }) => { boss(u); const m = modB(u, p.id); return wrap(() => require('./nxcmp').remove(u, m.id, decodeURIComponent(String(p.cid)))); });
   route('POST', '/api/nerdio/modules/:id/link', async ({ u, p, body }) => { boss(u); const m = modOf(u, p.id); return wrap(() => NER.link(m.id, { link: str(body.link, 500), course_id: str(body.course_id, 60), accept: !!body.accept })); });
   route('POST', '/api/nerdio/modules/:id/reject', async ({ u, p }) => { boss(u); NER.reject(modOf(u, p.id).id); return { ok: true }; });
   route('POST', '/api/nerdio/modules/:id/unlink', async ({ u, p }) => { boss(u); NER.unlink(modOf(u, p.id).id); return { ok: true }; });
@@ -250,6 +257,6 @@ module.exports = function register(route) {
   route('POST', '/api/ac/gaps/mark', async ({ u, body }) => { staff(u); const b = canB(u, int(body.batch_id)); return wrap(() => AC.markGap(u, b.id, { gkey: String(body.key || '') }, String(body.mark || ''), body.note)); }); // v2.46.7
   route('GET', '/api/ac/gaps/marks', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); return AC.gapMarks(b.id); });
   route('DELETE', '/api/ac/gaps/mark', async ({ u, q }) => { staff(u); const b = canB(u, int(q.batch_id)); AC.ensure(); run('DELETE FROM gap_marks WHERE batch_id=? AND gkey=?', b.id, String(q.key || '')); return { ok: true }; });
-  route('GET', '/api/ac/retention', async ({ u }) => { boss(u); const ids = L.batchIds(u) || all('SELECT id FROM batches WHERE active=1').map(x => x.id); return AC.retention(ids, { money: !!u.owner_id }); }); // v2.51 the money in the chart: the owner only
-  route('POST', '/api/ac/retention/:id/ideas', async ({ u, p: params }) => { boss(u); const b = canB(u, int(params.id)); return wrap(() => AC.retentionIdeas(b.id)); });
+  route('GET', '/api/ac/retention', async ({ u }) => { boss(u); if (!L.seeSubs(u)) fail(403, 'أعداد المشتركين مش متاحة للمشرفين في الأكاديمية دي'); /* v2.53 */ const ids = L.batchIds(u) || all('SELECT id FROM batches WHERE active=1').map(x => x.id); return AC.retention(ids, { money: !!u.owner_id }); }); // v2.51 the money in the chart: the owner only
+  route('POST', '/api/ac/retention/:id/ideas', async ({ u, p: params }) => { boss(u); if (!L.seeSubs(u)) fail(403, 'أعداد المشتركين مش متاحة للمشرفين في الأكاديمية دي'); const b = canB(u, int(params.id)); return wrap(() => AC.retentionIdeas(b.id)); });
 };
